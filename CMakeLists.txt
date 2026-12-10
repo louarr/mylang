@@ -91,6 +91,9 @@ mylang_golden(enum_match examples/enum_match.myl tests/golden/enum_match.out)
 mylang_golden(slice_splice examples/slice_splice.myl tests/golden/slice_splice.out)
 mylang_golden(dict_demo examples/dict_demo.myl tests/golden/dict_demo.out)
 mylang_golden(json_demo examples/json_demo.myl tests/golden/json_demo.out)
+mylang_golden(ergonomics_const_bits examples/ergonomics_const_bits.myl tests/golden/ergonomics_const_bits.out)
+mylang_golden(scripting_demo examples/scripting_demo.myl tests/golden/scripting_demo.out)
+mylang_golden(methods_and_try examples/methods_and_try.myl tests/golden/methods_and_try.out)
 if(WIN32)
   mylang_golden(ffi_kernel32 examples/ffi_kernel32.myl tests/golden/ffi_kernel32.out)
   mylang_golden(ffi_win32_window examples/ffi_win32_window.myl tests/golden/ffi_win32_window.out)
@@ -178,6 +181,18 @@ add_test(
   COMMAND ${MYLANG_EXPECT_FAIL_CARET}
           $<TARGET_FILE:mylangc>
           ${CMAKE_SOURCE_DIR}/examples/bad_match_nonexhaustive.myl
+)
+add_test(
+  NAME compile_fail_const_assign_caret
+  COMMAND ${MYLANG_EXPECT_FAIL_CARET}
+          $<TARGET_FILE:mylangc>
+          ${CMAKE_SOURCE_DIR}/examples/bad_const_assign.myl
+)
+add_test(
+  NAME compile_fail_try_non_result_caret
+  COMMAND ${MYLANG_EXPECT_FAIL_CARET}
+          $<TARGET_FILE:mylangc>
+          ${CMAKE_SOURCE_DIR}/examples/bad_try_non_result.myl
 )
 
 add_test(

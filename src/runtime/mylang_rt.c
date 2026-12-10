@@ -774,3 +774,4 @@ void mylang_map_values(void* mp, MylangArray* out) {
 }
 
 #include "mylang_json.c"
+#include "mylang_stdlib.c"

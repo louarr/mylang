@@ -11,7 +11,7 @@
 - Python-like expression and statement vocabulary
 - Blocks closed with `end` — **not** indentation-sensitive
 - **No colons** after `def` / `if` / `elif` / `else` / `while` / `for`
-- Local type inference (no type annotations in the current language)
+- Local type inference with optional type annotations (`let x: T`, `def f(a: T) -> R`, struct fields, `const`)
 - Ahead-of-time compilation to LLVM IR and linking to an executable
 
 ---
@@ -55,27 +55,36 @@ Spaces and tabs separate tokens. Newlines are significant as statement separator
 
 | Form | Type | Notes |
 |------|------|-------|
-| `42`, `0` | `int` | decimal integers |
-| `3.14`, `0.5` | `float` | requires digits on both sides of `.` today (`1.` / `.5` are **not** accepted) |
-| `"hello"`, `'x'` | `str` | escapes: `\n` `\t` `\\` and the quote character |
+| `42`, `0`, `1_000_000`, `0xFF`, `0b1010` | `int` | decimal, hex (`0x`/`0X`), binary (`0b`/`0B`), optional `_` digit separators |
+| `3.14`, `0.5`, `1_000.5` | `float` | requires digits on both sides of `.` today (`1.` / `.5` are **not** accepted) |
+| `"hello"`, `'x'` | `str` | escapes: `\n` `\r` `\t` `\0` `\\` and the quote character |
+| `f"x={x + 1}"` | `str` | interpolated f-string (`{{` / `}}` for literal braces; expressions converted via `str(...)`) |
 | `true` / `false` | `bool` | |
 
 ### 2.6 Operators and punctuators
 
 ```text
-( ) [ ] , ..
-=  +=  -=  *=  /=
-+  -  *  /  %
+( ) [ ] { } , . .. ... -> :
+=  +=  -=  *=  /=  &=  |=  ^=  <<=  >>=
++  -  *  /  %  &  |  ^  ~  <<  >>
 ==  !=  <  >  <=  >=
 ```
 
-`..` is used only in `for` ranges.
+`..` is used in `for` ranges (`lo..hi`) and array/string slices (`xs[lo..hi]`).
 
 ---
 
 ## 3. Program structure
 
-A program is a sequence of **top-level** `import`, `link`, `extern`, `struct`, and `def` declarations (any order). There is no top-level executable code outside functions.
+A program is a sequence of **top-level** `import`, `link`, `const`, `extern`, `struct`, `enum`, and `def` declarations (any order). There is no top-level executable code outside functions.
+
+Top-level `const` declares an immutable compile-time constant (`int`, `u8`, `usize`, `float`, `bool`, or `str`) from a constant expression (literals, unary/binary ops, and earlier constants, including qualified `mod.CONST`):
+
+```text
+const WM_DESTROY = 0x0002
+const MASK: u8 = 0x0F
+const ALL = FLAG_A | FLAG_B
+```
 
 ### 3.1 Imports
 
@@ -169,7 +178,7 @@ Every linked executable includes a tiny C runtime (`mylang_rt.c`). Builtins:
 
 On Unix, the driver passes `-ldl` and `-lm` when linking. On Windows, `kernel32` is used via the system linker.
 
-Group FFI stubs in a `.myl` file and import them qualified (`import lib.c_rt` → `c_rt.puts(…)`, `import lib.fs` → `fs.try_read_text(…)` / `fs.try_read_u8(…)` / `fs.try_open(…)`, `import lib.json` → `json.parse(…)` / `json.stringify_pretty(…)`); see `examples/lib/c_rt.myl`, `examples/lib/fs.myl`, `examples/lib/json.myl`, `examples/ffi_file_io.myl`, and `examples/json_demo.myl`. Link-time Win32 imports: `examples/ffi_kernel32.myl`, `examples/win32_messagebox.myl`, `examples/win32_hello_window.myl` (interactive GUI).
+Group FFI stubs in a `.myl` file and import them qualified (`import lib.c_rt` → `c_rt.puts(…)`, `import lib.fs` → `fs.try_read_text(…)` / `fs.try_read_u8(…)` / `fs.try_open(…)`, `import lib.json` → `json.parse(…)` / `json.stringify_pretty(…)`, `import lib.os` → `os.args()` / `os.env(…)` / `os.cwd()` / `os.clock_ms()`, `import lib.str` → `str.trim(…)` / `str.split(…)` / `str.join(…)` / `str.replace(…)` / `str.parse_i64(…)` / `str.parse_float(…)`); see `examples/lib/` and `examples/scripting_demo.myl`. Link-time Win32 imports: `examples/ffi_kernel32.myl`, `examples/win32_messagebox.myl`, `examples/win32_hello_window.myl` (interactive GUI).
 
 Every program must define:
 
@@ -192,6 +201,7 @@ Types are **mostly inferred**. Optional annotations constrain types at `let`, on
 | Type | Description | LLVM lowering (current) |
 |------|-------------|-------------------------|
 | `int` | 32-bit signed integer | `i32` |
+| `i64` | 64-bit signed integer (`i64(x)` conversion, signed arithmetic/shifts/comparisons) | `i64` |
 | `u8` | 8-bit unsigned byte (`[u8]` stores 1 byte/element; `u8(x)` / `int(b)` conversions) | `i8` |
 | `usize` | unsigned size (`size_t`) / pointer width (`extern` params/returns, `ptr_to_usize`/`usize_to_ptr`, `sizeof`) | `i64` |
 | `float` | IEEE-754 double | `double` |
@@ -248,14 +258,18 @@ Struct fields may optionally be annotated (`x: int`). Colons here are **only** f
 
 Precedence (high → low):
 
-1. Primary: literals, names, `(…)`, `[…]`
-2. Postfix: call `f(…)`, index `a[i]`, field `a.x`
-3. Unary: `-x`, `not x`
+1. Primary: literals, names, `(…)`, `[…]`, `{…}`
+2. Postfix: call `f(…)`, index/slice `a[i]` / `a[lo..hi]`, field `a.x`
+3. Unary: `-x`, `~x`, `not x`
 4. `* / %`
-5. `+ -` (also string concatenation for `str + str`)
-6. Comparisons: `== != < > <= >=`
-7. `and`
-8. `or`
+5. `+ -` (also string and array concatenation)
+6. Shifts: `<< >>` (arithmetic right shift on `int`; logical on `u8` / `usize`)
+7. Bitwise AND: `&`
+8. Bitwise XOR: `^`
+9. Bitwise OR: `|`
+10. Comparisons: `== != < > <= >=`
+11. `and`
+12. `or`
 
 ### 5.1 Calls
 
@@ -483,11 +497,13 @@ end
 
 | Builtin | Signature (conceptual) | Behavior |
 |---------|------------------------|----------|
-| `print(x)` | `(int\|usize\|float\|bool\|str) -> void` | print value and a newline |
-| `len(a)` | `([T]) -> int` | array length |
+| `print(x)` | `(int\|i64\|u8\|usize\|float\|bool\|str) -> void` | print value and a newline |
+| `len(a)` | `([T]\|str\|{K: V}) -> int` | array, string, or dict length |
 | `assert(cond)` | `(bool) -> void` | if `cond` is false, print a message and exit with code `1` |
-| `str(x)` | `(int \| float \| bool) -> str` | decimal string (heap allocated; `%g` for float) |
-| `int(s)` | `(str) -> int` | parse integer prefix via libc `atoi` |
+| `str(x)` | `(int\|i64\|u8\|usize\|float\|bool\|str) -> str` | convert value to string (`%g` for float) |
+| `int(x)` | `(str\|u8\|usize\|i64\|float\|bool\|int) -> int` | convert or parse 32-bit integer |
+| `i64(x)` | `(int\|i64\|u8\|usize\|float\|bool\|str) -> i64` | convert or parse signed 64-bit integer |
+| `float(x)` | `(int\|i64\|u8\|usize\|float\|str) -> float` | convert or parse 64-bit float |
 | `dlopen` / `dlsym` / `dlclose` | see **3.3** | dynamic library lookup |
 | `raw_call*` family | see **3.3** | indirect C cdecl calls through `ptr` |
 
@@ -532,10 +548,10 @@ Environment:
 Not implemented (document when added):
 
 - Selective imports (import only some symbols from a module)
-- Classes / enums / inheritance
+- Classes / inheritance
 - Generics / polymorphism beyond monomorphic inference
 - Closures / nested `def`
-- Dictionaries / sets
+- Sets
 - Exceptions
 - Parallelism
 - Package manager
@@ -543,6 +559,17 @@ Not implemented (document when added):
 ---
 
 ## 13. Changelog
+
+### 0.18.0
+
+- Native `u8` type, packed `[u8]` byte arrays, `u8(x)` / `bytes_from_ptr`, and qualified module internal resolution
+- Tagged-union `enum` + exhaustive `match` (unit enums as `i32`, payload enums as `{ i32, [N x i64] }`, primitive `match`)
+- Slicing (`xs[lo..hi]`), functional `splice`, in-place `push`/`pop`/`splice_mut` with golden-ratio (~1.618×) growth, negative indexing, `[T] + [T]`, `len(str)`, `str[i] -> u8`, `str_bytes`/`bytes_to_str`
+- Dictionary types `{K: V}` (`MylangMap*` with golden-ratio rehash, `m[k]`/`m[k] = v`, `len`, `has`, `get`, `del`, `keys`, `values`, `for k in m`)
+- C-backed `lib.json` module (RFC 8259 parser, DOM, compact/pretty serializer, `JsonKind` / `JsonResult`)
+- Top-level `const` declarations (flat and qualified imports), hex (`0x`) / binary (`0b`) / `_` numeric literals, `\r`/`\0` string escapes, bitwise operators (`&`, `|`, `^`, `~`, `<<`, `>>`, `&=`, `|=`, `^=`, `<<=`, `>>=`), lexical `defer` snapshots inside `match` arms, and unique per-process temp paths for parallel `ctest -j`
+- Native signed `i64` type, `i64(x)` / `float(x)` / `int(float)` / `str(x)` conversions, `f"..."` string interpolation, and portable `lib.os` (`args`, `env`, `env_or`, `cwd`, `exit`, `clock_ms`, `platform`, `read_line`) and `lib.str` (`trim`, `starts_with`, `ends_with`, `contains`, `find`, `replace`, `split`, `join`, `to_upper`, `to_lower`, `parse_i64`, `parse_float`) modules
+- Methods on structs and enums (`def Type.method(self, ...)` with chained calls), builtin method syntax on arrays/dicts/strings (`xs.push`, `xs.pop`, `xs.len`, `xs.cap`, `m.has`, `m.get`, `m.del`, `m.keys`, `m.values`, `m.len`, `s.len`), `in` / `not in` membership operator on dicts and strings, and postfix `?` error propagation across matching or distinct Result-like enums (`Ok`/`Err`, running `defer` on early `Err` return)
 
 ### 0.17.0
 

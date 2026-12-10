@@ -8,6 +8,7 @@ enum class TokKind {
   Int,
   Float,
   String,
+  FString,
   Def,
   End,
   If,
@@ -28,6 +29,7 @@ enum class TokKind {
   Pass,
   Struct,
   Enum,
+  Const,
   Match,
   Case,
   Import,
@@ -47,16 +49,28 @@ enum class TokKind {
   Ellipsis,
   Arrow,
   Colon,
+  Question,
   Eq,
   PlusEq,
   MinusEq,
   StarEq,
   SlashEq,
+  AmpEq,
+  PipeEq,
+  CaretEq,
+  ShlEq,
+  ShrEq,
   Plus,
   Minus,
   Star,
   Slash,
   Percent,
+  Amp,
+  Pipe,
+  Caret,
+  Tilde,
+  Shl,
+  Shr,
   EqEq,
   Neq,
   Lt,
@@ -80,6 +94,7 @@ inline const char* tok_name(TokKind k) {
     case TokKind::Int: return "INT";
     case TokKind::Float: return "FLOAT";
     case TokKind::String: return "STRING";
+    case TokKind::FString: return "FSTRING";
     case TokKind::Def: return "def";
     case TokKind::End: return "end";
     case TokKind::If: return "if";
@@ -100,6 +115,7 @@ inline const char* tok_name(TokKind k) {
     case TokKind::Pass: return "pass";
     case TokKind::Struct: return "struct";
     case TokKind::Enum: return "enum";
+    case TokKind::Const: return "const";
     case TokKind::Match: return "match";
     case TokKind::Case: return "case";
     case TokKind::Import: return "import";
@@ -108,6 +124,7 @@ inline const char* tok_name(TokKind k) {
     case TokKind::Link: return "link";
     case TokKind::Defer: return "defer";
     case TokKind::Ellipsis: return "...";
+    case TokKind::Question: return "?";
     default: return "?";
   }
 }

@@ -4,6 +4,7 @@
 #include "llvm_verify.hpp"
 #include "parser.hpp"
 #include "types.hpp"
+#include <atomic>
 #include <cstdlib>
 #include <fstream>
 #include <set>
@@ -16,6 +17,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -130,6 +133,17 @@ static void append_program(Program& dst, Program src, const fs::path& from,
                              from.string());
     }
     dst.enums.push_back(std::move(copy));
+  }
+  for (auto& c : src.consts) {
+    ConstDef copy = std::move(c);
+    if (copy.source_file.empty()) copy.source_file = from.string();
+    if (!prefix.empty()) copy.name = prefix + "." + copy.name;
+    for (auto& existing : dst.consts) {
+      if (existing.name == copy.name)
+        diag::fail(0, 0, "duplicate const '" + copy.name + "' from " +
+                             from.string());
+    }
+    dst.consts.push_back(std::move(copy));
   }
   for (auto& f : src.funcs) {
     FunctionDef copy = std::move(f);
@@ -256,6 +270,18 @@ static std::vector<std::string> dedupe_links(const std::vector<std::string>& lib
   return out;
 }
 
+static std::string unique_temp_stem(const char* kind) {
+  static std::atomic<unsigned long long> counter{0};
+  unsigned long long seq = counter.fetch_add(1, std::memory_order_relaxed);
+#ifdef _WIN32
+  unsigned long pid = static_cast<unsigned long>(GetCurrentProcessId());
+#else
+  unsigned long pid = static_cast<unsigned long>(getpid());
+#endif
+  return std::string("mylang_") + kind + "_" + std::to_string(pid) + "_" +
+         std::to_string(seq);
+}
+
 void build_executable_from_file(const fs::path& entry, const fs::path& output,
                                 const fs::path* emit_ir) {
   Program program = load_program(entry);
@@ -267,7 +293,7 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
 
   fs::path tmp_dir = fs::temp_directory_path() / "mylangc";
   fs::create_directories(tmp_dir);
-  fs::path ll_path = tmp_dir / "out.ll";
+  fs::path ll_path = tmp_dir / (unique_temp_stem("ir") + ".ll");
   {
     std::ofstream out(ll_path);
     out << llir;
@@ -288,6 +314,8 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
   link_args.push_back("-o");
   link_args.push_back(output.string());
   int rc = run_process(clang, link_args);
+  std::error_code ec;
+  fs::remove(ll_path, ec);
   if (rc != 0)
     diag::fail(0, 0, "clang failed while linking executable (exit " +
                          std::to_string(rc) + ")");
@@ -296,11 +324,15 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
 int run_program_file(const fs::path& entry) {
   fs::path tmp_dir = fs::temp_directory_path() / "mylangc";
   fs::create_directories(tmp_dir);
+  std::string stem = unique_temp_stem("run");
 #ifdef _WIN32
-  fs::path exe = tmp_dir / "run.exe";
+  fs::path exe = tmp_dir / (stem + ".exe");
 #else
-  fs::path exe = tmp_dir / "run";
+  fs::path exe = tmp_dir / stem;
 #endif
   build_executable_from_file(entry, exe, nullptr);
-  return run_process(exe.string(), {});
+  int rc = run_process(exe.string(), {});
+  std::error_code ec;
+  fs::remove(exe, ec);
+  return rc;
 }

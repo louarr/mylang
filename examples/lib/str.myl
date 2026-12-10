@@ -1,0 +1,71 @@
+# Portable string utilities (backed by mylang_stdlib.c + native slicing).
+# Import qualified: import lib.str -> str.trim(...), str.split(...), etc.
+
+extern def trim as "mylang_str_trim"(s: str) -> str
+extern def starts_with as "mylang_str_starts_with"(s: str, prefix: str) -> bool
+extern def ends_with as "mylang_str_ends_with"(s: str, suffix: str) -> bool
+extern def contains as "mylang_str_contains"(s: str, sub: str) -> bool
+extern def find as "mylang_str_find"(s: str, sub: str) -> int
+extern def replace as "mylang_str_replace"(s: str, old_s: str, new_s: str) -> str
+extern def to_upper as "mylang_str_to_upper"(s: str) -> str
+extern def to_lower as "mylang_str_to_lower"(s: str) -> str
+extern def raw_parse_i64 as "mylang_str_parse_i64"(s: str, out: ptr) -> bool
+extern def raw_parse_float as "mylang_str_parse_float"(s: str, out: ptr) -> bool
+
+enum I64Result
+  Ok(i64)
+  Err(str)
+end
+
+enum FloatResult
+  Ok(float)
+  Err(str)
+end
+
+def parse_i64(s: str) -> I64Result
+  let out: i64 = 0
+  if raw_parse_i64(s, addr_of(out))
+    return I64Result.Ok(out)
+  end
+  return I64Result.Err("invalid integer")
+end
+
+def parse_float(s: str) -> FloatResult
+  let out: float = 0.0
+  if raw_parse_float(s, addr_of(out))
+    return FloatResult.Ok(out)
+  end
+  return FloatResult.Err("invalid float")
+end
+
+def split(s: str, sep: str) -> [str]
+  let out: [str] = []
+  let slen = len(sep)
+  if slen == 0
+    push(out, s)
+    return out
+  end
+  let rem = s
+  while true
+    let idx = find(rem, sep)
+    if idx < 0
+      push(out, rem)
+      break
+    end
+    push(out, rem[..idx])
+    rem = rem[idx + slen..]
+  end
+  return out
+end
+
+def join(parts: [str], sep: str) -> str
+  let out = ""
+  let n = len(parts)
+  for i in 0..n
+    if i > 0
+      out = out + sep
+    end
+    out = out + parts[i]
+  end
+  return out
+end

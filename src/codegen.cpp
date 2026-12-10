@@ -52,6 +52,8 @@ std::string llvm_type(const TypePtr& t) {
   switch (t->kind) {
     case TypeKind::Int:
       return "i32";
+    case TypeKind::I64:
+      return "i64";
     case TypeKind::U8:
       return "i8";
     case TypeKind::Usize:
@@ -90,6 +92,14 @@ struct LoopCtx {
   std::string brk;
 };
 
+struct DeferEntry {
+  std::string flag;
+  Stmt* stmt = nullptr;
+  std::unordered_map<std::string, std::pair<std::string, std::string>> locals;
+  std::unordered_map<std::string, TypePtr> local_types;
+  std::unordered_map<std::string, std::string> array_elem;
+};
+
 struct FnGen {
   std::string name;
   std::string ret_ty;
@@ -103,7 +113,7 @@ struct FnGen {
   std::vector<std::string> lines;
   bool terminated = false;
   std::vector<LoopCtx> loops;
-  std::vector<std::pair<std::string, Stmt*>> defers;
+  std::vector<DeferEntry> defers;
 
   std::string fresh(const std::string& prefix = "t") {
     return "%" + prefix + std::to_string(tmp++);
@@ -127,6 +137,8 @@ class ModuleGen {
     }
     for (auto& ts : typed_.structs) structs_[ts.def->name] = ts.type;
     for (auto& te : typed_.enums) enums_[te.def->name] = te.type;
+    for (auto& tc : typed_.consts)
+      consts_[tc.def->name] = {tc.type, tc.def->value.get()};
     compute_type_sizes();
   }
 
@@ -170,6 +182,11 @@ class ModuleGen {
       out << "declare i32 @snprintf(ptr, i64, ptr, ...)\n";
     if (need_c_sym("atoi"))
       out << "declare i32 @atoi(ptr)\n";
+    if (need_c_sym("strtod"))
+      out << "declare double @strtod(ptr, ptr)\n";
+    if (need_c_sym("strtoll"))
+      out << "declare i64 @strtoll(ptr, ptr, i32)\n";
+    out << "declare void @mylang_init_args(i32, ptr)\n";
     out << "declare ptr @mylang_dlopen(ptr)\n";
     out << "declare ptr @mylang_dlsym(ptr, ptr)\n";
     out << "declare i32 @mylang_dlclose(ptr)\n";
@@ -186,6 +203,8 @@ class ModuleGen {
     out << "declare i8 @mylang_str_byte_at(ptr, i32)\n";
     out << "declare void @mylang_str_bytes(ptr, ptr)\n";
     out << "declare ptr @mylang_bytes_to_str(ptr)\n";
+    if (need_c_sym("mylang_str_contains"))
+      out << "declare i32 @mylang_str_contains(ptr, ptr)\n";
     out << "declare ptr @mylang_map_new(i32, i32, i32)\n";
     out << "declare ptr @mylang_map_set_slot(ptr, ptr, i32, i32, i32)\n";
     out << "declare ptr @mylang_map_get_slot(ptr, ptr)\n";
@@ -204,11 +223,14 @@ class ModuleGen {
         out << emit_extern_decl(*tf.def, tf.type) << "\n";
     }
     out << "@.fmt.int = private unnamed_addr constant [4 x i8] c\"%d\\0A\\00\"\n";
+    out << "@.fmt.i64 = private unnamed_addr constant [6 x i8] c\"%lld\\0A\\00\"\n";
     out << "@.fmt.usize = private unnamed_addr constant [6 x i8] c\"%llu\\0A\\00\"\n";
     out << "@.fmt.float = private unnamed_addr constant [4 x i8] c\"%g\\0A\\00\"\n";
     out << "@.fmt.bool = private unnamed_addr constant [4 x i8] c\"%d\\0A\\00\"\n";
     out << "@.fmt.str = private unnamed_addr constant [4 x i8] c\"%s\\0A\\00\"\n";
     out << "@.fmt.digit = private unnamed_addr constant [3 x i8] c\"%d\\00\"\n";
+    out << "@.fmt.i64.d = private unnamed_addr constant [5 x i8] c\"%lld\\00\"\n";
+    out << "@.fmt.usize.d = private unnamed_addr constant [5 x i8] c\"%llu\\00\"\n";
     out << "@.fmt.float.g = private unnamed_addr constant [3 x i8] c\"%g\\00\"\n";
     out << "@.msg.assert = private unnamed_addr constant [17 x i8] "
            "c\"assertion failed\\00\"\n";
@@ -228,6 +250,7 @@ class ModuleGen {
   std::unordered_map<std::string, int> struct_bytes_;
   std::unordered_map<std::string, int> struct_aligns_;
   std::unordered_map<std::string, TypePtr> enums_;
+  std::unordered_map<std::string, std::pair<TypePtr, Expr*>> consts_;
   std::unordered_map<std::string, int> enum_bytes_;
   std::unordered_map<std::string, int> enum_aligns_;
   std::unordered_map<std::string, int> enum_payload_words_;
@@ -282,6 +305,7 @@ class ModuleGen {
         return 4;
       case TypeKind::U8:
         return 1;
+      case TypeKind::I64:
       case TypeKind::Usize:
         return 8;
       case TypeKind::Float:
@@ -443,21 +467,29 @@ class ModuleGen {
     cg.ret_ty = llvm_type(ft->ret);
 
     std::ostringstream hdr;
-    hdr << "define " << cg.ret_ty << " " << llvm_fn_name(fn.name) << "(";
-    for (size_t i = 0; i < fn.params.size(); ++i) {
-      if (i) hdr << ", ";
-      std::string pname = fn.params[i].name;
-      std::string ty = llvm_type(ft->params[i]);
-      hdr << ty << " %" << pname;
-      cg.locals[pname] = {ty, "%" + pname};
-      cg.local_types[pname] = ft->params[i];
-      if (ft->params[i]->kind == TypeKind::Array) {
-        cg.array_elem[pname] = llvm_type(ft->params[i]->elem);
+    if (fn.name == "main" && fn.params.empty()) {
+      hdr << "define " << cg.ret_ty << " @main(i32 %__argc, ptr %__argv) {";
+      cg.lines.push_back(hdr.str());
+      cg.lines.push_back("entry:");
+      cg.lines.push_back(
+          "  call void @mylang_init_args(i32 %__argc, ptr %__argv)");
+    } else {
+      hdr << "define " << cg.ret_ty << " " << llvm_fn_name(fn.name) << "(";
+      for (size_t i = 0; i < fn.params.size(); ++i) {
+        if (i) hdr << ", ";
+        std::string pname = fn.params[i].name;
+        std::string ty = llvm_type(ft->params[i]);
+        hdr << ty << " %" << pname;
+        cg.locals[pname] = {ty, "%" + pname};
+        cg.local_types[pname] = ft->params[i];
+        if (ft->params[i]->kind == TypeKind::Array) {
+          cg.array_elem[pname] = llvm_type(ft->params[i]->elem);
+        }
       }
+      hdr << ") {";
+      cg.lines.push_back(hdr.str());
+      cg.lines.push_back("entry:");
     }
-    hdr << ") {";
-    cg.lines.push_back(hdr.str());
-    cg.lines.push_back("entry:");
 
     for (auto& st : fn.body) {
       if (cg.terminated) break;
@@ -487,9 +519,11 @@ class ModuleGen {
   }
 
   std::string mod_prefix_of(const FnGen& cg) const {
-    if (auto dot = cg.name.rfind('.'); dot != std::string::npos)
-      return cg.name.substr(0, dot + 1);
-    return {};
+    auto dot = cg.name.find('.');
+    if (dot == std::string::npos) return {};
+    std::string head = cg.name.substr(0, dot);
+    if (structs_.count(head) || enums_.count(head)) return {};
+    return head + ".";
   }
 
   TypePtr find_enum_cg(const FnGen& cg, const std::string& name) const {
@@ -539,7 +573,10 @@ class ModuleGen {
       FnGen& cg, const TypePtr& et, size_t vidx,
       const std::vector<ExprPtr>& args) {
     if (is_unit_enum(et)) {
-      return {"i32", std::to_string(vidx)};
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = add i32 0, " + std::to_string(vidx));
+      val_types_[r] = et;
+      return {"i32", r};
     }
     std::string ety = llvm_struct_ty_name(et->enum_name);
     std::string slot = "%enum.tmp." + std::to_string(cg.tmp++);
@@ -603,20 +640,65 @@ class ModuleGen {
 
   void emit_defers(FnGen& cg) {
     for (size_t i = cg.defers.size(); i > 0; --i) {
-      auto [flag, st] = cg.defers[i - 1];
+      auto& entry = cg.defers[i - 1];
       std::string run_l = cg.label("defer.run");
       std::string skip_l = cg.label("defer.done");
       std::string act = cg.fresh();
-      cg.lines.push_back("  " + act + " = load i1, ptr " + flag);
+      cg.lines.push_back("  " + act + " = load i1, ptr " + entry.flag);
       cg.lines.push_back("  br i1 " + act + ", label %" + run_l + ", label %" +
                          skip_l);
       cg.lines.push_back(run_l + ":");
       cg.terminated = false;
-      emit_stmt(cg, st);
+      auto saved_locals = std::move(cg.locals);
+      auto saved_local_types = std::move(cg.local_types);
+      auto saved_array_elem = std::move(cg.array_elem);
+      cg.locals = entry.locals;
+      cg.local_types = entry.local_types;
+      cg.array_elem = entry.array_elem;
+      emit_stmt(cg, entry.stmt);
+      cg.locals = std::move(saved_locals);
+      cg.local_types = std::move(saved_local_types);
+      cg.array_elem = std::move(saved_array_elem);
       if (!cg.terminated) cg.lines.push_back("  br label %" + skip_l);
       cg.terminated = false;
       cg.lines.push_back(skip_l + ":");
     }
+  }
+
+  std::pair<std::string, std::string> emit_const_ref(FnGen& cg,
+                                                     const std::string& cname) {
+    auto it = consts_.find(cname);
+    if (it == consts_.end())
+      throw std::runtime_error("unknown const '" + cname + "'");
+    auto [ct, expr] = it->second;
+    std::string saved_fn = cg.name;
+    auto dot = cname.rfind('.');
+    if (dot != std::string::npos) cg.name = cname;
+    auto [ety, eval] = emit_expr(cg, expr);
+    cg.name = saved_fn;
+    std::string want_ty = llvm_type(ct);
+    if (ety == "i32" && want_ty == "i64") {
+      std::string z = cg.fresh();
+      if (ct->kind == TypeKind::I64) {
+        cg.lines.push_back("  " + z + " = sext i32 " + eval + " to i64");
+        val_types_[z] = ct;
+      } else {
+        cg.lines.push_back("  " + z + " = zext i32 " + eval + " to i64");
+      }
+      return {"i64", z};
+    }
+    if (ct->kind == TypeKind::I64) val_types_[eval] = ct;
+    if (ety == "i32" && want_ty == "i8") {
+      std::string tr = cg.fresh();
+      cg.lines.push_back("  " + tr + " = trunc i32 " + eval + " to i8");
+      return {"i8", tr};
+    }
+    if (ety == "i32" && want_ty == "double") {
+      std::string fp = cg.fresh();
+      cg.lines.push_back("  " + fp + " = sitofp i32 " + eval + " to double");
+      return {"double", fp};
+    }
+    return {ety, eval};
   }
 
   std::pair<std::string, std::string> load_var(FnGen& cg,
@@ -638,6 +720,12 @@ class ModuleGen {
     return {ty, v};
   }
 
+  bool is_signed_i64(const std::string& v) const {
+    auto it = val_types_.find(v);
+    return it != val_types_.end() && it->second &&
+           it->second->kind == TypeKind::I64;
+  }
+
   TypePtr type_from_ann(const FnGen& cg, const TypeAnn* a) const {
     if (!a) return nullptr;
     if (a->elem) {
@@ -652,6 +740,7 @@ class ModuleGen {
       return t;
     }
     if (a->name == "int") return Type::make(TypeKind::Int);
+    if (a->name == "i64") return Type::make(TypeKind::I64);
     if (a->name == "u8") return Type::make(TypeKind::U8);
     if (a->name == "usize") return Type::make(TypeKind::Usize);
     if (a->name == "float") return Type::make(TypeKind::Float);
@@ -737,6 +826,7 @@ class ModuleGen {
         case TypeKind::Int:
         case TypeKind::Enum:
           return {1, 4, "i32"};
+        case TypeKind::I64:
         case TypeKind::Usize:
           return {2, 8, "i64"};
         case TypeKind::Ptr:
@@ -784,6 +874,7 @@ class ModuleGen {
     if (a->elem) return "%Array";
     if (a->key && a->val) return "ptr";
     if (a->name == "int") return "i32";
+    if (a->name == "i64") return "i64";
     if (a->name == "u8") return "i8";
     if (a->name == "usize") return "i64";
     if (a->name == "float") return "double";
@@ -910,6 +1001,13 @@ class ModuleGen {
         cg.lines.push_back("  " + z + " = zext i32 " + val + " to i64");
         ty = "i64";
         val = z;
+      } else if (l->ann && !l->ann->elem && l->ann->name == "i64" &&
+                 ty == "i32") {
+        std::string s = cg.fresh();
+        cg.lines.push_back("  " + s + " = sext i32 " + val + " to i64");
+        ty = "i64";
+        val = s;
+        val_types_[val] = Type::make(TypeKind::I64);
       } else if (l->ann && !l->ann->elem && l->ann->name == "u8" &&
                  ty == "i32") {
         std::string t = cg.fresh();
@@ -954,8 +1052,23 @@ class ModuleGen {
     }
     if (auto* a = dynamic_cast<AugAssign*>(s)) {
       auto [ty, cur] = load_var(cg, a->name);
+      bool lhs_signed_i64 = is_signed_i64(cur);
       auto [rty, rhs] = emit_expr(cg, a->value.get());
-      (void)rty;
+      if (ty == "i8" && rty == "i32") {
+        std::string tr = cg.fresh();
+        cg.lines.push_back("  " + tr + " = trunc i32 " + rhs + " to i8");
+        rhs = tr;
+      } else if (ty == "i64" && rty == "i32") {
+        std::string z = cg.fresh();
+        cg.lines.push_back("  " + z + " = " +
+                           (lhs_signed_i64 ? "sext" : "zext") + " i32 " + rhs +
+                           " to i64");
+        rhs = z;
+      } else if (ty == "double" && rty == "i32") {
+        std::string fp = cg.fresh();
+        cg.lines.push_back("  " + fp + " = sitofp i32 " + rhs + " to double");
+        rhs = fp;
+      }
       std::string res = cg.fresh();
       std::string op;
       if (ty == "double") {
@@ -970,16 +1083,27 @@ class ModuleGen {
         cg.lines.push_back("  " + res + " = " + op + " double " + cur + ", " +
                            rhs);
       } else {
+        bool is_unsigned = (ty == "i8" || (ty == "i64" && !lhs_signed_i64));
         if (a->op == "+")
           op = "add";
         else if (a->op == "-")
           op = "sub";
         else if (a->op == "*")
           op = "mul";
+        else if (a->op == "/")
+          op = is_unsigned ? "udiv" : "sdiv";
+        else if (a->op == "&")
+          op = "and";
+        else if (a->op == "|")
+          op = "or";
+        else if (a->op == "^")
+          op = "xor";
+        else if (a->op == "<<")
+          op = "shl";
         else
-          op = "sdiv";
-        cg.lines.push_back("  " + res + " = " + op + " i32 " + cur + ", " +
-                           rhs);
+          op = is_unsigned ? "lshr" : "ashr";
+        cg.lines.push_back("  " + res + " = " + op + " " + ty + " " + cur +
+                           ", " + rhs);
       }
       auto slot = ensure_local(cg, a->name, ty);
       cg.lines.push_back("  store " + ty + " " + res + ", ptr " + slot);
@@ -1087,7 +1211,8 @@ class ModuleGen {
                       {"  " + flag + " = alloca i1",
                        "  store i1 false, ptr " + flag});
       cg.lines.push_back("  store i1 true, ptr " + flag);
-      cg.defers.push_back({flag, d->stmt.get()});
+      cg.defers.push_back(
+          {flag, d->stmt.get(), cg.locals, cg.local_types, cg.array_elem});
       return;
     }
     if (auto* r = dynamic_cast<Return*>(s)) {
@@ -1272,6 +1397,8 @@ class ModuleGen {
       std::vector<std::pair<std::string,
                             std::pair<bool, std::pair<std::string, std::string>>>>
           saved_locals;
+      std::vector<std::pair<std::string, std::pair<bool, TypePtr>>>
+          saved_local_types;
       std::vector<std::pair<std::string, std::pair<bool, std::string>>>
           saved_arr;
       if (tagged_enum && arm.pat.kind == PatternKind::Variant &&
@@ -1296,6 +1423,11 @@ class ModuleGen {
             saved_locals.push_back({bname, {true, lit->second}});
           else
             saved_locals.push_back({bname, {false, {}}});
+          auto ltit = cg.local_types.find(bname);
+          if (ltit != cg.local_types.end())
+            saved_local_types.push_back({bname, {true, ltit->second}});
+          else
+            saved_local_types.push_back({bname, {false, nullptr}});
           auto ait = cg.array_elem.find(bname);
           if (ait != cg.array_elem.end())
             saved_arr.push_back({bname, {true, ait->second}});
@@ -1314,6 +1446,7 @@ class ModuleGen {
           hoist_alloca(cg, bslot, fty);
           cg.lines.push_back("  store " + fty + " " + fv + ", ptr " + bslot);
           cg.locals[bname] = {fty, bslot};
+          cg.local_types[bname] = vfields[j];
           if (vfields[j]->kind == TypeKind::Array)
             cg.array_elem[bname] = llvm_type(vfields[j]->elem);
         }
@@ -1331,6 +1464,12 @@ class ModuleGen {
           cg.locals[bname] = prev.second;
         else
           cg.locals.erase(bname);
+      }
+      for (const auto& [bname, prev] : saved_local_types) {
+        if (prev.first)
+          cg.local_types[bname] = prev.second;
+        else
+          cg.local_types.erase(bname);
       }
       for (const auto& [bname, prev] : saved_arr) {
         if (prev.first)
@@ -1500,7 +1639,17 @@ class ModuleGen {
                          gname + ", i64 0");
       return {"ptr", p};
     }
-    if (auto* n = dynamic_cast<Name*>(e)) return load_var(cg, n->id);
+    if (auto* n = dynamic_cast<Name*>(e)) {
+      if (cg.locals.count(n->id)) return load_var(cg, n->id);
+      if (consts_.count(n->id)) return emit_const_ref(cg, n->id);
+      std::string mp = mod_prefix_of(cg);
+      if (!mp.empty()) {
+        std::string qname = mp + n->id;
+        if (consts_.count(qname)) return emit_const_ref(cg, qname);
+      }
+      return load_var(cg, n->id);
+    }
+    if (auto* tr = dynamic_cast<TryExpr*>(e)) return emit_try(cg, tr);
     if (auto* u = dynamic_cast<UnaryOp*>(e)) {
       if (u->op == "not") {
         auto [ty, v] = emit_expr(cg, u->operand.get());
@@ -1509,12 +1658,22 @@ class ModuleGen {
         cg.lines.push_back("  " + r + " = xor i1 " + v + ", 1");
         return {"i1", r};
       }
+      if (u->op == "~") {
+        auto [ty, v] = emit_expr(cg, u->operand.get());
+        std::string r = cg.fresh();
+        cg.lines.push_back("  " + r + " = xor " + ty + " " + v + ", -1");
+        if (is_signed_i64(v)) val_types_[r] = Type::make(TypeKind::I64);
+        return {ty, r};
+      }
       if (u->op == "-") {
         auto [ty, v] = emit_expr(cg, u->operand.get());
         std::string r = cg.fresh();
         if (ty == "double")
           cg.lines.push_back("  " + r + " = fneg double " + v);
-        else
+        else if (ty == "i64") {
+          cg.lines.push_back("  " + r + " = sub i64 0, " + v);
+          val_types_[r] = Type::make(TypeKind::I64);
+        } else
           cg.lines.push_back("  " + r + " = sub i32 0, " + v);
         return {ty, r};
       }
@@ -1522,6 +1681,10 @@ class ModuleGen {
     if (auto* b = dynamic_cast<BinOp*>(e)) return emit_binop(cg, b);
     if (auto* c = dynamic_cast<Call*>(e)) return emit_call(cg, c);
     if (auto* fg = dynamic_cast<FieldGet*>(e)) {
+      if (auto* nm = dynamic_cast<Name*>(fg->base.get())) {
+        std::string qname = nm->id + "." + fg->field;
+        if (consts_.count(qname)) return emit_const_ref(cg, qname);
+      }
       if (auto [et, vidx] = resolve_enum_variant_cg(cg, fg); et) {
         std::vector<ExprPtr> no_args;
         return emit_enum_construct(cg, et, vidx, no_args);
@@ -1550,7 +1713,9 @@ class ModuleGen {
                          ", " + std::to_string(fidx));
       if (sty->fields[fidx]->kind == TypeKind::Array)
         array_elem_ty_[v] = llvm_type(sty->fields[fidx]->elem);
-      if (sty->fields[fidx]->kind == TypeKind::Map)
+      if (sty->fields[fidx]->kind == TypeKind::Map ||
+          sty->fields[fidx]->kind == TypeKind::I64 ||
+          sty->fields[fidx]->kind == TypeKind::Enum)
         val_types_[v] = sty->fields[fidx];
       return {fty, v};
     }
@@ -1793,6 +1958,30 @@ class ModuleGen {
       return {"i1", out};
     }
 
+    if (b->op == "in" || b->op == "not in") {
+      auto [lty, lv] = emit_expr(cg, b->left.get());
+      auto [rty, rv] = emit_expr(cg, b->right.get());
+      (void)rty;
+      std::string res_i32;
+      if (auto mt = resolve_map_type(cg, b->right.get(), rv)) {
+        auto km = map_key_meta(mt->key, lty);
+        std::string kslot = store_map_key_slot(cg, lv, lty, km);
+        res_i32 = cg.fresh();
+        cg.lines.push_back("  " + res_i32 + " = call i32 @mylang_map_has(ptr " +
+                           rv + ", ptr " + kslot + ")");
+      } else {
+        res_i32 = cg.fresh();
+        cg.lines.push_back("  " + res_i32 +
+                           " = call i32 @mylang_str_contains(ptr " + rv +
+                           ", ptr " + lv + ")");
+      }
+      std::string out = cg.fresh();
+      cg.lines.push_back("  " + out + " = icmp " +
+                         std::string(b->op == "in" ? "ne" : "eq") + " i32 " +
+                         res_i32 + ", 0");
+      return {"i1", out};
+    }
+
     auto [lty, lv] = emit_expr(cg, b->left.get());
     auto [rty, rv] = emit_expr(cg, b->right.get());
 
@@ -1872,15 +2061,18 @@ class ModuleGen {
       rty = "double";
     }
 
+    bool signed_64 = is_signed_i64(lv) || is_signed_i64(rv);
     if (lty == "i32" && rty == "i64") {
       std::string z = cg.fresh();
-      cg.lines.push_back("  " + z + " = zext i32 " + lv + " to i64");
+      cg.lines.push_back("  " + z + " = " + (signed_64 ? "sext" : "zext") +
+                         " i32 " + lv + " to i64");
       lv = z;
       lty = "i64";
     }
     if (lty == "i64" && rty == "i32") {
       std::string z = cg.fresh();
-      cg.lines.push_back("  " + z + " = zext i32 " + rv + " to i64");
+      cg.lines.push_back("  " + z + " = " + (signed_64 ? "sext" : "zext") +
+                         " i32 " + rv + " to i64");
       rv = z;
       rty = "i64";
     }
@@ -1920,6 +2112,26 @@ class ModuleGen {
         cg.lines.push_back("  " + r + " = urem i8 " + lv + ", " + rv);
         return {"i8", r};
       }
+      if (b->op == "&") {
+        cg.lines.push_back("  " + r + " = and i8 " + lv + ", " + rv);
+        return {"i8", r};
+      }
+      if (b->op == "|") {
+        cg.lines.push_back("  " + r + " = or i8 " + lv + ", " + rv);
+        return {"i8", r};
+      }
+      if (b->op == "^") {
+        cg.lines.push_back("  " + r + " = xor i8 " + lv + ", " + rv);
+        return {"i8", r};
+      }
+      if (b->op == "<<") {
+        cg.lines.push_back("  " + r + " = shl i8 " + lv + ", " + rv);
+        return {"i8", r};
+      }
+      if (b->op == ">>") {
+        cg.lines.push_back("  " + r + " = lshr i8 " + lv + ", " + rv);
+        return {"i8", r};
+      }
       const char* pred = "eq";
       if (b->op == "==")
         pred = "eq";
@@ -1938,25 +2150,52 @@ class ModuleGen {
       return {"i1", r};
     }
     if (lty == "i64") {
+      auto ret64 = [&](const std::string& reg) -> std::pair<std::string, std::string> {
+        if (signed_64) val_types_[reg] = Type::make(TypeKind::I64);
+        return {"i64", reg};
+      };
       if (b->op == "+") {
         cg.lines.push_back("  " + r + " = add i64 " + lv + ", " + rv);
-        return {"i64", r};
+        return ret64(r);
       }
       if (b->op == "-") {
         cg.lines.push_back("  " + r + " = sub i64 " + lv + ", " + rv);
-        return {"i64", r};
+        return ret64(r);
       }
       if (b->op == "*") {
         cg.lines.push_back("  " + r + " = mul i64 " + lv + ", " + rv);
-        return {"i64", r};
+        return ret64(r);
       }
       if (b->op == "/") {
-        cg.lines.push_back("  " + r + " = udiv i64 " + lv + ", " + rv);
-        return {"i64", r};
+        cg.lines.push_back("  " + r + " = " + (signed_64 ? "sdiv" : "udiv") +
+                           " i64 " + lv + ", " + rv);
+        return ret64(r);
       }
       if (b->op == "%") {
-        cg.lines.push_back("  " + r + " = urem i64 " + lv + ", " + rv);
-        return {"i64", r};
+        cg.lines.push_back("  " + r + " = " + (signed_64 ? "srem" : "urem") +
+                           " i64 " + lv + ", " + rv);
+        return ret64(r);
+      }
+      if (b->op == "&") {
+        cg.lines.push_back("  " + r + " = and i64 " + lv + ", " + rv);
+        return ret64(r);
+      }
+      if (b->op == "|") {
+        cg.lines.push_back("  " + r + " = or i64 " + lv + ", " + rv);
+        return ret64(r);
+      }
+      if (b->op == "^") {
+        cg.lines.push_back("  " + r + " = xor i64 " + lv + ", " + rv);
+        return ret64(r);
+      }
+      if (b->op == "<<") {
+        cg.lines.push_back("  " + r + " = shl i64 " + lv + ", " + rv);
+        return ret64(r);
+      }
+      if (b->op == ">>") {
+        cg.lines.push_back("  " + r + " = " + (signed_64 ? "ashr" : "lshr") +
+                           " i64 " + lv + ", " + rv);
+        return ret64(r);
       }
       const char* pred = "eq";
       if (b->op == "==")
@@ -1964,13 +2203,13 @@ class ModuleGen {
       else if (b->op == "!=")
         pred = "ne";
       else if (b->op == "<")
-        pred = "ult";
+        pred = signed_64 ? "slt" : "ult";
       else if (b->op == ">")
-        pred = "ugt";
+        pred = signed_64 ? "sgt" : "ugt";
       else if (b->op == "<=")
-        pred = "ule";
+        pred = signed_64 ? "sle" : "ule";
       else
-        pred = "uge";
+        pred = signed_64 ? "sge" : "uge";
       cg.lines.push_back("  " + r + " = icmp " + pred + " i64 " + lv + ", " +
                          rv);
       return {"i1", r};
@@ -1991,6 +2230,26 @@ class ModuleGen {
     if (b->op == "/") return arith("sdiv", "fdiv");
     if (b->op == "%") {
       cg.lines.push_back("  " + r + " = srem i32 " + lv + ", " + rv);
+      return {"i32", r};
+    }
+    if (b->op == "&") {
+      cg.lines.push_back("  " + r + " = and i32 " + lv + ", " + rv);
+      return {"i32", r};
+    }
+    if (b->op == "|") {
+      cg.lines.push_back("  " + r + " = or i32 " + lv + ", " + rv);
+      return {"i32", r};
+    }
+    if (b->op == "^") {
+      cg.lines.push_back("  " + r + " = xor i32 " + lv + ", " + rv);
+      return {"i32", r};
+    }
+    if (b->op == "<<") {
+      cg.lines.push_back("  " + r + " = shl i32 " + lv + ", " + rv);
+      return {"i32", r};
+    }
+    if (b->op == ">>") {
+      cg.lines.push_back("  " + r + " = ashr i32 " + lv + ", " + rv);
       return {"i32", r};
     }
 
@@ -2030,15 +2289,385 @@ class ModuleGen {
     return {"i1", r};
   }
 
+  std::pair<std::string, std::string> emit_try(FnGen& cg, TryExpr* tr) {
+    auto [ety, eval] = emit_expr(cg, tr->operand.get());
+    TypePtr et;
+    for (const auto& [ename, eptr] : enums_) {
+      if (!is_unit_enum(eptr) && llvm_struct_ty_name(ename) == ety) {
+        et = eptr;
+        break;
+      }
+    }
+    if (!et) {
+      auto vit = val_types_.find(eval);
+      if (vit != val_types_.end() && vit->second &&
+          vit->second->kind == TypeKind::Enum)
+        et = vit->second;
+    }
+    if (!et) throw std::runtime_error("'?' operand is not an enum in codegen");
+    size_t ok_idx = et->variant_names.size();
+    size_t err_idx = et->variant_names.size();
+    for (size_t i = 0; i < et->variant_names.size(); ++i) {
+      if (et->variant_names[i] == "Ok") ok_idx = i;
+      if (et->variant_names[i] == "Err") err_idx = i;
+    }
+    std::string slot = "%try.val." + std::to_string(cg.tmp++);
+    hoist_alloca(cg, slot, ety);
+    cg.lines.push_back("  store " + ety + " " + eval + ", ptr " + slot);
+    std::string tag = cg.fresh();
+    cg.lines.push_back("  " + tag + " = extractvalue " + ety + " " + eval +
+                       ", 0");
+    std::string is_ok = cg.fresh();
+    cg.lines.push_back("  " + is_ok + " = icmp eq i32 " + tag + ", " +
+                       std::to_string(ok_idx));
+    std::string ok_l = cg.label("try.ok");
+    std::string err_l = cg.label("try.err");
+    cg.lines.push_back("  br i1 " + is_ok + ", label %" + ok_l + ", label %" +
+                       err_l);
+
+    cg.lines.push_back(err_l + ":");
+    const TypePtr& ret_et = cg.ret_type;
+    std::string ret_ety = llvm_struct_ty_name(ret_et->enum_name);
+    if (ret_et->enum_name == et->enum_name) {
+      emit_defers(cg);
+      cg.lines.push_back("  ret " + ety + " " + eval);
+    } else {
+      size_t ret_err_idx = 0;
+      for (size_t i = 0; i < ret_et->variant_names.size(); ++i) {
+        if (ret_et->variant_names[i] == "Err") {
+          ret_err_idx = i;
+          break;
+        }
+      }
+      const auto& err_fields = et->variant_fields[err_idx];
+      std::string err_pty = variant_payload_struct_ty(err_fields);
+      std::string err_fty = llvm_type(err_fields[0]);
+      std::string payp = cg.fresh();
+      cg.lines.push_back("  " + payp + " = getelementptr inbounds " + ety +
+                         ", ptr " + slot + ", i32 0, i32 1");
+      std::string ep = cg.fresh();
+      cg.lines.push_back("  " + ep + " = getelementptr inbounds " + err_pty +
+                         ", ptr " + payp + ", i32 0, i32 0");
+      std::string err_v = cg.fresh();
+      cg.lines.push_back("  " + err_v + " = load " + err_fty + ", ptr " + ep);
+
+      std::string rslot = "%try.ret." + std::to_string(cg.tmp++);
+      hoist_alloca(cg, rslot, ret_ety);
+      cg.lines.push_back("  store " + ret_ety + " zeroinitializer, ptr " +
+                         rslot);
+      std::string rtagp = cg.fresh();
+      cg.lines.push_back("  " + rtagp + " = getelementptr inbounds " + ret_ety +
+                         ", ptr " + rslot + ", i32 0, i32 0");
+      cg.lines.push_back("  store i32 " + std::to_string(ret_err_idx) +
+                         ", ptr " + rtagp);
+      std::string rpayp = cg.fresh();
+      cg.lines.push_back("  " + rpayp + " = getelementptr inbounds " + ret_ety +
+                         ", ptr " + rslot + ", i32 0, i32 1");
+      std::string rep = cg.fresh();
+      cg.lines.push_back("  " + rep + " = getelementptr inbounds " + err_pty +
+                         ", ptr " + rpayp + ", i32 0, i32 0");
+      cg.lines.push_back("  store " + err_fty + " " + err_v + ", ptr " + rep);
+      std::string rval = cg.fresh();
+      cg.lines.push_back("  " + rval + " = load " + ret_ety + ", ptr " + rslot);
+      emit_defers(cg);
+      cg.lines.push_back("  ret " + ret_ety + " " + rval);
+    }
+
+    cg.lines.push_back(ok_l + ":");
+    cg.terminated = false;
+    const auto& ok_fields = et->variant_fields[ok_idx];
+    if (ok_fields.empty()) return {"void", "0"};
+    std::string ok_pty = variant_payload_struct_ty(ok_fields);
+    std::string ok_fty = llvm_type(ok_fields[0]);
+    std::string payp = cg.fresh();
+    cg.lines.push_back("  " + payp + " = getelementptr inbounds " + ety +
+                       ", ptr " + slot + ", i32 0, i32 1");
+    std::string op = cg.fresh();
+    cg.lines.push_back("  " + op + " = getelementptr inbounds " + ok_pty +
+                       ", ptr " + payp + ", i32 0, i32 0");
+    std::string ok_v = cg.fresh();
+    cg.lines.push_back("  " + ok_v + " = load " + ok_fty + ", ptr " + op);
+    if (ok_fields[0]->kind == TypeKind::Array)
+      array_elem_ty_[ok_v] = llvm_type(ok_fields[0]->elem);
+    if (ok_fields[0]->kind == TypeKind::Map ||
+        ok_fields[0]->kind == TypeKind::I64 ||
+        ok_fields[0]->kind == TypeKind::Enum)
+      val_types_[ok_v] = ok_fields[0];
+    return {ok_fty, ok_v};
+  }
+
+  std::pair<std::string, std::string> emit_method_call(
+      FnGen& cg, FieldGet* fg, const std::vector<ExprPtr>& call_args) {
+    const std::string& m = fg->field;
+    if (m == "push" || m == "pop") {
+      bool is_arr_lval = false;
+      if (auto* nm = dynamic_cast<Name*>(fg->base.get())) {
+        auto it = cg.locals.find(nm->id);
+        if (it != cg.locals.end() && it->second.first == "%Array")
+          is_arr_lval = true;
+      } else if (auto* bfg = dynamic_cast<FieldGet*>(fg->base.get())) {
+        for (const auto& [sn, st] : structs_) {
+          (void)sn;
+          for (size_t i = 0; i < st->field_names.size(); ++i) {
+            if (st->field_names[i] == bfg->field &&
+                st->fields[i]->kind == TypeKind::Array) {
+              is_arr_lval = true;
+              break;
+            }
+          }
+          if (is_arr_lval) break;
+        }
+      }
+      if (is_arr_lval) {
+        if (m == "push") {
+          auto [aty, arr_ptr] = emit_lvalue_ptr(cg, fg->base.get());
+          (void)aty;
+          auto [vty, vval] = emit_expr(cg, call_args[0].get());
+          std::string elem_ty;
+          if (auto* nm = dynamic_cast<Name*>(fg->base.get())) {
+            auto it = cg.array_elem.find(nm->id);
+            if (it != cg.array_elem.end() && !it->second.empty())
+              elem_ty = it->second;
+            else {
+              cg.array_elem[nm->id] = vty;
+              elem_ty = vty;
+            }
+          } else {
+            elem_ty = resolve_array_elem_ty(cg, fg->base.get(), "");
+          }
+          if (elem_ty == "i8" && vty == "i32") {
+            std::string t = cg.fresh();
+            cg.lines.push_back("  " + t + " = trunc i32 " + vval + " to i8");
+            vval = t;
+          } else if (elem_ty == "i64" && vty == "i32") {
+            std::string z = cg.fresh();
+            cg.lines.push_back("  " + z + " = zext i32 " + vval + " to i64");
+            vval = z;
+          }
+          int esz = elem_byte_size(elem_ty);
+          std::string slot = cg.fresh();
+          cg.lines.push_back("  " + slot +
+                             " = call ptr @mylang_arr_push_slot(ptr " +
+                             arr_ptr + ", i32 " + std::to_string(esz) + ")");
+          cg.lines.push_back("  store " + elem_ty + " " + vval + ", ptr " +
+                             slot);
+          return {"void", "0"};
+        }
+        auto [aty, arr_ptr] = emit_lvalue_ptr(cg, fg->base.get());
+        (void)aty;
+        std::string elem_ty = resolve_array_elem_ty(cg, fg->base.get(), "");
+        int esz = elem_byte_size(elem_ty);
+        std::string slot = cg.fresh();
+        cg.lines.push_back("  " + slot +
+                           " = call ptr @mylang_arr_pop_slot(ptr " + arr_ptr +
+                           ", i32 " + std::to_string(esz) + ")");
+        std::string v = cg.fresh();
+        cg.lines.push_back("  " + v + " = load " + elem_ty + ", ptr " + slot);
+        return {elem_ty, v};
+      }
+    }
+
+    auto [bty, bval] = emit_expr(cg, fg->base.get());
+
+    // 1. User-defined method on Struct or Enum
+    std::string recv_type;
+    for (const auto& [sname, st] : structs_) {
+      (void)st;
+      if (llvm_struct_ty_name(sname) == bty) {
+        recv_type = sname;
+        break;
+      }
+    }
+    if (recv_type.empty()) {
+      for (const auto& [ename, et] : enums_) {
+        if (!is_unit_enum(et) && llvm_struct_ty_name(ename) == bty) {
+          recv_type = ename;
+          break;
+        }
+      }
+    }
+    if (recv_type.empty()) {
+      auto vit = val_types_.find(bval);
+      if (vit != val_types_.end() && vit->second &&
+          vit->second->kind == TypeKind::Enum) {
+        recv_type = vit->second->enum_name;
+      }
+    }
+    if (!recv_type.empty()) {
+      std::string fq = recv_type + "." + m;
+      auto it = sigs_.find(fq);
+      if (it == sigs_.end())
+        throw std::runtime_error("unknown method '" + m + "' on '" + recv_type +
+                                 "'");
+      const TypePtr& fty = it->second;
+      std::string call_target = llvm_link_name(fq);
+      std::ostringstream args;
+      args << bty << " " << bval;
+      for (size_t i = 0; i < call_args.size(); ++i) {
+        args << ", ";
+        auto [ty, v] = emit_expr(cg, call_args[i].get());
+        const TypePtr& pt = fty->params[i + 1];
+        if (pt->kind == TypeKind::Usize && ty == "i32") {
+          std::string z = cg.fresh();
+          cg.lines.push_back("  " + z + " = zext i32 " + v + " to i64");
+          ty = "i64";
+          v = z;
+        } else if (pt->kind == TypeKind::I64 && ty == "i32") {
+          std::string s = cg.fresh();
+          cg.lines.push_back("  " + s + " = sext i32 " + v + " to i64");
+          ty = "i64";
+          v = s;
+        } else if (pt->kind == TypeKind::U8 && ty == "i32") {
+          std::string t = cg.fresh();
+          cg.lines.push_back("  " + t + " = trunc i32 " + v + " to i8");
+          ty = "i8";
+          v = t;
+        }
+        args << ty << " " << v;
+      }
+      std::string my_ret = llvm_type(fty->ret);
+      if (my_ret == "void") {
+        cg.lines.push_back("  call void " + call_target + "(" + args.str() +
+                           ")");
+        return {"void", "0"};
+      }
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = call " + my_ret + " " + call_target +
+                         "(" + args.str() + ")");
+      if (fty->ret->kind == TypeKind::Array)
+        array_elem_ty_[r] = llvm_type(fty->ret->elem);
+      if (fty->ret->kind == TypeKind::Map || fty->ret->kind == TypeKind::I64 ||
+          fty->ret->kind == TypeKind::Enum)
+        val_types_[r] = fty->ret;
+      return {my_ret, r};
+    }
+
+    // 2. Builtin methods on Array
+    if (bty == "%Array") {
+      if (m == "len") {
+        std::string n = cg.fresh();
+        cg.lines.push_back("  " + n + " = extractvalue %Array " + bval + ", 0");
+        return {"i32", n};
+      }
+      if (m == "cap") {
+        std::string capv = cg.fresh();
+        cg.lines.push_back("  " + capv + " = extractvalue %Array " + bval +
+                           ", 1");
+        return {"i32", capv};
+      }
+    }
+
+    // 3. Builtin methods on Map / String
+    if (bty == "ptr") {
+      if (auto mt = resolve_map_type(cg, fg->base.get(), bval)) {
+        if (m == "len") {
+          std::string n = cg.fresh();
+          cg.lines.push_back("  " + n + " = call i32 @mylang_map_len(ptr " +
+                             bval + ")");
+          return {"i32", n};
+        }
+        if (m == "has" || m == "del") {
+          auto [kty, kval] = emit_expr(cg, call_args[0].get());
+          auto km = map_key_meta(mt->key, kty);
+          std::string kslot = store_map_key_slot(cg, kval, kty, km);
+          std::string fn = m == "has" ? "@mylang_map_has" : "@mylang_map_del";
+          std::string r = cg.fresh();
+          cg.lines.push_back("  " + r + " = call i32 " + fn + "(ptr " + bval +
+                             ", ptr " + kslot + ")");
+          std::string b = cg.fresh();
+          cg.lines.push_back("  " + b + " = icmp ne i32 " + r + ", 0");
+          return {"i1", b};
+        }
+        if (m == "get") {
+          auto [kty, kval] = emit_expr(cg, call_args[0].get());
+          auto [dty, dval] = emit_expr(cg, call_args[1].get());
+          auto km = map_key_meta(mt->key, kty);
+          std::string kslot = store_map_key_slot(cg, kval, kty, km);
+          std::string vty = (mt->val && mt->val->kind != TypeKind::Var)
+                                ? llvm_type(mt->val)
+                                : dty;
+          if (vty == "i8" && dty == "i32") {
+            std::string t = cg.fresh();
+            cg.lines.push_back("  " + t + " = trunc i32 " + dval + " to i8");
+            dval = t;
+          } else if (vty == "i64" && dty == "i32") {
+            std::string z = cg.fresh();
+            cg.lines.push_back("  " + z + " = zext i32 " + dval + " to i64");
+            dval = z;
+          }
+          std::string slot = cg.fresh();
+          cg.lines.push_back("  " + slot +
+                             " = call ptr @mylang_map_get_slot(ptr " + bval +
+                             ", ptr " + kslot + ")");
+          std::string res_slot = "%map.get." + std::to_string(cg.tmp++);
+          hoist_alloca(cg, res_slot, vty);
+          std::string isnull = cg.fresh();
+          cg.lines.push_back("  " + isnull + " = icmp eq ptr " + slot +
+                             ", null");
+          std::string miss_l = cg.label("map.miss");
+          std::string hit_l = cg.label("map.hit");
+          std::string done_l = cg.label("map.done");
+          cg.lines.push_back("  br i1 " + isnull + ", label %" + miss_l +
+                             ", label %" + hit_l);
+          cg.lines.push_back(miss_l + ":");
+          cg.lines.push_back("  store " + vty + " " + dval + ", ptr " +
+                             res_slot);
+          cg.lines.push_back("  br label %" + done_l);
+          cg.lines.push_back(hit_l + ":");
+          std::string fv = cg.fresh();
+          cg.lines.push_back("  " + fv + " = load " + vty + ", ptr " + slot);
+          cg.lines.push_back("  store " + vty + " " + fv + ", ptr " + res_slot);
+          cg.lines.push_back("  br label %" + done_l);
+          cg.lines.push_back(done_l + ":");
+          std::string out = cg.fresh();
+          cg.lines.push_back("  " + out + " = load " + vty + ", ptr " +
+                             res_slot);
+          if (mt->val && mt->val->kind == TypeKind::Array)
+            array_elem_ty_[out] = llvm_type(mt->val->elem);
+          if (mt->val && (mt->val->kind == TypeKind::Map ||
+                          mt->val->kind == TypeKind::I64 ||
+                          mt->val->kind == TypeKind::Enum))
+            val_types_[out] = mt->val;
+          return {vty, out};
+        }
+        if (m == "keys" || m == "values") {
+          std::string out_slot = "%map.kv." + std::to_string(cg.tmp++);
+          hoist_alloca(cg, out_slot, "%Array");
+          std::string fn =
+              m == "keys" ? "@mylang_map_keys" : "@mylang_map_values";
+          cg.lines.push_back("  call void " + fn + "(ptr " + bval + ", ptr " +
+                             out_slot + ")");
+          std::string res = cg.fresh();
+          cg.lines.push_back("  " + res + " = load %Array, ptr " + out_slot);
+          TypePtr et = m == "keys" ? mt->key : mt->val;
+          if (et && et->kind != TypeKind::Var)
+            array_elem_ty_[res] = llvm_type(et);
+          return {"%Array", res};
+        }
+      }
+      if (m == "len") {
+        std::string n64 = cg.fresh();
+        cg.lines.push_back("  " + n64 + " = call i64 @strlen(ptr " + bval + ")");
+        std::string n32 = cg.fresh();
+        cg.lines.push_back("  " + n32 + " = trunc i64 " + n64 + " to i32");
+        return {"i32", n32};
+      }
+    }
+
+    throw std::runtime_error("unknown method '" + m + "' in codegen");
+  }
+
   std::pair<std::string, std::string> emit_call(FnGen& cg, Call* c) {
     if (auto [et, vidx] = resolve_enum_variant_cg(cg, c->func.get()); et) {
       return emit_enum_construct(cg, et, vidx, c->args);
     }
     std::string qname = callee_name(c->func.get());
-    if (qname.empty()) throw std::runtime_error("indirect call");
-    std::string mod_prefix;
-    if (auto dot = cg.name.rfind('.'); dot != std::string::npos)
-      mod_prefix = cg.name.substr(0, dot + 1);
+    if (qname.empty()) {
+      if (auto* fg = dynamic_cast<FieldGet*>(c->func.get()))
+        return emit_method_call(cg, fg, c->args);
+      throw std::runtime_error("indirect call");
+    }
+    std::string mod_prefix = mod_prefix_of(cg);
     std::string struct_qname = qname;
     if (!structs_.count(struct_qname) && !mod_prefix.empty() &&
         structs_.count(mod_prefix + qname))
@@ -2230,8 +2859,8 @@ class ModuleGen {
       int sz = 0;
       if (tname == "int")
         sz = 4;
-      else if (tname == "usize" || tname == "float" || tname == "str" ||
-               tname == "ptr")
+      else if (tname == "i64" || tname == "usize" || tname == "float" ||
+               tname == "str" || tname == "ptr")
         sz = 8;
       else if (tname == "bool" || tname == "u8")
         sz = 1;
@@ -2362,9 +2991,10 @@ class ModuleGen {
                            " = call i32 (ptr, ...) @printf(ptr " + fmt +
                            ", i32 " + z + ")");
       } else if (aty == "i64") {
-        cg.lines.push_back(
-            "  " + fmt +
-            " = getelementptr inbounds i8, ptr @.fmt.usize, i64 0");
+        const char* fmt_sym =
+            is_signed_i64(aval) ? "@.fmt.i64" : "@.fmt.usize";
+        cg.lines.push_back("  " + fmt + " = getelementptr inbounds i8, ptr " +
+                           fmt_sym + ", i64 0");
         std::string ignore = cg.fresh();
         cg.lines.push_back("  " + ignore +
                            " = call i32 (ptr, ...) @printf(ptr " + fmt +
@@ -2649,6 +3279,7 @@ class ModuleGen {
     }
     if (qname == "str") {
       auto [aty, aval] = emit_expr(cg, c->args[0].get());
+      if (aty == "ptr") return {"ptr", aval};
       if (aty == "double") {
         std::string buf = cg.fresh();
         cg.lines.push_back("  " + buf + " = call ptr @malloc(i64 64)");
@@ -2663,10 +3294,26 @@ class ModuleGen {
                            ")");
         return {"ptr", buf};
       }
+      if (aty == "i64") {
+        std::string buf = cg.fresh();
+        cg.lines.push_back("  " + buf + " = call ptr @malloc(i64 32)");
+        std::string fmt = cg.fresh();
+        const char* fmt_sym =
+            is_signed_i64(aval) ? "@.fmt.i64.d" : "@.fmt.usize.d";
+        cg.lines.push_back("  " + fmt + " = getelementptr inbounds i8, ptr " +
+                           fmt_sym + ", i64 0");
+        std::string ignore = cg.fresh();
+        cg.lines.push_back("  " + ignore +
+                           " = call i32 (ptr, i64, ptr, ...) @snprintf(ptr " +
+                           buf + ", i64 32, ptr " + fmt + ", i64 " + aval +
+                           ")");
+        return {"ptr", buf};
+      }
       std::string val = aval;
-      if (aty == "i1") {
+      if (aty == "i1" || aty == "i8") {
         val = cg.fresh();
-        cg.lines.push_back("  " + val + " = zext i1 " + aval + " to i32");
+        cg.lines.push_back("  " + val + " = zext " + aty + " " + aval +
+                           " to i32");
         aty = "i32";
       }
       (void)aty;
@@ -2696,9 +3343,50 @@ class ModuleGen {
         cg.lines.push_back("  " + t + " = trunc i64 " + aval + " to i32");
         return {"i32", t};
       }
+      if (aty == "double") {
+        std::string t = cg.fresh();
+        cg.lines.push_back("  " + t + " = fptosi double " + aval + " to i32");
+        return {"i32", t};
+      }
       std::string n = cg.fresh();
       cg.lines.push_back("  " + n + " = call i32 @atoi(ptr " + aval + ")");
       return {"i32", n};
+    }
+    if (qname == "i64") {
+      auto [aty, aval] = emit_expr(cg, c->args[0].get());
+      if (aty == "i64") {
+        val_types_[aval] = Type::make(TypeKind::I64);
+        return {"i64", aval};
+      }
+      std::string r = cg.fresh();
+      if (aty == "i32")
+        cg.lines.push_back("  " + r + " = sext i32 " + aval + " to i64");
+      else if (aty == "i8" || aty == "i1")
+        cg.lines.push_back("  " + r + " = zext " + aty + " " + aval + " to i64");
+      else if (aty == "double")
+        cg.lines.push_back("  " + r + " = fptosi double " + aval + " to i64");
+      else
+        cg.lines.push_back("  " + r + " = call i64 @strtoll(ptr " + aval +
+                           ", ptr null, i32 10)");
+      val_types_[r] = Type::make(TypeKind::I64);
+      return {"i64", r};
+    }
+    if (qname == "float") {
+      auto [aty, aval] = emit_expr(cg, c->args[0].get());
+      if (aty == "double") return {"double", aval};
+      std::string r = cg.fresh();
+      if (aty == "i32")
+        cg.lines.push_back("  " + r + " = sitofp i32 " + aval + " to double");
+      else if (aty == "i8")
+        cg.lines.push_back("  " + r + " = uitofp i8 " + aval + " to double");
+      else if (aty == "i64")
+        cg.lines.push_back("  " + r + " = " +
+                           (is_signed_i64(aval) ? "sitofp" : "uitofp") +
+                           " i64 " + aval + " to double");
+      else
+        cg.lines.push_back("  " + r + " = call double @strtod(ptr " + aval +
+                           ", ptr null)");
+      return {"double", r};
     }
     if (qname == "assert") {
       auto [cty, cval] = emit_expr(cg, c->args[0].get());
@@ -2729,8 +3417,11 @@ class ModuleGen {
       it = sigs_.find(mod_prefix + qname);
       if (it != sigs_.end()) qname = mod_prefix + qname;
     }
-    if (it == sigs_.end())
+    if (it == sigs_.end()) {
+      if (auto* fg = dynamic_cast<FieldGet*>(c->func.get()))
+        return emit_method_call(cg, fg, c->args);
       throw std::runtime_error("unknown function " + qname);
+    }
     const TypePtr& fty = it->second;
     const bool is_dyn = fty->is_dyn;
     const bool is_extern = is_dyn || abi_syms_.count(qname) != 0;
@@ -2763,6 +3454,10 @@ class ModuleGen {
             std::string z = cg.fresh();
             cg.lines.push_back("  " + z + " = zext i32 " + v + " to i64");
             v = z;
+          } else if (pt->kind == TypeKind::I64 && ty == "i32") {
+            std::string s = cg.fresh();
+            cg.lines.push_back("  " + s + " = sext i32 " + v + " to i64");
+            v = s;
           } else if (pt->kind == TypeKind::U8 && ty == "i32") {
             std::string t = cg.fresh();
             cg.lines.push_back("  " + t + " = trunc i32 " + v + " to i8");
@@ -2787,6 +3482,11 @@ class ModuleGen {
           cg.lines.push_back("  " + z + " = zext i32 " + v + " to i64");
           ty = "i64";
           v = z;
+        } else if (pt->kind == TypeKind::I64 && ty == "i32") {
+          std::string s = cg.fresh();
+          cg.lines.push_back("  " + s + " = sext i32 " + v + " to i64");
+          ty = "i64";
+          v = s;
         } else if (pt->kind == TypeKind::U8 && ty == "i32") {
           std::string t = cg.fresh();
           cg.lines.push_back("  " + t + " = trunc i32 " + v + " to i8");
@@ -2828,7 +3528,8 @@ class ModuleGen {
     }
     if (fty->ret->kind == TypeKind::Array)
       array_elem_ty_[r] = llvm_type(fty->ret->elem);
-    if (fty->ret->kind == TypeKind::Map)
+    if (fty->ret->kind == TypeKind::Map || fty->ret->kind == TypeKind::I64 ||
+        fty->ret->kind == TypeKind::Enum)
       val_types_[r] = fty->ret;
     return {my_ret, r};
   }

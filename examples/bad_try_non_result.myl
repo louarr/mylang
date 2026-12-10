@@ -1,0 +1,13 @@
+enum Res
+  Ok(int)
+  Err(str)
+end
+
+def fail() -> Res
+  return Res.Err("boom")
+end
+
+def main() -> int
+  let x = fail()?
+  return x
+end

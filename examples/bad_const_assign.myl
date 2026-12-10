@@ -1,0 +1,6 @@
+const LIMIT = 10
+
+def main() -> int
+  LIMIT = 20
+  return 0
+end

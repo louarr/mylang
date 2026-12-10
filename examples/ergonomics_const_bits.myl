@@ -1,0 +1,82 @@
+import lib.math
+
+const FLAG_A = 0x01
+const FLAG_B = 0b0010
+const FLAG_C = 1 << 2
+const ALL_FLAGS = FLAG_A | FLAG_B | FLAG_C
+const BYTE_MASK: u8 = 0x0F
+const BIG_SIZE: usize = 1_000_000
+const LABEL = "ergo"
+
+enum Boxed
+  Val(int)
+  Empty
+end
+
+def test_match_defer(b: Boxed) -> int
+  match b
+    case Boxed.Val(x):
+      defer print(x * 10)
+      if x == 7
+        return x
+      end
+      print(x)
+    case Boxed.Empty:
+      print("empty")
+  end
+  return 0
+end
+
+def main() -> int
+  # 1. Top-level and qualified constants
+  assert(ALL_FLAGS == 7)
+  assert(math.FLAG_MASK == 15)
+  assert(BIG_SIZE == 1000000)
+  print(LABEL)
+  print(ALL_FLAGS)
+  print(math.PI)
+
+  # 2. Hex, binary, and underscore literals + bitwise operators
+  let a = 0xFF_00
+  let b = 0b1010_0101
+  assert(a == 65280)
+  assert(b == 165)
+  assert((a & 0x0F00) == 0x0F00)
+  assert((b | 0b0101_1010) == 0xFF)
+  assert((b ^ 0xFF) == 0b0101_1010)
+  assert((~0) == -1)
+  assert((1 << 4) == 16)
+  assert((-16 >> 2) == -4)
+  # Precedence: bitwise binds tighter than comparison
+  assert(b & 1 == 1)
+  assert(a & 1 == 0)
+
+  # 3. Bitwise compound assignments on int, u8, and usize
+  let m = 0b1100
+  m |= 0b0011
+  m &= 0b1010
+  m ^= 0b0110
+  m <<= 2
+  m >>= 1
+  print(m)
+
+  let byte: u8 = 0xF0
+  byte >>= 4
+  assert(int(byte) == 15)
+  assert((byte & BYTE_MASK) == 15)
+  print(int(byte))
+
+  let u: usize = 1
+  u <<= 40
+  u >>= 40
+  assert(u == 1)
+  print(u)
+
+  # 4. defer inside match arms referencing arm-bound variables
+  let r1 = test_match_defer(Boxed.Val(7))
+  assert(r1 == 7)
+  test_match_defer(Boxed.Val(3))
+  test_match_defer(Boxed.Empty)
+
+  return 0
+end

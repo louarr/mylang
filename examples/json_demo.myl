@@ -7,6 +7,7 @@ def main() -> int
   let raw = "{\"name\":\"mylang\",\"ver\":1,\"pi\":3.14,\"ok\":true,\"empty\":null,\"tags\":[\"fast\",\"ffi\",\"\\u0041\"]}"
   match json.parse(raw)
     case json.JsonResult.Ok(doc):
+      defer json.free(doc)
       assert(json.kind(doc) == json.JsonKind.Object)
       assert(json.has(doc, "name"))
       assert(not json.has(doc, "missing"))
@@ -21,7 +22,6 @@ def main() -> int
       assert(json.len(tags) == 3)
       print(json.as_str(json.at(tags, 0)))
       print(json.as_str(json.at(tags, -1)))
-      json.free(doc)
     case json.JsonResult.Err(msg):
       print(msg)
       assert(false)
@@ -52,16 +52,16 @@ def main() -> int
 
   match fs.try_read_text(path)
     case fs.TextResult.Ok(text):
+      defer c_rt.free(str_to_ptr(text))
       match json.parse(text)
         case json.JsonResult.Ok(rt):
+          defer json.free(rt)
           assert(json.len(rt) == 3)
           print(json.key_at(rt, 0))
           print(json.as_int(json.at(json.get(rt, "nums"), -1)))
-          json.free(rt)
         case json.JsonResult.Err(_):
           assert(false)
       end
-      c_rt.free(str_to_ptr(text))
     case fs.TextResult.Err(_):
       assert(false)
   end

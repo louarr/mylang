@@ -1,0 +1,157 @@
+import lib.str
+import lib.json
+
+struct Vec2
+  x: int
+  y: int
+end
+
+def Vec2.dot(self, other: Vec2) -> int
+  return self.x * other.x + self.y * other.y
+end
+
+def Vec2.scale(self, k: int) -> Vec2
+  return Vec2(self.x * k, self.y * k)
+end
+
+enum Color
+  Red
+  Green
+  Blue
+end
+
+def Color.label(self) -> str
+  match self
+    case Color.Red:
+      return "red"
+    case Color.Green:
+      return "green"
+    case Color.Blue:
+      return "blue"
+  end
+end
+
+enum Shape
+  Circle(int)
+  Rect(int, int)
+end
+
+def Shape.area(self) -> int
+  match self
+    case Shape.Circle(r):
+      return 3 * r * r
+    case Shape.Rect(w, h):
+      return w * h
+  end
+end
+
+enum IntRes
+  Ok(int)
+  Err(str)
+end
+
+enum AppRes
+  Ok(str)
+  Err(str)
+end
+
+def parse_pos(raw: str) -> IntRes
+  let n = str.parse_i64(raw)?
+  if n <= 0
+    return IntRes.Err("must be positive")
+  end
+  return IntRes.Ok(int(n))
+end
+
+def sum_two(a: str, b: str) -> IntRes
+  defer print("cleanup sum_two")
+  let x = parse_pos(a)?
+  let y = parse_pos(b)?
+  return IntRes.Ok(x + y)
+end
+
+def extract_name(raw_json: str) -> AppRes
+  let doc = json.parse(raw_json)?
+  defer json.free(doc)
+  let name = json.as_str(json.get(doc, "name"))
+  return AppRes.Ok(f"hello {name}")
+end
+
+def main() -> int
+  # 1. Struct methods & chaining
+  let a = Vec2(3, 4)
+  let b = Vec2(1, 2)
+  print(a.dot(b))
+  print(a.scale(2).dot(b))
+
+  # 2. Unit & payload enum methods
+  let c = Color.Green
+  print(c.label())
+  print(Color.Red.label())
+  let sh = Shape.Rect(4, 5)
+  print(sh.area())
+  print(Shape.Circle(3).area())
+
+  # 3. Builtin collection & string methods
+  let xs: [int] = [10, 20]
+  xs.push(30)
+  print(xs.len())
+  print(xs.pop())
+  print(xs.len())
+
+  let m = {"a": 1, "b": 2}
+  print(m.len())
+  print(m.has("a"))
+  print(m.get("b", 0))
+  print(m.get("z", 99))
+  print(m.del("a"))
+  print(m.len())
+  let ks = m.keys()
+  print(ks.len())
+  print("mylang".len())
+
+  # 4. in / not in operators
+  print("b" in m)
+  print("a" in m)
+  print("a" not in m)
+  print("lang" in "mylang")
+  print("xyz" not in "mylang")
+
+  # 5. Postfix '?' propagation + defer on early Err
+  match sum_two("10", "32")
+    case IntRes.Ok(v):
+      print(f"ok:{v}")
+    case IntRes.Err(e):
+      print(f"err:{e}")
+  end
+
+  match sum_two("10", "-5")
+    case IntRes.Ok(v):
+      print(f"ok:{v}")
+    case IntRes.Err(e):
+      print(f"err:{e}")
+  end
+
+  match sum_two("oops", "5")
+    case IntRes.Ok(v):
+      print(f"ok:{v}")
+    case IntRes.Err(e):
+      print(f"err:{e}")
+  end
+
+  match extract_name("{\"name\":\"mylang\"}")
+    case AppRes.Ok(msg):
+      print(msg)
+    case AppRes.Err(e):
+      print(f"jerr:{e}")
+  end
+
+  match extract_name("{bad")
+    case AppRes.Ok(msg):
+      print(msg)
+    case AppRes.Err(e):
+      print("json_err_ok")
+  end
+
+  return 0
+end

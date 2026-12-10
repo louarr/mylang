@@ -1,0 +1,84 @@
+import lib.os
+import lib.str
+
+const BIG_NEG: i64 = -100
+
+def add_i64(a: i64, b: i64) -> i64
+  return a + b
+end
+
+def main() -> int
+  # 1. Native i64 (signed 64-bit) + conversions
+  let big: i64 = i64(1_000_000) * i64(5_000)
+  assert(big == i64("5000000000"))
+  let neg = -big
+  assert(neg < 0)
+  assert(neg / i64(2) == i64("-2500000000"))
+  assert(add_i64(BIG_NEG, 42) == i64(-58))
+  print(big)
+  print(neg / i64(1_000_000))
+
+  # float(x) and int(float) conversions
+  let f1 = float("3.5") + float(2)
+  assert(f1 == 5.5)
+  assert(int(f1) == 5)
+  print(f1)
+
+  # 2. f-string interpolation (with expressions, braces, and lib.str together)
+  let lang = "mylang"
+  let ver = 18
+  print(f"hello {lang} v0.{ver} (sum={10 + 32}, big={big}, {{ok}})")
+
+  # 3. lib.str utilities
+  let raw = "  alpha, beta, gamma  "
+  let trimmed = str.trim(raw)
+  assert(str.starts_with(trimmed, "alpha"))
+  assert(str.ends_with(trimmed, "gamma"))
+  assert(str.contains(trimmed, "beta"))
+  assert(str.find(trimmed, "beta") == 7)
+  assert(str.find(trimmed, "zzz") == -1)
+
+  let parts = str.split(trimmed, ", ")
+  assert(len(parts) == 3)
+  let joined = str.join(parts, " | ")
+  print(str.to_upper(joined))
+  print(str.replace(joined, "beta", "BETA"))
+  print(str.to_lower("MiXeD"))
+
+  match str.parse_i64("  -9876543210  ")
+    case str.I64Result.Ok(v):
+      print(v)
+    case str.I64Result.Err(_):
+      assert(false)
+  end
+  match str.parse_i64("12abc")
+    case str.I64Result.Ok(_):
+      assert(false)
+    case str.I64Result.Err(_):
+      print("bad-i64-ok")
+  end
+  match str.parse_float("2.25")
+    case str.FloatResult.Ok(v):
+      print(v)
+    case str.FloatResult.Err(_):
+      assert(false)
+  end
+
+  # 4. lib.os utilities (portable across Windows and Linux)
+  let argv = os.args()
+  assert(len(argv) >= 1)
+  assert(len(os.cwd()) > 0)
+  let plat = os.platform()
+  assert(plat == "windows" or plat == "linux" or plat == "macos" or plat == "unix")
+  let t0 = os.clock_ms()
+  assert(t0 >= i64(0))
+  assert(os.env_or("MYLANG_DEFINITELY_UNSET_VAR_999", "fallback") == "fallback")
+  match os.env("MYLANG_DEFINITELY_UNSET_VAR_999")
+    case os.EnvResult.Ok(_):
+      assert(false)
+    case os.EnvResult.Missing:
+      print("env-missing-ok")
+  end
+
+  return 0
+end

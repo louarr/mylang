@@ -1,0 +1,30 @@
+11
+22
+green
+red
+20
+27
+3
+30
+2
+2
+1
+2
+99
+1
+1
+1
+6
+1
+0
+1
+1
+1
+cleanup sum_two
+ok:42
+cleanup sum_two
+err:must be positive
+cleanup sum_two
+err:invalid integer
+hello mylang
+json_err_ok

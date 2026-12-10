@@ -1,0 +1,62 @@
+# Portable OS & CLI utilities (backed by mylang_stdlib.c).
+# Import qualified: import lib.os -> os.args(), os.env(...), os.cwd(), etc.
+
+extern def argc as "mylang_os_argc"() -> int
+extern def argv as "mylang_os_argv"(i: int) -> str
+extern def raw_env as "mylang_os_env"(name: str) -> ptr
+extern def raw_cwd as "mylang_os_cwd"() -> ptr
+extern def exit as "mylang_os_exit"(code: int) -> void
+extern def clock_ms as "mylang_os_clock_ms"() -> i64
+extern def platform as "mylang_os_platform"() -> str
+extern def raw_read_line as "mylang_os_read_line"() -> ptr
+
+enum EnvResult
+  Ok(str)
+  Missing
+end
+
+enum LineResult
+  Ok(str)
+  Eof
+end
+
+def args() -> [str]
+  let out: [str] = []
+  let n = argc()
+  for i in 0..n
+    push(out, argv(i))
+  end
+  return out
+end
+
+def env(name: str) -> EnvResult
+  let p = raw_env(name)
+  if is_null(p)
+    return EnvResult.Missing
+  end
+  return EnvResult.Ok(ptr_to_str(p))
+end
+
+def env_or(name: str, fallback: str) -> str
+  let p = raw_env(name)
+  if is_null(p)
+    return fallback
+  end
+  return ptr_to_str(p)
+end
+
+def cwd() -> str
+  let p = raw_cwd()
+  if is_null(p)
+    return ""
+  end
+  return ptr_to_str(p)
+end
+
+def read_line() -> LineResult
+  let p = raw_read_line()
+  if is_null(p)
+    return LineResult.Eof
+  end
+  return LineResult.Ok(ptr_to_str(p))
+end

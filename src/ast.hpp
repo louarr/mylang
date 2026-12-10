@@ -63,6 +63,9 @@ struct FieldGet : Expr {
   ExprPtr base;
   std::string field;
 };
+struct TryExpr : Expr {
+  ExprPtr operand;
+};
 struct ArrayLit : Expr {
   std::vector<ExprPtr> elems;
 };
@@ -213,10 +216,19 @@ struct ImportDecl {
   bool path_literal = false;  // true when spec came from import "..."
 };
 
+struct ConstDef {
+  std::string name;
+  TypeAnnPtr ann;
+  ExprPtr value;
+  int line = 0;
+  std::string source_file;
+};
+
 struct Program {
   std::vector<ImportDecl> imports;
   std::vector<std::string> links;  // linker inputs from link "..."
   std::vector<StructDef> structs;
   std::vector<EnumDef> enums;
+  std::vector<ConstDef> consts;
   std::vector<FunctionDef> funcs;
 };

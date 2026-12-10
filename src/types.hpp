@@ -7,6 +7,7 @@
 
 enum class TypeKind {
   Int,
+  I64,
   U8,
   Usize,
   Float,
@@ -63,13 +64,20 @@ struct TypedEnum {
   TypePtr type;
 };
 
+struct TypedConst {
+  ConstDef* def = nullptr;
+  TypePtr type;
+};
+
 struct TypedProgram {
   std::vector<TypedStruct> structs;
   std::vector<TypedEnum> enums;
+  std::vector<TypedConst> consts;
   std::vector<TypedFunc> funcs;
   std::unordered_map<std::string, TypePtr> globals;
   std::unordered_map<std::string, TypePtr> struct_types;
   std::unordered_map<std::string, TypePtr> enum_types;
+  std::unordered_map<std::string, TypePtr> const_types;
 };
 
 std::string type_str(const TypePtr& t);

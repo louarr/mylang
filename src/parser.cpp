@@ -29,13 +29,15 @@ class Parser {
         p.structs.push_back(parse_struct());
       else if (check(TokKind::Enum))
         p.enums.push_back(parse_enum());
+      else if (check(TokKind::Const))
+        p.consts.push_back(parse_const());
       else if (check(TokKind::Extern))
         p.funcs.push_back(parse_extern_func());
       else if (check(TokKind::Def))
         p.funcs.push_back(parse_func());
       else
         diag::fail(cur().line, cur().col,
-                   "expected 'import', 'link', 'extern', 'def', 'struct', or 'enum'");
+                   "expected 'import', 'link', 'extern', 'def', 'struct', 'enum', or 'const'");
       skip_nl();
     }
     return p;
@@ -113,6 +115,18 @@ class Parser {
     return imp;
   }
 
+  ConstDef parse_const() {
+    Token start = expect(TokKind::Const, "expected 'const'");
+    Token name = expect(TokKind::Ident, "expected constant name");
+    ConstDef cd;
+    cd.name = name.value;
+    cd.line = start.line;
+    if (match(TokKind::Colon)) cd.ann = parse_type_ann();
+    expect(TokKind::Eq, "expected '=' in const declaration");
+    cd.value = parse_expr();
+    return cd;
+  }
+
   StructDef parse_struct() {
     Token start = expect(TokKind::Struct, "expected 'struct'");
     Token name = expect(TokKind::Ident, "expected struct name");
@@ -180,6 +194,13 @@ class Parser {
     }
     Token start = expect(TokKind::Def, "expected 'def'");
     Token name = expect(TokKind::Ident, "expected function name");
+    std::string recv_type;
+    std::string full_name = name.value;
+    if (!extern_fn && match(TokKind::Dot)) {
+      Token mname = expect(TokKind::Ident, "expected method name after '.'");
+      recv_type = name.value;
+      full_name = name.value + "." + mname.value;
+    }
     std::string abi_sym;
     if (extern_fn && match(TokKind::As)) {
       if (is_dyn)
@@ -229,7 +250,13 @@ class Parser {
     TypeAnnPtr ret_ann;
     if (match(TokKind::Arrow)) ret_ann = parse_type_ann();
     FunctionDef fn;
-    fn.name = name.value;
+    fn.name = std::move(full_name);
+    if (!recv_type.empty() && !params.empty() && params[0].name == "self" &&
+        !params[0].ann) {
+      auto ta = std::make_unique<TypeAnn>();
+      ta->name = recv_type;
+      params[0].ann = std::move(ta);
+    }
     fn.abi_name = std::move(abi_sym);
     fn.params = std::move(params);
     fn.ret_ann = std::move(ret_ann);
@@ -330,7 +357,12 @@ class Parser {
       for (auto [tk, op] : {std::pair{TokKind::PlusEq, "+"},
                             {TokKind::MinusEq, "-"},
                             {TokKind::StarEq, "*"},
-                            {TokKind::SlashEq, "/"}}) {
+                            {TokKind::SlashEq, "/"},
+                            {TokKind::AmpEq, "&"},
+                            {TokKind::PipeEq, "|"},
+                            {TokKind::CaretEq, "^"},
+                            {TokKind::ShlEq, "<<"},
+                            {TokKind::ShrEq, ">>"}}) {
         if (match(tk)) {
           auto s = std::make_unique<AugAssign>();
           s->line = line;
@@ -548,7 +580,7 @@ class Parser {
   }
 
   ExprPtr parse_comparison() {
-    ExprPtr left = parse_additive();
+    ExprPtr left = parse_bitor();
     while (true) {
       std::string op;
       if (match(TokKind::EqEq))
@@ -563,6 +595,72 @@ class Parser {
         op = "<=";
       else if (match(TokKind::Gte))
         op = ">=";
+      else if (match(TokKind::In))
+        op = "in";
+      else if (check(TokKind::Not) && pos_ + 1 < tokens_.size() &&
+               tokens_[pos_ + 1].kind == TokKind::In) {
+        advance();
+        advance();
+        op = "not in";
+      } else
+        break;
+      auto b = std::make_unique<BinOp>();
+      b->line = left->line;
+      b->op = op;
+      b->left = std::move(left);
+      b->right = parse_bitor();
+      left = std::move(b);
+    }
+    return left;
+  }
+
+  ExprPtr parse_bitor() {
+    ExprPtr left = parse_bitxor();
+    while (match(TokKind::Pipe)) {
+      auto b = std::make_unique<BinOp>();
+      b->line = left->line;
+      b->op = "|";
+      b->left = std::move(left);
+      b->right = parse_bitxor();
+      left = std::move(b);
+    }
+    return left;
+  }
+
+  ExprPtr parse_bitxor() {
+    ExprPtr left = parse_bitand();
+    while (match(TokKind::Caret)) {
+      auto b = std::make_unique<BinOp>();
+      b->line = left->line;
+      b->op = "^";
+      b->left = std::move(left);
+      b->right = parse_bitand();
+      left = std::move(b);
+    }
+    return left;
+  }
+
+  ExprPtr parse_bitand() {
+    ExprPtr left = parse_shift();
+    while (match(TokKind::Amp)) {
+      auto b = std::make_unique<BinOp>();
+      b->line = left->line;
+      b->op = "&";
+      b->left = std::move(left);
+      b->right = parse_shift();
+      left = std::move(b);
+    }
+    return left;
+  }
+
+  ExprPtr parse_shift() {
+    ExprPtr left = parse_additive();
+    while (true) {
+      std::string op;
+      if (match(TokKind::Shl))
+        op = "<<";
+      else if (match(TokKind::Shr))
+        op = ">>";
       else
         break;
       auto b = std::make_unique<BinOp>();
@@ -620,7 +718,15 @@ class Parser {
   ExprPtr parse_unary() {
     if (match(TokKind::Minus)) {
       auto u = std::make_unique<UnaryOp>();
+      u->line = tokens_[pos_ - 1].line;
       u->op = "-";
+      u->operand = parse_unary();
+      return u;
+    }
+    if (match(TokKind::Tilde)) {
+      auto u = std::make_unique<UnaryOp>();
+      u->line = tokens_[pos_ - 1].line;
+      u->op = "~";
       u->operand = parse_unary();
       return u;
     }
@@ -676,6 +782,11 @@ class Parser {
         fg->base = std::move(e);
         fg->field = expect(TokKind::Ident, "expected field name after '.'").value;
         e = std::move(fg);
+      } else if (match(TokKind::Question)) {
+        auto tr = std::make_unique<TryExpr>();
+        tr->line = e->line;
+        tr->operand = std::move(e);
+        e = std::move(tr);
       } else
         break;
     }
@@ -737,6 +848,98 @@ class Parser {
       e->line = line;
       e->value = tokens_[pos_ - 1].value;
       return e;
+    }
+    if (match(TokKind::FString)) {
+      const std::string& raw = tokens_[pos_ - 1].value;
+      std::vector<ExprPtr> parts;
+      std::string lit;
+      size_t k = 0;
+      auto flush_lit = [&]() {
+        if (!lit.empty()) {
+          auto s = std::make_unique<StringLit>();
+          s->line = line;
+          s->value = std::move(lit);
+          lit.clear();
+          parts.push_back(std::move(s));
+        }
+      };
+      while (k < raw.size()) {
+        if (raw[k] == '{') {
+          if (k + 1 < raw.size() && raw[k + 1] == '{') {
+            lit.push_back('{');
+            k += 2;
+            continue;
+          }
+          flush_lit();
+          ++k;
+          size_t start = k;
+          int depth = 1;
+          char in_quote = 0;
+          while (k < raw.size() && depth > 0) {
+            char ch = raw[k];
+            if (in_quote) {
+              if (ch == '\\' && k + 1 < raw.size()) {
+                k += 2;
+                continue;
+              }
+              if (ch == in_quote) in_quote = 0;
+            } else {
+              if (ch == '"' || ch == '\'')
+                in_quote = ch;
+              else if (ch == '{')
+                ++depth;
+              else if (ch == '}')
+                --depth;
+            }
+            if (depth > 0) ++k;
+          }
+          if (depth != 0)
+            diag::fail(line, 0, "unclosed '{' in f-string");
+          std::string expr_src = raw.substr(start, k - start);
+          ++k;  // consume '}'
+          auto sub_toks = lex(expr_src);
+          for (auto& st : sub_toks) st.line = line;
+          Parser sub(std::move(sub_toks));
+          ExprPtr inner = sub.parse_expr();
+          if (!sub.at_end())
+            diag::fail(line, 0, "unexpected trailing tokens in f-string expression");
+          auto fn_nm = std::make_unique<Name>();
+          fn_nm->line = line;
+          fn_nm->id = "str";
+          auto call = std::make_unique<Call>();
+          call->line = line;
+          call->func = std::move(fn_nm);
+          call->args.push_back(std::move(inner));
+          parts.push_back(std::move(call));
+        } else if (raw[k] == '}') {
+          if (k + 1 < raw.size() && raw[k + 1] == '}') {
+            lit.push_back('}');
+            k += 2;
+            continue;
+          }
+          diag::fail(line, 0, "unmatched '}' in f-string");
+        } else {
+          lit.push_back(raw[k]);
+          ++k;
+        }
+      }
+      flush_lit();
+      if (parts.empty()) {
+        auto s = std::make_unique<StringLit>();
+        s->line = line;
+        s->value = "";
+        return s;
+      }
+      ExprPtr acc = std::move(parts[0]);
+      for (size_t pi = 1; pi < parts.size(); ++pi) {
+        auto b = std::make_unique<BinOp>();
+        b->line = line;
+        b->op = "+";
+        b->left = std::move(acc);
+        b->right = std::move(parts[pi]);
+        acc = std::move(b);
+      }
+      return acc;
     }
     if (match(TokKind::Ident)) {
       auto e = std::make_unique<Name>();

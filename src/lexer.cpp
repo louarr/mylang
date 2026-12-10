@@ -25,6 +25,7 @@ static const std::unordered_map<std::string, TokKind> kKeywords = {
     {"pass", TokKind::Pass},
     {"struct", TokKind::Struct},
     {"enum", TokKind::Enum},
+    {"const", TokKind::Const},
     {"match", TokKind::Match},
     {"case", TokKind::Case},
     {"import", TokKind::Import},
@@ -148,6 +149,11 @@ std::vector<Token> lex(const std::string& source) {
       advance();
       continue;
     }
+    if (c == '?') {
+      tokens.push_back({TokKind::Question, "?", sl, sc});
+      advance();
+      continue;
+    }
     if (c == '*') {
       if (i + 1 < source.size() && source[i + 1] == '=') {
         tokens.push_back({TokKind::StarEq, "*=", sl, sc});
@@ -191,8 +197,50 @@ std::vector<Token> lex(const std::string& source) {
         err("unexpected '!'");
       continue;
     }
-    if (c == '<') {
+    if (c == '&') {
       if (i + 1 < source.size() && source[i + 1] == '=') {
+        tokens.push_back({TokKind::AmpEq, "&=", sl, sc});
+        advance(2);
+      } else {
+        tokens.push_back({TokKind::Amp, "&", sl, sc});
+        advance();
+      }
+      continue;
+    }
+    if (c == '|') {
+      if (i + 1 < source.size() && source[i + 1] == '=') {
+        tokens.push_back({TokKind::PipeEq, "|=", sl, sc});
+        advance(2);
+      } else {
+        tokens.push_back({TokKind::Pipe, "|", sl, sc});
+        advance();
+      }
+      continue;
+    }
+    if (c == '^') {
+      if (i + 1 < source.size() && source[i + 1] == '=') {
+        tokens.push_back({TokKind::CaretEq, "^=", sl, sc});
+        advance(2);
+      } else {
+        tokens.push_back({TokKind::Caret, "^", sl, sc});
+        advance();
+      }
+      continue;
+    }
+    if (c == '~') {
+      tokens.push_back({TokKind::Tilde, "~", sl, sc});
+      advance();
+      continue;
+    }
+    if (c == '<') {
+      if (i + 2 < source.size() && source[i + 1] == '<' &&
+          source[i + 2] == '=') {
+        tokens.push_back({TokKind::ShlEq, "<<=", sl, sc});
+        advance(3);
+      } else if (i + 1 < source.size() && source[i + 1] == '<') {
+        tokens.push_back({TokKind::Shl, "<<", sl, sc});
+        advance(2);
+      } else if (i + 1 < source.size() && source[i + 1] == '=') {
         tokens.push_back({TokKind::Lte, "<=", sl, sc});
         advance(2);
       } else {
@@ -202,13 +250,78 @@ std::vector<Token> lex(const std::string& source) {
       continue;
     }
     if (c == '>') {
-      if (i + 1 < source.size() && source[i + 1] == '=') {
+      if (i + 2 < source.size() && source[i + 1] == '>' &&
+          source[i + 2] == '=') {
+        tokens.push_back({TokKind::ShrEq, ">>=", sl, sc});
+        advance(3);
+      } else if (i + 1 < source.size() && source[i + 1] == '>') {
+        tokens.push_back({TokKind::Shr, ">>", sl, sc});
+        advance(2);
+      } else if (i + 1 < source.size() && source[i + 1] == '=') {
         tokens.push_back({TokKind::Gte, ">=", sl, sc});
         advance(2);
       } else {
         tokens.push_back({TokKind::Gt, ">", sl, sc});
         advance();
       }
+      continue;
+    }
+
+    if (c == 'f' && i + 1 < source.size() &&
+        (source[i + 1] == '"' || source[i + 1] == '\'')) {
+      char quote = source[i + 1];
+      advance(2);
+      std::string buf;
+      int brace_depth = 0;
+      while (i < source.size() && (source[i] != quote || brace_depth > 0)) {
+        if (source[i] == '{') {
+          if (brace_depth == 0 && i + 1 < source.size() &&
+              source[i + 1] == '{') {
+            buf.push_back('{');
+            buf.push_back('{');
+            advance(2);
+            continue;
+          }
+          ++brace_depth;
+          buf.push_back(source[i]);
+          advance();
+          continue;
+        }
+        if (source[i] == '}') {
+          if (brace_depth == 0 && i + 1 < source.size() &&
+              source[i + 1] == '}') {
+            buf.push_back('}');
+            buf.push_back('}');
+            advance(2);
+            continue;
+          }
+          if (brace_depth > 0) --brace_depth;
+          buf.push_back(source[i]);
+          advance();
+          continue;
+        }
+        if (brace_depth == 0 && source[i] == '\\' && i + 1 < source.size()) {
+          advance();
+          char e = source[i];
+          if (e == 'n')
+            buf.push_back('\n');
+          else if (e == 'r')
+            buf.push_back('\r');
+          else if (e == 't')
+            buf.push_back('\t');
+          else if (e == '0')
+            buf.push_back('\0');
+          else
+            buf.push_back(e);
+          advance();
+        } else {
+          buf.push_back(source[i]);
+          advance();
+        }
+      }
+      if (i >= source.size()) err("unterminated f-string");
+      advance();
+      tokens.push_back({TokKind::FString, buf, sl, sc});
       continue;
     }
 
@@ -222,8 +335,12 @@ std::vector<Token> lex(const std::string& source) {
           char e = source[i];
           if (e == 'n')
             buf.push_back('\n');
+          else if (e == 'r')
+            buf.push_back('\r');
           else if (e == 't')
             buf.push_back('\t');
+          else if (e == '0')
+            buf.push_back('\0');
           else if (e == '\\' || e == quote)
             buf.push_back(e);
           else
@@ -241,23 +358,62 @@ std::vector<Token> lex(const std::string& source) {
     }
 
     if (std::isdigit(static_cast<unsigned char>(c))) {
-      size_t start = i;
+      // Hexadecimal (0x / 0X) and binary (0b / 0B) integer literals
+      if (c == '0' && i + 1 < source.size() &&
+          (source[i + 1] == 'x' || source[i + 1] == 'X' ||
+           source[i + 1] == 'b' || source[i + 1] == 'B')) {
+        bool is_hex = (source[i + 1] == 'x' || source[i + 1] == 'X');
+        advance(2);
+        unsigned long long val = 0;
+        int digits = 0;
+        while (i < source.size()) {
+          char ch = source[i];
+          if (ch == '_') {
+            advance();
+            continue;
+          }
+          int d = -1;
+          if (ch >= '0' && ch <= '9')
+            d = ch - '0';
+          else if (is_hex && ch >= 'a' && ch <= 'f')
+            d = 10 + (ch - 'a');
+          else if (is_hex && ch >= 'A' && ch <= 'F')
+            d = 10 + (ch - 'A');
+          if (d < 0 || (!is_hex && d > 1)) break;
+          val = (val << (is_hex ? 4 : 1)) | static_cast<unsigned long long>(d);
+          ++digits;
+          advance();
+        }
+        if (digits == 0)
+          err(is_hex ? "expected hexadecimal digits after '0x'"
+                     : "expected binary digits after '0b'");
+        tokens.push_back({TokKind::Int,
+                          std::to_string(static_cast<long long>(val)), sl, sc});
+        continue;
+      }
+      std::string num;
       while (i < source.size() &&
-             std::isdigit(static_cast<unsigned char>(source[i])))
+             (std::isdigit(static_cast<unsigned char>(source[i])) ||
+              source[i] == '_')) {
+        if (source[i] != '_') num.push_back(source[i]);
         advance();
+      }
       bool is_float = false;
       if (i < source.size() && source[i] == '.' &&
           !(i + 1 < source.size() && source[i + 1] == '.') &&
           i + 1 < source.size() &&
           std::isdigit(static_cast<unsigned char>(source[i + 1]))) {
         is_float = true;
+        num.push_back('.');
         advance();
         while (i < source.size() &&
-               std::isdigit(static_cast<unsigned char>(source[i])))
+               (std::isdigit(static_cast<unsigned char>(source[i])) ||
+                source[i] == '_')) {
+          if (source[i] != '_') num.push_back(source[i]);
           advance();
+        }
       }
-      tokens.push_back({is_float ? TokKind::Float : TokKind::Int,
-                        source.substr(start, i - start), sl, sc});
+      tokens.push_back({is_float ? TokKind::Float : TokKind::Int, num, sl, sc});
       continue;
     }
 

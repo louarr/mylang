@@ -1,5 +1,6 @@
 #include "llvm_verify.hpp"
 #include "diag.hpp"
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -12,6 +13,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -61,10 +64,19 @@ int run_process(const std::string& exe, const std::vector<std::string>& args) {
 }  // namespace
 
 void verify_llir_or_throw(const std::string& ir) {
+  static std::atomic<unsigned long long> counter{0};
+  unsigned long long seq = counter.fetch_add(1, std::memory_order_relaxed);
+#ifdef _WIN32
+  unsigned long pid = static_cast<unsigned long>(GetCurrentProcessId());
+#else
+  unsigned long pid = static_cast<unsigned long>(getpid());
+#endif
+  std::string stem =
+      "verify_" + std::to_string(pid) + "_" + std::to_string(seq);
   fs::path tmp_dir = fs::temp_directory_path() / "mylangc";
   fs::create_directories(tmp_dir);
-  fs::path ll_path = tmp_dir / "verify.ll";
-  fs::path obj_path = tmp_dir / "verify.o";
+  fs::path ll_path = tmp_dir / (stem + ".ll");
+  fs::path obj_path = tmp_dir / (stem + ".o");
   {
     std::ofstream out(ll_path);
     out << ir;
@@ -76,6 +88,7 @@ void verify_llir_or_throw(const std::string& ir) {
               ll_path.string()});
   std::error_code ec;
   fs::remove(obj_path, ec);
+  fs::remove(ll_path, ec);
   if (rc != 0)
     diag::fail(0, 0,
                "LLVM IR verification failed (clang exit " + std::to_string(rc) +

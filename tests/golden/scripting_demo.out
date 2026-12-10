@@ -1,0 +1,11 @@
+5000000000
+-5000
+5.5
+hello mylang v0.18 (sum=42, big=5000000000, {ok})
+ALPHA | BETA | GAMMA
+alpha | BETA | gamma
+mixed
+-9876543210
+bad-i64-ok
+2.25
+env-missing-ok

@@ -11,9 +11,10 @@ namespace {
 }
 
 bool ffi_scalar_type(const TypePtr& t) {
-  return t->kind == TypeKind::Int || t->kind == TypeKind::U8 ||
-         t->kind == TypeKind::Float || t->kind == TypeKind::Bool ||
-         t->kind == TypeKind::String || t->kind == TypeKind::Ptr;
+  return t->kind == TypeKind::Int || t->kind == TypeKind::I64 ||
+         t->kind == TypeKind::U8 || t->kind == TypeKind::Float ||
+         t->kind == TypeKind::Bool || t->kind == TypeKind::String ||
+         t->kind == TypeKind::Ptr;
 }
 
 bool ffi_extern_ret_type(const TypePtr& t) {
@@ -27,7 +28,8 @@ const std::unordered_set<std::string>& compiler_reserved_syms() {
         "printf",     "strlen",      "strcmp",       "exit",
         "snprintf",   "atoi",        "mylang_dlopen", "mylang_dlsym",
         "mylang_dlclose", "mylang_ffie_null_abort", "print", "len",
-        "assert",     "str",         "int",          "dlopen",
+        "assert",     "str",         "int",          "i64",
+        "float",      "dlopen",
         "dlsym",      "dlclose",     "is_null",      "null",
         "ptr_to_int", "int_to_ptr",  "ptr_to_usize", "usize_to_ptr",
         "ptr_to_str", "str_to_ptr",  "ptr_add",      "load_u8",
@@ -81,9 +83,10 @@ bool is_unit_enum_type(const TypePtr& et) {
 
 bool is_hashable_key_type(const TypePtr& t) {
   if (!t) return false;
-  if (t->kind == TypeKind::Int || t->kind == TypeKind::U8 ||
-      t->kind == TypeKind::Usize || t->kind == TypeKind::Bool ||
-      t->kind == TypeKind::String || t->kind == TypeKind::Ptr)
+  if (t->kind == TypeKind::Int || t->kind == TypeKind::I64 ||
+      t->kind == TypeKind::U8 || t->kind == TypeKind::Usize ||
+      t->kind == TypeKind::Bool || t->kind == TypeKind::String ||
+      t->kind == TypeKind::Ptr)
     return true;
   if (t->kind == TypeKind::Enum) return is_unit_enum_type(t);
   return false;
@@ -213,6 +216,16 @@ class Infer {
     }
   }
 
+  void check_i64_arg(TypePtr actual, int line) {
+    auto r = resolve(actual);
+    if (r->kind == TypeKind::Var) {
+      unify(actual, Type::make(TypeKind::I64), line);
+      return;
+    }
+    if (r->kind == TypeKind::I64 || r->kind == TypeKind::Int) return;
+    type_error(line, "type mismatch: " + type_str(r) + " vs i64");
+  }
+
   void check_usize_arg(TypePtr actual, int line) {
     auto r = resolve(actual);
     if (r->kind == TypeKind::Var) {
@@ -235,7 +248,9 @@ class Infer {
 
   std::unordered_map<std::string, TypePtr> struct_types;
   std::unordered_map<std::string, TypePtr> enum_types;
+  std::unordered_map<std::string, TypePtr> const_types;
   std::string cur_mod_prefix;
+  TypePtr cur_ret_type;
 
   TypePtr find_enum(const std::string& name) {
     auto it = enum_types.find(name);
@@ -286,6 +301,7 @@ class Infer {
       return mp;
     }
     if (a->name == "int") return Type::make(TypeKind::Int);
+    if (a->name == "i64") return Type::make(TypeKind::I64);
     if (a->name == "u8") return Type::make(TypeKind::U8);
     if (a->name == "usize") return Type::make(TypeKind::Usize);
     if (a->name == "float") return Type::make(TypeKind::Float);
@@ -322,6 +338,10 @@ class Infer {
     }
     if (auto* n = dynamic_cast<Name*>(e)) {
       auto it = env.find(n->id);
+      if (it == env.end() && !cur_mod_prefix.empty()) {
+        auto cit = const_types.find(cur_mod_prefix + n->id);
+        if (cit != const_types.end()) return resolve(cit->second);
+      }
       if (it == env.end())
         type_error(n->line, "undefined variable '" + n->id + "'");
       return it->second;
@@ -332,6 +352,18 @@ class Infer {
               u->line);
         return Type::make(TypeKind::Bool);
       }
+      if (u->op == "~") {
+        auto t = infer_expr(env, u->operand.get());
+        auto r = resolve(t);
+        if (r->kind == TypeKind::Var) {
+          unify(t, Type::make(TypeKind::Int), u->line);
+          r = resolve(t);
+        }
+        if (r->kind != TypeKind::Int && r->kind != TypeKind::I64 &&
+            r->kind != TypeKind::U8 && r->kind != TypeKind::Usize)
+          type_error(u->line, "'~' requires int, i64, u8, or usize");
+        return r;
+      }
       if (u->op == "-") {
         auto t = infer_expr(env, u->operand.get());
         auto r = resolve(t);
@@ -341,6 +373,7 @@ class Infer {
           r = resolve(t);
         }
         if (r->kind == TypeKind::Float) return Type::make(TypeKind::Float);
+        if (r->kind == TypeKind::I64) return Type::make(TypeKind::I64);
         unify(t, Type::make(TypeKind::Int), u->line);
         return Type::make(TypeKind::Int);
       }
@@ -357,6 +390,28 @@ class Infer {
       auto rt = infer_expr(env, b->right.get());
       auto la0 = resolve(lt);
       auto ra0 = resolve(rt);
+      if (b->op == "in" || b->op == "not in") {
+        if (ra0->kind == TypeKind::Map) {
+          auto kr = resolve(ra0->key);
+          if (kr->kind == TypeKind::U8)
+            check_u8_arg(lt, b->line);
+          else if (kr->kind == TypeKind::Usize)
+            check_usize_arg(lt, b->line);
+          else if (kr->kind == TypeKind::I64)
+            check_i64_arg(lt, b->line);
+          else
+            unify(ra0->key, lt, b->line);
+          kr = resolve(ra0->key);
+          if (kr->kind != TypeKind::Var && !is_hashable_key_type(kr))
+            type_error(b->line, "dict key type '" + type_str(kr) + "' is not hashable");
+          return Type::make(TypeKind::Bool);
+        }
+        if (ra0->kind == TypeKind::String) {
+          unify(lt, Type::make(TypeKind::String), b->line);
+          return Type::make(TypeKind::Bool);
+        }
+        type_error(b->line, "'" + b->op + "' requires a dict or str on the right-hand side");
+      }
       // string or array concat
       if (b->op == "+") {
         if (la0->kind == TypeKind::String || ra0->kind == TypeKind::String) {
@@ -391,8 +446,11 @@ class Infer {
         return Type::make(TypeKind::Bool);
       }
       TypePtr shared;
-      if ((la0->kind == TypeKind::Usize && ra0->kind == TypeKind::Int) ||
-          (la0->kind == TypeKind::Int && ra0->kind == TypeKind::Usize)) {
+      if ((la0->kind == TypeKind::I64 && ra0->kind == TypeKind::Int) ||
+          (la0->kind == TypeKind::Int && ra0->kind == TypeKind::I64)) {
+        shared = Type::make(TypeKind::I64);
+      } else if ((la0->kind == TypeKind::Usize && ra0->kind == TypeKind::Int) ||
+                 (la0->kind == TypeKind::Int && ra0->kind == TypeKind::Usize)) {
         shared = Type::make(TypeKind::Usize);
       } else if ((la0->kind == TypeKind::U8 && ra0->kind == TypeKind::Int) ||
                  (la0->kind == TypeKind::Int && ra0->kind == TypeKind::U8)) {
@@ -407,8 +465,9 @@ class Infer {
           shared = resolve(num);
         }
       }
-      if (shared->kind != TypeKind::Int && shared->kind != TypeKind::Float &&
-          shared->kind != TypeKind::Usize && shared->kind != TypeKind::U8)
+      if (shared->kind != TypeKind::Int && shared->kind != TypeKind::I64 &&
+          shared->kind != TypeKind::Float && shared->kind != TypeKind::Usize &&
+          shared->kind != TypeKind::U8)
         type_error(b->line, "invalid operands for " + b->op);
       if (b->op == "==" || b->op == "!=" || b->op == "<" || b->op == ">" ||
           b->op == "<=" || b->op == ">=")
@@ -416,14 +475,62 @@ class Infer {
       if (b->op == "+" || b->op == "-" || b->op == "*" || b->op == "/" ||
           b->op == "%") {
         if (b->op == "%" && shared->kind != TypeKind::Int &&
-            shared->kind != TypeKind::Usize && shared->kind != TypeKind::U8)
-          type_error(b->line, "% requires int, u8, or usize");
+            shared->kind != TypeKind::I64 && shared->kind != TypeKind::Usize &&
+            shared->kind != TypeKind::U8)
+          type_error(b->line, "% requires int, i64, u8, or usize");
         if (shared->kind == TypeKind::Float) return Type::make(TypeKind::Float);
+        if (shared->kind == TypeKind::I64) return Type::make(TypeKind::I64);
         if (shared->kind == TypeKind::Usize) return Type::make(TypeKind::Usize);
         if (shared->kind == TypeKind::U8) return Type::make(TypeKind::U8);
         return Type::make(TypeKind::Int);
       }
+      if (b->op == "&" || b->op == "|" || b->op == "^" || b->op == "<<" ||
+          b->op == ">>") {
+        if (shared->kind != TypeKind::Int && shared->kind != TypeKind::I64 &&
+            shared->kind != TypeKind::Usize && shared->kind != TypeKind::U8)
+          type_error(b->line, b->op + " requires int, i64, u8, or usize");
+        return Type::make(shared->kind);
+      }
       type_error(b->line, "unknown operator " + b->op);
+    }
+    if (auto* tr = dynamic_cast<TryExpr*>(e)) {
+      auto st = resolve(infer_expr(env, tr->operand.get()));
+      if (st->kind != TypeKind::Enum)
+        type_error(tr->line, "'?' requires a Result-like enum value (got " +
+                                 type_str(st) + ")");
+      int ok_idx = -1, err_idx = -1;
+      for (size_t i = 0; i < st->variant_names.size(); ++i) {
+        if (st->variant_names[i] == "Ok") ok_idx = static_cast<int>(i);
+        if (st->variant_names[i] == "Err") err_idx = static_cast<int>(i);
+      }
+      if (ok_idx < 0 || err_idx < 0 ||
+          st->variant_fields[ok_idx].size() > 1 ||
+          st->variant_fields[err_idx].size() != 1)
+        type_error(tr->line,
+                   "'?' requires an enum with Ok (0 or 1 field) and Err (1 field)");
+      if (!cur_ret_type)
+        type_error(tr->line, "'?' can only be used inside a function");
+      auto rt = resolve(cur_ret_type);
+      if (rt->kind == TypeKind::Var) {
+        unify(cur_ret_type, st, tr->line);
+        rt = resolve(cur_ret_type);
+      }
+      if (rt->kind != TypeKind::Enum)
+        type_error(tr->line,
+                   "'?' requires enclosing function to return a Result-like enum (got " +
+                       type_str(rt) + ")");
+      int ret_err_idx = -1;
+      for (size_t i = 0; i < rt->variant_names.size(); ++i) {
+        if (rt->variant_names[i] == "Err") ret_err_idx = static_cast<int>(i);
+      }
+      if (ret_err_idx < 0 || rt->variant_fields[ret_err_idx].size() != 1)
+        type_error(tr->line,
+                   "enclosing function return enum '" + rt->enum_name +
+                       "' has no single-field Err variant for '?'");
+      unify(st->variant_fields[err_idx][0],
+            rt->variant_fields[ret_err_idx][0], tr->line);
+      if (st->variant_fields[ok_idx].empty()) return Type::make(TypeKind::Void);
+      return resolve(st->variant_fields[ok_idx][0]);
     }
     if (auto* c = dynamic_cast<Call*>(e)) {
       if (auto [et, vidx] = resolve_enum_variant(c->func.get(), c->line); et) {
@@ -445,7 +552,7 @@ class Infer {
         return resolve(et);
       }
       std::string qname = callee_name(c->func.get());
-      if (qname.empty())
+      if (qname.empty() && !dynamic_cast<FieldGet*>(c->func.get()))
         type_error(c->line, "only direct calls supported");
       if (qname == "is_null") {
         if (c->args.size() != 1)
@@ -592,24 +699,24 @@ class Infer {
         if (c->args.size() != 1)
           type_error(c->line, "sizeof expects one type argument");
         std::string tname = callee_name(c->args[0].get());
-        if (tname != "int" && tname != "u8" && tname != "usize" &&
-            tname != "float" && tname != "bool" && tname != "str" &&
-            tname != "ptr" && !struct_types.count(tname) &&
+        if (tname != "int" && tname != "i64" && tname != "u8" &&
+            tname != "usize" && tname != "float" && tname != "bool" &&
+            tname != "str" && tname != "ptr" && !struct_types.count(tname) &&
             (cur_mod_prefix.empty() ||
              !struct_types.count(cur_mod_prefix + tname)) &&
             !find_enum(tname))
           type_error(c->line,
-                     "sizeof expects a type name (int, u8, usize, float, bool, "
-                     "str, ptr, struct, or enum)");
+                     "sizeof expects a type name (int, i64, u8, usize, float, "
+                     "bool, str, ptr, struct, or enum)");
         return Type::make(TypeKind::Usize);
       }
       if (qname == "u8") {
         if (c->args.size() != 1)
           type_error(c->line, "u8 expects one argument");
         auto at = resolve(infer_expr(env, c->args[0].get()));
-        if (at->kind != TypeKind::Int && at->kind != TypeKind::U8 &&
-            at->kind != TypeKind::Usize)
-          type_error(c->line, "u8 expects int, u8, or usize");
+        if (at->kind != TypeKind::Int && at->kind != TypeKind::I64 &&
+            at->kind != TypeKind::U8 && at->kind != TypeKind::Usize)
+          type_error(c->line, "u8 expects int, i64, u8, or usize");
         return Type::make(TypeKind::U8);
       }
       if (qname == "bytes_from_ptr") {
@@ -700,9 +807,10 @@ class Infer {
           unify(at, Type::make(TypeKind::Int));
           at = resolve(at);
         }
-        if (at->kind != TypeKind::Int && at->kind != TypeKind::U8 &&
-            at->kind != TypeKind::Usize && at->kind != TypeKind::Float &&
-            at->kind != TypeKind::Bool && at->kind != TypeKind::String)
+        if (at->kind != TypeKind::Int && at->kind != TypeKind::I64 &&
+            at->kind != TypeKind::U8 && at->kind != TypeKind::Usize &&
+            at->kind != TypeKind::Float && at->kind != TypeKind::Bool &&
+            at->kind != TypeKind::String)
           type_error(c->line, "print unsupported type");
         return Type::make(TypeKind::Void);
       }
@@ -907,9 +1015,12 @@ class Infer {
         if (c->args.size() != 1)
           type_error(c->line, "str expects one argument");
         auto at = resolve(infer_expr(env, c->args[0].get()));
-        if (at->kind != TypeKind::Int && at->kind != TypeKind::Bool &&
-            at->kind != TypeKind::Float)
-          type_error(c->line, "str expects int, float, or bool");
+        if (at->kind != TypeKind::Int && at->kind != TypeKind::I64 &&
+            at->kind != TypeKind::U8 && at->kind != TypeKind::Usize &&
+            at->kind != TypeKind::Bool && at->kind != TypeKind::Float &&
+            at->kind != TypeKind::String)
+          type_error(c->line,
+                     "str expects int, i64, u8, usize, float, bool, or str");
         return Type::make(TypeKind::String);
       }
       if (qname == "int") {
@@ -917,10 +1028,35 @@ class Infer {
           type_error(c->line, "int expects one argument");
         auto at = resolve(infer_expr(env, c->args[0].get()));
         if (at->kind != TypeKind::String && at->kind != TypeKind::U8 &&
-            at->kind != TypeKind::Usize && at->kind != TypeKind::Bool &&
+            at->kind != TypeKind::Usize && at->kind != TypeKind::I64 &&
+            at->kind != TypeKind::Float && at->kind != TypeKind::Bool &&
             at->kind != TypeKind::Int)
-          type_error(c->line, "int expects str, u8, usize, bool, or int");
+          type_error(c->line,
+                     "int expects str, u8, usize, i64, float, bool, or int");
         return Type::make(TypeKind::Int);
+      }
+      if (qname == "i64") {
+        if (c->args.size() != 1)
+          type_error(c->line, "i64 expects one argument");
+        auto at = resolve(infer_expr(env, c->args[0].get()));
+        if (at->kind != TypeKind::Int && at->kind != TypeKind::I64 &&
+            at->kind != TypeKind::U8 && at->kind != TypeKind::Usize &&
+            at->kind != TypeKind::Float && at->kind != TypeKind::Bool &&
+            at->kind != TypeKind::String)
+          type_error(c->line,
+                     "i64 expects int, i64, u8, usize, float, bool, or str");
+        return Type::make(TypeKind::I64);
+      }
+      if (qname == "float") {
+        if (c->args.size() != 1)
+          type_error(c->line, "float expects one argument");
+        auto at = resolve(infer_expr(env, c->args[0].get()));
+        if (at->kind != TypeKind::Int && at->kind != TypeKind::I64 &&
+            at->kind != TypeKind::U8 && at->kind != TypeKind::Usize &&
+            at->kind != TypeKind::Float && at->kind != TypeKind::String)
+          type_error(c->line,
+                     "float expects int, i64, u8, usize, float, or str");
+        return Type::make(TypeKind::Float);
       }
       auto sit = struct_types.find(qname);
       if (sit == struct_types.end() && !cur_mod_prefix.empty())
@@ -934,6 +1070,8 @@ class Infer {
           auto ft_i = resolve(st->fields[i]);
           if (ft_i->kind == TypeKind::Usize)
             check_usize_arg(at, c->line);
+          else if (ft_i->kind == TypeKind::I64)
+            check_i64_arg(at, c->line);
           else if (ft_i->kind == TypeKind::U8)
             check_u8_arg(at, c->line);
           else
@@ -944,8 +1082,135 @@ class Infer {
       auto it = env.find(qname);
       if (it == env.end() && !cur_mod_prefix.empty())
         it = env.find(cur_mod_prefix + qname);
-      if (it == env.end())
+      if (it == env.end()) {
+        // Method call: receiver.method(args...)
+        if (auto* fg = dynamic_cast<FieldGet*>(c->func.get())) {
+          auto bt = resolve(infer_expr(env, fg->base.get()));
+          const std::string& m = fg->field;
+          if (bt->kind == TypeKind::Array) {
+            if (m == "len" || m == "cap") {
+              if (!c->args.empty())
+                type_error(c->line, "." + m + "() expects no arguments");
+              return Type::make(TypeKind::Int);
+            }
+            if (m == "push") {
+              if (c->args.size() != 1)
+                type_error(c->line, ".push() expects one argument");
+              auto vt = infer_expr(env, c->args[0].get());
+              auto er = resolve(bt->elem);
+              if (er->kind == TypeKind::U8)
+                check_u8_arg(vt, c->line);
+              else if (er->kind == TypeKind::Usize)
+                check_usize_arg(vt, c->line);
+              else if (er->kind == TypeKind::I64)
+                check_i64_arg(vt, c->line);
+              else
+                unify(bt->elem, vt, c->line);
+              return Type::make(TypeKind::Void);
+            }
+            if (m == "pop") {
+              if (!c->args.empty())
+                type_error(c->line, ".pop() expects no arguments");
+              return resolve(bt->elem);
+            }
+          }
+          if (bt->kind == TypeKind::Map) {
+            if (m == "len") {
+              if (!c->args.empty())
+                type_error(c->line, ".len() expects no arguments");
+              return Type::make(TypeKind::Int);
+            }
+            if (m == "has" || m == "del") {
+              if (c->args.size() != 1)
+                type_error(c->line, "." + m + "() expects one key argument");
+              auto kt = infer_expr(env, c->args[0].get());
+              auto kr = resolve(bt->key);
+              if (kr->kind == TypeKind::U8)
+                check_u8_arg(kt, c->line);
+              else if (kr->kind == TypeKind::Usize)
+                check_usize_arg(kt, c->line);
+              else if (kr->kind == TypeKind::I64)
+                check_i64_arg(kt, c->line);
+              else
+                unify(bt->key, kt, c->line);
+              return Type::make(TypeKind::Bool);
+            }
+            if (m == "get") {
+              if (c->args.size() != 2)
+                type_error(c->line, ".get() expects (key, default)");
+              auto kt = infer_expr(env, c->args[0].get());
+              auto kr = resolve(bt->key);
+              if (kr->kind == TypeKind::U8)
+                check_u8_arg(kt, c->line);
+              else if (kr->kind == TypeKind::Usize)
+                check_usize_arg(kt, c->line);
+              else if (kr->kind == TypeKind::I64)
+                check_i64_arg(kt, c->line);
+              else
+                unify(bt->key, kt, c->line);
+              auto dt = infer_expr(env, c->args[1].get());
+              auto vr = resolve(bt->val);
+              if (vr->kind == TypeKind::U8)
+                check_u8_arg(dt, c->line);
+              else if (vr->kind == TypeKind::Usize)
+                check_usize_arg(dt, c->line);
+              else if (vr->kind == TypeKind::I64)
+                check_i64_arg(dt, c->line);
+              else
+                unify(bt->val, dt, c->line);
+              return resolve(bt->val);
+            }
+            if (m == "keys") {
+              if (!c->args.empty())
+                type_error(c->line, ".keys() expects no arguments");
+              auto arr = Type::make(TypeKind::Array);
+              arr->elem = resolve(bt->key);
+              return arr;
+            }
+            if (m == "values") {
+              if (!c->args.empty())
+                type_error(c->line, ".values() expects no arguments");
+              auto arr = Type::make(TypeKind::Array);
+              arr->elem = resolve(bt->val);
+              return arr;
+            }
+          }
+          if (bt->kind == TypeKind::String && m == "len") {
+            if (!c->args.empty())
+              type_error(c->line, ".len() expects no arguments");
+            return Type::make(TypeKind::Int);
+          }
+          std::string tname;
+          if (bt->kind == TypeKind::Struct) tname = bt->struct_name;
+          else if (bt->kind == TypeKind::Enum) tname = bt->enum_name;
+          if (!tname.empty()) {
+            std::string mkey = tname + "." + m;
+            auto mit = env.find(mkey);
+            if (mit != env.end()) {
+              auto ft = resolve(mit->second);
+              if (ft->kind != TypeKind::Func)
+                type_error(c->line, "'" + mkey + "' is not callable");
+              if (ft->params.size() != c->args.size() + 1)
+                type_error(c->line, "wrong arity calling method '" + mkey + "'");
+              unify(bt, ft->params[0], c->line);
+              for (size_t i = 0; i < c->args.size(); ++i) {
+                auto at = infer_expr(env, c->args[i].get());
+                auto pt = resolve(ft->params[i + 1]);
+                if (pt->kind == TypeKind::Usize)
+                  check_usize_arg(at, c->line);
+                else if (pt->kind == TypeKind::I64)
+                  check_i64_arg(at, c->line);
+                else if (pt->kind == TypeKind::U8)
+                  check_u8_arg(at, c->line);
+                else
+                  unify(at, ft->params[i + 1], c->line);
+              }
+              return resolve(ft->ret);
+            }
+          }
+        }
         type_error(c->line, "undefined function '" + qname + "'");
+      }
       auto ft = resolve(it->second);
       if (ft->kind != TypeKind::Func)
         type_error(c->line, "'" + qname + "' is not callable");
@@ -957,6 +1222,8 @@ class Infer {
           auto pt = resolve(ft->params[i]);
           if (pt->kind == TypeKind::Usize)
             check_usize_arg(at, c->line);
+          else if (pt->kind == TypeKind::I64)
+            check_i64_arg(at, c->line);
           else if (pt->kind == TypeKind::U8)
             check_u8_arg(at, c->line);
           else
@@ -978,6 +1245,8 @@ class Infer {
         auto pt = resolve(ft->params[i]);
         if (pt->kind == TypeKind::Usize)
           check_usize_arg(at, c->line);
+        else if (pt->kind == TypeKind::I64)
+          check_i64_arg(at, c->line);
         else if (pt->kind == TypeKind::U8)
           check_u8_arg(at, c->line);
         else
@@ -986,6 +1255,11 @@ class Infer {
       return resolve(ft->ret);
     }
     if (auto* fg = dynamic_cast<FieldGet*>(e)) {
+      if (auto* nm = dynamic_cast<Name*>(fg->base.get())) {
+        std::string qname = nm->id + "." + fg->field;
+        auto cit = const_types.find(qname);
+        if (cit != const_types.end()) return resolve(cit->second);
+      }
       if (auto [et, vidx] = resolve_enum_variant(fg, fg->line); et) {
         if (!et->variant_fields[vidx].empty())
           type_error(fg->line,
@@ -1121,6 +1395,8 @@ class Infer {
         auto got = infer_expr(env, l->value.get());
         if (resolve(want)->kind == TypeKind::Usize)
           check_usize_arg(got, sl);
+        else if (resolve(want)->kind == TypeKind::I64)
+          check_i64_arg(got, sl);
         else if (resolve(want)->kind == TypeKind::U8)
           check_u8_arg(got, sl);
         else
@@ -1132,19 +1408,44 @@ class Infer {
       return;
     }
     if (auto* a = dynamic_cast<Assign*>(s)) {
+      if (const_types.count(a->name) ||
+          (!cur_mod_prefix.empty() && const_types.count(cur_mod_prefix + a->name)))
+        type_error(sl, "cannot assign to const '" + a->name + "'");
       if (!env.count(a->name))
         type_error(sl, "assignment to undefined '" + a->name + "'");
       unify(env[a->name], infer_expr(env, a->value.get()), sl);
       return;
     }
     if (auto* a = dynamic_cast<AugAssign*>(s)) {
+      if (const_types.count(a->name) ||
+          (!cur_mod_prefix.empty() && const_types.count(cur_mod_prefix + a->name)))
+        type_error(sl, "cannot assign to const '" + a->name + "'");
       if (!env.count(a->name))
         type_error(sl, "aug-assign to undefined '" + a->name + "'");
       auto t = env[a->name];
-      unify(t, infer_expr(env, a->value.get()), sl);
+      auto vt = infer_expr(env, a->value.get());
       auto r = resolve(t);
-      if (r->kind != TypeKind::Int && r->kind != TypeKind::Float)
-        type_error(sl, "aug-assign requires numeric type");
+      if (r->kind == TypeKind::U8)
+        check_u8_arg(vt, sl);
+      else if (r->kind == TypeKind::I64)
+        check_i64_arg(vt, sl);
+      else if (r->kind == TypeKind::Usize)
+        check_usize_arg(vt, sl);
+      else
+        unify(t, vt, sl);
+      r = resolve(t);
+      bool is_bit = (a->op == "&" || a->op == "|" || a->op == "^" ||
+                     a->op == "<<" || a->op == ">>");
+      if (is_bit) {
+        if (r->kind != TypeKind::Int && r->kind != TypeKind::I64 &&
+            r->kind != TypeKind::U8 && r->kind != TypeKind::Usize)
+          type_error(sl, a->op + "= requires int, i64, u8, or usize");
+      } else {
+        if (r->kind != TypeKind::Int && r->kind != TypeKind::I64 &&
+            r->kind != TypeKind::Float && r->kind != TypeKind::U8 &&
+            r->kind != TypeKind::Usize)
+          type_error(sl, "aug-assign requires numeric type");
+      }
       return;
     }
     if (auto* a = dynamic_cast<IndexAssign*>(s)) {
@@ -1246,8 +1547,8 @@ class Infer {
           auto sr = resolve(scrut_t);
           if (sr->kind == TypeKind::Var) {
             unify(scrut_t, Type::make(TypeKind::Int), pat.line);
-          } else if (sr->kind != TypeKind::Int && sr->kind != TypeKind::U8 &&
-                     sr->kind != TypeKind::Usize) {
+          } else if (sr->kind != TypeKind::Int && sr->kind != TypeKind::I64 &&
+                     sr->kind != TypeKind::U8 && sr->kind != TypeKind::Usize) {
             type_error(pat.line, "integer pattern cannot match " + type_str(sr));
           }
         } else if (pat.kind == PatternKind::Bool) {
@@ -1342,6 +1643,8 @@ std::string type_str(const TypePtr& t) {
   switch (t->kind) {
     case TypeKind::Int:
       return "int";
+    case TypeKind::I64:
+      return "i64";
     case TypeKind::U8:
       return "u8";
     case TypeKind::Usize:
@@ -1385,9 +1688,13 @@ TypedProgram typecheck(Program& program) {
   TypedProgram out;
   std::unordered_map<std::string, TypePtr> globals;
 
-  auto mod_prefix_of = [](const std::string& name) -> std::string {
-    auto dot = name.rfind('.');
-    return dot == std::string::npos ? std::string{} : name.substr(0, dot + 1);
+  auto mod_prefix_of = [&](const std::string& name) -> std::string {
+    auto first = name.find('.');
+    if (first == std::string::npos) return {};
+    std::string head = name.substr(0, first);
+    if (infer.struct_types.count(head) || infer.enum_types.count(head))
+      return {};
+    return name.substr(0, first + 1);
   };
 
   // Pre-register struct and enum names so fields/variants can reference each other
@@ -1435,6 +1742,65 @@ TypedProgram typecheck(Program& program) {
     }
   }
 
+  auto check_const_expr = [&](auto&& self, Expr* e, int line) -> void {
+    if (dynamic_cast<IntLit*>(e) || dynamic_cast<FloatLit*>(e) ||
+        dynamic_cast<BoolLit*>(e) || dynamic_cast<StringLit*>(e) ||
+        dynamic_cast<Name*>(e))
+      return;
+    if (auto* fg = dynamic_cast<FieldGet*>(e)) {
+      if (dynamic_cast<Name*>(fg->base.get())) return;
+    }
+    if (auto* u = dynamic_cast<UnaryOp*>(e)) {
+      self(self, u->operand.get(), line);
+      return;
+    }
+    if (auto* b = dynamic_cast<BinOp*>(e)) {
+      self(self, b->left.get(), line);
+      self(self, b->right.get(), line);
+      return;
+    }
+    type_error(line, "const initializer must be a constant expression");
+  };
+
+  for (auto& cd : program.consts) {
+    diag::switch_source(cd.source_file);
+    infer.cur_mod_prefix = mod_prefix_of(cd.name);
+    if (infer.struct_types.count(cd.name))
+      type_error(cd.line, "const '" + cd.name + "' conflicts with a struct");
+    if (infer.enum_types.count(cd.name))
+      type_error(cd.line, "const '" + cd.name + "' conflicts with an enum");
+    if (infer.const_types.count(cd.name))
+      type_error(cd.line, "duplicate const '" + cd.name + "'");
+    check_const_expr(check_const_expr, cd.value.get(), cd.line);
+    auto got = infer.resolve(infer.infer_expr(globals, cd.value.get()));
+    TypePtr final_t = got;
+    if (cd.ann) {
+      auto want = infer.resolve_ann(cd.ann.get(), cd.line);
+      if (want->kind == TypeKind::Usize)
+        infer.check_usize_arg(got, cd.line);
+      else if (want->kind == TypeKind::I64)
+        infer.check_i64_arg(got, cd.line);
+      else if (want->kind == TypeKind::U8)
+        infer.check_u8_arg(got, cd.line);
+      else
+        infer.unify(want, got, cd.line);
+      final_t = infer.resolve(want);
+    }
+    if (final_t->kind != TypeKind::Int && final_t->kind != TypeKind::I64 &&
+        final_t->kind != TypeKind::U8 && final_t->kind != TypeKind::Usize &&
+        final_t->kind != TypeKind::Float && final_t->kind != TypeKind::Bool &&
+        final_t->kind != TypeKind::String)
+      type_error(cd.line,
+                 "const type must be int, i64, u8, usize, float, bool, or str");
+    infer.const_types[cd.name] = final_t;
+    globals[cd.name] = final_t;
+    out.const_types[cd.name] = final_t;
+    TypedConst tc;
+    tc.def = &cd;
+    tc.type = final_t;
+    out.consts.push_back(tc);
+  }
+
   std::unordered_map<std::string, TypePtr> extern_sym_sigs;
   for (auto& fn : program.funcs) {
     diag::switch_source(fn.source_file);
@@ -1443,6 +1809,8 @@ TypedProgram typecheck(Program& program) {
       type_error(fn.line, "name '" + fn.name + "' conflicts with a struct");
     if (infer.enum_types.count(fn.name))
       type_error(fn.line, "name '" + fn.name + "' conflicts with an enum");
+    if (infer.const_types.count(fn.name))
+      type_error(fn.line, "name '" + fn.name + "' conflicts with a const");
     if (fn.is_extern) {
       if (fn.name == "main")
         type_error(fn.line, "extern def cannot be named 'main'");
@@ -1545,7 +1913,9 @@ TypedProgram typecheck(Program& program) {
     auto env = globals;
     for (size_t i = 0; i < fn.params.size(); ++i)
       env[fn.params[i].name] = ft->params[i];
+    infer.cur_ret_type = ft->ret;
     for (auto& st : fn.body) infer.check_stmt(env, st.get(), ft->ret, false);
+    infer.cur_ret_type = nullptr;
     for (auto& p : ft->params) {
       if (infer.resolve(p)->kind == TypeKind::Var)
         infer.unify(p, Type::make(TypeKind::Int));
