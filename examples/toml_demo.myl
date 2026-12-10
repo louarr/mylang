@@ -1,0 +1,175 @@
+import lib.toml
+import lib.fs
+import lib.os
+import lib.path
+
+def kind_name(v: ptr) -> str
+  match toml.kind(v)
+    case toml.TomlKind.None:
+      return "none"
+    case toml.TomlKind.Bool:
+      return "bool"
+    case toml.TomlKind.Int:
+      return "int"
+    case toml.TomlKind.Float:
+      return "float"
+    case toml.TomlKind.String:
+      return "string"
+    case toml.TomlKind.Array:
+      return "array"
+    case toml.TomlKind.Table:
+      return "table"
+  end
+end
+
+def main() -> int
+  # 1. Parse a realistic TOML v1.0 config covering tables, dotted keys,
+  #    array-of-tables, inline tables, multiline/literal strings,
+  #    hex/octal/binary/underscore ints, floats, booleans, arrays, comments.
+  let doc = "# Package manifest\n"
+  doc = doc + "title = \"mylang\"\n"
+  doc = doc + "enabled = true\n"
+  doc = doc + "max_workers = 1_024\n"
+  doc = doc + "mask = 0xff\n"
+  doc = doc + "perms = 0o755\n"
+  doc = doc + "bits = 0b1010_0101\n"
+  doc = doc + "ratio = 1.618\n"
+  doc = doc + "raw_path = 'C:\\Users\\dev\\bin'\n"
+  doc = doc + "notes = \"\"\"\nline one\nline two\"\"\"\n"
+  doc = doc + "tags = [\"compiler\", \"llvm\", \"native\",]\n"
+  doc = doc + "meta.author = \"Alice\"\n"
+  doc = doc + "meta.year = 2026\n"
+  doc = doc + "point = { x = 10, y = 20 }\n\n"
+  doc = doc + "[server]\n"
+  doc = doc + "host = \"127.0.0.1\"\n"
+  doc = doc + "port = 8080\n"
+  doc = doc + "tls = false\n\n"
+  doc = doc + "[server.limits]\n"
+  doc = doc + "timeout_ms = 5_000\n\n"
+  doc = doc + "[[plugins]]\n"
+  doc = doc + "name = \"fmt\"\n"
+  doc = doc + "priority = 1\n\n"
+  doc = doc + "[[plugins]]\n"
+  doc = doc + "name = \"lint\"\n"
+  doc = doc + "priority = 2\n"
+
+  match toml.parse(doc)
+    case toml.TomlResult.Err(msg):
+      print(f"parse error: {msg}")
+      return 1
+    case toml.TomlResult.Ok(root):
+      defer toml.free(root)
+
+      let title = toml.get_str(root, "title", "?")
+      let enabled = toml.get_bool(root, "enabled", false)
+      let mw = toml.get_int(root, "max_workers", 0)
+      let mask = toml.get_int(root, "mask", 0)
+      let perms = toml.get_int(root, "perms", 0)
+      let bits = toml.get_int(root, "bits", 0)
+      let ratio = toml.get_float(root, "ratio", 0.0)
+      let raw_path = toml.get_str(root, "raw_path", "")
+      let notes = toml.get_str(root, "notes", "")
+      let author = toml.get_str(root, "meta.author", "")
+      let year = toml.get_int(root, "meta.year", 0)
+      let px = toml.get_int(root, "point.x", 0)
+      let py = toml.get_int(root, "point.y", 0)
+      let host = toml.get_str(root, "server.host", "")
+      let port = toml.get_int(root, "server.port", 0)
+      let tls = toml.get_bool(root, "server.tls", true)
+      let timeout = toml.get_i64(root, "server.limits.timeout_ms", i64(0))
+      let fb = toml.get_str(root, "server.missing", "default")
+      let has_miss = toml.has_path(root, "server.missing")
+
+      print(f"root_kind={kind_name(root)}")
+      print(f"title={title}")
+      print(f"enabled={enabled}")
+      print(f"ints={mw},{mask},{perms},{bits}")
+      print(f"ratio={ratio}")
+      print(f"raw_path={raw_path}")
+      print(f"notes={notes}")
+      print(f"meta={author}:{year}")
+      print(f"point=({px},{py})")
+      print(f"server={host}:{port} tls={tls} timeout={timeout}")
+      print(f"fallback={fb} has_missing={has_miss}")
+
+      let tags = toml.get(root, "tags")
+      let t0 = toml.as_str(toml.at(tags, 0))
+      let t2 = toml.as_str(toml.at(tags, 2))
+      print(f"tags_len={toml.len(tags)} tags_0={t0} tags_2={t2}")
+
+      let plugins = toml.get(root, "plugins")
+      print(f"plugins_len={toml.len(plugins)}")
+      for i in 0..toml.len(plugins)
+        let p = toml.at(plugins, i)
+        let pname = toml.get_str(p, "name", "")
+        let pprio = toml.get_int(p, "priority", 0)
+        print(f"plugin[{i}]={pname}@{pprio}")
+      end
+  end
+
+  # 2. Construct DOM programmatically, stringify, and round-trip parse.
+  let cfg = toml.table()
+  defer toml.free(cfg)
+  toml.set(cfg, "app", toml.str_val("demo"))
+  toml.set(cfg, "debug", toml.bool_val(true))
+  toml.set(cfg, "retries", toml.int_val(3))
+
+  let ports = toml.array()
+  toml.push(ports, toml.int_val(80))
+  toml.push(ports, toml.int_val(443))
+  toml.set(cfg, "ports", ports)
+
+  let db = toml.table()
+  toml.set(db, "host", toml.str_val("localhost"))
+  toml.set(db, "pool", toml.int_val(16))
+  toml.set(cfg, "database", db)
+
+  let out = toml.stringify(cfg)
+  match toml.parse(out)
+    case toml.TomlResult.Ok(rt):
+      defer toml.free(rt)
+      let rt_app = toml.get_str(rt, "app", "")
+      let rt_dbg = toml.get_bool(rt, "debug", false)
+      let rt_ret = toml.get_int(rt, "retries", 0)
+      let rt_host = toml.get_str(rt, "database.host", "")
+      let rt_pool = toml.get_int(rt, "database.pool", 0)
+      let rt_ports = toml.get(rt, "ports")
+      let p0 = toml.as_int(toml.at(rt_ports, 0))
+      let p1 = toml.as_int(toml.at(rt_ports, 1))
+      print(f"rt_app={rt_app} rt_debug={rt_dbg} rt_retries={rt_ret}")
+      print(f"rt_db={rt_host}:{rt_pool}")
+      print(f"rt_ports={p0},{p1}")
+    case toml.TomlResult.Err(msg):
+      print(f"roundtrip error: {msg}")
+      return 1
+  end
+
+  # 3. parse_file round-trip using temp file.
+  let tmp_file = path.join(os.temp_dir(), f"mylang_toml_demo_{os.pid()}.toml")
+  let wrote = fs.write_text(tmp_file, out)
+  assert(wrote)
+  defer fs.remove(tmp_file)
+
+  match toml.parse_file(tmp_file)
+    case toml.TomlResult.Ok(fv):
+      defer toml.free(fv)
+      let fapp = toml.get_str(fv, "app", "")
+      let fpool = toml.get_int(fv, "database.pool", 0)
+      print(f"file_ok={fapp} pool={fpool}")
+    case toml.TomlResult.Err(msg):
+      print(f"parse_file error: {msg}")
+      return 1
+  end
+
+  # 4. Syntax error reporting with line number.
+  match toml.parse("ok = 1\nbad = [1, 2\n")
+    case toml.TomlResult.Ok(v):
+      toml.free(v)
+      print("unexpected ok")
+      return 1
+    case toml.TomlResult.Err(msg):
+      print(f"err_reported={len(msg) > 0}")
+  end
+
+  return 0
+end

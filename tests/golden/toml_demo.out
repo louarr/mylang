@@ -1,0 +1,21 @@
+root_kind=table
+title=mylang
+enabled=1
+ints=1024,255,493,165
+ratio=1.618
+raw_path=C:\Users\dev\bin
+notes=line one
+line two
+meta=Alice:2026
+point=(10,20)
+server=127.0.0.1:8080 tls=0 timeout=5000
+fallback=default has_missing=0
+tags_len=3 tags_0=compiler tags_2=native
+plugins_len=2
+plugin[0]=fmt@1
+plugin[1]=lint@2
+rt_app=demo rt_debug=1 rt_retries=3
+rt_db=localhost:16
+rt_ports=80,443
+file_ok=demo pool=16
+err_reported=1

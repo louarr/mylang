@@ -101,6 +101,7 @@ mylang_golden(closures_demo examples/closures_demo.myl tests/golden/closures_dem
 mylang_golden(path_demo examples/path_demo.myl tests/golden/path_demo.out)
 mylang_golden(args_demo examples/args_demo.myl tests/golden/args_demo.out)
 mylang_golden(os_sys_demo examples/os_sys_demo.myl tests/golden/os_sys_demo.out)
+mylang_golden(toml_demo examples/toml_demo.myl tests/golden/toml_demo.out)
 if(WIN32)
   mylang_golden(ffi_kernel32 examples/ffi_kernel32.myl tests/golden/ffi_kernel32.out)
   mylang_golden(ffi_win32_window examples/ffi_win32_window.myl tests/golden/ffi_win32_window.out)
