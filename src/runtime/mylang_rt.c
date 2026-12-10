@@ -1,3 +1,6 @@
+#include <stdio.h>
+#include <stdlib.h>
+
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -6,6 +9,12 @@
 #else
 #include <dlfcn.h>
 #endif
+
+void mylang_ffie_null_abort(const char* ctx) {
+  fprintf(stderr, "FFI error: null pointer (%s)\n", ctx ? ctx : "unknown");
+  fflush(stderr);
+  exit(1);
+}
 
 void* mylang_dlopen(const char* path) {
 #ifdef _WIN32
@@ -41,12 +50,10 @@ void* mylang_dlsym(void* handle, const char* name) {
   if (!name) return (void*)0;
 #ifdef _WIN32
   if (!handle) return win_dlsym_fallback(name);
-  void* p = win_dlsym_one((HMODULE)handle, name);
-  return p ? p : win_dlsym_fallback(name);
+  return win_dlsym_one((HMODULE)handle, name);
 #else
   if (!handle) return dlsym(RTLD_DEFAULT, name);
-  void* p = dlsym(handle, name);
-  return p ? p : dlsym(RTLD_DEFAULT, name);
+  return dlsym(handle, name);
 #endif
 }
 

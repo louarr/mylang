@@ -211,9 +211,33 @@ static std::vector<std::string> extra_link_args() {
   std::vector<std::string> out;
   if (const char* env = std::getenv("MYLANG_LDFLAGS")) {
     std::string s(env);
-    std::istringstream in(s);
-    std::string tok;
-    while (in >> tok) out.push_back(tok);
+    std::string cur;
+    bool in_quote = false;
+    for (size_t i = 0; i < s.size(); ++i) {
+      char c = s[i];
+      if (c == '"') {
+        in_quote = !in_quote;
+        continue;
+      }
+      if (!in_quote && (c == ' ' || c == '\t')) {
+        if (!cur.empty()) {
+          out.push_back(cur);
+          cur.clear();
+        }
+        continue;
+      }
+      cur.push_back(c);
+    }
+    if (!cur.empty()) out.push_back(cur);
+  }
+  return out;
+}
+
+static std::vector<std::string> dedupe_links(const std::vector<std::string>& libs) {
+  std::vector<std::string> out;
+  std::set<std::string> seen;
+  for (const auto& lib : libs) {
+    if (seen.insert(lib).second) out.push_back(lib);
   }
   return out;
 }
@@ -238,7 +262,7 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
   std::string clang = find_clang();
   std::vector<std::string> link_args = {ll_path.string(), "-O2",
                                         "-Wno-override-module"};
-  for (const auto& lib : program.links) link_args.push_back(lib);
+  for (const auto& lib : dedupe_links(program.links)) link_args.push_back(lib);
   for (const auto& arg : extra_link_args()) link_args.push_back(arg);
   link_args.push_back(runtime_c_file().string());
 #ifndef _WIN32

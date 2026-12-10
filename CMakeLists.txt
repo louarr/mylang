@@ -27,14 +27,24 @@ endif()
 
 enable_testing()
 
+if(WIN32)
+  set(MYLANG_RUN_GOLDEN
+      powershell -NoProfile -ExecutionPolicy Bypass
+      -File ${CMAKE_SOURCE_DIR}/tests/run_golden.ps1)
+  set(MYLANG_FEATURES_OUT ${CMAKE_BINARY_DIR}/features.exe)
+else()
+  set(MYLANG_RUN_GOLDEN
+      sh ${CMAKE_SOURCE_DIR}/tests/run_golden.sh)
+  set(MYLANG_FEATURES_OUT ${CMAKE_BINARY_DIR}/features)
+endif()
+
 function(mylang_golden name source expected)
   add_test(
     NAME ${name}
-    COMMAND powershell -NoProfile -ExecutionPolicy Bypass
-            -File ${CMAKE_SOURCE_DIR}/tests/run_golden.ps1
-            -Compiler $<TARGET_FILE:mylangc>
-            -Source ${CMAKE_SOURCE_DIR}/${source}
-            -Expected ${CMAKE_SOURCE_DIR}/${expected}
+    COMMAND ${MYLANG_RUN_GOLDEN}
+            $<TARGET_FILE:mylangc>
+            ${CMAKE_SOURCE_DIR}/${source}
+            ${CMAKE_SOURCE_DIR}/${expected}
   )
 endfunction()
 
@@ -46,8 +56,13 @@ mylang_golden(annotations examples/annotations.myl tests/golden/annotations.out)
 mylang_golden(import_demo examples/import_demo.myl tests/golden/import_demo.out)
 mylang_golden(ffi_puts examples/ffi_puts.myl tests/golden/ffi_puts.out)
 mylang_golden(ffi_dynamic examples/ffi_dynamic.myl tests/golden/ffi_dynamic.out)
-mylang_golden(ffi_kernel32 examples/ffi_kernel32.myl tests/golden/ffi_kernel32.out)
 mylang_golden(ffi_import_stubs examples/ffi_import_stubs.myl tests/golden/ffi_import_stubs.out)
+mylang_golden(array_ptr examples/array_ptr.myl tests/golden/array_ptr.out)
+mylang_golden(ffi_dlsym_miss examples/ffi_dlsym_miss.myl tests/golden/ffi_dlsym_miss.out)
+if(WIN32)
+  mylang_golden(ffi_kernel32 examples/ffi_kernel32.myl tests/golden/ffi_kernel32.out)
+endif()
+
 add_test(
   NAME check_hello
   COMMAND $<TARGET_FILE:mylangc> check ${CMAKE_SOURCE_DIR}/examples/hello.myl
@@ -55,5 +70,10 @@ add_test(
 add_test(
   NAME features_build
   COMMAND $<TARGET_FILE:mylangc> build ${CMAKE_SOURCE_DIR}/examples/features.myl
-          -o ${CMAKE_BINARY_DIR}/features.exe
+          -o ${MYLANG_FEATURES_OUT}
+)
+add_test(
+  NAME build_ffi_puts
+  COMMAND $<TARGET_FILE:mylangc> build ${CMAKE_SOURCE_DIR}/examples/ffi_puts.myl
+          -o ${CMAKE_BINARY_DIR}/ffi_puts_test${CMAKE_EXECUTABLE_SUFFIX}
 )

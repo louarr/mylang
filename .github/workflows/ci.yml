@@ -7,13 +7,32 @@ on:
     branches: [main]
 
 jobs:
-  build-test:
+  build-test-windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
       - name: Install LLVM clang
         run: choco install llvm -y
+
+      - name: Configure
+        run: cmake -S . -B build-cpp -G Ninja -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build-cpp
+
+      - name: Test
+        run: ctest --test-dir build-cpp --output-on-failure
+
+  build-test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build g++
 
       - name: Configure
         run: cmake -S . -B build-cpp -G Ninja -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Release

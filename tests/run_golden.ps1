@@ -13,6 +13,8 @@ foreach ($item in @($raw)) {
   $text = "$item"
   if ($text -match '^warning:') { continue }
   if ($text -match '^clang: warning:') { continue }
+  if ($text -match ': error:') { continue }
+  if ($text -match '\.myl: error:') { continue }
   $lines += $text
 }
 $actualText = ($lines -join "`n").TrimEnd() -replace "`r`n", "`n"

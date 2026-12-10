@@ -1,5 +1,6 @@
 #include "types.hpp"
 #include <stdexcept>
+#include <unordered_set>
 
 namespace {
 
@@ -7,6 +8,22 @@ bool ffi_scalar_type(const TypePtr& t) {
   return t->kind == TypeKind::Int || t->kind == TypeKind::Float ||
          t->kind == TypeKind::Bool || t->kind == TypeKind::String ||
          t->kind == TypeKind::Ptr;
+}
+
+bool ffi_extern_ret_type(const TypePtr& t) {
+  return ffi_scalar_type(t) || t->kind == TypeKind::Void;
+}
+
+const std::unordered_set<std::string>& compiler_reserved_syms() {
+  static const std::unordered_set<std::string> k = {
+      "printf",   "malloc",   "memcpy",      "strlen",    "strcmp",
+      "exit",     "snprintf", "atoi",        "mylang_dlopen", "mylang_dlsym",
+      "mylang_dlclose", "mylang_ffie_null_abort", "print", "len", "assert",
+      "str",      "int",      "dlopen",      "dlsym",     "dlclose",
+      "is_null",  "raw_call0", "raw_call0v", "raw_call1", "raw_call1s",
+      "raw_call1f", "raw_call2", "raw_call3", "raw_call4", "raw_call4isss",
+      "main"};
+  return k;
 }
 
 std::string callee_name(Expr* func) {
@@ -118,6 +135,7 @@ class Infer {
     if (a->name == "bool") return Type::make(TypeKind::Bool);
     if (a->name == "str") return Type::make(TypeKind::String);
     if (a->name == "ptr") return Type::make(TypeKind::Ptr);
+    if (a->name == "void") return Type::make(TypeKind::Void);
     auto it = struct_types.find(a->name);
     if (it != struct_types.end()) return resolve(it->second);
     throw std::runtime_error("unknown type '" + a->name + "'");
@@ -216,6 +234,13 @@ class Infer {
       if (qname.empty())
         throw std::runtime_error("only direct calls supported at line " +
                                  std::to_string(c->line));
+      if (qname == "is_null") {
+        if (c->args.size() != 1)
+          throw std::runtime_error("is_null expects one argument at line " +
+                                   std::to_string(c->line));
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
+        return Type::make(TypeKind::Bool);
+      }
       if (qname == "dlopen") {
         if (c->args.size() != 1)
           throw std::runtime_error("dlopen expects one argument at line " +
@@ -252,6 +277,14 @@ class Infer {
         unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
         unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Int));
         return Type::make(TypeKind::Int);
+      }
+      if (qname == "raw_call1f") {
+        if (c->args.size() != 2)
+          throw std::runtime_error("raw_call1f expects two arguments at line " +
+                                   std::to_string(c->line));
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
+        unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Float));
+        return Type::make(TypeKind::Float);
       }
       if (qname == "raw_call1s") {
         if (c->args.size() != 2)
@@ -619,22 +652,28 @@ TypedProgram typecheck(Program& program) {
     if (fn.is_extern) {
       if (fn.name == "main")
         throw std::runtime_error("extern def cannot be named 'main'");
+      std::string sym = fn.abi_name.empty() ? fn.name : fn.abi_name;
+      if (compiler_reserved_syms().count(sym))
+        throw std::runtime_error("extern def symbol '" + sym +
+                                 "' conflicts with a compiler/runtime name");
       if (!fn.ret_ann)
         throw std::runtime_error("extern def '" + fn.name +
                                  "' requires a return type annotation");
       auto ft = Type::make(TypeKind::Func);
       ft->ret = infer.resolve_ann(fn.ret_ann.get());
-      if (!ffi_scalar_type(infer.resolve(ft->ret)))
-        throw std::runtime_error("extern def '" + fn.name +
-                                 "' return type must be int, float, bool, or str");
+      if (!ffi_extern_ret_type(infer.resolve(ft->ret)))
+        throw std::runtime_error(
+            "extern def '" + fn.name +
+            "' return type must be int, float, bool, str, ptr, or void");
       for (auto& pd : fn.params) {
         if (!pd.ann)
           throw std::runtime_error("extern def '" + fn.name +
                                    "' requires types on all parameters");
         auto pt = infer.resolve_ann(pd.ann.get());
         if (!ffi_scalar_type(infer.resolve(pt)))
-          throw std::runtime_error("extern def '" + fn.name +
-                                   "' parameters must be int, float, bool, or str");
+          throw std::runtime_error(
+              "extern def '" + fn.name +
+              "' parameters must be int, float, bool, str, or ptr");
         ft->params.push_back(pt);
       }
       globals[fn.name] = ft;

@@ -1,0 +1,7 @@
+def main() -> int
+  let h = dlopen("")
+  let bad = dlsym(h, "mylang_no_such_symbol_abc")
+  assert(is_null(bad))
+  print(1)
+  return 0
+end

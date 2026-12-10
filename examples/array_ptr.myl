@@ -1,0 +1,8 @@
+def main() -> int
+  let h = dlopen("")
+  let puts_fn = dlsym(h, "puts")
+  assert(not is_null(puts_fn))
+  let xs = [puts_fn]
+  raw_call1s(xs[0], "array of ptr ok")
+  return 0
+end

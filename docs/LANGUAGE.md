@@ -111,8 +111,9 @@ end
 - `link "…"` adds a string argument to the `clang` link line (for example `-luser32` / `-lkernel32` with LLVM `clang` on Windows, `-lm` on Linux). `link` lines from imported `.myl` files are merged.
 - `extern def` has **no body** — only a signature terminated with `end`.
 - Every `extern def` parameter and the return type **must** be annotated.
-- Allowed FFI types: `int`, `float`, `bool`, `str`, `ptr`.
-- Calls use the host **C calling convention** (same as LLVM’s default C ABI).
+- Allowed FFI types: `int`, `float`, `bool`, `str`, `ptr`, and `void` (return only).
+- Calls use the host **C calling convention** (same as LLVM’s default C ABI). At the native boundary, `extern` **`bool` parameters and returns use `i32`** (Win32 `BOOL`-friendly).
+- `extern` symbols cannot reuse compiler/runtime names (`printf`, `atoi`, `dlopen`, `main`, …).
 - The LLVM symbol is the function name unless a qualified import renames the mylang binding (the C symbol stays the short name).
 
 ### 3.3 Dynamic libraries
@@ -122,17 +123,19 @@ Every linked executable includes a tiny C runtime (`mylang_rt.c`). Builtins:
 | Builtin | Signature | Behavior |
 |---------|-----------|----------|
 | `dlopen(path)` | `(str) -> ptr` | `LoadLibrary` / `dlopen`; `dlopen("")` loads the host C library (`ucrtbase.dll` / `libc.so.6`) |
-| `dlsym(lib, name)` | `(ptr, str) -> ptr` | `GetProcAddress` / `dlsym` |
+| `dlsym(lib, name)` | `(ptr, str) -> ptr` | `GetProcAddress` / `dlsym` on that handle (no fallback if the handle is non-null) |
+| `is_null(p)` | `(ptr) -> bool` | whether `p` is null |
 | `dlclose(lib)` | `(ptr) -> int` | `FreeLibrary` / `dlclose` (0 = success) |
 | `raw_call0(f)` | `(ptr) -> int` | C cdecl call `int f()` |
 | `raw_call1(f, a)` | `(ptr, int) -> int` | C cdecl `int f(int)` |
 | `raw_call1s(f, s)` | `(ptr, str) -> int` | C cdecl `int f(char*)` |
+| `raw_call1f(f, x)` | `(ptr, float) -> float` | C cdecl `double f(double)` |
 | `raw_call2(f, a, b)` | `(ptr, int, int) -> int` | C cdecl `int f(int, int)` |
 | `raw_call3` / `raw_call4` | `(ptr, int, …) -> int` | C cdecl `int f(int, …)` (3 or 4 int args) |
 | `raw_call4isss` | `(ptr, int, str, str, int) -> int` | e.g. `MessageBoxA` via `dlsym` |
 | `raw_call0v(f)` | `(ptr) -> void` | C cdecl `void f()` |
 
-`raw_call*` are low-level: the signature must match the real function or behavior is undefined. Prefer `extern def` when the symbol is available at link time.
+`raw_call*` are low-level: the signature must match the real function or behavior is undefined. A **null** function pointer aborts with an FFI error message. Prefer `extern def` when the symbol is available at link time.
 
 On Unix, the driver passes `-ldl` when linking. On Windows, `kernel32` is used via the system linker.
 
@@ -179,6 +182,7 @@ Types are **mostly inferred**. Optional annotations constrain types at `let`, on
 - `==` / `!=` on `str` compare contents
 - `and` / `or` / `not` require `bool` and short-circuit
 - Array literals unify element types; empty `[]` defaults element type to `int`
+- Array storage sizes use host pointer width (`ptr` / `str` → 8 bytes on 64-bit) and C-like struct layout for struct elements
 - Function parameter and return types are inferred from use (monomorphic)
 - Optional annotations override or constrain inference (must unify)
 
@@ -413,7 +417,7 @@ Compiler errors use `file:line:col` with a source line and caret when source is 
 Environment:
 
 - `MYLANG_CLANG` — path to `clang` used for IR verify and linking
-- `MYLANG_LDFLAGS` — extra whitespace-separated linker flags appended after `link "…"` entries
+- `MYLANG_LDFLAGS` — extra linker flags appended after `link "…"` entries (whitespace-separated; use `"quoted paths"` for spaces)
 
 ---
 
@@ -433,6 +437,14 @@ Not implemented (document when added):
 ---
 
 ## 13. Changelog
+
+### 0.11.0
+
+- Fix array element allocation size for `ptr`, `str`, and struct elements (64-bit-safe)
+- `is_null(ptr)`; `raw_call1f`; null-pointer abort in `raw_call*`; `dlsym` no longer masks failures on a valid handle
+- `extern def` → `void` returns; Win32 `bool` FFI lowered as `i32`; reserved symbol conflicts rejected
+- Linux CI job; portable golden runner script; `build_ffi_puts` link test; `array_ptr` / `ffi_dlsym_miss` goldens
+- Deduped `link` lines; quoted `MYLANG_LDFLAGS`; deterministic `ffi_kernel32` via `SetLastError(42)`
 
 ### 0.10.0
 
