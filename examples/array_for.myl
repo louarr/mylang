@@ -1,0 +1,13 @@
+def main()
+  let xs = [10, 20, 30,]
+  let sum = 0
+  for x in xs
+    sum += x
+  end
+  print(sum)
+
+  for i in 0..3
+    print(xs[i])
+  end
+  return 0
+end

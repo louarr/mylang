@@ -371,28 +371,85 @@ class ModuleGen {
   }
 
   void emit_for(FnGen& cg, For* stmt) {
-    auto* range = dynamic_cast<Range*>(stmt->range.get());
-    if (!range) throw std::runtime_error("for requires range");
-    auto [sty, start] = emit_expr(cg, range->start.get());
-    auto [ety, endv] = emit_expr(cg, range->end_excl.get());
-    (void)sty;
-    (void)ety;
-    auto slot = ensure_local(cg, stmt->var, "i32");
-    cg.lines.push_back("  store i32 " + start + ", ptr " + slot);
+    if (auto* range = dynamic_cast<Range*>(stmt->iterable.get())) {
+      auto [sty, start] = emit_expr(cg, range->start.get());
+      auto [ety, endv] = emit_expr(cg, range->end_excl.get());
+      (void)sty;
+      (void)ety;
+      auto slot = ensure_local(cg, stmt->var, "i32");
+      cg.lines.push_back("  store i32 " + start + ", ptr " + slot);
 
-    std::string head = cg.label("forhead");
-    std::string body = cg.label("forbody");
-    std::string step = cg.label("forstep");
-    std::string end = cg.label("forend");
+      std::string head = cg.label("forhead");
+      std::string body = cg.label("forbody");
+      std::string step = cg.label("forstep");
+      std::string end = cg.label("forend");
+      cg.lines.push_back("  br label %" + head);
+      cg.lines.push_back(head + ":");
+      std::string cur = cg.fresh();
+      cg.lines.push_back("  " + cur + " = load i32, ptr " + slot);
+      std::string cmp = cg.fresh();
+      cg.lines.push_back("  " + cmp + " = icmp slt i32 " + cur + ", " + endv);
+      cg.lines.push_back("  br i1 " + cmp + ", label %" + body + ", label %" +
+                         end);
+      cg.lines.push_back(body + ":");
+      cg.loops.push_back({step, end});
+      cg.terminated = false;
+      for (auto& st : stmt->body) {
+        if (cg.terminated) break;
+        emit_stmt(cg, st.get());
+      }
+      if (!cg.terminated) cg.lines.push_back("  br label %" + step);
+      cg.lines.push_back(step + ":");
+      std::string cur2 = cg.fresh();
+      cg.lines.push_back("  " + cur2 + " = load i32, ptr " + slot);
+      std::string nxt = cg.fresh();
+      cg.lines.push_back("  " + nxt + " = add i32 " + cur2 + ", 1");
+      cg.lines.push_back("  store i32 " + nxt + ", ptr " + slot);
+      cg.lines.push_back("  br label %" + head);
+      cg.loops.pop_back();
+      cg.lines.push_back(end + ":");
+      cg.terminated = false;
+      return;
+    }
+
+    // for x in array
+    std::string elem_ty = "i32";
+    if (auto* nm = dynamic_cast<Name*>(stmt->iterable.get())) {
+      if (cg.array_elem.count(nm->id)) elem_ty = cg.array_elem[nm->id];
+    }
+    auto [aty, arr] = emit_expr(cg, stmt->iterable.get());
+    (void)aty;
+    if (array_elem_ty_.count(arr)) elem_ty = array_elem_ty_[arr];
+    cg.array_elem[stmt->var] = elem_ty;
+
+    std::string len = cg.fresh();
+    cg.lines.push_back("  " + len + " = extractvalue %Array " + arr + ", 0");
+    std::string data = cg.fresh();
+    cg.lines.push_back("  " + data + " = extractvalue %Array " + arr + ", 1");
+
+    auto idx_slot = ensure_local(cg, stmt->var + ".__i", "i32");
+    cg.lines.push_back("  store i32 0, ptr " + idx_slot);
+    auto var_slot = ensure_local(cg, stmt->var, elem_ty);
+
+    std::string head = cg.label("forarr.head");
+    std::string body = cg.label("forarr.body");
+    std::string step = cg.label("forarr.step");
+    std::string end = cg.label("forarr.end");
     cg.lines.push_back("  br label %" + head);
     cg.lines.push_back(head + ":");
     std::string cur = cg.fresh();
-    cg.lines.push_back("  " + cur + " = load i32, ptr " + slot);
+    cg.lines.push_back("  " + cur + " = load i32, ptr " + idx_slot);
     std::string cmp = cg.fresh();
-    cg.lines.push_back("  " + cmp + " = icmp slt i32 " + cur + ", " + endv);
+    cg.lines.push_back("  " + cmp + " = icmp slt i32 " + cur + ", " + len);
     cg.lines.push_back("  br i1 " + cmp + ", label %" + body + ", label %" +
                        end);
     cg.lines.push_back(body + ":");
+    std::string ptr = cg.fresh();
+    cg.lines.push_back("  " + ptr + " = getelementptr inbounds " + elem_ty +
+                       ", ptr " + data + ", i32 " + cur);
+    std::string val = cg.fresh();
+    cg.lines.push_back("  " + val + " = load " + elem_ty + ", ptr " + ptr);
+    cg.lines.push_back("  store " + elem_ty + " " + val + ", ptr " + var_slot);
     cg.loops.push_back({step, end});
     cg.terminated = false;
     for (auto& st : stmt->body) {
@@ -402,10 +459,10 @@ class ModuleGen {
     if (!cg.terminated) cg.lines.push_back("  br label %" + step);
     cg.lines.push_back(step + ":");
     std::string cur2 = cg.fresh();
-    cg.lines.push_back("  " + cur2 + " = load i32, ptr " + slot);
+    cg.lines.push_back("  " + cur2 + " = load i32, ptr " + idx_slot);
     std::string nxt = cg.fresh();
     cg.lines.push_back("  " + nxt + " = add i32 " + cur2 + ", 1");
-    cg.lines.push_back("  store i32 " + nxt + ", ptr " + slot);
+    cg.lines.push_back("  store i32 " + nxt + ", ptr " + idx_slot);
     cg.lines.push_back("  br label %" + head);
     cg.loops.pop_back();
     cg.lines.push_back(end + ":");

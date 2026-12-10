@@ -24,8 +24,14 @@ cmake --build build-cpp
 ./build-cpp/mylangc build examples/hello.myl -o out/hello.exe
 ./out/hello.exe
 
-./build-cpp/mylangc ir examples/factorial.myl -o out/factorial.ll
-./build-cpp/mylangc build examples/features.myl -o out/features.exe
+./build-cpp/mylangc run examples/factorial.myl
+./build-cpp/mylangc ir examples/array_for.myl -o out/array_for.ll
+```
+
+## Tests
+
+```bash
+ctest --test-dir build-cpp --output-on-failure
 ```
 
 ## Quick taste
@@ -34,6 +40,9 @@ cmake --build build-cpp
 def main()
   let xs = [1, 2, 3,]
   xs[0] = 10
+  for x in xs
+    print(x)
+  end
   for i in 0..len(xs)
     print(xs[i])
   end

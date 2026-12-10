@@ -217,14 +217,16 @@ class Parser {
     s->line = start.line;
     s->var = expect(TokKind::Ident, "expected loop variable").value;
     expect(TokKind::In, "expected 'in'");
-    ExprPtr start_e = parse_expr();
-    expect(TokKind::DotDot, "expected '..' in for range");
-    ExprPtr end_e = parse_expr();
-    auto range = std::make_unique<Range>();
-    range->line = start.line;
-    range->start = std::move(start_e);
-    range->end_excl = std::move(end_e);
-    s->range = std::move(range);
+    ExprPtr first = parse_expr();
+    if (match(TokKind::DotDot)) {
+      auto range = std::make_unique<Range>();
+      range->line = start.line;
+      range->start = std::move(first);
+      range->end_excl = parse_expr();
+      s->iterable = std::move(range);
+    } else {
+      s->iterable = std::move(first);
+    }
     skip_nl();
     s->body = parse_block({TokKind::End});
     expect(TokKind::End, "expected 'end' to close for");

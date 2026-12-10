@@ -292,8 +292,16 @@ class Infer {
       return;
     }
     if (auto* f = dynamic_cast<For*>(s)) {
-      infer_expr(env, f->range.get());
-      env[f->var] = Type::make(TypeKind::Int);
+      if (dynamic_cast<Range*>(f->iterable.get())) {
+        infer_expr(env, f->iterable.get());
+        env[f->var] = Type::make(TypeKind::Int);
+      } else {
+        auto it = infer_expr(env, f->iterable.get());
+        auto arr = Type::make(TypeKind::Array);
+        arr->elem = fresh();
+        unify(it, arr);
+        env[f->var] = resolve(arr->elem);
+      }
       for (auto& st : f->body) check_stmt(env, st.get(), ret, true);
       return;
     }

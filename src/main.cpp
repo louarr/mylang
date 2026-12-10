@@ -12,7 +12,8 @@ static void usage() {
   std::cerr
       << "mylangc — mylang compiler (C++)\n"
       << "  mylangc build <input.myl> -o <out.exe> [--emit-ir <out.ll>]\n"
-      << "  mylangc ir <input.myl> [-o <out.ll>]\n";
+      << "  mylangc ir <input.myl> [-o <out.ll>]\n"
+      << "  mylangc run <input.myl>\n";
 }
 
 static std::string read_file(const fs::path& p) {
@@ -82,6 +83,13 @@ int main(int argc, char** argv) {
         std::cout << ll;
       }
       return 0;
+    }
+    if (args[0] == "run") {
+      if (args.size() != 2) {
+        usage();
+        return 1;
+      }
+      return run_program(read_file(args[1]));
     }
     usage();
     return 1;

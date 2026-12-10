@@ -97,7 +97,7 @@ struct While : Stmt {
 };
 struct For : Stmt {
   std::string var;
-  ExprPtr range; // Range expr
+  ExprPtr iterable;  // Range (lo..hi) or array expression
   std::vector<StmtPtr> body;
 };
 

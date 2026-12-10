@@ -82,8 +82,22 @@ void build_executable(const std::string& source, const fs::path& output,
   }
 
   std::string clang = find_clang();
-  int rc = run_process(clang, {ll_path.string(), "-O2", "-o", output.string()});
+  int rc = run_process(
+      clang, {ll_path.string(), "-O2", "-Wno-override-module", "-o",
+              output.string()});
   if (rc != 0)
     throw std::runtime_error("clang failed while linking executable (exit " +
                              std::to_string(rc) + ")");
+}
+
+int run_program(const std::string& source) {
+  fs::path tmp_dir = fs::temp_directory_path() / "mylangc";
+  fs::create_directories(tmp_dir);
+#ifdef _WIN32
+  fs::path exe = tmp_dir / "run.exe";
+#else
+  fs::path exe = tmp_dir / "run";
+#endif
+  build_executable(source, exe, nullptr);
+  return run_process(exe.string(), {});
 }

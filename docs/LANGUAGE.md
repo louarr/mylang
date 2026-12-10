@@ -225,13 +225,23 @@ end
 
 ### 6.6 `for`
 
+Integer range (exclusive end, Python `range`-like):
+
 ```text
 for i in lo..hi
   ...
 end
 ```
 
-Iterates integer `i` from `lo` inclusive to `hi` **exclusive** (Python `range`-like). `break` / `continue` are allowed.
+Iterate array elements (binds each element; does not yield indices):
+
+```text
+for x in xs
+  ...
+end
+```
+
+`break` / `continue` are allowed in both forms.
 
 ### 6.7 Expression statements
 
@@ -279,7 +289,11 @@ end
 ```text
 mylangc build <file.myl> -o <out.exe> [--emit-ir <out.ll>]
 mylangc ir <file.myl> [-o <out.ll>]
+mylangc run <file.myl>
 ```
+
+- `build` / `ir`: compile only  
+- `run`: compile to a temp executable, execute it, and propagate the process exit code (program stdout/stderr pass through)
 
 Pipeline: lex → parse → typecheck/infer → emit LLVM IR → `clang -O2` link.
 
@@ -294,7 +308,6 @@ Not implemented (document when added):
 - Generics / polymorphism beyond monomorphic inference
 - Type annotations
 - Closures / nested `def`
-- `for` over arrays (only integer ranges)
 - Dictionaries / sets
 - Exceptions
 - Parallelism
@@ -303,6 +316,13 @@ Not implemented (document when added):
 ---
 
 ## 12. Changelog
+
+### 0.3.0
+
+- `for x in xs` iterates array elements
+- `mylangc run` compiles and executes in one step
+- Golden stdout tests via CTest (`tests/golden/`, `tests/run_golden.ps1`)
+- Example `examples/array_for.myl`
 
 ### 0.2.0
 

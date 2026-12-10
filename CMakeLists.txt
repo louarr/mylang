@@ -22,6 +22,23 @@ else()
 endif()
 
 enable_testing()
-add_test(NAME hello COMMAND mylangc build ${CMAKE_SOURCE_DIR}/examples/hello.myl -o ${CMAKE_BINARY_DIR}/hello.exe)
-add_test(NAME factorial COMMAND mylangc build ${CMAKE_SOURCE_DIR}/examples/factorial.myl -o ${CMAKE_BINARY_DIR}/factorial.exe)
-add_test(NAME features COMMAND mylangc build ${CMAKE_SOURCE_DIR}/examples/features.myl -o ${CMAKE_BINARY_DIR}/features.exe)
+
+function(mylang_golden name source expected)
+  add_test(
+    NAME ${name}
+    COMMAND powershell -NoProfile -ExecutionPolicy Bypass
+            -File ${CMAKE_SOURCE_DIR}/tests/run_golden.ps1
+            -Compiler $<TARGET_FILE:mylangc>
+            -Source ${CMAKE_SOURCE_DIR}/${source}
+            -Expected ${CMAKE_SOURCE_DIR}/${expected}
+  )
+endfunction()
+
+mylang_golden(hello examples/hello.myl tests/golden/hello.out)
+mylang_golden(factorial examples/factorial.myl tests/golden/factorial.out)
+mylang_golden(array_for examples/array_for.myl tests/golden/array_for.out)
+add_test(
+  NAME features_build
+  COMMAND $<TARGET_FILE:mylangc> build ${CMAKE_SOURCE_DIR}/examples/features.myl
+          -o ${CMAKE_BINARY_DIR}/features.exe
+)
