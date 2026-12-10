@@ -120,6 +120,17 @@ static void append_program(Program& dst, Program src, const fs::path& from,
     }
     dst.structs.push_back(std::move(copy));
   }
+  for (auto& e : src.enums) {
+    EnumDef copy = std::move(e);
+    if (copy.source_file.empty()) copy.source_file = from.string();
+    if (!prefix.empty()) copy.name = prefix + "." + copy.name;
+    for (auto& existing : dst.enums) {
+      if (existing.name == copy.name)
+        diag::fail(0, 0, "duplicate enum '" + copy.name + "' from " +
+                             from.string());
+    }
+    dst.enums.push_back(std::move(copy));
+  }
   for (auto& f : src.funcs) {
     FunctionDef copy = std::move(f);
     if (copy.source_file.empty()) copy.source_file = from.string();

@@ -1,0 +1,16 @@
+enum Color
+  Red
+  Green
+  Blue
+end
+
+def main() -> int
+  let c = Color.Red
+  match c
+    case Color.Red:
+      print(1)
+    case Color.Green:
+      print(2)
+  end
+  return 0
+end

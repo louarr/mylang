@@ -87,6 +87,7 @@ mylang_golden(ffi_defer examples/ffi_defer.myl tests/golden/ffi_defer.out)
 mylang_golden(ffi_dyn_typed examples/ffi_dyn_typed.myl tests/golden/ffi_dyn_typed.out)
 mylang_golden(ffi_file_io examples/ffi_file_io.myl tests/golden/ffi_file_io.out)
 mylang_golden(u8_and_io_result examples/u8_and_io_result.myl tests/golden/u8_and_io_result.out)
+mylang_golden(enum_match examples/enum_match.myl tests/golden/enum_match.out)
 if(WIN32)
   mylang_golden(ffi_kernel32 examples/ffi_kernel32.myl tests/golden/ffi_kernel32.out)
   mylang_golden(ffi_win32_window examples/ffi_win32_window.myl tests/golden/ffi_win32_window.out)
@@ -168,6 +169,12 @@ add_test(
   COMMAND ${MYLANG_EXPECT_FAIL_CARET}
           $<TARGET_FILE:mylangc>
           ${CMAKE_SOURCE_DIR}/examples/bad_extern_dyn_as.myl
+)
+add_test(
+  NAME compile_fail_match_nonexhaustive_caret
+  COMMAND ${MYLANG_EXPECT_FAIL_CARET}
+          $<TARGET_FILE:mylangc>
+          ${CMAKE_SOURCE_DIR}/examples/bad_match_nonexhaustive.myl
 )
 
 add_test(

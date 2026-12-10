@@ -122,6 +122,49 @@ struct For : Stmt {
   std::vector<StmtPtr> body;
 };
 
+enum class PatternKind {
+  Wildcard,  // _
+  Int,       // 42 or -1
+  Bool,      // true / false
+  String,    // "abc"
+  Variant    // Enum.Variant or mod.Enum.Variant or Enum.Variant(a, b)
+};
+
+struct Pattern {
+  PatternKind kind = PatternKind::Wildcard;
+  int line = 0;
+  long long int_val = 0;
+  bool bool_val = false;
+  std::string str_val;
+  std::string enum_name;
+  std::string variant_name;
+  std::vector<std::string> bindings;
+};
+
+struct MatchArm {
+  Pattern pat;
+  std::vector<StmtPtr> body;
+  int line = 0;
+};
+
+struct Match : Stmt {
+  ExprPtr scrutinee;
+  std::vector<MatchArm> arms;
+};
+
+struct VariantDef {
+  std::string name;
+  std::vector<TypeAnnPtr> fields;
+  int line = 0;
+};
+
+struct EnumDef {
+  std::string name;
+  std::vector<VariantDef> variants;
+  int line = 0;
+  std::string source_file;
+};
+
 struct FieldDef {
   std::string name;
   TypeAnnPtr ann;
@@ -164,5 +207,6 @@ struct Program {
   std::vector<ImportDecl> imports;
   std::vector<std::string> links;  // linker inputs from link "..."
   std::vector<StructDef> structs;
+  std::vector<EnumDef> enums;
   std::vector<FunctionDef> funcs;
 };

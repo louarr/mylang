@@ -21,71 +21,68 @@ extern def seek as "mylang_fs_seek"(f: ptr, off: usize, whence: int) -> int
 extern def tell as "mylang_fs_tell"(f: ptr) -> usize
 extern def flush as "mylang_fs_flush"(f: ptr) -> int
 
-struct IoResult
-  ok: bool
-  err: str
+enum IoResult
+  Ok
+  Err(str)
 end
 
-struct TextResult
-  ok: bool
-  value: str
-  err: str
+enum TextResult
+  Ok(str)
+  Err(str)
 end
 
-struct BytesResult
-  ok: bool
-  data: [u8]
-  err: str
+enum BytesResult
+  Ok([u8])
+  Err(str)
 end
 
-struct FileResult
-  ok: bool
-  handle: ptr
-  err: str
+enum FileResult
+  Ok(ptr)
+  Err(str)
 end
 
 def try_write_text(path: str, content: str) -> IoResult
   if write_text(path, content)
-    return IoResult(true, "")
+    return IoResult.Ok
   end
-  return IoResult(false, last_error())
+  return IoResult.Err(last_error())
 end
 
 def try_append_text(path: str, content: str) -> IoResult
   if append_text(path, content)
-    return IoResult(true, "")
+    return IoResult.Ok
   end
-  return IoResult(false, last_error())
+  return IoResult.Err(last_error())
 end
 
 def try_read_text(path: str) -> TextResult
   let p = read_text(path)
   if is_null(p)
-    return TextResult(false, "", last_error())
+    return TextResult.Err(last_error())
   end
-  return TextResult(true, ptr_to_str(p), "")
+  return TextResult.Ok(ptr_to_str(p))
 end
 
 def try_write_u8(path: str, data: [u8]) -> IoResult
   if write_bytes(path, array_ptr(data), len(data))
-    return IoResult(true, "")
+    return IoResult.Ok
   end
-  return IoResult(false, last_error())
+  return IoResult.Err(last_error())
 end
 
 def try_read_u8(path: str) -> BytesResult
   let n: usize = 0
   let p = read_bytes(path, addr_of(n))
   if is_null(p)
-    return BytesResult(false, bytes_from_ptr(null(), 0), last_error())
+    return BytesResult.Err(last_error())
   end
-  return BytesResult(true, bytes_from_ptr(p, n), "")
+  return BytesResult.Ok(bytes_from_ptr(p, n))
 end
 
 def try_open(path: str, mode: str) -> FileResult
   let h = open(path, mode)
   if is_null(h)
-    return FileResult(false, null(), last_error())
+    return FileResult.Err(last_error())
   end
-  return FileResult(true, h, "")
+  return FileResult.Ok(h)
 end

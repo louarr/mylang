@@ -16,6 +16,7 @@ enum class TypeKind {
   Ptr,
   Array,
   Struct,
+  Enum,
   Func,
   Var
 };
@@ -27,6 +28,9 @@ struct Type {
   std::string struct_name;                    // Struct
   std::vector<std::string> field_names;       // Struct
   std::vector<std::shared_ptr<Type>> fields;  // Struct field types
+  std::string enum_name;                      // Enum
+  std::vector<std::string> variant_names;     // Enum
+  std::vector<std::vector<std::shared_ptr<Type>>> variant_fields;  // Enum
   std::vector<std::shared_ptr<Type>> params;  // Func
   std::shared_ptr<Type> ret;                  // Func
   bool is_variadic = false;                   // Func (extern only)
@@ -51,11 +55,18 @@ struct TypedStruct {
   TypePtr type;
 };
 
+struct TypedEnum {
+  EnumDef* def = nullptr;
+  TypePtr type;
+};
+
 struct TypedProgram {
   std::vector<TypedStruct> structs;
+  std::vector<TypedEnum> enums;
   std::vector<TypedFunc> funcs;
   std::unordered_map<std::string, TypePtr> globals;
   std::unordered_map<std::string, TypePtr> struct_types;
+  std::unordered_map<std::string, TypePtr> enum_types;
 };
 
 std::string type_str(const TypePtr& t);

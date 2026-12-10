@@ -28,6 +28,26 @@ std::string callee_name(Expr* func) {
   return {};
 }
 
+bool extract_dotted_path_cg(Expr* e, std::vector<std::string>& out) {
+  if (auto* nm = dynamic_cast<Name*>(e)) {
+    out.push_back(nm->id);
+    return true;
+  }
+  if (auto* fg = dynamic_cast<FieldGet*>(e)) {
+    if (!extract_dotted_path_cg(fg->base.get(), out)) return false;
+    out.push_back(fg->field);
+    return true;
+  }
+  return false;
+}
+
+bool is_unit_enum(const TypePtr& t) {
+  for (const auto& vf : t->variant_fields) {
+    if (!vf.empty()) return false;
+  }
+  return true;
+}
+
 std::string llvm_type(const TypePtr& t) {
   switch (t->kind) {
     case TypeKind::Int:
@@ -48,6 +68,8 @@ std::string llvm_type(const TypePtr& t) {
       return "%Array";  // {i32, ptr}
     case TypeKind::Struct:
       return llvm_struct_ty_name(t->struct_name);
+    case TypeKind::Enum:
+      return is_unit_enum(t) ? "i32" : llvm_struct_ty_name(t->enum_name);
     case TypeKind::Void:
       return "void";
     default:
@@ -101,7 +123,8 @@ class ModuleGen {
       }
     }
     for (auto& ts : typed_.structs) structs_[ts.def->name] = ts.type;
-    compute_struct_sizes();
+    for (auto& te : typed_.enums) enums_[te.def->name] = te.type;
+    compute_type_sizes();
   }
 
   std::string emit() {
@@ -118,6 +141,12 @@ class ModuleGen {
         out << llvm_type(ts.type->fields[i]);
       }
       out << " }\n";
+    }
+    for (auto& te : typed_.enums) {
+      if (is_unit_enum(te.type)) continue;
+      int words = enum_payload_words_[te.def->name];
+      out << llvm_struct_ty_name(te.def->name) << " = type { i32, ["
+          << words << " x i64] }\n";
     }
     auto need_c_sym = [&](const std::string& sym) {
       return extern_c_syms_.count(sym) == 0;
@@ -174,6 +203,10 @@ class ModuleGen {
   std::unordered_map<std::string, TypePtr> structs_;
   std::unordered_map<std::string, int> struct_bytes_;
   std::unordered_map<std::string, int> struct_aligns_;
+  std::unordered_map<std::string, TypePtr> enums_;
+  std::unordered_map<std::string, int> enum_bytes_;
+  std::unordered_map<std::string, int> enum_aligns_;
+  std::unordered_map<std::string, int> enum_payload_words_;
   std::vector<std::string> globals_;
   std::vector<std::string> functions_;
   std::unordered_map<std::string, std::pair<std::string, int>> strings_;
@@ -209,6 +242,10 @@ class ModuleGen {
       auto it = struct_aligns_.find(t->struct_name);
       if (it != struct_aligns_.end()) return it->second;
     }
+    if (t->kind == TypeKind::Enum) {
+      auto it = enum_aligns_.find(t->enum_name);
+      if (it != enum_aligns_.end()) return it->second;
+    }
     int sz = field_size_bytes(t);
     if (sz >= 8) return 8;
     if (sz >= 4) return 4;
@@ -238,12 +275,24 @@ class ModuleGen {
           throw std::runtime_error("unknown struct size for " + t->struct_name);
         return it->second;
       }
+      case TypeKind::Enum: {
+        auto it = enum_bytes_.find(t->enum_name);
+        if (it == enum_bytes_.end())
+          throw std::runtime_error("unknown enum size for " + t->enum_name);
+        return it->second;
+      }
       default:
         throw std::runtime_error("cannot size array of " + type_str(t));
     }
   }
 
-  void compute_struct_sizes() {
+  bool type_size_ready(const TypePtr& t) const {
+    if (t->kind == TypeKind::Struct) return struct_bytes_.count(t->struct_name) != 0;
+    if (t->kind == TypeKind::Enum) return enum_bytes_.count(t->enum_name) != 0;
+    return true;
+  }
+
+  void compute_type_sizes() {
     bool progress = true;
     while (progress) {
       progress = false;
@@ -251,8 +300,7 @@ class ModuleGen {
         if (struct_bytes_.count(ts.def->name)) continue;
         bool ready = true;
         for (auto& f : ts.type->fields) {
-          if (f->kind == TypeKind::Struct &&
-              !struct_bytes_.count(f->struct_name)) {
+          if (!type_size_ready(f)) {
             ready = false;
             break;
           }
@@ -272,6 +320,46 @@ class ModuleGen {
         struct_aligns_[ts.def->name] = max_al;
         progress = true;
       }
+      for (auto& te : typed_.enums) {
+        if (enum_bytes_.count(te.def->name)) continue;
+        if (is_unit_enum(te.type)) {
+          enum_bytes_[te.def->name] = 4;
+          enum_aligns_[te.def->name] = 4;
+          enum_payload_words_[te.def->name] = 0;
+          progress = true;
+          continue;
+        }
+        bool ready = true;
+        for (auto& vf : te.type->variant_fields) {
+          for (auto& f : vf) {
+            if (!type_size_ready(f)) {
+              ready = false;
+              break;
+            }
+          }
+          if (!ready) break;
+        }
+        if (!ready) continue;
+        int max_payload = 0;
+        for (auto& vf : te.type->variant_fields) {
+          int off = 0;
+          int max_al = 1;
+          for (auto& f : vf) {
+            int al = field_align_bytes(f);
+            int sz = field_size_bytes(f);
+            max_al = std::max(max_al, al);
+            off = (off + al - 1) / al * al;
+            off += sz;
+          }
+          off = (off + max_al - 1) / max_al * max_al;
+          max_payload = std::max(max_payload, off);
+        }
+        int words = std::max(1, (max_payload + 7) / 8);
+        enum_payload_words_[te.def->name] = words;
+        enum_bytes_[te.def->name] = 8 + 8 * words;
+        enum_aligns_[te.def->name] = 8;
+        progress = true;
+      }
     }
   }
 
@@ -282,6 +370,9 @@ class ModuleGen {
     if (llvm_ty == "i32") return 4;
     if (llvm_ty == "i8" || llvm_ty == "i1") return 1;
     for (const auto& [name, sz] : struct_bytes_) {
+      if (llvm_struct_ty_name(name) == llvm_ty) return sz;
+    }
+    for (const auto& [name, sz] : enum_bytes_) {
       if (llvm_struct_ty_name(name) == llvm_ty) return sz;
     }
     return 8;
@@ -349,6 +440,12 @@ class ModuleGen {
       emit_defers(cg);
       if (cg.ret_ty == "void")
         cg.lines.push_back("  ret void");
+      else if (cg.ret_ty == "ptr")
+        cg.lines.push_back("  ret ptr null");
+      else if (cg.ret_ty == "double")
+        cg.lines.push_back("  ret double 0.0");
+      else if (!cg.ret_ty.empty() && cg.ret_ty[0] == '%')
+        cg.lines.push_back("  ret " + cg.ret_ty + " zeroinitializer");
       else
         cg.lines.push_back("  ret " + cg.ret_ty + " 0");
     }
@@ -356,6 +453,103 @@ class ModuleGen {
     std::ostringstream body;
     for (auto& l : cg.lines) body << l << "\n";
     functions_.push_back(body.str());
+  }
+
+  void hoist_alloca(FnGen& cg, const std::string& slot, const std::string& ty) {
+    cg.lines.insert(cg.lines.begin() + 2, "  " + slot + " = alloca " + ty);
+  }
+
+  std::string mod_prefix_of(const FnGen& cg) const {
+    if (auto dot = cg.name.rfind('.'); dot != std::string::npos)
+      return cg.name.substr(0, dot + 1);
+    return {};
+  }
+
+  TypePtr find_enum_cg(const FnGen& cg, const std::string& name) const {
+    auto it = enums_.find(name);
+    if (it != enums_.end()) return it->second;
+    std::string mp = mod_prefix_of(cg);
+    if (!mp.empty()) {
+      auto mit = enums_.find(mp + name);
+      if (mit != enums_.end()) return mit->second;
+    }
+    return nullptr;
+  }
+
+  std::pair<TypePtr, size_t> resolve_enum_variant_cg(const FnGen& cg,
+                                                     Expr* e) const {
+    std::vector<std::string> parts;
+    if (!extract_dotted_path_cg(e, parts)) return {nullptr, 0};
+    TypePtr et;
+    std::string vname;
+    if (parts.size() == 2) {
+      et = find_enum_cg(cg, parts[0]);
+      vname = parts[1];
+    } else if (parts.size() == 3) {
+      et = find_enum_cg(cg, parts[0] + "." + parts[1]);
+      vname = parts[2];
+    }
+    if (!et) return {nullptr, 0};
+    for (size_t i = 0; i < et->variant_names.size(); ++i) {
+      if (et->variant_names[i] == vname) return {et, i};
+    }
+    return {nullptr, 0};
+  }
+
+  std::string variant_payload_struct_ty(
+      const std::vector<TypePtr>& fields) const {
+    std::ostringstream os;
+    os << "{ ";
+    for (size_t i = 0; i < fields.size(); ++i) {
+      if (i) os << ", ";
+      os << llvm_type(fields[i]);
+    }
+    os << " }";
+    return os.str();
+  }
+
+  std::pair<std::string, std::string> emit_enum_construct(
+      FnGen& cg, const TypePtr& et, size_t vidx,
+      const std::vector<ExprPtr>& args) {
+    if (is_unit_enum(et)) {
+      return {"i32", std::to_string(vidx)};
+    }
+    std::string ety = llvm_struct_ty_name(et->enum_name);
+    std::string slot = "%enum.tmp." + std::to_string(cg.tmp++);
+    hoist_alloca(cg, slot, ety);
+    cg.lines.push_back("  store " + ety + " zeroinitializer, ptr " + slot);
+    std::string tagp = cg.fresh();
+    cg.lines.push_back("  " + tagp + " = getelementptr inbounds " + ety +
+                       ", ptr " + slot + ", i32 0, i32 0");
+    cg.lines.push_back("  store i32 " + std::to_string(vidx) + ", ptr " + tagp);
+    if (!args.empty()) {
+      const auto& vfields = et->variant_fields[vidx];
+      std::string payp = cg.fresh();
+      cg.lines.push_back("  " + payp + " = getelementptr inbounds " + ety +
+                         ", ptr " + slot + ", i32 0, i32 1");
+      std::string pty = variant_payload_struct_ty(vfields);
+      for (size_t i = 0; i < args.size(); ++i) {
+        auto [aty, aval] = emit_expr(cg, args[i].get());
+        std::string fty = llvm_type(vfields[i]);
+        if (fty == "i64" && aty == "i32") {
+          std::string z = cg.fresh();
+          cg.lines.push_back("  " + z + " = zext i32 " + aval + " to i64");
+          aval = z;
+        } else if (fty == "i8" && aty == "i32") {
+          std::string t = cg.fresh();
+          cg.lines.push_back("  " + t + " = trunc i32 " + aval + " to i8");
+          aval = t;
+        }
+        std::string fp = cg.fresh();
+        cg.lines.push_back("  " + fp + " = getelementptr inbounds " + pty +
+                           ", ptr " + payp + ", i32 0, i32 " +
+                           std::to_string(i));
+        cg.lines.push_back("  store " + fty + " " + aval + ", ptr " + fp);
+      }
+    }
+    std::string res = cg.fresh();
+    cg.lines.push_back("  " + res + " = load " + ety + ", ptr " + slot);
+    return {ety, res};
   }
 
   std::string ensure_local(FnGen& cg, const std::string& name,
@@ -637,6 +831,10 @@ class ModuleGen {
       emit_if(cg, i);
       return;
     }
+    if (auto* m = dynamic_cast<Match*>(s)) {
+      emit_match(cg, m);
+      return;
+    }
     if (auto* w = dynamic_cast<While*>(s)) {
       emit_while(cg, w);
       return;
@@ -692,6 +890,181 @@ class ModuleGen {
       if (!cg.terminated) cg.lines.push_back("  br label %" + end);
     }
     cg.lines.push_back(end + ":");
+    cg.terminated = false;
+  }
+
+  void emit_match(FnGen& cg, Match* stmt) {
+    auto [sty, sval] = emit_expr(cg, stmt->scrutinee.get());
+    std::string end_l = cg.label("match.end");
+    std::vector<std::string> arm_labels;
+    int wild_idx = -1;
+    for (size_t i = 0; i < stmt->arms.size(); ++i) {
+      arm_labels.push_back(cg.label("match.arm"));
+      if (stmt->arms[i].pat.kind == PatternKind::Wildcard && wild_idx < 0)
+        wild_idx = static_cast<int>(i);
+    }
+    std::string default_l = (wild_idx >= 0) ? arm_labels[wild_idx] : end_l;
+
+    // Check if scrutinee is a tagged-union enum
+    TypePtr tagged_enum;
+    for (const auto& [ename, et] : enums_) {
+      if (!is_unit_enum(et) && llvm_struct_ty_name(ename) == sty) {
+        tagged_enum = et;
+        break;
+      }
+    }
+
+    std::string scrut_slot;
+    if (sty == "ptr") {
+      // String match: sequential strcmp chain
+      std::vector<size_t> str_arms;
+      for (size_t i = 0; i < stmt->arms.size(); ++i) {
+        if (wild_idx >= 0 && static_cast<int>(i) >= wild_idx) break;
+        if (stmt->arms[i].pat.kind == PatternKind::String)
+          str_arms.push_back(i);
+      }
+      if (str_arms.empty()) {
+        cg.lines.push_back("  br label %" + default_l);
+      } else {
+        for (size_t k = 0; k < str_arms.size(); ++k) {
+          size_t ai = str_arms[k];
+          std::string next_l = (k + 1 < str_arms.size())
+                                   ? cg.label("match.strnext")
+                                   : default_l;
+          auto [gname, glen] = mangle_string(stmt->arms[ai].pat.str_val);
+          (void)glen;
+          std::string litp = cg.fresh();
+          cg.lines.push_back("  " + litp + " = getelementptr inbounds i8, ptr " +
+                             gname + ", i64 0");
+          std::string cmp = cg.fresh();
+          cg.lines.push_back("  " + cmp + " = call i32 @strcmp(ptr " + sval +
+                             ", ptr " + litp + ")");
+          std::string eq = cg.fresh();
+          cg.lines.push_back("  " + eq + " = icmp eq i32 " + cmp + ", 0");
+          cg.lines.push_back("  br i1 " + eq + ", label %" + arm_labels[ai] +
+                             ", label %" + next_l);
+          if (k + 1 < str_arms.size()) cg.lines.push_back(next_l + ":");
+        }
+      }
+    } else {
+      std::string sw_ty = sty;
+      std::string sw_val = sval;
+      if (tagged_enum) {
+        scrut_slot = "%match.scrut." + std::to_string(cg.tmp++);
+        hoist_alloca(cg, scrut_slot, sty);
+        cg.lines.push_back("  store " + sty + " " + sval + ", ptr " +
+                           scrut_slot);
+        sw_val = cg.fresh();
+        cg.lines.push_back("  " + sw_val + " = extractvalue " + sty + " " +
+                           sval + ", 0");
+        sw_ty = "i32";
+      }
+      std::ostringstream sw;
+      sw << "  switch " << sw_ty << " " << sw_val << ", label %" << default_l
+         << " [";
+      std::unordered_set<long long> seen;
+      for (size_t i = 0; i < stmt->arms.size(); ++i) {
+        if (wild_idx >= 0 && static_cast<int>(i) >= wild_idx) break;
+        const auto& pat = stmt->arms[i].pat;
+        long long cval = 0;
+        if (pat.kind == PatternKind::Variant) {
+          auto et = find_enum_cg(cg, pat.enum_name);
+          for (size_t v = 0; v < et->variant_names.size(); ++v) {
+            if (et->variant_names[v] == pat.variant_name) {
+              cval = static_cast<long long>(v);
+              break;
+            }
+          }
+        } else if (pat.kind == PatternKind::Int) {
+          cval = pat.int_val;
+        } else if (pat.kind == PatternKind::Bool) {
+          cval = pat.bool_val ? 1 : 0;
+        } else {
+          continue;
+        }
+        if (seen.insert(cval).second) {
+          sw << " " << sw_ty << " " << cval << ", label %" << arm_labels[i];
+        }
+      }
+      sw << " ]";
+      cg.lines.push_back(sw.str());
+    }
+
+    for (size_t i = 0; i < stmt->arms.size(); ++i) {
+      const auto& arm = stmt->arms[i];
+      cg.lines.push_back(arm_labels[i] + ":");
+      // Save shadowed bindings only
+      std::vector<std::pair<std::string,
+                            std::pair<bool, std::pair<std::string, std::string>>>>
+          saved_locals;
+      std::vector<std::pair<std::string, std::pair<bool, std::string>>>
+          saved_arr;
+      if (tagged_enum && arm.pat.kind == PatternKind::Variant &&
+          !arm.pat.bindings.empty()) {
+        size_t vidx = 0;
+        for (size_t v = 0; v < tagged_enum->variant_names.size(); ++v) {
+          if (tagged_enum->variant_names[v] == arm.pat.variant_name) {
+            vidx = v;
+            break;
+          }
+        }
+        const auto& vfields = tagged_enum->variant_fields[vidx];
+        std::string payp = cg.fresh();
+        cg.lines.push_back("  " + payp + " = getelementptr inbounds " + sty +
+                           ", ptr " + scrut_slot + ", i32 0, i32 1");
+        std::string pty = variant_payload_struct_ty(vfields);
+        for (size_t j = 0; j < arm.pat.bindings.size(); ++j) {
+          const std::string& bname = arm.pat.bindings[j];
+          if (bname == "_") continue;
+          auto lit = cg.locals.find(bname);
+          if (lit != cg.locals.end())
+            saved_locals.push_back({bname, {true, lit->second}});
+          else
+            saved_locals.push_back({bname, {false, {}}});
+          auto ait = cg.array_elem.find(bname);
+          if (ait != cg.array_elem.end())
+            saved_arr.push_back({bname, {true, ait->second}});
+          else
+            saved_arr.push_back({bname, {false, {}}});
+
+          std::string fty = llvm_type(vfields[j]);
+          std::string fp = cg.fresh();
+          cg.lines.push_back("  " + fp + " = getelementptr inbounds " + pty +
+                             ", ptr " + payp + ", i32 0, i32 " +
+                             std::to_string(j));
+          std::string fv = cg.fresh();
+          cg.lines.push_back("  " + fv + " = load " + fty + ", ptr " + fp);
+          std::string bslot =
+              "%loc.m" + std::to_string(cg.tmp++) + "." + bname;
+          hoist_alloca(cg, bslot, fty);
+          cg.lines.push_back("  store " + fty + " " + fv + ", ptr " + bslot);
+          cg.locals[bname] = {fty, bslot};
+          if (vfields[j]->kind == TypeKind::Array)
+            cg.array_elem[bname] = llvm_type(vfields[j]->elem);
+        }
+      }
+
+      cg.terminated = false;
+      for (auto& st : arm.body) {
+        if (cg.terminated) break;
+        emit_stmt(cg, st.get());
+      }
+      if (!cg.terminated) cg.lines.push_back("  br label %" + end_l);
+
+      for (const auto& [bname, prev] : saved_locals) {
+        if (prev.first)
+          cg.locals[bname] = prev.second;
+        else
+          cg.locals.erase(bname);
+      }
+      for (const auto& [bname, prev] : saved_arr) {
+        if (prev.first)
+          cg.array_elem[bname] = prev.second;
+        else
+          cg.array_elem.erase(bname);
+      }
+    }
+    cg.lines.push_back(end_l + ":");
     cg.terminated = false;
   }
 
@@ -860,6 +1233,10 @@ class ModuleGen {
     if (auto* b = dynamic_cast<BinOp*>(e)) return emit_binop(cg, b);
     if (auto* c = dynamic_cast<Call*>(e)) return emit_call(cg, c);
     if (auto* fg = dynamic_cast<FieldGet*>(e)) {
+      if (auto [et, vidx] = resolve_enum_variant_cg(cg, fg); et) {
+        std::vector<ExprPtr> no_args;
+        return emit_enum_construct(cg, et, vidx, no_args);
+      }
       auto [bty, base] = emit_expr(cg, fg->base.get());
       TypePtr sty;
       for (auto& [n, t] : structs_) {
@@ -1217,6 +1594,9 @@ class ModuleGen {
   }
 
   std::pair<std::string, std::string> emit_call(FnGen& cg, Call* c) {
+    if (auto [et, vidx] = resolve_enum_variant_cg(cg, c->func.get()); et) {
+      return emit_enum_construct(cg, et, vidx, c->args);
+    }
     std::string qname = callee_name(c->func.get());
     if (qname.empty()) throw std::runtime_error("indirect call");
     std::string mod_prefix;
@@ -1422,9 +1802,16 @@ class ModuleGen {
         auto sit = struct_bytes_.find(tname);
         if (sit == struct_bytes_.end() && !mod_prefix.empty())
           sit = struct_bytes_.find(mod_prefix + tname);
-        if (sit == struct_bytes_.end())
-          throw std::runtime_error("unknown type in sizeof: " + tname);
-        sz = sit->second;
+        if (sit != struct_bytes_.end()) {
+          sz = sit->second;
+        } else {
+          auto eit = enum_bytes_.find(tname);
+          if (eit == enum_bytes_.end() && !mod_prefix.empty())
+            eit = enum_bytes_.find(mod_prefix + tname);
+          if (eit == enum_bytes_.end())
+            throw std::runtime_error("unknown type in sizeof: " + tname);
+          sz = eit->second;
+        }
       }
       return {"i64", std::to_string(sz)};
     }

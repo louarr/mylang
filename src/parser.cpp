@@ -27,13 +27,15 @@ class Parser {
       }
       if (check(TokKind::Struct))
         p.structs.push_back(parse_struct());
+      else if (check(TokKind::Enum))
+        p.enums.push_back(parse_enum());
       else if (check(TokKind::Extern))
         p.funcs.push_back(parse_extern_func());
       else if (check(TokKind::Def))
         p.funcs.push_back(parse_func());
       else
         diag::fail(cur().line, cur().col,
-                   "expected 'import', 'link', 'extern', 'def', or 'struct'");
+                   "expected 'import', 'link', 'extern', 'def', 'struct', or 'enum'");
       skip_nl();
     }
     return p;
@@ -78,7 +80,7 @@ class Parser {
 
   bool at_block_end() const {
     return check(TokKind::End) || check(TokKind::Elif) || check(TokKind::Else) ||
-           check(TokKind::Eof);
+           check(TokKind::Case) || check(TokKind::Eof);
   }
 
   std::string parse_link() {
@@ -129,6 +131,42 @@ class Parser {
     if (sd.fields.empty())
       diag::fail(sd.line, 0, "struct '" + sd.name + "' has no fields");
     return sd;
+  }
+
+  EnumDef parse_enum() {
+    Token start = expect(TokKind::Enum, "expected 'enum'");
+    Token name = expect(TokKind::Ident, "expected enum name");
+    skip_nl();
+    EnumDef ed;
+    ed.name = name.value;
+    ed.line = start.line;
+    std::set<std::string> seen;
+    while (!check(TokKind::End) && !at_end()) {
+      Token vtok = expect(TokKind::Ident, "expected variant name");
+      if (!seen.insert(vtok.value).second)
+        diag::fail(vtok.line, vtok.col,
+                   "duplicate variant '" + vtok.value + "' in enum '" +
+                       ed.name + "'");
+      VariantDef vd;
+      vd.name = vtok.value;
+      vd.line = vtok.line;
+      if (match(TokKind::LParen)) {
+        if (!check(TokKind::RParen)) {
+          while (true) {
+            vd.fields.push_back(parse_type_ann());
+            if (!match(TokKind::Comma)) break;
+            if (check(TokKind::RParen)) break;
+          }
+        }
+        expect(TokKind::RParen, "expected ')' after variant payload types");
+      }
+      ed.variants.push_back(std::move(vd));
+      skip_nl();
+    }
+    expect(TokKind::End, "expected 'end' to close enum");
+    if (ed.variants.empty())
+      diag::fail(ed.line, 0, "enum '" + ed.name + "' has no variants");
+    return ed;
   }
 
   FunctionDef parse_func_sig(bool extern_fn) {
@@ -241,6 +279,7 @@ class Parser {
       return s;
     }
     if (check(TokKind::If)) return parse_if();
+    if (check(TokKind::Match)) return parse_match();
     if (check(TokKind::While)) return parse_while();
     if (check(TokKind::For)) return parse_for();
     if (match(TokKind::Return)) {
@@ -349,6 +388,91 @@ class Parser {
       s->else_body = parse_block({TokKind::End});
     }
     expect(TokKind::End, "expected 'end' to close if");
+    return s;
+  }
+
+  Pattern parse_pattern() {
+    Pattern pat;
+    pat.line = cur().line;
+    if (check(TokKind::Ident) && cur().value == "_") {
+      advance();
+      pat.kind = PatternKind::Wildcard;
+      return pat;
+    }
+    if (match(TokKind::True)) {
+      pat.kind = PatternKind::Bool;
+      pat.bool_val = true;
+      return pat;
+    }
+    if (match(TokKind::False)) {
+      pat.kind = PatternKind::Bool;
+      pat.bool_val = false;
+      return pat;
+    }
+    if (check(TokKind::Int)) {
+      pat.kind = PatternKind::Int;
+      pat.int_val = std::stoll(advance().value);
+      return pat;
+    }
+    if (match(TokKind::Minus)) {
+      Token num = expect(TokKind::Int, "expected integer literal after '-' in pattern");
+      pat.kind = PatternKind::Int;
+      pat.int_val = -std::stoll(num.value);
+      return pat;
+    }
+    if (check(TokKind::String)) {
+      pat.kind = PatternKind::String;
+      pat.str_val = advance().value;
+      return pat;
+    }
+    if (check(TokKind::Ident)) {
+      std::string first = advance().value;
+      expect(TokKind::Dot, "expected '.' in enum variant pattern");
+      std::string second = expect(TokKind::Ident, "expected variant name after '.'").value;
+      if (match(TokKind::Dot)) {
+        std::string third = expect(TokKind::Ident, "expected variant name after '.'").value;
+        pat.enum_name = first + "." + second;
+        pat.variant_name = third;
+      } else {
+        pat.enum_name = first;
+        pat.variant_name = second;
+      }
+      pat.kind = PatternKind::Variant;
+      if (match(TokKind::LParen)) {
+        if (!check(TokKind::RParen)) {
+          while (true) {
+            pat.bindings.push_back(
+                expect(TokKind::Ident, "expected binding name or '_' in pattern").value);
+            if (!match(TokKind::Comma)) break;
+            if (check(TokKind::RParen)) break;
+          }
+        }
+        expect(TokKind::RParen, "expected ')' after variant pattern bindings");
+      }
+      return pat;
+    }
+    diag::fail(cur().line, cur().col, "expected match pattern");
+  }
+
+  StmtPtr parse_match() {
+    Token start = expect(TokKind::Match, "expected 'match'");
+    auto s = std::make_unique<Match>();
+    s->line = start.line;
+    s->scrutinee = parse_expr();
+    skip_nl();
+    while (check(TokKind::Case)) {
+      Token ctok = advance();
+      MatchArm arm;
+      arm.line = ctok.line;
+      arm.pat = parse_pattern();
+      expect(TokKind::Colon, "expected ':' after match pattern");
+      skip_nl();
+      arm.body = parse_block({TokKind::Case, TokKind::End});
+      s->arms.push_back(std::move(arm));
+    }
+    expect(TokKind::End, "expected 'end' to close match");
+    if (s->arms.empty())
+      diag::fail(s->line, 0, "match statement requires at least one 'case' arm");
     return s;
   }
 

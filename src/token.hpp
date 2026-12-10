@@ -27,6 +27,9 @@ enum class TokKind {
   Continue,
   Pass,
   Struct,
+  Enum,
+  Match,
+  Case,
   Import,
   Extern,
   As,
@@ -94,6 +97,9 @@ inline const char* tok_name(TokKind k) {
     case TokKind::Continue: return "continue";
     case TokKind::Pass: return "pass";
     case TokKind::Struct: return "struct";
+    case TokKind::Enum: return "enum";
+    case TokKind::Match: return "match";
+    case TokKind::Case: return "case";
     case TokKind::Import: return "import";
     case TokKind::Extern: return "extern";
     case TokKind::As: return "as";

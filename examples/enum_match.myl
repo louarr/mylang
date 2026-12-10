@@ -1,0 +1,142 @@
+enum Color
+  Red
+  Green
+  Blue
+end
+
+struct Point
+  x: int
+  y: int
+end
+
+enum Shape
+  Empty
+  Circle(float)
+  Rect(int, int)
+  At(Point, str)
+  Bytes([u8])
+end
+
+struct Tagged
+  color: Color
+  shape: Shape
+end
+
+def color_code(c: Color) -> int
+  match c
+    case Color.Red:
+      return 1
+    case Color.Green:
+      return 2
+    case Color.Blue:
+      return 3
+  end
+end
+
+def describe_shape(s: Shape) -> str
+  match s
+    case Shape.Empty:
+      return "empty"
+    case Shape.Circle(r):
+      return "circle:" + str(r)
+    case Shape.Rect(w, h):
+      let x = w * h
+      return "rect:" + str(x)
+    case Shape.At(p, x):
+      return x + ":" + str(p.x) + "," + str(p.y)
+    case Shape.Bytes(bs):
+      return "bytes:" + str(len(bs)) + ":" + str(int(bs[0]))
+  end
+end
+
+def classify_int(n: int) -> str
+  match n
+    case -1:
+      return "neg1"
+    case 0:
+      return "zero"
+    case 42:
+      return "answer"
+    case _:
+      return "other"
+  end
+end
+
+def classify_str(s: str) -> int
+  match s
+    case "alpha":
+      return 10
+    case "beta":
+      return 20
+    case _:
+      return 99
+  end
+end
+
+def main() -> int
+  # 1. Unit enum equality, sizeof, and exhaustive match
+  let c = Color.Green
+  assert(c == Color.Green)
+  assert(c != Color.Red)
+  assert(sizeof(Color) == 4)
+  print(color_code(Color.Red))
+  print(color_code(c))
+  print(color_code(Color.Blue))
+
+  # 2. Tagged-union enum construction, destructuring, and mixed payload types
+  let s0 = Shape.Empty
+  let s1 = Shape.Circle(2.5)
+  let s2 = Shape.Rect(3, 4)
+  let s3 = Shape.At(Point(7, 8), "pt")
+  let buf: [u8] = [u8(65), u8(66), u8(67)]
+  let s4 = Shape.Bytes(buf)
+  print(describe_shape(s0))
+  print(describe_shape(s1))
+  print(describe_shape(s2))
+  print(describe_shape(s3))
+  print(describe_shape(s4))
+
+  # 3. Ignored payload binding and wildcard arm
+  match s2
+    case Shape.Rect(w, _):
+      print(w)
+    case _:
+      print(0)
+  end
+
+  # 4. Enum inside struct and array of enums
+  let t = Tagged(Color.Blue, Shape.Rect(5, 6))
+  assert(t.color == Color.Blue)
+  print(describe_shape(t.shape))
+
+  let shapes = [Shape.Empty, Shape.Rect(2, 9)]
+  for sh in shapes
+    print(describe_shape(sh))
+  end
+
+  # 5. Primitive match: int, u8, bool, str
+  print(classify_int(-1))
+  print(classify_int(0))
+  print(classify_int(42))
+  print(classify_int(7))
+
+  let b: u8 = 65
+  match b
+    case 65:
+      print("A")
+    case _:
+      print("other")
+  end
+
+  match true
+    case false:
+      print("no")
+    case true:
+      print("yes")
+  end
+
+  print(classify_str("alpha"))
+  print(classify_str("beta"))
+  print(classify_str("gamma"))
+  return 0
+end

@@ -200,6 +200,7 @@ Types are **mostly inferred**. Optional annotations constrain types at `let`, on
 | `ptr` | opaque native pointer (FFI handles, `dlsym` results) | `ptr` |
 | `[T]` | homogeneous array | `%Array = { i32 len, ptr data }` |
 | `StructName` | user-defined record | `%StructName = { …fields… }` |
+| `EnumName` | user-defined enum / tagged union | `i32` (unit-only) or `%EnumName = { i32, [N x i64] }` |
 | `(T1, …) -> R` | function | LLVM function |
 | `void` | only as the result of some builtins / empty `return` | `void` |
 
@@ -386,6 +387,42 @@ end
 - Arrays of struct values work: `[Point(1, 2), Point(3, 4)]`, indexed reads `ps[0].x`, and indexed writes `ps[0].x = …` (see `examples/struct_array.myl`, `examples/struct_lvalue.myl`)
 - If a parameter’s type is still unknown, a field access may pin it to the unique struct that declares that field (error if ambiguous)
 - Struct names must not collide with function names
+
+---
+
+## 7.1 Enums and `match`
+
+Enums support both unit variants and tagged-union payload variants:
+
+```text
+enum Color
+  Red
+  Green
+  Blue
+end
+
+enum TextResult
+  Ok(str)
+  Err(str)
+end
+```
+
+- Construct variants with `Color.Red` or `TextResult.Ok("hello")` (or `mod.Enum.Variant` for qualified imports)
+- Unit-only enums lower to `i32` (`sizeof(Color) == 4`) and support `==` / `!=`
+- Enums with payload variants lower to `{ i32, [N x i64] }` tagged unions
+- Destructure and branch with `match` (also works on `int`, `u8`, `bool`, and `str`):
+
+```text
+match res
+  case TextResult.Ok(text):
+    print(text)
+  case TextResult.Err(_):
+    print("failed")
+end
+```
+
+- `match` on an enum is checked for exhaustiveness (every variant must be covered unless a `case _:` wildcard arm is present)
+- Use `_` inside a variant pattern (e.g. `case Shape.Rect(w, _):`) to ignore a payload field (see `examples/enum_match.myl`)
 
 ---
 

@@ -17,33 +17,51 @@ def main() -> int
     print(x)
   end
 
-  # 2. Packed [u8] binary I/O with BytesResult / IoResult
+  # 2. Packed [u8] binary I/O with enum Result matching
   let path = "mylang_u8_test.bin"
   defer fs.remove(path)
-  let wr = fs.try_write_u8(path, bs)
-  assert(wr.ok)
-  assert(fs.file_size(path) == 4)
+  match fs.try_write_u8(path, bs)
+    case fs.IoResult.Ok:
+      assert(fs.file_size(path) == 4)
+    case fs.IoResult.Err(_):
+      assert(false)
+  end
 
-  let rd = fs.try_read_u8(path)
-  assert(rd.ok)
-  defer c_rt.free(array_ptr(rd.data))
-  assert(len(rd.data) == 4)
-  print(rd.data[0])
-  print(rd.data[1])
-  print(rd.data[3])
+  match fs.try_read_u8(path)
+    case fs.BytesResult.Ok(data):
+      assert(len(data) == 4)
+      print(data[0])
+      print(data[1])
+      print(data[3])
+      c_rt.free(array_ptr(data))
+    case fs.BytesResult.Err(_):
+      assert(false)
+  end
 
-  # 3. Error handling via Result convention on missing file
-  let miss = fs.try_read_text("definitely_missing_mylang_file_xyz.txt")
-  print(miss.ok)
-  assert(miss.err != "")
+  # 3. Error handling via enum Result on missing file
+  match fs.try_read_text("definitely_missing_mylang_file_xyz.txt")
+    case fs.TextResult.Ok(_):
+      assert(false)
+    case fs.TextResult.Err(err):
+      print(false)
+      assert(err != "")
+  end
 
-  let miss_b = fs.try_read_u8("definitely_missing_mylang_file_xyz.bin")
-  print(miss_b.ok)
-  assert(miss_b.err != "")
+  match fs.try_read_u8("definitely_missing_mylang_file_xyz.bin")
+    case fs.BytesResult.Ok(_):
+      assert(false)
+    case fs.BytesResult.Err(err):
+      print(false)
+      assert(err != "")
+  end
 
-  let miss_f = fs.try_open("definitely_missing_mylang_file_xyz.bin", "rb")
-  print(miss_f.ok)
-  assert(miss_f.err != "")
+  match fs.try_open("definitely_missing_mylang_file_xyz.bin", "rb")
+    case fs.FileResult.Ok(_):
+      assert(false)
+    case fs.FileResult.Err(err):
+      print(false)
+      assert(err != "")
+  end
 
   return 0
 end

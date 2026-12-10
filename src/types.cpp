@@ -50,6 +50,26 @@ std::string callee_name(Expr* func) {
   return {};
 }
 
+bool extract_dotted_path(Expr* e, std::vector<std::string>& out) {
+  if (auto* nm = dynamic_cast<Name*>(e)) {
+    out.push_back(nm->id);
+    return true;
+  }
+  if (auto* fg = dynamic_cast<FieldGet*>(e)) {
+    if (!extract_dotted_path(fg->base.get(), out)) return false;
+    out.push_back(fg->field);
+    return true;
+  }
+  return false;
+}
+
+bool is_unit_enum_type(const TypePtr& et) {
+  for (const auto& vf : et->variant_fields) {
+    if (!vf.empty()) return false;
+  }
+  return true;
+}
+
 class Infer {
  public:
   TypePtr fresh() {
@@ -77,6 +97,19 @@ class Infer {
       for (auto& f : t->fields) out->fields.push_back(resolve(f));
       return out;
     }
+    if (t->kind == TypeKind::Enum) {
+      auto eit = enum_types.find(t->enum_name);
+      const TypePtr& src = (eit != enum_types.end()) ? eit->second : t;
+      auto out = Type::make(TypeKind::Enum);
+      out->enum_name = src->enum_name;
+      out->variant_names = src->variant_names;
+      for (auto& vf : src->variant_fields) {
+        std::vector<TypePtr> rf;
+        for (auto& f : vf) rf.push_back(resolve(f));
+        out->variant_fields.push_back(std::move(rf));
+      }
+      return out;
+    }
     if (t->kind == TypeKind::Func) {
       auto out = Type::make(TypeKind::Func);
       for (auto& p : t->params) out->params.push_back(resolve(p));
@@ -95,6 +128,12 @@ class Infer {
     if (t->kind == TypeKind::Struct) {
       for (auto& f : t->fields)
         if (occurs(id, f)) return true;
+      return false;
+    }
+    if (t->kind == TypeKind::Enum) {
+      for (auto& vf : t->variant_fields)
+        for (auto& f : vf)
+          if (occurs(id, f)) return true;
       return false;
     }
     if (t->kind == TypeKind::Func) {
@@ -129,6 +168,11 @@ class Infer {
       for (size_t i = 0; i < a->fields.size(); ++i)
         unify(a->fields[i], b->fields[i], line);
     }
+    if (a->kind == TypeKind::Enum) {
+      if (a->enum_name != b->enum_name)
+        type_error(line, "enum type mismatch: " + a->enum_name + " vs " +
+                             b->enum_name);
+    }
     if (a->kind == TypeKind::Func) {
       if (a->params.size() != b->params.size())
         type_error(line, "function arity mismatch");
@@ -159,7 +203,38 @@ class Infer {
   }
 
   std::unordered_map<std::string, TypePtr> struct_types;
+  std::unordered_map<std::string, TypePtr> enum_types;
   std::string cur_mod_prefix;
+
+  TypePtr find_enum(const std::string& name) {
+    auto it = enum_types.find(name);
+    if (it != enum_types.end()) return resolve(it->second);
+    if (!cur_mod_prefix.empty()) {
+      auto mit = enum_types.find(cur_mod_prefix + name);
+      if (mit != enum_types.end()) return resolve(mit->second);
+    }
+    return nullptr;
+  }
+
+  std::pair<TypePtr, size_t> resolve_enum_variant(Expr* e, int line) {
+    std::vector<std::string> parts;
+    if (!extract_dotted_path(e, parts)) return {nullptr, 0};
+    TypePtr et;
+    std::string vname;
+    if (parts.size() == 2) {
+      et = find_enum(parts[0]);
+      vname = parts[1];
+    } else if (parts.size() == 3) {
+      et = find_enum(parts[0] + "." + parts[1]);
+      vname = parts[2];
+    }
+    if (!et) return {nullptr, 0};
+    for (size_t i = 0; i < et->variant_names.size(); ++i) {
+      if (et->variant_names[i] == vname) return {et, i};
+    }
+    type_error(line, "unknown variant '" + vname + "' on enum '" +
+                         et->enum_name + "'");
+  }
 
   TypePtr resolve_ann(const TypeAnn* a, int line = 0) {
     if (!a) return fresh();
@@ -182,6 +257,7 @@ class Infer {
       auto mit = struct_types.find(cur_mod_prefix + a->name);
       if (mit != struct_types.end()) return resolve(mit->second);
     }
+    if (auto et = find_enum(a->name)) return et;
     type_error(line, "unknown type '" + a->name + "'");
   }
 
@@ -254,6 +330,17 @@ class Infer {
         unify(rt, Type::make(TypeKind::String), b->line);
         return Type::make(TypeKind::Bool);
       }
+      // unit enum equality
+      if ((b->op == "==" || b->op == "!=") &&
+          (la0->kind == TypeKind::Enum || ra0->kind == TypeKind::Enum)) {
+        unify(lt, rt, b->line);
+        auto et = resolve(lt);
+        if (!is_unit_enum_type(et))
+          type_error(b->line,
+                     "'=='/'!=' is only supported on unit enums; use match "
+                     "for enums with payloads");
+        return Type::make(TypeKind::Bool);
+      }
       TypePtr shared;
       if ((la0->kind == TypeKind::Usize && ra0->kind == TypeKind::Int) ||
           (la0->kind == TypeKind::Int && ra0->kind == TypeKind::Usize)) {
@@ -290,6 +377,24 @@ class Infer {
       type_error(b->line, "unknown operator " + b->op);
     }
     if (auto* c = dynamic_cast<Call*>(e)) {
+      if (auto [et, vidx] = resolve_enum_variant(c->func.get(), c->line); et) {
+        const auto& vfields = et->variant_fields[vidx];
+        if (c->args.size() != vfields.size())
+          type_error(c->line,
+                     "wrong arity constructing variant '" + et->enum_name +
+                         "." + et->variant_names[vidx] + "'");
+        for (size_t i = 0; i < c->args.size(); ++i) {
+          auto at = infer_expr(env, c->args[i].get());
+          auto ft_i = resolve(vfields[i]);
+          if (ft_i->kind == TypeKind::Usize)
+            check_usize_arg(at, c->line);
+          else if (ft_i->kind == TypeKind::U8)
+            check_u8_arg(at, c->line);
+          else
+            unify(at, vfields[i], c->line);
+        }
+        return resolve(et);
+      }
       std::string qname = callee_name(c->func.get());
       if (qname.empty())
         type_error(c->line, "only direct calls supported");
@@ -442,10 +547,11 @@ class Infer {
             tname != "float" && tname != "bool" && tname != "str" &&
             tname != "ptr" && !struct_types.count(tname) &&
             (cur_mod_prefix.empty() ||
-             !struct_types.count(cur_mod_prefix + tname)))
+             !struct_types.count(cur_mod_prefix + tname)) &&
+            !find_enum(tname))
           type_error(c->line,
                      "sizeof expects a type name (int, u8, usize, float, bool, "
-                     "str, ptr, or struct)");
+                     "str, ptr, struct, or enum)");
         return Type::make(TypeKind::Usize);
       }
       if (qname == "u8") {
@@ -650,6 +756,15 @@ class Infer {
       return resolve(ft->ret);
     }
     if (auto* fg = dynamic_cast<FieldGet*>(e)) {
+      if (auto [et, vidx] = resolve_enum_variant(fg, fg->line); et) {
+        if (!et->variant_fields[vidx].empty())
+          type_error(fg->line,
+                     "enum variant '" + et->enum_name + "." +
+                         et->variant_names[vidx] + "' requires " +
+                         std::to_string(et->variant_fields[vidx].size()) +
+                         " argument(s)");
+        return resolve(et);
+      }
       auto base_t = infer_expr(env, fg->base.get());
       auto bt = resolve(base_t);
       if (bt->kind == TypeKind::Var) {
@@ -817,6 +932,69 @@ class Infer {
         for (auto& st : i->else_body) check_stmt(env, st.get(), ret, in_loop);
       return;
     }
+    if (auto* m = dynamic_cast<Match*>(s)) {
+      auto scrut_t = infer_expr(env, m->scrutinee.get());
+      bool has_wildcard = false;
+      std::unordered_set<size_t> covered_variants;
+      for (auto& arm : m->arms) {
+        auto arm_env = env;
+        const auto& pat = arm.pat;
+        if (pat.kind == PatternKind::Wildcard) {
+          has_wildcard = true;
+        } else if (pat.kind == PatternKind::Int) {
+          auto sr = resolve(scrut_t);
+          if (sr->kind == TypeKind::Var) {
+            unify(scrut_t, Type::make(TypeKind::Int), pat.line);
+          } else if (sr->kind != TypeKind::Int && sr->kind != TypeKind::U8 &&
+                     sr->kind != TypeKind::Usize) {
+            type_error(pat.line, "integer pattern cannot match " + type_str(sr));
+          }
+        } else if (pat.kind == PatternKind::Bool) {
+          unify(scrut_t, Type::make(TypeKind::Bool), pat.line);
+        } else if (pat.kind == PatternKind::String) {
+          unify(scrut_t, Type::make(TypeKind::String), pat.line);
+        } else if (pat.kind == PatternKind::Variant) {
+          auto et = find_enum(pat.enum_name);
+          if (!et)
+            type_error(pat.line, "unknown enum '" + pat.enum_name + "'");
+          unify(scrut_t, et, pat.line);
+          size_t vidx = et->variant_names.size();
+          for (size_t i = 0; i < et->variant_names.size(); ++i) {
+            if (et->variant_names[i] == pat.variant_name) {
+              vidx = i;
+              break;
+            }
+          }
+          if (vidx == et->variant_names.size())
+            type_error(pat.line, "unknown variant '" + pat.variant_name +
+                                     "' on enum '" + et->enum_name + "'");
+          const auto& vfields = et->variant_fields[vidx];
+          if (pat.bindings.size() != vfields.size())
+            type_error(pat.line, "pattern '" + et->enum_name + "." +
+                                     pat.variant_name + "' expects " +
+                                     std::to_string(vfields.size()) +
+                                     " binding(s), got " +
+                                     std::to_string(pat.bindings.size()));
+          for (size_t i = 0; i < pat.bindings.size(); ++i) {
+            if (pat.bindings[i] != "_")
+              arm_env[pat.bindings[i]] = resolve(vfields[i]);
+          }
+          covered_variants.insert(vidx);
+        }
+        for (auto& st : arm.body) check_stmt(arm_env, st.get(), ret, in_loop);
+      }
+      auto sr = resolve(scrut_t);
+      if (sr->kind == TypeKind::Enum && !has_wildcard) {
+        for (size_t i = 0; i < sr->variant_names.size(); ++i) {
+          if (!covered_variants.count(i)) {
+            type_error(m->line, "non-exhaustive match on enum '" +
+                                    sr->enum_name + "': missing variant '" +
+                                    sr->variant_names[i] + "'");
+          }
+        }
+      }
+      return;
+    }
     if (auto* w = dynamic_cast<While*>(s)) {
       unify(infer_expr(env, w->cond.get()), Type::make(TypeKind::Bool), sl);
       for (auto& st : w->body) check_stmt(env, st.get(), ret, true);
@@ -876,6 +1054,8 @@ std::string type_str(const TypePtr& t) {
       return "[" + type_str(t->elem) + "]";
     case TypeKind::Struct:
       return t->struct_name;
+    case TypeKind::Enum:
+      return t->enum_name;
     case TypeKind::Var:
       return "?" + std::to_string(t->var_id);
     case TypeKind::Func: {
@@ -902,13 +1082,30 @@ TypedProgram typecheck(Program& program) {
     return dot == std::string::npos ? std::string{} : name.substr(0, dot + 1);
   };
 
+  // Pre-register struct and enum names so fields/variants can reference each other
   for (auto& sd : program.structs) {
     diag::switch_source(sd.source_file);
-    infer.cur_mod_prefix = mod_prefix_of(sd.name);
     if (infer.struct_types.count(sd.name))
       type_error(sd.line, "duplicate struct '" + sd.name + "'");
     auto st = Type::make(TypeKind::Struct);
     st->struct_name = sd.name;
+    infer.struct_types[sd.name] = st;
+  }
+  for (auto& ed : program.enums) {
+    diag::switch_source(ed.source_file);
+    if (infer.struct_types.count(ed.name))
+      type_error(ed.line, "enum '" + ed.name + "' conflicts with a struct");
+    if (infer.enum_types.count(ed.name))
+      type_error(ed.line, "duplicate enum '" + ed.name + "'");
+    auto et = Type::make(TypeKind::Enum);
+    et->enum_name = ed.name;
+    infer.enum_types[ed.name] = et;
+  }
+
+  for (auto& sd : program.structs) {
+    diag::switch_source(sd.source_file);
+    infer.cur_mod_prefix = mod_prefix_of(sd.name);
+    auto st = infer.struct_types[sd.name];
     for (auto& fd : sd.fields) {
       st->field_names.push_back(fd.name);
       if (fd.ann)
@@ -916,7 +1113,18 @@ TypedProgram typecheck(Program& program) {
       else
         st->fields.push_back(infer.fresh());
     }
-    infer.struct_types[sd.name] = st;
+  }
+  for (auto& ed : program.enums) {
+    diag::switch_source(ed.source_file);
+    infer.cur_mod_prefix = mod_prefix_of(ed.name);
+    auto et = infer.enum_types[ed.name];
+    for (auto& vd : ed.variants) {
+      et->variant_names.push_back(vd.name);
+      std::vector<TypePtr> vf;
+      for (auto& ann : vd.fields)
+        vf.push_back(infer.resolve_ann(ann.get(), vd.line));
+      et->variant_fields.push_back(std::move(vf));
+    }
   }
 
   std::unordered_map<std::string, TypePtr> extern_sym_sigs;
@@ -925,6 +1133,8 @@ TypedProgram typecheck(Program& program) {
     infer.cur_mod_prefix = mod_prefix_of(fn.name);
     if (infer.struct_types.count(fn.name))
       type_error(fn.line, "name '" + fn.name + "' conflicts with a struct");
+    if (infer.enum_types.count(fn.name))
+      type_error(fn.line, "name '" + fn.name + "' conflicts with an enum");
     if (fn.is_extern) {
       if (fn.name == "main")
         type_error(fn.line, "extern def cannot be named 'main'");
@@ -1057,6 +1267,16 @@ TypedProgram typecheck(Program& program) {
     ts.type = st;
     out.structs.push_back(ts);
     out.struct_types[sd.name] = st;
+  }
+
+  for (auto& ed : program.enums) {
+    auto et = infer.resolve(infer.enum_types[ed.name]);
+    infer.enum_types[ed.name] = et;
+    TypedEnum te;
+    te.def = &ed;
+    te.type = et;
+    out.enums.push_back(te);
+    out.enum_types[ed.name] = et;
   }
 
   if (!globals.count("main"))
