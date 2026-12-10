@@ -1,0 +1,31 @@
+---
+description: Keep docs/LANGUAGE.md in sync with every language or compiler change
+alwaysApply: true
+---
+
+# Language documentation sync
+
+`docs/LANGUAGE.md` is the canonical mylang language reference.
+
+## Required on every relevant change
+
+When you change **any** of the following, update `docs/LANGUAGE.md` in the **same** change (do not defer):
+
+- Syntax or grammar (keywords, operators, block forms, literals)
+- Semantics (evaluation order, short-circuit, range exclusivity, scoping)
+- Type system or inference behavior
+- Builtins or runtime ABI (libc deps, abort behavior, LLVM lowering)
+- Compiler CLI that affects how programs are built
+- Explicit non-goals becoming implemented features
+
+Also:
+
+1. Bump or append an entry under **§12 Changelog** describing what changed.
+2. Update examples under `examples/` if they illustrate new or changed behavior.
+3. Keep `README.md` consistent with the reference (link to `docs/LANGUAGE.md`; do not fork a second full grammar).
+
+## Do not
+
+- Ship syntax/semantics changes with only code updates and no doc edit
+- Leave “TODO: document later” for user-visible language behavior
+- Document features that are not implemented yet as if they work (list them under non-goals instead)

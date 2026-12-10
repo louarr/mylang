@@ -1,0 +1,88 @@
+#pragma once
+#include <string>
+
+enum class TokKind {
+  Eof,
+  Newline,
+  Ident,
+  Int,
+  Float,
+  String,
+  Def,
+  End,
+  If,
+  Elif,
+  Else,
+  While,
+  For,
+  In,
+  Return,
+  Let,
+  True,
+  False,
+  And,
+  Or,
+  Not,
+  Break,
+  Continue,
+  Pass,
+  LParen,
+  RParen,
+  LBracket,
+  RBracket,
+  Comma,
+  DotDot,
+  Eq,
+  PlusEq,
+  MinusEq,
+  StarEq,
+  SlashEq,
+  Plus,
+  Minus,
+  Star,
+  Slash,
+  Percent,
+  EqEq,
+  Neq,
+  Lt,
+  Gt,
+  Lte,
+  Gte,
+};
+
+struct Token {
+  TokKind kind{};
+  std::string value;
+  int line = 1;
+  int col = 1;
+};
+
+inline const char* tok_name(TokKind k) {
+  switch (k) {
+    case TokKind::Eof: return "EOF";
+    case TokKind::Newline: return "NEWLINE";
+    case TokKind::Ident: return "IDENT";
+    case TokKind::Int: return "INT";
+    case TokKind::Float: return "FLOAT";
+    case TokKind::String: return "STRING";
+    case TokKind::Def: return "def";
+    case TokKind::End: return "end";
+    case TokKind::If: return "if";
+    case TokKind::Elif: return "elif";
+    case TokKind::Else: return "else";
+    case TokKind::While: return "while";
+    case TokKind::For: return "for";
+    case TokKind::In: return "in";
+    case TokKind::Return: return "return";
+    case TokKind::Let: return "let";
+    case TokKind::True: return "true";
+    case TokKind::False: return "false";
+    case TokKind::And: return "and";
+    case TokKind::Or: return "or";
+    case TokKind::Not: return "not";
+    case TokKind::Break: return "break";
+    case TokKind::Continue: return "continue";
+    case TokKind::Pass: return "pass";
+    default: return "?";
+  }
+}

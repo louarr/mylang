@@ -1,0 +1,784 @@
+#include "codegen.hpp"
+#include <cstdio>
+#include <sstream>
+#include <stdexcept>
+#include <unordered_map>
+
+namespace {
+
+std::string llvm_type(const TypePtr& t) {
+  switch (t->kind) {
+    case TypeKind::Int:
+      return "i32";
+    case TypeKind::Float:
+      return "double";
+    case TypeKind::Bool:
+      return "i1";
+    case TypeKind::String:
+      return "ptr";
+    case TypeKind::Array:
+      return "%Array";  // {i32, ptr}
+    case TypeKind::Void:
+      return "void";
+    default:
+      throw std::runtime_error("cannot lower type " + type_str(t));
+  }
+}
+
+struct LoopCtx {
+  std::string cont;
+  std::string brk;
+};
+
+struct FnGen {
+  std::string name;
+  std::string ret_ty;
+  TypePtr ret_type;
+  std::unordered_map<std::string, std::pair<std::string, std::string>>
+      locals;  // name -> (llvm_ty, slot_or_value)
+  std::unordered_map<std::string, std::string> array_elem;  // var -> elem llvm ty
+  int tmp = 0;
+  int lab = 0;
+  std::vector<std::string> lines;
+  bool terminated = false;
+  std::vector<LoopCtx> loops;
+
+  std::string fresh(const std::string& prefix = "t") {
+    return "%" + prefix + std::to_string(tmp++);
+  }
+  std::string label(const std::string& prefix) {
+    return prefix + std::to_string(lab++);
+  }
+};
+
+class ModuleGen {
+ public:
+  explicit ModuleGen(const TypedProgram& typed) : typed_(typed) {
+    for (auto& tf : typed_.funcs) sigs_[tf.def->name] = tf.type;
+  }
+
+  std::string emit() {
+    for (auto& tf : typed_.funcs) emit_function(*tf.def, tf.type);
+
+    std::ostringstream out;
+    // Let clang pick the host triple to avoid override warnings.
+    out << "%Array = type { i32, ptr }\n";
+    out << "declare i32 @printf(ptr, ...)\n";
+    out << "declare ptr @malloc(i64)\n";
+    out << "declare ptr @memcpy(ptr, ptr, i64)\n";
+    out << "declare i64 @strlen(ptr)\n";
+    out << "declare i32 @strcmp(ptr, ptr)\n";
+    out << "declare void @exit(i32)\n";
+    out << "@.fmt.int = private unnamed_addr constant [4 x i8] c\"%d\\0A\\00\"\n";
+    out << "@.fmt.float = private unnamed_addr constant [4 x i8] c\"%g\\0A\\00\"\n";
+    out << "@.fmt.bool = private unnamed_addr constant [4 x i8] c\"%d\\0A\\00\"\n";
+    out << "@.fmt.str = private unnamed_addr constant [4 x i8] c\"%s\\0A\\00\"\n";
+    out << "@.msg.assert = private unnamed_addr constant [17 x i8] "
+           "c\"assertion failed\\00\"\n";
+    out << "@.msg.bounds = private unnamed_addr constant [25 x i8] "
+           "c\"array index out of range\\00\"\n";
+    for (auto& g : globals_) out << g << "\n";
+    for (auto& f : functions_) out << f << "\n";
+    return out.str();
+  }
+
+ private:
+  const TypedProgram& typed_;
+  std::unordered_map<std::string, TypePtr> sigs_;
+  std::vector<std::string> globals_;
+  std::vector<std::string> functions_;
+  std::unordered_map<std::string, std::pair<std::string, int>> strings_;
+
+  std::pair<std::string, int> mangle_string(const std::string& s) {
+    auto it = strings_.find(s);
+    if (it != strings_.end()) return it->second;
+    int idx = (int)strings_.size();
+    std::string name = "@.str." + std::to_string(idx);
+    std::ostringstream g;
+    g << name << " = private unnamed_addr constant [" << (s.size() + 1)
+      << " x i8] c\"";
+    for (unsigned char ch : s) {
+      char buf[8];
+      std::snprintf(buf, sizeof(buf), "\\%02X", ch);
+      g << buf;
+    }
+    g << "\\00\"";
+    globals_.push_back(g.str());
+    auto p = std::make_pair(name, (int)s.size());
+    strings_[s] = p;
+    return p;
+  }
+
+  void emit_function(FunctionDef& fn, TypePtr ft) {
+    FnGen cg;
+    cg.name = fn.name;
+    cg.ret_type = ft->ret;
+    cg.ret_ty = llvm_type(ft->ret);
+
+    std::ostringstream hdr;
+    hdr << "define " << cg.ret_ty << " @" << fn.name << "(";
+    for (size_t i = 0; i < fn.params.size(); ++i) {
+      if (i) hdr << ", ";
+      std::string ty = llvm_type(ft->params[i]);
+      hdr << ty << " %" << fn.params[i];
+      cg.locals[fn.params[i]] = {ty, "%" + fn.params[i]};
+      if (ft->params[i]->kind == TypeKind::Array) {
+        cg.array_elem[fn.params[i]] = llvm_type(ft->params[i]->elem);
+      }
+    }
+    hdr << ") {";
+    cg.lines.push_back(hdr.str());
+    cg.lines.push_back("entry:");
+
+    for (auto& st : fn.body) {
+      if (cg.terminated) break;
+      emit_stmt(cg, st.get());
+    }
+    if (!cg.terminated) {
+      if (cg.ret_ty == "void")
+        cg.lines.push_back("  ret void");
+      else
+        cg.lines.push_back("  ret " + cg.ret_ty + " 0");
+    }
+    cg.lines.push_back("}");
+    std::ostringstream body;
+    for (auto& l : cg.lines) body << l << "\n";
+    functions_.push_back(body.str());
+  }
+
+  std::string ensure_local(FnGen& cg, const std::string& name,
+                           const std::string& ty) {
+    auto it = cg.locals.find(name);
+    if (it != cg.locals.end()) {
+      if (!it->second.second.starts_with("%loc.")) {
+        // promote param to alloca
+        std::string slot = "%loc." + name;
+        cg.lines.push_back("  " + slot + " = alloca " + ty);
+        cg.lines.push_back("  store " + ty + " " + it->second.second + ", ptr " +
+                           slot);
+        it->second = {ty, slot};
+        return slot;
+      }
+      return it->second.second;
+    }
+    std::string slot = "%loc." + name;
+    cg.lines.push_back("  " + slot + " = alloca " + ty);
+    cg.locals[name] = {ty, slot};
+    return slot;
+  }
+
+  std::pair<std::string, std::string> load_var(FnGen& cg,
+                                              const std::string& name) {
+    auto it = cg.locals.find(name);
+    if (it == cg.locals.end())
+      throw std::runtime_error("unknown variable '" + name + "'");
+    auto [ty, slot] = it->second;
+    if (!slot.starts_with("%loc.")) return {ty, slot};
+    std::string v = cg.fresh();
+    cg.lines.push_back("  " + v + " = load " + ty + ", ptr " + slot);
+    return {ty, v};
+  }
+
+  void emit_stmt(FnGen& cg, Stmt* s) {
+    if (dynamic_cast<Pass*>(s)) return;
+    if (auto* br = dynamic_cast<Break*>(s)) {
+      (void)br;
+      if (cg.loops.empty()) throw std::runtime_error("break outside loop");
+      cg.lines.push_back("  br label %" + cg.loops.back().brk);
+      cg.terminated = true;
+      return;
+    }
+    if (auto* cont = dynamic_cast<Continue*>(s)) {
+      (void)cont;
+      if (cg.loops.empty()) throw std::runtime_error("continue outside loop");
+      cg.lines.push_back("  br label %" + cg.loops.back().cont);
+      cg.terminated = true;
+      return;
+    }
+    if (auto* e = dynamic_cast<ExprStmt*>(s)) {
+      emit_expr(cg, e->expr.get());
+      return;
+    }
+    if (auto* l = dynamic_cast<Let*>(s)) {
+      auto [ty, val] = emit_expr(cg, l->value.get());
+      if (ty == "%Array") {
+        auto it = array_elem_ty_.find(val);
+        if (it != array_elem_ty_.end()) cg.array_elem[l->name] = it->second;
+        else cg.array_elem[l->name] = "i32";
+      }
+      auto slot = ensure_local(cg, l->name, ty);
+      cg.lines.push_back("  store " + ty + " " + val + ", ptr " + slot);
+      return;
+    }
+    if (auto* a = dynamic_cast<Assign*>(s)) {
+      auto [ty, val] = emit_expr(cg, a->value.get());
+      if (ty == "%Array") {
+        auto it = array_elem_ty_.find(val);
+        if (it != array_elem_ty_.end()) cg.array_elem[a->name] = it->second;
+        else cg.array_elem[a->name] = "i32";
+      }
+      auto slot = ensure_local(cg, a->name, ty);
+      cg.lines.push_back("  store " + ty + " " + val + ", ptr " + slot);
+      return;
+    }
+    if (auto* a = dynamic_cast<AugAssign*>(s)) {
+      auto [ty, cur] = load_var(cg, a->name);
+      auto [rty, rhs] = emit_expr(cg, a->value.get());
+      (void)rty;
+      std::string res = cg.fresh();
+      std::string op;
+      if (ty == "double") {
+        if (a->op == "+")
+          op = "fadd";
+        else if (a->op == "-")
+          op = "fsub";
+        else if (a->op == "*")
+          op = "fmul";
+        else
+          op = "fdiv";
+        cg.lines.push_back("  " + res + " = " + op + " double " + cur + ", " +
+                           rhs);
+      } else {
+        if (a->op == "+")
+          op = "add";
+        else if (a->op == "-")
+          op = "sub";
+        else if (a->op == "*")
+          op = "mul";
+        else
+          op = "sdiv";
+        cg.lines.push_back("  " + res + " = " + op + " i32 " + cur + ", " +
+                           rhs);
+      }
+      auto slot = ensure_local(cg, a->name, ty);
+      cg.lines.push_back("  store " + ty + " " + res + ", ptr " + slot);
+      return;
+    }
+    if (auto* a = dynamic_cast<IndexAssign*>(s)) {
+      std::string elem_ty = "i32";
+      if (auto* nm = dynamic_cast<Name*>(a->base.get())) {
+        if (cg.array_elem.count(nm->id)) elem_ty = cg.array_elem[nm->id];
+      }
+      auto [bty, base] = emit_expr(cg, a->base.get());
+      (void)bty;
+      auto [ity, idx] = emit_expr(cg, a->index.get());
+      (void)ity;
+      emit_bounds_check(cg, base, idx);
+      auto [vty, val] = emit_expr(cg, a->value.get());
+      (void)vty;
+      std::string data = cg.fresh();
+      cg.lines.push_back("  " + data +
+                         " = extractvalue %Array " + base + ", 1");
+      std::string ptr = cg.fresh();
+      cg.lines.push_back("  " + ptr + " = getelementptr inbounds " + elem_ty +
+                         ", ptr " + data + ", i32 " + idx);
+      cg.lines.push_back("  store " + elem_ty + " " + val + ", ptr " + ptr);
+      return;
+    }
+    if (auto* r = dynamic_cast<Return*>(s)) {
+      if (!r->value) {
+        cg.lines.push_back("  ret void");
+      } else {
+        auto [ty, val] = emit_expr(cg, r->value.get());
+        cg.lines.push_back("  ret " + ty + " " + val);
+      }
+      cg.terminated = true;
+      return;
+    }
+    if (auto* i = dynamic_cast<If*>(s)) {
+      emit_if(cg, i);
+      return;
+    }
+    if (auto* w = dynamic_cast<While*>(s)) {
+      emit_while(cg, w);
+      return;
+    }
+    if (auto* f = dynamic_cast<For*>(s)) {
+      emit_for(cg, f);
+      return;
+    }
+    throw std::runtime_error("unsupported statement in codegen");
+  }
+
+  void emit_if(FnGen& cg, If* stmt) {
+    std::string end = cg.label("ifend");
+    auto emit_branch = [&](Expr* cond, const std::vector<StmtPtr>& body,
+                           const std::string& false_l) {
+      auto [cty, cval] = emit_expr(cg, cond);
+      (void)cty;
+      std::string then_l = cg.label("ifbody");
+      cg.lines.push_back("  br i1 " + cval + ", label %" + then_l +
+                         ", label %" + false_l);
+      cg.lines.push_back(then_l + ":");
+      cg.terminated = false;
+      for (auto& st : body) {
+        if (cg.terminated) break;
+        emit_stmt(cg, st.get());
+      }
+      if (!cg.terminated) cg.lines.push_back("  br label %" + end);
+      cg.terminated = false;
+    };
+
+    std::vector<std::string> elif_labels;
+    for (size_t i = 0; i < stmt->elifs.size(); ++i)
+      elif_labels.push_back(cg.label("elifchain"));
+    std::string else_l =
+        stmt->has_else ? cg.label("else") : end;
+    std::string first_false =
+        elif_labels.empty() ? else_l : elif_labels[0];
+
+    emit_branch(stmt->cond.get(), stmt->then_body, first_false);
+    for (size_t i = 0; i < stmt->elifs.size(); ++i) {
+      cg.lines.push_back(elif_labels[i] + ":");
+      std::string nxt =
+          (i + 1 < stmt->elifs.size()) ? elif_labels[i + 1] : else_l;
+      emit_branch(stmt->elifs[i].first.get(), stmt->elifs[i].second, nxt);
+    }
+    if (stmt->has_else) {
+      cg.lines.push_back(else_l + ":");
+      cg.terminated = false;
+      for (auto& st : stmt->else_body) {
+        if (cg.terminated) break;
+        emit_stmt(cg, st.get());
+      }
+      if (!cg.terminated) cg.lines.push_back("  br label %" + end);
+    }
+    cg.lines.push_back(end + ":");
+    cg.terminated = false;
+  }
+
+  void emit_while(FnGen& cg, While* stmt) {
+    std::string head = cg.label("whilehead");
+    std::string body = cg.label("whilebody");
+    std::string end = cg.label("whileend");
+    cg.lines.push_back("  br label %" + head);
+    cg.lines.push_back(head + ":");
+    auto [cty, cval] = emit_expr(cg, stmt->cond.get());
+    (void)cty;
+    cg.lines.push_back("  br i1 " + cval + ", label %" + body + ", label %" +
+                       end);
+    cg.lines.push_back(body + ":");
+    cg.loops.push_back({head, end});
+    cg.terminated = false;
+    for (auto& st : stmt->body) {
+      if (cg.terminated) break;
+      emit_stmt(cg, st.get());
+    }
+    if (!cg.terminated) cg.lines.push_back("  br label %" + head);
+    cg.loops.pop_back();
+    cg.lines.push_back(end + ":");
+    cg.terminated = false;
+  }
+
+  void emit_for(FnGen& cg, For* stmt) {
+    auto* range = dynamic_cast<Range*>(stmt->range.get());
+    if (!range) throw std::runtime_error("for requires range");
+    auto [sty, start] = emit_expr(cg, range->start.get());
+    auto [ety, endv] = emit_expr(cg, range->end_excl.get());
+    (void)sty;
+    (void)ety;
+    auto slot = ensure_local(cg, stmt->var, "i32");
+    cg.lines.push_back("  store i32 " + start + ", ptr " + slot);
+
+    std::string head = cg.label("forhead");
+    std::string body = cg.label("forbody");
+    std::string step = cg.label("forstep");
+    std::string end = cg.label("forend");
+    cg.lines.push_back("  br label %" + head);
+    cg.lines.push_back(head + ":");
+    std::string cur = cg.fresh();
+    cg.lines.push_back("  " + cur + " = load i32, ptr " + slot);
+    std::string cmp = cg.fresh();
+    cg.lines.push_back("  " + cmp + " = icmp slt i32 " + cur + ", " + endv);
+    cg.lines.push_back("  br i1 " + cmp + ", label %" + body + ", label %" +
+                       end);
+    cg.lines.push_back(body + ":");
+    cg.loops.push_back({step, end});
+    cg.terminated = false;
+    for (auto& st : stmt->body) {
+      if (cg.terminated) break;
+      emit_stmt(cg, st.get());
+    }
+    if (!cg.terminated) cg.lines.push_back("  br label %" + step);
+    cg.lines.push_back(step + ":");
+    std::string cur2 = cg.fresh();
+    cg.lines.push_back("  " + cur2 + " = load i32, ptr " + slot);
+    std::string nxt = cg.fresh();
+    cg.lines.push_back("  " + nxt + " = add i32 " + cur2 + ", 1");
+    cg.lines.push_back("  store i32 " + nxt + ", ptr " + slot);
+    cg.lines.push_back("  br label %" + head);
+    cg.loops.pop_back();
+    cg.lines.push_back(end + ":");
+    cg.terminated = false;
+  }
+
+  std::pair<std::string, std::string> emit_expr(FnGen& cg, Expr* e) {
+    if (auto* n = dynamic_cast<IntLit*>(e))
+      return {"i32", std::to_string(n->value)};
+    if (auto* n = dynamic_cast<FloatLit*>(e)) {
+      std::ostringstream os;
+      os.precision(17);
+      os << n->value;
+      return {"double", os.str()};
+    }
+    if (auto* n = dynamic_cast<BoolLit*>(e))
+      return {"i1", n->value ? "1" : "0"};
+    if (auto* n = dynamic_cast<StringLit*>(e)) {
+      auto [gname, len] = mangle_string(n->value);
+      (void)len;
+      std::string p = cg.fresh();
+      cg.lines.push_back("  " + p + " = getelementptr inbounds i8, ptr " +
+                         gname + ", i64 0");
+      return {"ptr", p};
+    }
+    if (auto* n = dynamic_cast<Name*>(e)) return load_var(cg, n->id);
+    if (auto* u = dynamic_cast<UnaryOp*>(e)) {
+      if (u->op == "not") {
+        auto [ty, v] = emit_expr(cg, u->operand.get());
+        (void)ty;
+        std::string r = cg.fresh();
+        cg.lines.push_back("  " + r + " = xor i1 " + v + ", 1");
+        return {"i1", r};
+      }
+      if (u->op == "-") {
+        auto [ty, v] = emit_expr(cg, u->operand.get());
+        std::string r = cg.fresh();
+        if (ty == "double")
+          cg.lines.push_back("  " + r + " = fneg double " + v);
+        else
+          cg.lines.push_back("  " + r + " = sub i32 0, " + v);
+        return {ty, r};
+      }
+    }
+    if (auto* b = dynamic_cast<BinOp*>(e)) return emit_binop(cg, b);
+    if (auto* c = dynamic_cast<Call*>(e)) return emit_call(cg, c);
+    if (auto* ix = dynamic_cast<Index*>(e)) {
+      std::string elem_ty = "i32";
+      if (auto* nm = dynamic_cast<Name*>(ix->base.get())) {
+        if (cg.array_elem.count(nm->id)) elem_ty = cg.array_elem[nm->id];
+      }
+      auto [bty, base] = emit_expr(cg, ix->base.get());
+      (void)bty;
+      if (array_elem_ty_.count(base)) elem_ty = array_elem_ty_[base];
+      auto [ity, idx] = emit_expr(cg, ix->index.get());
+      (void)ity;
+      emit_bounds_check(cg, base, idx);
+      std::string data = cg.fresh();
+      cg.lines.push_back("  " + data +
+                         " = extractvalue %Array " + base + ", 1");
+      std::string ptr = cg.fresh();
+      cg.lines.push_back("  " + ptr + " = getelementptr inbounds " + elem_ty +
+                         ", ptr " + data + ", i32 " + idx);
+      std::string v = cg.fresh();
+      cg.lines.push_back("  " + v + " = load " + elem_ty + ", ptr " + ptr);
+      return {elem_ty, v};
+    }
+    if (auto* a = dynamic_cast<ArrayLit*>(e)) return emit_array(cg, a);
+    throw std::runtime_error("unsupported expression in codegen");
+  }
+
+  std::unordered_map<std::string, std::string> array_elem_ty_;
+
+  void emit_bounds_check(FnGen& cg, const std::string& arr, const std::string& idx) {
+    std::string len = cg.fresh();
+    cg.lines.push_back("  " + len + " = extractvalue %Array " + arr + ", 0");
+    std::string ge0 = cg.fresh();
+    cg.lines.push_back("  " + ge0 + " = icmp sge i32 " + idx + ", 0");
+    std::string lt = cg.fresh();
+    cg.lines.push_back("  " + lt + " = icmp slt i32 " + idx + ", " + len);
+    std::string ok = cg.fresh();
+    cg.lines.push_back("  " + ok + " = and i1 " + ge0 + ", " + lt);
+    std::string bad = cg.label("bounds.bad");
+    std::string good = cg.label("bounds.ok");
+    cg.lines.push_back("  br i1 " + ok + ", label %" + good + ", label %" + bad);
+    cg.lines.push_back(bad + ":");
+    std::string msg = cg.fresh();
+    cg.lines.push_back("  " + msg +
+                       " = getelementptr inbounds i8, ptr @.msg.bounds, i64 0");
+    std::string fmt = cg.fresh();
+    cg.lines.push_back("  " + fmt +
+                       " = getelementptr inbounds i8, ptr @.fmt.str, i64 0");
+    std::string ignore = cg.fresh();
+    cg.lines.push_back("  " + ignore + " = call i32 (ptr, ...) @printf(ptr " +
+                       fmt + ", ptr " + msg + ")");
+    cg.lines.push_back("  call void @exit(i32 1)");
+    cg.lines.push_back("  unreachable");
+    cg.lines.push_back(good + ":");
+  }
+
+  std::pair<std::string, std::string> emit_array(FnGen& cg, ArrayLit* a) {
+    std::string elem_ty = "i32";
+    std::vector<std::pair<std::string, std::string>> vals;
+    for (auto& el : a->elems) {
+      auto v = emit_expr(cg, el.get());
+      vals.push_back(v);
+      elem_ty = v.first;
+    }
+    int n = (int)vals.size();
+    std::string bytes = cg.fresh();
+    // size = n * sizeof(elem); use i64
+    int esz = (elem_ty == "double") ? 8 : (elem_ty == "i1" ? 1 : 4);
+    cg.lines.push_back("  " + bytes + " = mul i64 " + std::to_string(n) +
+                       ", " + std::to_string(esz));
+    std::string mem = cg.fresh();
+    cg.lines.push_back("  " + mem + " = call ptr @malloc(i64 " + bytes + ")");
+    for (int i = 0; i < n; ++i) {
+      std::string p = cg.fresh();
+      cg.lines.push_back("  " + p + " = getelementptr inbounds " + elem_ty +
+                         ", ptr " + mem + ", i32 " + std::to_string(i));
+      cg.lines.push_back("  store " + elem_ty + " " + vals[i].second +
+                         ", ptr " + p);
+    }
+    std::string arr0 = cg.fresh();
+    cg.lines.push_back("  " + arr0 + " = insertvalue %Array undef, i32 " +
+                       std::to_string(n) + ", 0");
+    std::string arr1 = cg.fresh();
+    cg.lines.push_back("  " + arr1 + " = insertvalue %Array " + arr0 +
+                       ", ptr " + mem + ", 1");
+    array_elem_ty_[arr1] = elem_ty;
+    return {"%Array", arr1};
+  }
+
+  std::pair<std::string, std::string> emit_binop(FnGen& cg, BinOp* b) {
+    if (b->op == "and" || b->op == "or") {
+      // short-circuit
+      auto [lty, lv] = emit_expr(cg, b->left.get());
+      (void)lty;
+      std::string rhs_l = cg.label("sc.rhs");
+      std::string end_l = cg.label("sc.end");
+      std::string res = "%sc" + std::to_string(cg.tmp++);
+      // allocate result
+      std::string slot = cg.fresh("scslot");
+      cg.lines.push_back("  " + slot + " = alloca i1");
+      if (b->op == "and") {
+        cg.lines.push_back("  store i1 " + lv + ", ptr " + slot);
+        cg.lines.push_back("  br i1 " + lv + ", label %" + rhs_l + ", label %" +
+                           end_l);
+      } else {
+        cg.lines.push_back("  store i1 " + lv + ", ptr " + slot);
+        cg.lines.push_back("  br i1 " + lv + ", label %" + end_l + ", label %" +
+                           rhs_l);
+      }
+      cg.lines.push_back(rhs_l + ":");
+      auto [rty, rv] = emit_expr(cg, b->right.get());
+      (void)rty;
+      cg.lines.push_back("  store i1 " + rv + ", ptr " + slot);
+      cg.lines.push_back("  br label %" + end_l);
+      cg.lines.push_back(end_l + ":");
+      std::string out = cg.fresh();
+      cg.lines.push_back("  " + out + " = load i1, ptr " + slot);
+      (void)res;
+      return {"i1", out};
+    }
+
+    auto [lty, lv] = emit_expr(cg, b->left.get());
+    auto [rty, rv] = emit_expr(cg, b->right.get());
+
+    if ((b->op == "==" || b->op == "!=") && lty == "ptr" && rty == "ptr") {
+      std::string cmp = cg.fresh();
+      cg.lines.push_back("  " + cmp + " = call i32 @strcmp(ptr " + lv +
+                         ", ptr " + rv + ")");
+      std::string r = cg.fresh();
+      if (b->op == "==")
+        cg.lines.push_back("  " + r + " = icmp eq i32 " + cmp + ", 0");
+      else
+        cg.lines.push_back("  " + r + " = icmp ne i32 " + cmp + ", 0");
+      return {"i1", r};
+    }
+
+    if (b->op == "+" && lty == "ptr" && rty == "ptr") {
+      // string concat via malloc + memcpy
+      std::string ln = cg.fresh(), rn = cg.fresh();
+      cg.lines.push_back("  " + ln + " = call i64 @strlen(ptr " + lv + ")");
+      cg.lines.push_back("  " + rn + " = call i64 @strlen(ptr " + rv + ")");
+      std::string total = cg.fresh();
+      cg.lines.push_back("  " + total + " = add i64 " + ln + ", " + rn);
+      std::string total1 = cg.fresh();
+      cg.lines.push_back("  " + total1 + " = add i64 " + total + ", 1");
+      std::string dst = cg.fresh();
+      cg.lines.push_back("  " + dst + " = call ptr @malloc(i64 " + total1 + ")");
+      cg.lines.push_back("  call ptr @memcpy(ptr " + dst + ", ptr " + lv +
+                         ", i64 " + ln + ")");
+      std::string mid = cg.fresh();
+      cg.lines.push_back("  " + mid + " = getelementptr inbounds i8, ptr " +
+                         dst + ", i64 " + ln);
+      cg.lines.push_back("  call ptr @memcpy(ptr " + mid + ", ptr " + rv +
+                         ", i64 " + rn + ")");
+      std::string endp = cg.fresh();
+      cg.lines.push_back("  " + endp + " = getelementptr inbounds i8, ptr " +
+                         mid + ", i64 " + rn);
+      cg.lines.push_back("  store i8 0, ptr " + endp);
+      return {"ptr", dst};
+    }
+
+    if (lty == "i32" && rty == "double") {
+      std::string c = cg.fresh();
+      cg.lines.push_back("  " + c + " = sitofp i32 " + lv + " to double");
+      lv = c;
+      lty = "double";
+    }
+    if (lty == "double" && rty == "i32") {
+      std::string c = cg.fresh();
+      cg.lines.push_back("  " + c + " = sitofp i32 " + rv + " to double");
+      rv = c;
+      rty = "double";
+    }
+
+    std::string r = cg.fresh();
+    auto arith = [&](const char* iop, const char* fop) {
+      if (lty == "double")
+        cg.lines.push_back("  " + r + " = " + fop + " double " + lv + ", " +
+                           rv);
+      else
+        cg.lines.push_back("  " + r + " = " + iop + " i32 " + lv + ", " + rv);
+      return std::pair<std::string, std::string>{lty == "double" ? "double"
+                                                                : "i32",
+                                                 r};
+    };
+    if (b->op == "+") return arith("add", "fadd");
+    if (b->op == "-") return arith("sub", "fsub");
+    if (b->op == "*") return arith("mul", "fmul");
+    if (b->op == "/") return arith("sdiv", "fdiv");
+    if (b->op == "%") {
+      cg.lines.push_back("  " + r + " = srem i32 " + lv + ", " + rv);
+      return {"i32", r};
+    }
+
+    if (lty == "double") {
+      const char* pred = "==";
+      if (b->op == "==")
+        pred = "oeq";
+      else if (b->op == "!=")
+        pred = "one";
+      else if (b->op == "<")
+        pred = "olt";
+      else if (b->op == ">")
+        pred = "ogt";
+      else if (b->op == "<=")
+        pred = "ole";
+      else
+        pred = "oge";
+      cg.lines.push_back("  " + r + " = fcmp " + pred + " double " + lv +
+                         ", " + rv);
+      return {"i1", r};
+    }
+    std::string pred = "eq";
+    if (b->op == "==")
+      pred = "eq";
+    else if (b->op == "!=")
+      pred = "ne";
+    else if (b->op == "<")
+      pred = "slt";
+    else if (b->op == ">")
+      pred = "sgt";
+    else if (b->op == "<=")
+      pred = "sle";
+    else
+      pred = "sge";
+    cg.lines.push_back("  " + r + " = icmp " + pred + " i32 " + lv + ", " +
+                       rv);
+    return {"i1", r};
+  }
+
+  std::pair<std::string, std::string> emit_call(FnGen& cg, Call* c) {
+    auto* fname = dynamic_cast<Name*>(c->func.get());
+    if (!fname) throw std::runtime_error("indirect call");
+    if (fname->id == "print") {
+      auto [aty, aval] = emit_expr(cg, c->args[0].get());
+      std::string fmt = cg.fresh();
+      if (aty == "i32") {
+        cg.lines.push_back("  " + fmt +
+                           " = getelementptr inbounds i8, ptr @.fmt.int, i64 0");
+        std::string ignore = cg.fresh();
+        cg.lines.push_back("  " + ignore +
+                           " = call i32 (ptr, ...) @printf(ptr " + fmt +
+                           ", i32 " + aval + ")");
+      } else if (aty == "double") {
+        cg.lines.push_back(
+            "  " + fmt +
+            " = getelementptr inbounds i8, ptr @.fmt.float, i64 0");
+        std::string ignore = cg.fresh();
+        cg.lines.push_back("  " + ignore +
+                           " = call i32 (ptr, ...) @printf(ptr " + fmt +
+                           ", double " + aval + ")");
+      } else if (aty == "i1") {
+        std::string z = cg.fresh();
+        cg.lines.push_back("  " + z + " = zext i1 " + aval + " to i32");
+        cg.lines.push_back(
+            "  " + fmt +
+            " = getelementptr inbounds i8, ptr @.fmt.bool, i64 0");
+        std::string ignore = cg.fresh();
+        cg.lines.push_back("  " + ignore +
+                           " = call i32 (ptr, ...) @printf(ptr " + fmt +
+                           ", i32 " + z + ")");
+      } else if (aty == "ptr") {
+        cg.lines.push_back("  " + fmt +
+                           " = getelementptr inbounds i8, ptr @.fmt.str, i64 0");
+        std::string ignore = cg.fresh();
+        cg.lines.push_back("  " + ignore +
+                           " = call i32 (ptr, ...) @printf(ptr " + fmt +
+                           ", ptr " + aval + ")");
+      } else
+        throw std::runtime_error("cannot print type");
+      return {"void", "0"};
+    }
+    if (fname->id == "len") {
+      auto [aty, aval] = emit_expr(cg, c->args[0].get());
+      (void)aty;
+      std::string n = cg.fresh();
+      cg.lines.push_back("  " + n + " = extractvalue %Array " + aval + ", 0");
+      return {"i32", n};
+    }
+    if (fname->id == "assert") {
+      auto [cty, cval] = emit_expr(cg, c->args[0].get());
+      (void)cty;
+      std::string ok = cg.label("assert.ok");
+      std::string bad = cg.label("assert.bad");
+      cg.lines.push_back("  br i1 " + cval + ", label %" + ok + ", label %" +
+                         bad);
+      cg.lines.push_back(bad + ":");
+      std::string msg = cg.fresh();
+      cg.lines.push_back(
+          "  " + msg +
+          " = getelementptr inbounds i8, ptr @.msg.assert, i64 0");
+      std::string fmt = cg.fresh();
+      cg.lines.push_back("  " + fmt +
+                         " = getelementptr inbounds i8, ptr @.fmt.str, i64 0");
+      std::string ignore = cg.fresh();
+      cg.lines.push_back("  " + ignore +
+                         " = call i32 (ptr, ...) @printf(ptr " + fmt +
+                         ", ptr " + msg + ")");
+      cg.lines.push_back("  call void @exit(i32 1)");
+      cg.lines.push_back("  unreachable");
+      cg.lines.push_back(ok + ":");
+      return {"void", "0"};
+    }
+    auto it = sigs_.find(fname->id);
+    if (it == sigs_.end())
+      throw std::runtime_error("unknown function " + fname->id);
+    std::ostringstream args;
+    for (size_t i = 0; i < c->args.size(); ++i) {
+      if (i) args << ", ";
+      auto [ty, v] = emit_expr(cg, c->args[i].get());
+      args << ty << " " << v;
+      if (ty == "%Array") {
+        // propagate elem type if known
+      }
+    }
+    std::string ret = llvm_type(it->second->ret);
+    if (ret == "void") {
+      cg.lines.push_back("  call void @" + fname->id + "(" + args.str() + ")");
+      return {"void", "0"};
+    }
+    std::string r = cg.fresh();
+    cg.lines.push_back("  " + r + " = call " + ret + " @" + fname->id + "(" +
+                       args.str() + ")");
+    return {ret, r};
+  }
+};
+
+}  // namespace
+
+std::string emit_llir(const TypedProgram& typed) {
+  return ModuleGen(typed).emit();
+}

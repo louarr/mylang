@@ -1,0 +1,5 @@
+def main()
+  print("hello from mylang")
+  print(40 + 2)
+  return 0
+end

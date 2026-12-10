@@ -1,0 +1,51 @@
+# Arrays, for-loops, break/continue, compound assign, string concat, assert
+
+def sum_to(n,)
+  let s = 0
+  for i in 0..n
+    s += i
+  end
+  return s
+end
+
+def find_first_gt(xs, limit,)
+  let i = 0
+  while i < len(xs)
+    if xs[i] > limit
+      return xs[i]
+    end
+    i += 1
+  end
+  return -1
+end
+
+def main()
+  let xs = [1, 2, 3, 4, 5,]
+  xs[0] = 10
+  print(len(xs))
+  print(xs[0])
+  print(sum_to(10,))
+
+  let msg = "hello " + "mylang"
+  print(msg)
+  assert(msg == "hello mylang")
+  assert(msg != "nope")
+
+  let f = 1.5 + 2.25
+  print(f)
+
+  let n = 0
+  while true
+    n += 1
+    if n < 3
+      continue
+    end
+    if n >= 5
+      break
+    end
+  end
+  print(n)
+
+  print(find_first_gt(xs, 3,))
+  return 0
+end

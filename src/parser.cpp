@@ -1,0 +1,446 @@
+#include "parser.hpp"
+#include "lexer.hpp"
+#include <cctype>
+#include <set>
+#include <stdexcept>
+
+namespace {
+
+class Parser {
+ public:
+  explicit Parser(std::vector<Token> toks) : tokens_(std::move(toks)) {}
+
+  Program parse() {
+    skip_nl();
+    Program p;
+    while (!at_end()) {
+      p.funcs.push_back(parse_func());
+      skip_nl();
+    }
+    return p;
+  }
+
+ private:
+  std::vector<Token> tokens_;
+  size_t pos_ = 0;
+
+  const Token& cur() const { return tokens_[pos_]; }
+  bool at_end() const { return cur().kind == TokKind::Eof; }
+
+  Token advance() {
+    Token t = cur();
+    if (!at_end()) ++pos_;
+    return t;
+  }
+
+  bool check(TokKind k) const { return !at_end() && cur().kind == k; }
+
+  bool match(TokKind k) {
+    if (check(k)) {
+      advance();
+      return true;
+    }
+    return false;
+  }
+
+  Token expect(TokKind k, const std::string& msg) {
+    if (!check(k)) {
+      throw std::runtime_error(msg + " (got " + tok_name(cur().kind) + " '" +
+                               cur().value + "' at " +
+                               std::to_string(cur().line) + ":" +
+                               std::to_string(cur().col) + ")");
+    }
+    return advance();
+  }
+
+  void skip_nl() {
+    while (match(TokKind::Newline)) {
+    }
+  }
+
+  bool at_block_end() const {
+    return check(TokKind::End) || check(TokKind::Elif) || check(TokKind::Else) ||
+           check(TokKind::Eof);
+  }
+
+  FunctionDef parse_func() {
+    Token start = expect(TokKind::Def, "expected 'def'");
+    Token name = expect(TokKind::Ident, "expected function name");
+    expect(TokKind::LParen, "expected '('");
+    std::vector<std::string> params;
+    if (!check(TokKind::RParen)) {
+      while (true) {
+        params.push_back(expect(TokKind::Ident, "expected parameter").value);
+        if (!match(TokKind::Comma)) break;
+        if (check(TokKind::RParen)) break;  // trailing comma
+      }
+    }
+    expect(TokKind::RParen, "expected ')'");
+    skip_nl();
+    auto body = parse_block({TokKind::End});
+    expect(TokKind::End, "expected 'end' to close function");
+    FunctionDef fn;
+    fn.name = name.value;
+    fn.params = std::move(params);
+    fn.body = std::move(body);
+    fn.line = start.line;
+    return fn;
+  }
+
+  std::vector<StmtPtr> parse_block(const std::set<TokKind>& stop) {
+    std::vector<StmtPtr> stmts;
+    skip_nl();
+    while (!at_end()) {
+      if (stop.count(cur().kind)) return stmts;
+      stmts.push_back(parse_stmt());
+      skip_nl();
+    }
+    throw std::runtime_error("unexpected end of file in block");
+  }
+
+  StmtPtr parse_stmt() {
+    int line = cur().line;
+    if (match(TokKind::Let)) {
+      auto s = std::make_unique<Let>();
+      s->line = line;
+      s->name = expect(TokKind::Ident, "expected name after let").value;
+      expect(TokKind::Eq, "expected '='");
+      s->value = parse_expr();
+      return s;
+    }
+    if (check(TokKind::If)) return parse_if();
+    if (check(TokKind::While)) return parse_while();
+    if (check(TokKind::For)) return parse_for();
+    if (match(TokKind::Return)) {
+      auto s = std::make_unique<Return>();
+      s->line = line;
+      if (!check(TokKind::Newline) && !at_block_end()) s->value = parse_expr();
+      return s;
+    }
+    if (match(TokKind::Break)) {
+      auto s = std::make_unique<Break>();
+      s->line = line;
+      return s;
+    }
+    if (match(TokKind::Continue)) {
+      auto s = std::make_unique<Continue>();
+      s->line = line;
+      return s;
+    }
+    if (match(TokKind::Pass)) {
+      auto s = std::make_unique<Pass>();
+      s->line = line;
+      return s;
+    }
+
+    // Lookahead: assignment / augassign / index assign vs expression
+    size_t save = pos_;
+    if (check(TokKind::Ident)) {
+      std::string name = advance().value;
+      if (match(TokKind::Eq)) {
+        auto s = std::make_unique<Assign>();
+        s->line = line;
+        s->name = name;
+        s->value = parse_expr();
+        return s;
+      }
+      for (auto [tk, op] : {std::pair{TokKind::PlusEq, "+"},
+                            {TokKind::MinusEq, "-"},
+                            {TokKind::StarEq, "*"},
+                            {TokKind::SlashEq, "/"}}) {
+        if (match(tk)) {
+          auto s = std::make_unique<AugAssign>();
+          s->line = line;
+          s->name = name;
+          s->op = op;
+          s->value = parse_expr();
+          return s;
+        }
+      }
+      pos_ = save;
+    }
+
+    ExprPtr e = parse_expr();
+    if (match(TokKind::Eq)) {
+      // index assign: a[i] = v
+      auto* idx = dynamic_cast<Index*>(e.get());
+      if (!idx) throw std::runtime_error("invalid assignment target");
+      auto s = std::make_unique<IndexAssign>();
+      s->line = line;
+      s->base = std::move(idx->base);
+      s->index = std::move(idx->index);
+      s->value = parse_expr();
+      return s;
+    }
+    auto s = std::make_unique<ExprStmt>();
+    s->line = line;
+    s->expr = std::move(e);
+    return s;
+  }
+
+  StmtPtr parse_if() {
+    Token start = expect(TokKind::If, "expected if");
+    auto s = std::make_unique<If>();
+    s->line = start.line;
+    s->cond = parse_expr();
+    skip_nl();
+    s->then_body = parse_block({TokKind::Elif, TokKind::Else, TokKind::End});
+    while (match(TokKind::Elif)) {
+      ExprPtr c = parse_expr();
+      skip_nl();
+      auto body = parse_block({TokKind::Elif, TokKind::Else, TokKind::End});
+      s->elifs.emplace_back(std::move(c), std::move(body));
+    }
+    if (match(TokKind::Else)) {
+      s->has_else = true;
+      skip_nl();
+      s->else_body = parse_block({TokKind::End});
+    }
+    expect(TokKind::End, "expected 'end' to close if");
+    return s;
+  }
+
+  StmtPtr parse_while() {
+    Token start = expect(TokKind::While, "expected while");
+    auto s = std::make_unique<While>();
+    s->line = start.line;
+    s->cond = parse_expr();
+    skip_nl();
+    s->body = parse_block({TokKind::End});
+    expect(TokKind::End, "expected 'end' to close while");
+    return s;
+  }
+
+  StmtPtr parse_for() {
+    Token start = expect(TokKind::For, "expected for");
+    auto s = std::make_unique<For>();
+    s->line = start.line;
+    s->var = expect(TokKind::Ident, "expected loop variable").value;
+    expect(TokKind::In, "expected 'in'");
+    ExprPtr start_e = parse_expr();
+    expect(TokKind::DotDot, "expected '..' in for range");
+    ExprPtr end_e = parse_expr();
+    auto range = std::make_unique<Range>();
+    range->line = start.line;
+    range->start = std::move(start_e);
+    range->end_excl = std::move(end_e);
+    s->range = std::move(range);
+    skip_nl();
+    s->body = parse_block({TokKind::End});
+    expect(TokKind::End, "expected 'end' to close for");
+    return s;
+  }
+
+  ExprPtr parse_expr() { return parse_or(); }
+
+  ExprPtr parse_or() {
+    ExprPtr left = parse_and();
+    while (match(TokKind::Or)) {
+      auto b = std::make_unique<BinOp>();
+      b->line = left->line;
+      b->op = "or";
+      b->left = std::move(left);
+      b->right = parse_and();
+      left = std::move(b);
+    }
+    return left;
+  }
+
+  ExprPtr parse_and() {
+    ExprPtr left = parse_not();
+    while (match(TokKind::And)) {
+      auto b = std::make_unique<BinOp>();
+      b->line = left->line;
+      b->op = "and";
+      b->left = std::move(left);
+      b->right = parse_not();
+      left = std::move(b);
+    }
+    return left;
+  }
+
+  ExprPtr parse_not() {
+    if (match(TokKind::Not)) {
+      auto u = std::make_unique<UnaryOp>();
+      u->op = "not";
+      u->operand = parse_not();
+      return u;
+    }
+    return parse_comparison();
+  }
+
+  ExprPtr parse_comparison() {
+    ExprPtr left = parse_additive();
+    while (true) {
+      std::string op;
+      if (match(TokKind::EqEq))
+        op = "==";
+      else if (match(TokKind::Neq))
+        op = "!=";
+      else if (match(TokKind::Lt))
+        op = "<";
+      else if (match(TokKind::Gt))
+        op = ">";
+      else if (match(TokKind::Lte))
+        op = "<=";
+      else if (match(TokKind::Gte))
+        op = ">=";
+      else
+        break;
+      auto b = std::make_unique<BinOp>();
+      b->line = left->line;
+      b->op = op;
+      b->left = std::move(left);
+      b->right = parse_additive();
+      left = std::move(b);
+    }
+    return left;
+  }
+
+  ExprPtr parse_additive() {
+    ExprPtr left = parse_multiplicative();
+    while (true) {
+      std::string op;
+      if (match(TokKind::Plus))
+        op = "+";
+      else if (match(TokKind::Minus))
+        op = "-";
+      else
+        break;
+      auto b = std::make_unique<BinOp>();
+      b->line = left->line;
+      b->op = op;
+      b->left = std::move(left);
+      b->right = parse_multiplicative();
+      left = std::move(b);
+    }
+    return left;
+  }
+
+  ExprPtr parse_multiplicative() {
+    ExprPtr left = parse_unary();
+    while (true) {
+      std::string op;
+      if (match(TokKind::Star))
+        op = "*";
+      else if (match(TokKind::Slash))
+        op = "/";
+      else if (match(TokKind::Percent))
+        op = "%";
+      else
+        break;
+      auto b = std::make_unique<BinOp>();
+      b->line = left->line;
+      b->op = op;
+      b->left = std::move(left);
+      b->right = parse_unary();
+      left = std::move(b);
+    }
+    return left;
+  }
+
+  ExprPtr parse_unary() {
+    if (match(TokKind::Minus)) {
+      auto u = std::make_unique<UnaryOp>();
+      u->op = "-";
+      u->operand = parse_unary();
+      return u;
+    }
+    return parse_postfix();
+  }
+
+  ExprPtr parse_postfix() {
+    ExprPtr e = parse_primary();
+    while (true) {
+        if (match(TokKind::LParen)) {
+        auto c = std::make_unique<Call>();
+        c->line = e->line;
+        c->func = std::move(e);
+        if (!check(TokKind::RParen)) {
+          while (true) {
+            c->args.push_back(parse_expr());
+            if (!match(TokKind::Comma)) break;
+            if (check(TokKind::RParen)) break;  // trailing comma
+          }
+        }
+        expect(TokKind::RParen, "expected ')'");
+        e = std::move(c);
+      } else if (match(TokKind::LBracket)) {
+        auto ix = std::make_unique<Index>();
+        ix->base = std::move(e);
+        ix->index = parse_expr();
+        expect(TokKind::RBracket, "expected ']'");
+        e = std::move(ix);
+      } else
+        break;
+    }
+    return e;
+  }
+
+  ExprPtr parse_primary() {
+    int line = cur().line;
+    if (match(TokKind::True)) {
+      auto e = std::make_unique<BoolLit>();
+      e->line = line;
+      e->value = true;
+      return e;
+    }
+    if (match(TokKind::False)) {
+      auto e = std::make_unique<BoolLit>();
+      e->line = line;
+      e->value = false;
+      return e;
+    }
+    if (match(TokKind::Int)) {
+      auto e = std::make_unique<IntLit>();
+      e->line = line;
+      e->value = std::stoll(tokens_[pos_ - 1].value);
+      return e;
+    }
+    if (match(TokKind::Float)) {
+      auto e = std::make_unique<FloatLit>();
+      e->line = line;
+      e->value = std::stod(tokens_[pos_ - 1].value);
+      return e;
+    }
+    if (match(TokKind::String)) {
+      auto e = std::make_unique<StringLit>();
+      e->line = line;
+      e->value = tokens_[pos_ - 1].value;
+      return e;
+    }
+    if (match(TokKind::Ident)) {
+      auto e = std::make_unique<Name>();
+      e->line = line;
+      e->id = tokens_[pos_ - 1].value;
+      return e;
+    }
+    if (match(TokKind::LParen)) {
+      ExprPtr e = parse_expr();
+      expect(TokKind::RParen, "expected ')'");
+      return e;
+    }
+    if (match(TokKind::LBracket)) {
+      auto a = std::make_unique<ArrayLit>();
+      a->line = line;
+      if (!check(TokKind::RBracket)) {
+        while (true) {
+          a->elems.push_back(parse_expr());
+          if (!match(TokKind::Comma)) break;
+          if (check(TokKind::RBracket)) break;  // trailing comma
+        }
+      }
+      expect(TokKind::RBracket, "expected ']'");
+      return a;
+    }
+    throw std::runtime_error("expected expression at " +
+                             std::to_string(cur().line) + ":" +
+                             std::to_string(cur().col));
+  }
+};
+
+}  // namespace
+
+Program parse(const std::string& source) {
+  return Parser(lex(source)).parse();
+}

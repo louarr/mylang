@@ -1,0 +1,390 @@
+#include "types.hpp"
+#include <stdexcept>
+
+namespace {
+
+class Infer {
+ public:
+  TypePtr fresh() {
+    auto t = Type::make(TypeKind::Var);
+    t->var_id = next_++;
+    return t;
+  }
+
+  TypePtr resolve(TypePtr t) {
+    while (t && t->kind == TypeKind::Var) {
+      auto it = subst_.find(t->var_id);
+      if (it == subst_.end()) break;
+      t = it->second;
+    }
+    if (!t) return t;
+    if (t->kind == TypeKind::Array) {
+      auto out = Type::make(TypeKind::Array);
+      out->elem = resolve(t->elem);
+      return out;
+    }
+    if (t->kind == TypeKind::Func) {
+      auto out = Type::make(TypeKind::Func);
+      for (auto& p : t->params) out->params.push_back(resolve(p));
+      out->ret = resolve(t->ret);
+      return out;
+    }
+    return t;
+  }
+
+  bool occurs(int id, TypePtr t) {
+    t = resolve(t);
+    if (t->kind == TypeKind::Var) return t->var_id == id;
+    if (t->kind == TypeKind::Array) return occurs(id, t->elem);
+    if (t->kind == TypeKind::Func) {
+      for (auto& p : t->params)
+        if (occurs(id, p)) return true;
+      return occurs(id, t->ret);
+    }
+    return false;
+  }
+
+  void unify(TypePtr a, TypePtr b) {
+    a = resolve(a);
+    b = resolve(b);
+    if (a->kind == TypeKind::Var) {
+      bind(a->var_id, b);
+      return;
+    }
+    if (b->kind == TypeKind::Var) {
+      bind(b->var_id, a);
+      return;
+    }
+    if (a->kind != b->kind)
+      throw std::runtime_error("type mismatch: " + type_str(a) + " vs " +
+                               type_str(b));
+    if (a->kind == TypeKind::Array) unify(a->elem, b->elem);
+    if (a->kind == TypeKind::Func) {
+      if (a->params.size() != b->params.size())
+        throw std::runtime_error("function arity mismatch");
+      for (size_t i = 0; i < a->params.size(); ++i)
+        unify(a->params[i], b->params[i]);
+      unify(a->ret, b->ret);
+    }
+  }
+
+  TypePtr infer_expr(std::unordered_map<std::string, TypePtr>& env, Expr* e) {
+    if (auto* n = dynamic_cast<IntLit*>(e)) {
+      (void)n;
+      return Type::make(TypeKind::Int);
+    }
+    if (auto* n = dynamic_cast<FloatLit*>(e)) {
+      (void)n;
+      return Type::make(TypeKind::Float);
+    }
+    if (auto* n = dynamic_cast<BoolLit*>(e)) {
+      (void)n;
+      return Type::make(TypeKind::Bool);
+    }
+    if (auto* n = dynamic_cast<StringLit*>(e)) {
+      (void)n;
+      return Type::make(TypeKind::String);
+    }
+    if (auto* n = dynamic_cast<Name*>(e)) {
+      auto it = env.find(n->id);
+      if (it == env.end())
+        throw std::runtime_error("undefined variable '" + n->id + "'");
+      return it->second;
+    }
+    if (auto* u = dynamic_cast<UnaryOp*>(e)) {
+      if (u->op == "not") {
+        unify(infer_expr(env, u->operand.get()), Type::make(TypeKind::Bool));
+        return Type::make(TypeKind::Bool);
+      }
+      if (u->op == "-") {
+        auto t = infer_expr(env, u->operand.get());
+        auto r = resolve(t);
+        if (r->kind == TypeKind::Float || r->kind == TypeKind::Var) {
+          if (r->kind == TypeKind::Var) unify(t, Type::make(TypeKind::Int));
+          r = resolve(t);
+        }
+        if (r->kind == TypeKind::Float) return Type::make(TypeKind::Float);
+        unify(t, Type::make(TypeKind::Int));
+        return Type::make(TypeKind::Int);
+      }
+    }
+    if (auto* b = dynamic_cast<BinOp*>(e)) {
+      if (b->op == "and" || b->op == "or") {
+        unify(infer_expr(env, b->left.get()), Type::make(TypeKind::Bool));
+        unify(infer_expr(env, b->right.get()), Type::make(TypeKind::Bool));
+        return Type::make(TypeKind::Bool);
+      }
+      auto lt = infer_expr(env, b->left.get());
+      auto rt = infer_expr(env, b->right.get());
+      auto la0 = resolve(lt);
+      auto ra0 = resolve(rt);
+      // string concat
+      if (b->op == "+") {
+        if (la0->kind == TypeKind::String || ra0->kind == TypeKind::String) {
+          unify(lt, Type::make(TypeKind::String));
+          unify(rt, Type::make(TypeKind::String));
+          return Type::make(TypeKind::String);
+        }
+      }
+      // string equality
+      if ((b->op == "==" || b->op == "!=") &&
+          (la0->kind == TypeKind::String || ra0->kind == TypeKind::String)) {
+        unify(lt, Type::make(TypeKind::String));
+        unify(rt, Type::make(TypeKind::String));
+        return Type::make(TypeKind::Bool);
+      }
+      auto num = fresh();
+      unify(lt, num);
+      unify(rt, num);
+      auto shared = resolve(num);
+      if (shared->kind == TypeKind::Var) {
+        unify(num, Type::make(TypeKind::Int));
+        shared = resolve(num);
+      }
+      if (shared->kind != TypeKind::Int && shared->kind != TypeKind::Float)
+        throw std::runtime_error("invalid operands for " + b->op + " at line " +
+                                 std::to_string(b->line));
+      if (b->op == "==" || b->op == "!=" || b->op == "<" || b->op == ">" ||
+          b->op == "<=" || b->op == ">=")
+        return Type::make(TypeKind::Bool);
+      if (b->op == "+" || b->op == "-" || b->op == "*" || b->op == "/" ||
+          b->op == "%") {
+        if (b->op == "%" && shared->kind != TypeKind::Int)
+          throw std::runtime_error("% requires int");
+        return shared->kind == TypeKind::Float ? Type::make(TypeKind::Float)
+                                               : Type::make(TypeKind::Int);
+      }
+      throw std::runtime_error("unknown operator " + b->op);
+    }
+    if (auto* c = dynamic_cast<Call*>(e)) {
+      auto* fname = dynamic_cast<Name*>(c->func.get());
+      if (!fname) throw std::runtime_error("only direct calls supported");
+      if (fname->id == "print") {
+        if (c->args.size() != 1)
+          throw std::runtime_error("print expects one argument at line " +
+                                   std::to_string(c->line));
+        auto at = resolve(infer_expr(env, c->args[0].get()));
+        if (at->kind == TypeKind::Var) {
+          unify(at, Type::make(TypeKind::Int));
+          at = resolve(at);
+        }
+        if (at->kind != TypeKind::Int && at->kind != TypeKind::Float &&
+            at->kind != TypeKind::Bool && at->kind != TypeKind::String)
+          throw std::runtime_error("print unsupported type at line " +
+                                   std::to_string(c->line));
+        return Type::make(TypeKind::Void);
+      }
+      if (fname->id == "len") {
+        if (c->args.size() != 1)
+          throw std::runtime_error("len expects one argument at line " +
+                                   std::to_string(c->line));
+        auto t = infer_expr(env, c->args[0].get());
+        auto arr = Type::make(TypeKind::Array);
+        arr->elem = fresh();
+        unify(t, arr);
+        return Type::make(TypeKind::Int);
+      }
+      if (fname->id == "assert") {
+        if (c->args.size() != 1)
+          throw std::runtime_error("assert expects one argument at line " +
+                                   std::to_string(c->line));
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Bool));
+        return Type::make(TypeKind::Void);
+      }
+      auto it = env.find(fname->id);
+      if (it == env.end())
+        throw std::runtime_error("undefined function '" + fname->id + "'");
+      auto ft = resolve(it->second);
+      if (ft->kind != TypeKind::Func)
+        throw std::runtime_error("'" + fname->id + "' is not callable");
+      if (ft->params.size() != c->args.size())
+        throw std::runtime_error("wrong arity calling '" + fname->id + "'");
+      for (size_t i = 0; i < c->args.size(); ++i)
+        unify(infer_expr(env, c->args[i].get()), ft->params[i]);
+      return resolve(ft->ret);
+    }
+    if (auto* ix = dynamic_cast<Index*>(e)) {
+      auto bt = infer_expr(env, ix->base.get());
+      auto it = infer_expr(env, ix->index.get());
+      unify(it, Type::make(TypeKind::Int));
+      auto arr = Type::make(TypeKind::Array);
+      arr->elem = fresh();
+      unify(bt, arr);
+      return resolve(arr->elem);
+    }
+    if (auto* a = dynamic_cast<ArrayLit*>(e)) {
+      auto elem = fresh();
+      for (auto& el : a->elems) unify(infer_expr(env, el.get()), elem);
+      if (a->elems.empty()) unify(elem, Type::make(TypeKind::Int));
+      auto arr = Type::make(TypeKind::Array);
+      arr->elem = resolve(elem);
+      return arr;
+    }
+    if (auto* r = dynamic_cast<Range*>(e)) {
+      unify(infer_expr(env, r->start.get()), Type::make(TypeKind::Int));
+      unify(infer_expr(env, r->end_excl.get()), Type::make(TypeKind::Int));
+      return Type::make(TypeKind::Int);  // not used as value
+    }
+    throw std::runtime_error("unknown expression");
+  }
+
+  void check_stmt(std::unordered_map<std::string, TypePtr>& env, Stmt* s,
+                  TypePtr ret, bool in_loop) {
+    if (dynamic_cast<Pass*>(s)) return;
+    if (dynamic_cast<Break*>(s) || dynamic_cast<Continue*>(s)) {
+      if (!in_loop) throw std::runtime_error("break/continue outside loop");
+      return;
+    }
+    if (auto* e = dynamic_cast<ExprStmt*>(s)) {
+      infer_expr(env, e->expr.get());
+      return;
+    }
+    if (auto* l = dynamic_cast<Let*>(s)) {
+      env[l->name] = resolve(infer_expr(env, l->value.get()));
+      return;
+    }
+    if (auto* a = dynamic_cast<Assign*>(s)) {
+      if (!env.count(a->name))
+        throw std::runtime_error("assignment to undefined '" + a->name + "'");
+      unify(env[a->name], infer_expr(env, a->value.get()));
+      return;
+    }
+    if (auto* a = dynamic_cast<AugAssign*>(s)) {
+      if (!env.count(a->name))
+        throw std::runtime_error("aug-assign to undefined '" + a->name + "'");
+      auto t = env[a->name];
+      unify(t, infer_expr(env, a->value.get()));
+      auto r = resolve(t);
+      if (r->kind != TypeKind::Int && r->kind != TypeKind::Float)
+        throw std::runtime_error("aug-assign requires numeric type");
+      return;
+    }
+    if (auto* a = dynamic_cast<IndexAssign*>(s)) {
+      auto bt = infer_expr(env, a->base.get());
+      unify(infer_expr(env, a->index.get()), Type::make(TypeKind::Int));
+      auto arr = Type::make(TypeKind::Array);
+      arr->elem = fresh();
+      unify(bt, arr);
+      unify(arr->elem, infer_expr(env, a->value.get()));
+      return;
+    }
+    if (auto* r = dynamic_cast<Return*>(s)) {
+      if (!r->value)
+        unify(ret, Type::make(TypeKind::Void));
+      else
+        unify(ret, infer_expr(env, r->value.get()));
+      return;
+    }
+    if (auto* i = dynamic_cast<If*>(s)) {
+      unify(infer_expr(env, i->cond.get()), Type::make(TypeKind::Bool));
+      for (auto& st : i->then_body) check_stmt(env, st.get(), ret, in_loop);
+      for (auto& [c, body] : i->elifs) {
+        unify(infer_expr(env, c.get()), Type::make(TypeKind::Bool));
+        for (auto& st : body) check_stmt(env, st.get(), ret, in_loop);
+      }
+      if (i->has_else)
+        for (auto& st : i->else_body) check_stmt(env, st.get(), ret, in_loop);
+      return;
+    }
+    if (auto* w = dynamic_cast<While*>(s)) {
+      unify(infer_expr(env, w->cond.get()), Type::make(TypeKind::Bool));
+      for (auto& st : w->body) check_stmt(env, st.get(), ret, true);
+      return;
+    }
+    if (auto* f = dynamic_cast<For*>(s)) {
+      infer_expr(env, f->range.get());
+      env[f->var] = Type::make(TypeKind::Int);
+      for (auto& st : f->body) check_stmt(env, st.get(), ret, true);
+      return;
+    }
+    throw std::runtime_error("unknown statement");
+  }
+
+ private:
+  int next_ = 0;
+  std::unordered_map<int, TypePtr> subst_;
+
+  void bind(int id, TypePtr t) {
+    t = resolve(t);
+    if (t->kind == TypeKind::Var && t->var_id == id) return;
+    if (occurs(id, t)) throw std::runtime_error("occurs check failed");
+    subst_[id] = t;
+  }
+};
+
+}  // namespace
+
+std::string type_str(const TypePtr& t) {
+  if (!t) return "?";
+  switch (t->kind) {
+    case TypeKind::Int:
+      return "int";
+    case TypeKind::Float:
+      return "float";
+    case TypeKind::Bool:
+      return "bool";
+    case TypeKind::Void:
+      return "void";
+    case TypeKind::String:
+      return "str";
+    case TypeKind::Array:
+      return "[" + type_str(t->elem) + "]";
+    case TypeKind::Var:
+      return "?" + std::to_string(t->var_id);
+    case TypeKind::Func: {
+      std::string s = "(";
+      for (size_t i = 0; i < t->params.size(); ++i) {
+        if (i) s += ", ";
+        s += type_str(t->params[i]);
+      }
+      s += ") -> " + type_str(t->ret);
+      return s;
+    }
+  }
+  return "?";
+}
+
+TypedProgram typecheck(Program& program) {
+  Infer infer;
+  TypedProgram out;
+  std::unordered_map<std::string, TypePtr> globals;
+
+  for (auto& fn : program.funcs) {
+    auto ft = Type::make(TypeKind::Func);
+    for (size_t i = 0; i < fn.params.size(); ++i) ft->params.push_back(infer.fresh());
+    ft->ret = infer.fresh();
+    globals[fn.name] = ft;
+  }
+
+  for (auto& fn : program.funcs) {
+    auto ft = globals[fn.name];
+    auto env = globals;
+    for (size_t i = 0; i < fn.params.size(); ++i)
+      env[fn.params[i]] = ft->params[i];
+    for (auto& st : fn.body) infer.check_stmt(env, st.get(), ft->ret, false);
+    // Default still-unbound type variables to int (or void for unused returns).
+    for (auto& p : ft->params) {
+      if (infer.resolve(p)->kind == TypeKind::Var)
+        infer.unify(p, Type::make(TypeKind::Int));
+    }
+    if (infer.resolve(ft->ret)->kind == TypeKind::Var)
+      infer.unify(ft->ret, Type::make(TypeKind::Void));
+    ft = infer.resolve(ft);
+    globals[fn.name] = ft;
+    TypedFunc tf;
+    tf.def = &fn;
+    tf.type = ft;
+    out.funcs.push_back(tf);
+  }
+
+  if (!globals.count("main"))
+    throw std::runtime_error("program must define def main()");
+  auto main_t = infer.resolve(globals["main"]);
+  if (main_t->kind != TypeKind::Func || main_t->ret->kind != TypeKind::Int)
+    throw std::runtime_error("main must return int");
+  if (!main_t->params.empty())
+    throw std::runtime_error("main must take no parameters");
+
+  out.globals = globals;
+  return out;
+}
