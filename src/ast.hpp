@@ -10,10 +10,12 @@ using ExprPtr = std::unique_ptr<Expr>;
 using StmtPtr = std::unique_ptr<Stmt>;
 using TypeAnnPtr = std::unique_ptr<TypeAnn>;
 
-// Surface type syntax: int | float | bool | str | Name | [T]
+// Surface type syntax: int | float | bool | str | Name | [T] | {K: V}
 struct TypeAnn {
   std::string name;       // non-empty => named type (int, Point, …)
   TypeAnnPtr elem;        // set => array of elem
+  TypeAnnPtr key;         // set (with val) => dict {key: val}
+  TypeAnnPtr val;
 };
 
 struct Expr {
@@ -63,6 +65,9 @@ struct FieldGet : Expr {
 };
 struct ArrayLit : Expr {
   std::vector<ExprPtr> elems;
+};
+struct DictLit : Expr {
+  std::vector<std::pair<ExprPtr, ExprPtr>> entries;
 };
 struct Range : Expr {
   ExprPtr start;

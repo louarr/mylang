@@ -1,0 +1,114 @@
+enum Color
+  Red
+  Green
+  Blue
+end
+
+struct Point
+  x: int
+  y: int
+end
+
+def add_score(scores: {str: int}, name: str, pts: int)
+  let cur = get(scores, name, 0)
+  scores[name] = cur + pts
+end
+
+def main() -> int
+  # 1. {str: int} literal, indexing, update, get, has, del, len
+  let ages = {"alice": 30, "bob": 25}
+  assert(len(ages) == 2)
+  assert(ages["alice"] == 30)
+  assert(has(ages, "bob"))
+  assert(not has(ages, "carol"))
+  assert(get(ages, "carol", -1) == -1)
+
+  ages["carol"] = 28
+  ages["bob"] = 26
+  print(ages["bob"])
+  print(ages["carol"])
+  print(len(ages))
+
+  # Reference semantics across function calls
+  add_score(ages, "alice", 5)
+  add_score(ages, "dan", 10)
+  print(ages["alice"])
+  print(ages["dan"])
+
+  assert(del(ages, "bob"))
+  assert(not del(ages, "bob"))
+  assert(not has(ages, "bob"))
+  print(len(ages))
+
+  # 2. Empty dict (annotated and inferred)
+  let names: {int: str} = {}
+  assert(len(names) == 0)
+  names[1] = "one"
+  names[2] = "two"
+  print(names[1] + ":" + names[2])
+
+  let inferred = {}
+  inferred["x"] = 42
+  print(inferred["x"])
+
+  # 3. Unit enum, u8, and bool keys
+  let palette: {Color: str} = {}
+  palette[Color.Red] = "#f00"
+  palette[Color.Blue] = "#00f"
+  print(palette[Color.Red])
+  print(get(palette, Color.Green, "none"))
+
+  let byte_map: {u8: int} = {}
+  byte_map[u8(65)] = 100
+  byte_map[255] = 200
+  print(byte_map[65] + byte_map[u8(255)])
+
+  let flags = {true: "yes", false: "no"}
+  print(flags[true] + "/" + flags[false])
+
+  # 4. Struct, [u8], and nested dict values
+  let pts: {str: Point} = {}
+  pts["origin"] = Point(0, 0)
+  pts["top"] = Point(10, 20)
+  let tp = pts["top"]
+  print(tp.x + tp.y)
+
+  let blobs: {str: [u8]} = {}
+  blobs["hi"] = str_bytes("HELLO")
+  print(bytes_to_str(blobs["hi"]))
+
+  let nested: {str: {str: int}} = {}
+  nested["row1"] = {"a": 7, "b": 8}
+  print(nested["row1"]["b"])
+
+  # 5. Golden-ratio rehash stress test + keys(), values(), for k in m
+  let big: {int: int} = {}
+  for i in 0..30
+    big[i] = i * 10
+  end
+  assert(len(big) == 30)
+  for i in 0..10
+    assert(del(big, i))
+  end
+  assert(len(big) == 20)
+  for i in 0..5
+    big[i] = i * 100
+  end
+  assert(len(big) == 25)
+
+  let ksum = 0
+  for k in big
+    ksum += k
+  end
+  let ks = keys(big)
+  let vs = values(big)
+  assert(len(ks) == 25 and len(vs) == 25)
+  let vsum = 0
+  for v in vs
+    vsum += v
+  end
+  print(ksum)
+  print(vsum)
+
+  return 0
+end

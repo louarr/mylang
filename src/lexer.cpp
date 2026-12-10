@@ -91,6 +91,16 @@ std::vector<Token> lex(const std::string& source) {
       advance();
       continue;
     }
+    if (c == '{') {
+      tokens.push_back({TokKind::LBrace, "{", sl, sc});
+      advance();
+      continue;
+    }
+    if (c == '}') {
+      tokens.push_back({TokKind::RBrace, "}", sl, sc});
+      advance();
+      continue;
+    }
     if (c == ',') {
       tokens.push_back({TokKind::Comma, ",", sl, sc});
       advance();

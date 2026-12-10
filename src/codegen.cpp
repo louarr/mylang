@@ -66,6 +66,8 @@ std::string llvm_type(const TypePtr& t) {
       return "ptr";
     case TypeKind::Array:
       return "%Array";  // {i32 len, i32 cap, ptr data}
+    case TypeKind::Map:
+      return "ptr";     // MylangMap*
     case TypeKind::Struct:
       return llvm_struct_ty_name(t->struct_name);
     case TypeKind::Enum:
@@ -95,6 +97,7 @@ struct FnGen {
   std::unordered_map<std::string, std::pair<std::string, std::string>>
       locals;  // name -> (llvm_ty, slot_or_value)
   std::unordered_map<std::string, std::string> array_elem;  // var -> elem llvm ty
+  std::unordered_map<std::string, TypePtr> local_types;     // var -> semantic TypePtr (for maps/arrays)
   int tmp = 0;
   int lab = 0;
   std::vector<std::string> lines;
@@ -183,6 +186,15 @@ class ModuleGen {
     out << "declare i8 @mylang_str_byte_at(ptr, i32)\n";
     out << "declare void @mylang_str_bytes(ptr, ptr)\n";
     out << "declare ptr @mylang_bytes_to_str(ptr)\n";
+    out << "declare ptr @mylang_map_new(i32, i32, i32)\n";
+    out << "declare ptr @mylang_map_set_slot(ptr, ptr, i32, i32, i32)\n";
+    out << "declare ptr @mylang_map_get_slot(ptr, ptr)\n";
+    out << "declare ptr @mylang_map_get_slot_checked(ptr, ptr)\n";
+    out << "declare i32 @mylang_map_has(ptr, ptr)\n";
+    out << "declare i32 @mylang_map_del(ptr, ptr)\n";
+    out << "declare i32 @mylang_map_len(ptr)\n";
+    out << "declare void @mylang_map_keys(ptr, ptr)\n";
+    out << "declare void @mylang_map_values(ptr, ptr)\n";
     std::unordered_set<std::string> emitted_extern_syms;
     for (auto& tf : typed_.funcs) {
       if (!tf.def->is_extern || tf.def->is_dyn) continue;
@@ -281,6 +293,8 @@ class ModuleGen {
         return 8;
       case TypeKind::Array:
         return 16;
+      case TypeKind::Map:
+        return 8;
       case TypeKind::Struct: {
         auto it = struct_bytes_.find(t->struct_name);
         if (it == struct_bytes_.end())
@@ -436,6 +450,7 @@ class ModuleGen {
       std::string ty = llvm_type(ft->params[i]);
       hdr << ty << " %" << pname;
       cg.locals[pname] = {ty, "%" + pname};
+      cg.local_types[pname] = ft->params[i];
       if (ft->params[i]->kind == TypeKind::Array) {
         cg.array_elem[pname] = llvm_type(ft->params[i]->elem);
       }
@@ -610,15 +625,164 @@ class ModuleGen {
     if (it == cg.locals.end())
       throw std::runtime_error("unknown variable '" + name + "'");
     auto [ty, slot] = it->second;
-    if (!slot.starts_with("%loc.")) return {ty, slot};
+    if (!slot.starts_with("%loc.")) {
+      auto lt = cg.local_types.find(name);
+      if (lt != cg.local_types.end() && lt->second)
+        val_types_[slot] = lt->second;
+      return {ty, slot};
+    }
     std::string v = cg.fresh();
     cg.lines.push_back("  " + v + " = load " + ty + ", ptr " + slot);
+    auto lt = cg.local_types.find(name);
+    if (lt != cg.local_types.end() && lt->second) val_types_[v] = lt->second;
     return {ty, v};
+  }
+
+  TypePtr type_from_ann(const FnGen& cg, const TypeAnn* a) const {
+    if (!a) return nullptr;
+    if (a->elem) {
+      auto t = Type::make(TypeKind::Array);
+      t->elem = type_from_ann(cg, a->elem.get());
+      return t;
+    }
+    if (a->key && a->val) {
+      auto t = Type::make(TypeKind::Map);
+      t->key = type_from_ann(cg, a->key.get());
+      t->val = type_from_ann(cg, a->val.get());
+      return t;
+    }
+    if (a->name == "int") return Type::make(TypeKind::Int);
+    if (a->name == "u8") return Type::make(TypeKind::U8);
+    if (a->name == "usize") return Type::make(TypeKind::Usize);
+    if (a->name == "float") return Type::make(TypeKind::Float);
+    if (a->name == "bool") return Type::make(TypeKind::Bool);
+    if (a->name == "str") return Type::make(TypeKind::String);
+    if (a->name == "ptr") return Type::make(TypeKind::Ptr);
+    if (a->name == "void") return Type::make(TypeKind::Void);
+    auto sit = structs_.find(a->name);
+    if (sit != structs_.end()) return sit->second;
+    std::string mp = mod_prefix_of(cg);
+    if (!mp.empty()) {
+      auto msit = structs_.find(mp + a->name);
+      if (msit != structs_.end()) return msit->second;
+    }
+    if (auto et = find_enum_cg(cg, a->name)) return et;
+    return nullptr;
+  }
+
+  TypePtr type_from_llvm_ty(const std::string& ty) const {
+    if (ty == "i32") return Type::make(TypeKind::Int);
+    if (ty == "i8") return Type::make(TypeKind::U8);
+    if (ty == "i64") return Type::make(TypeKind::Usize);
+    if (ty == "double") return Type::make(TypeKind::Float);
+    if (ty == "i1") return Type::make(TypeKind::Bool);
+    if (ty == "ptr") return Type::make(TypeKind::String);
+    if (ty == "%Array") {
+      auto t = Type::make(TypeKind::Array);
+      t->elem = Type::make(TypeKind::Int);
+      return t;
+    }
+    for (const auto& [sn, st] : structs_) {
+      if (llvm_struct_ty_name(sn) == ty) return st;
+    }
+    for (const auto& [en, et] : enums_) {
+      if (llvm_struct_ty_name(en) == ty) return et;
+    }
+    return Type::make(TypeKind::Int);
+  }
+
+  TypePtr resolve_map_type(const FnGen& cg, Expr* e,
+                           const std::string& val) const {
+    if (!val.empty()) {
+      auto it = val_types_.find(val);
+      if (it != val_types_.end() && it->second &&
+          it->second->kind == TypeKind::Map)
+        return it->second;
+    }
+    if (auto* nm = dynamic_cast<Name*>(e)) {
+      auto it = cg.local_types.find(nm->id);
+      if (it != cg.local_types.end() && it->second &&
+          it->second->kind == TypeKind::Map)
+        return it->second;
+    }
+    if (auto* fg = dynamic_cast<FieldGet*>(e)) {
+      for (const auto& [sn, st] : structs_) {
+        (void)sn;
+        for (size_t i = 0; i < st->field_names.size(); ++i) {
+          if (st->field_names[i] == fg->field &&
+              st->fields[i]->kind == TypeKind::Map)
+            return st->fields[i];
+        }
+      }
+    }
+    return nullptr;
+  }
+
+  struct MapKeyMeta {
+    int key_kind;
+    int key_sz;
+    std::string store_ty;
+  };
+
+  MapKeyMeta map_key_meta(const TypePtr& kt,
+                          const std::string& actual_kty) const {
+    if (kt && kt->kind != TypeKind::Var) {
+      switch (kt->kind) {
+        case TypeKind::String:
+          return {3, 8, "ptr"};
+        case TypeKind::U8:
+          return {0, 1, "i8"};
+        case TypeKind::Bool:
+          return {0, 1, "i1"};
+        case TypeKind::Int:
+        case TypeKind::Enum:
+          return {1, 4, "i32"};
+        case TypeKind::Usize:
+          return {2, 8, "i64"};
+        case TypeKind::Ptr:
+          return {2, 8, "ptr"};
+        default:
+          break;
+      }
+    }
+    if (actual_kty == "i8") return {0, 1, "i8"};
+    if (actual_kty == "i1") return {0, 1, "i1"};
+    if (actual_kty == "i32") return {1, 4, "i32"};
+    if (actual_kty == "i64") return {2, 8, "i64"};
+    return {3, 8, "ptr"};
+  }
+
+  std::string store_map_key_slot(FnGen& cg, const std::string& kval,
+                                 const std::string& actual_kty,
+                                 const MapKeyMeta& km) {
+    std::string v = kval;
+    std::string slot_ty = km.store_ty;
+    if (km.key_kind == 0) {
+      slot_ty = "i8";
+      if (actual_kty == "i1") {
+        std::string z = cg.fresh();
+        cg.lines.push_back("  " + z + " = zext i1 " + v + " to i8");
+        v = z;
+      } else if (actual_kty == "i32") {
+        std::string t = cg.fresh();
+        cg.lines.push_back("  " + t + " = trunc i32 " + v + " to i8");
+        v = t;
+      }
+    } else if (km.store_ty == "i64" && actual_kty == "i32") {
+      std::string z = cg.fresh();
+      cg.lines.push_back("  " + z + " = zext i32 " + v + " to i64");
+      v = z;
+    }
+    std::string slot = "%map.k." + std::to_string(cg.tmp++);
+    hoist_alloca(cg, slot, slot_ty);
+    cg.lines.push_back("  store " + slot_ty + " " + v + ", ptr " + slot);
+    return slot;
   }
 
   std::string llvm_type_from_ann(const FnGen& cg, const TypeAnn* a) const {
     if (!a) return "";
     if (a->elem) return "%Array";
+    if (a->key && a->val) return "ptr";
     if (a->name == "int") return "i32";
     if (a->name == "u8") return "i8";
     if (a->name == "usize") return "i64";
@@ -766,6 +930,12 @@ class ModuleGen {
         else
           cg.array_elem[l->name] = "";
       }
+      if (l->ann) {
+        if (auto at = type_from_ann(cg, l->ann.get()))
+          cg.local_types[l->name] = at;
+      } else if (val_types_.count(val)) {
+        cg.local_types[l->name] = val_types_[val];
+      }
       auto slot = ensure_local(cg, l->name, ty);
       cg.lines.push_back("  store " + ty + " " + val + ", ptr " + slot);
       return;
@@ -777,6 +947,7 @@ class ModuleGen {
         if (it != array_elem_ty_.end()) cg.array_elem[a->name] = it->second;
         else cg.array_elem[a->name] = "i32";
       }
+      if (val_types_.count(val)) cg.local_types[a->name] = val_types_[val];
       auto slot = ensure_local(cg, a->name, ty);
       cg.lines.push_back("  store " + ty + " " + val + ", ptr " + slot);
       return;
@@ -816,7 +987,48 @@ class ModuleGen {
     }
     if (auto* a = dynamic_cast<IndexAssign*>(s)) {
       auto [bty, base] = emit_expr(cg, a->base.get());
-      (void)bty;
+      if (bty == "ptr") {
+        if (auto mt = resolve_map_type(cg, a->base.get(), base)) {
+          auto [kty, kval] = emit_expr(cg, a->index.get());
+          auto [vty, vval] = emit_expr(cg, a->value.get());
+          if (!mt->key) {
+            mt->key = type_from_llvm_ty(kty);
+            if (val_types_.count(vval))
+              mt->val = val_types_[vval];
+            else {
+              mt->val = type_from_llvm_ty(vty);
+              if (mt->val->kind == TypeKind::Array &&
+                  array_elem_ty_.count(vval) && !array_elem_ty_[vval].empty())
+                mt->val->elem = type_from_llvm_ty(array_elem_ty_[vval]);
+            }
+          }
+          auto km = map_key_meta(mt->key, kty);
+          std::string kslot = store_map_key_slot(cg, kval, kty, km);
+          std::string want_vty =
+              (mt->val && mt->val->kind != TypeKind::Var) ? llvm_type(mt->val)
+                                                          : vty;
+          if (want_vty == "i8" && vty == "i32") {
+            std::string t = cg.fresh();
+            cg.lines.push_back("  " + t + " = trunc i32 " + vval + " to i8");
+            vval = t;
+          } else if (want_vty == "i64" && vty == "i32") {
+            std::string z = cg.fresh();
+            cg.lines.push_back("  " + z + " = zext i32 " + vval + " to i64");
+            vval = z;
+          }
+          int vsz = elem_byte_size(want_vty);
+          std::string vslot = cg.fresh();
+          cg.lines.push_back("  " + vslot +
+                             " = call ptr @mylang_map_set_slot(ptr " + base +
+                             ", ptr " + kslot + ", i32 " +
+                             std::to_string(km.key_kind) + ", i32 " +
+                             std::to_string(km.key_sz) + ", i32 " +
+                             std::to_string(vsz) + ")");
+          cg.lines.push_back("  store " + want_vty + " " + vval + ", ptr " +
+                             vslot);
+          return;
+        }
+      }
       std::string elem_ty = resolve_array_elem_ty(cg, a->base.get(), base);
       auto [ity, idx] = emit_expr(cg, a->index.get());
       (void)ity;
@@ -1196,14 +1408,28 @@ class ModuleGen {
       return;
     }
 
-    // for x in array
+    // for x in array (or dict keys)
     std::string elem_ty = "i32";
     if (auto* nm = dynamic_cast<Name*>(stmt->iterable.get())) {
       if (cg.array_elem.count(nm->id)) elem_ty = cg.array_elem[nm->id];
     }
     auto [aty, arr] = emit_expr(cg, stmt->iterable.get());
-    (void)aty;
-    if (array_elem_ty_.count(arr)) elem_ty = array_elem_ty_[arr];
+    if (aty == "ptr") {
+      if (auto mt = resolve_map_type(cg, stmt->iterable.get(), arr)) {
+        elem_ty =
+            (mt->key && mt->key->kind != TypeKind::Var) ? llvm_type(mt->key)
+                                                        : "ptr";
+        std::string kslot = "%fork.arr." + std::to_string(cg.tmp++);
+        hoist_alloca(cg, kslot, "%Array");
+        cg.lines.push_back("  call void @mylang_map_keys(ptr " + arr +
+                           ", ptr " + kslot + ")");
+        arr = cg.fresh();
+        cg.lines.push_back("  " + arr + " = load %Array, ptr " + kslot);
+        array_elem_ty_[arr] = elem_ty;
+      }
+    }
+    if (array_elem_ty_.count(arr) && !array_elem_ty_[arr].empty())
+      elem_ty = array_elem_ty_[arr];
     cg.array_elem[stmt->var] = elem_ty;
 
     std::string len = cg.fresh();
@@ -1324,13 +1550,32 @@ class ModuleGen {
                          ", " + std::to_string(fidx));
       if (sty->fields[fidx]->kind == TypeKind::Array)
         array_elem_ty_[v] = llvm_type(sty->fields[fidx]->elem);
+      if (sty->fields[fidx]->kind == TypeKind::Map)
+        val_types_[v] = sty->fields[fidx];
       return {fty, v};
     }
     if (auto* ix = dynamic_cast<Index*>(e)) {
       auto [bty, base] = emit_expr(cg, ix->base.get());
       auto [ity, idx] = emit_expr(cg, ix->index.get());
-      (void)ity;
       if (bty == "ptr") {
+        if (auto mt = resolve_map_type(cg, ix->base.get(), base)) {
+          auto km = map_key_meta(mt->key, ity);
+          std::string kslot = store_map_key_slot(cg, idx, ity, km);
+          std::string vty =
+              (mt->val && mt->val->kind != TypeKind::Var) ? llvm_type(mt->val)
+                                                          : "i32";
+          std::string vslot = cg.fresh();
+          cg.lines.push_back("  " + vslot +
+                             " = call ptr @mylang_map_get_slot_checked(ptr " +
+                             base + ", ptr " + kslot + ")");
+          std::string v = cg.fresh();
+          cg.lines.push_back("  " + v + " = load " + vty + ", ptr " + vslot);
+          if (mt->val && mt->val->kind == TypeKind::Array)
+            array_elem_ty_[v] = llvm_type(mt->val->elem);
+          if (mt->val && mt->val->kind == TypeKind::Map)
+            val_types_[v] = mt->val;
+          return {vty, v};
+        }
         std::string b = cg.fresh();
         cg.lines.push_back("  " + b + " = call i8 @mylang_str_byte_at(ptr " +
                            base + ", i32 " + idx + ")");
@@ -1390,10 +1635,66 @@ class ModuleGen {
       return {"%Array", res};
     }
     if (auto* a = dynamic_cast<ArrayLit*>(e)) return emit_array(cg, a);
+    if (auto* d = dynamic_cast<DictLit*>(e)) return emit_dict(cg, d);
     throw std::runtime_error("unsupported expression in codegen");
   }
 
   std::unordered_map<std::string, std::string> array_elem_ty_;
+  std::unordered_map<std::string, TypePtr> val_types_;
+
+  std::pair<std::string, std::string> emit_dict(FnGen& cg, DictLit* d) {
+    if (d->entries.empty()) {
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r +
+                         " = call ptr @mylang_map_new(i32 0, i32 0, i32 0)");
+      val_types_[r] = Type::make(TypeKind::Map);
+      return {"ptr", r};
+    }
+    std::vector<std::pair<std::pair<std::string, std::string>,
+                          std::pair<std::string, std::string>>>
+        evals;
+    for (auto& [ek, ev] : d->entries) {
+      auto kv = emit_expr(cg, ek.get());
+      auto vv = emit_expr(cg, ev.get());
+      evals.push_back({kv, vv});
+    }
+    std::string kty = evals[0].first.first;
+    std::string vty = evals[0].second.first;
+    TypePtr kt = type_from_llvm_ty(kty);
+    TypePtr vt;
+    if (val_types_.count(evals[0].second.second))
+      vt = val_types_[evals[0].second.second];
+    else {
+      vt = type_from_llvm_ty(vty);
+      if (vt->kind == TypeKind::Array &&
+          array_elem_ty_.count(evals[0].second.second) &&
+          !array_elem_ty_[evals[0].second.second].empty())
+        vt->elem = type_from_llvm_ty(array_elem_ty_[evals[0].second.second]);
+    }
+    auto km = map_key_meta(kt, kty);
+    int vsz = elem_byte_size(vty);
+    std::string m = cg.fresh();
+    cg.lines.push_back("  " + m + " = call ptr @mylang_map_new(i32 " +
+                       std::to_string(km.key_kind) + ", i32 " +
+                       std::to_string(km.key_sz) + ", i32 " +
+                       std::to_string(vsz) + ")");
+    for (const auto& [kv, vv] : evals) {
+      std::string kslot = store_map_key_slot(cg, kv.second, kv.first, km);
+      std::string vslot = cg.fresh();
+      cg.lines.push_back("  " + vslot +
+                         " = call ptr @mylang_map_set_slot(ptr " + m +
+                         ", ptr " + kslot + ", i32 " +
+                         std::to_string(km.key_kind) + ", i32 " +
+                         std::to_string(km.key_sz) + ", i32 " +
+                         std::to_string(vsz) + ")");
+      cg.lines.push_back("  store " + vty + " " + vv.second + ", ptr " + vslot);
+    }
+    auto mt = Type::make(TypeKind::Map);
+    mt->key = kt;
+    mt->val = vt;
+    val_types_[m] = mt;
+    return {"ptr", m};
+  }
 
   void emit_bounds_check(FnGen& cg, const std::string& arr, const std::string& idx) {
     std::string len = cg.fresh();
@@ -2100,6 +2401,12 @@ class ModuleGen {
     if (qname == "len") {
       auto [aty, aval] = emit_expr(cg, c->args[0].get());
       if (aty == "ptr") {
+        if (resolve_map_type(cg, c->args[0].get(), aval)) {
+          std::string n = cg.fresh();
+          cg.lines.push_back("  " + n + " = call i32 @mylang_map_len(ptr " +
+                             aval + ")");
+          return {"i32", n};
+        }
         std::string n64 = cg.fresh();
         cg.lines.push_back("  " + n64 + " = call i64 @strlen(ptr " + aval +
                            ")");
@@ -2110,6 +2417,89 @@ class ModuleGen {
       std::string n = cg.fresh();
       cg.lines.push_back("  " + n + " = extractvalue %Array " + aval + ", 0");
       return {"i32", n};
+    }
+    if (qname == "has" || qname == "del") {
+      auto [mty, mval] = emit_expr(cg, c->args[0].get());
+      (void)mty;
+      auto [kty, kval] = emit_expr(cg, c->args[1].get());
+      auto mt = resolve_map_type(cg, c->args[0].get(), mval);
+      auto km = map_key_meta(mt ? mt->key : nullptr, kty);
+      std::string kslot = store_map_key_slot(cg, kval, kty, km);
+      std::string fn = qname == "has" ? "@mylang_map_has" : "@mylang_map_del";
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = call i32 " + fn + "(ptr " + mval +
+                         ", ptr " + kslot + ")");
+      std::string b = cg.fresh();
+      cg.lines.push_back("  " + b + " = icmp ne i32 " + r + ", 0");
+      return {"i1", b};
+    }
+    if (qname == "get") {
+      auto [mty, mval] = emit_expr(cg, c->args[0].get());
+      (void)mty;
+      auto [kty, kval] = emit_expr(cg, c->args[1].get());
+      auto [dty, dval] = emit_expr(cg, c->args[2].get());
+      auto mt = resolve_map_type(cg, c->args[0].get(), mval);
+      auto km = map_key_meta(mt ? mt->key : nullptr, kty);
+      std::string kslot = store_map_key_slot(cg, kval, kty, km);
+      std::string vty =
+          (mt && mt->val && mt->val->kind != TypeKind::Var) ? llvm_type(mt->val)
+                                                            : dty;
+      if (vty == "i8" && dty == "i32") {
+        std::string t = cg.fresh();
+        cg.lines.push_back("  " + t + " = trunc i32 " + dval + " to i8");
+        dval = t;
+      } else if (vty == "i64" && dty == "i32") {
+        std::string z = cg.fresh();
+        cg.lines.push_back("  " + z + " = zext i32 " + dval + " to i64");
+        dval = z;
+      }
+      std::string slot = cg.fresh();
+      cg.lines.push_back("  " + slot + " = call ptr @mylang_map_get_slot(ptr " +
+                         mval + ", ptr " + kslot + ")");
+      std::string res_slot = "%map.get." + std::to_string(cg.tmp++);
+      hoist_alloca(cg, res_slot, vty);
+      std::string isnull = cg.fresh();
+      cg.lines.push_back("  " + isnull + " = icmp eq ptr " + slot + ", null");
+      std::string miss_l = cg.label("map.miss");
+      std::string hit_l = cg.label("map.hit");
+      std::string done_l = cg.label("map.done");
+      cg.lines.push_back("  br i1 " + isnull + ", label %" + miss_l +
+                         ", label %" + hit_l);
+      cg.lines.push_back(miss_l + ":");
+      cg.lines.push_back("  store " + vty + " " + dval + ", ptr " + res_slot);
+      cg.lines.push_back("  br label %" + done_l);
+      cg.lines.push_back(hit_l + ":");
+      std::string fv = cg.fresh();
+      cg.lines.push_back("  " + fv + " = load " + vty + ", ptr " + slot);
+      cg.lines.push_back("  store " + vty + " " + fv + ", ptr " + res_slot);
+      cg.lines.push_back("  br label %" + done_l);
+      cg.lines.push_back(done_l + ":");
+      std::string out = cg.fresh();
+      cg.lines.push_back("  " + out + " = load " + vty + ", ptr " + res_slot);
+      if (mt && mt->val && mt->val->kind == TypeKind::Array)
+        array_elem_ty_[out] = llvm_type(mt->val->elem);
+      if (mt && mt->val && mt->val->kind == TypeKind::Map)
+        val_types_[out] = mt->val;
+      return {vty, out};
+    }
+    if (qname == "keys" || qname == "values") {
+      auto [mty, mval] = emit_expr(cg, c->args[0].get());
+      (void)mty;
+      auto mt = resolve_map_type(cg, c->args[0].get(), mval);
+      std::string out_slot = "%map.kv." + std::to_string(cg.tmp++);
+      hoist_alloca(cg, out_slot, "%Array");
+      std::string fn =
+          qname == "keys" ? "@mylang_map_keys" : "@mylang_map_values";
+      cg.lines.push_back("  call void " + fn + "(ptr " + mval + ", ptr " +
+                         out_slot + ")");
+      std::string res = cg.fresh();
+      cg.lines.push_back("  " + res + " = load %Array, ptr " + out_slot);
+      if (mt) {
+        TypePtr et = qname == "keys" ? mt->key : mt->val;
+        if (et && et->kind != TypeKind::Var)
+          array_elem_ty_[res] = llvm_type(et);
+      }
+      return {"%Array", res};
     }
     if (qname == "cap") {
       auto [aty, aval] = emit_expr(cg, c->args[0].get());
@@ -2438,6 +2828,8 @@ class ModuleGen {
     }
     if (fty->ret->kind == TypeKind::Array)
       array_elem_ty_[r] = llvm_type(fty->ret->elem);
+    if (fty->ret->kind == TypeKind::Map)
+      val_types_[r] = fty->ret;
     return {my_ret, r};
   }
 };

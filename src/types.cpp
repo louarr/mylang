@@ -40,7 +40,10 @@ const std::unordered_set<std::string>& compiler_reserved_syms() {
         "mylang_arr_splice", "mylang_arr_concat", "mylang_arr_push_slot",
         "mylang_arr_pop_slot", "mylang_arr_splice_mut", "mylang_str_slice",
         "mylang_str_splice", "mylang_str_byte_at", "mylang_str_bytes",
-        "mylang_bytes_to_str", "main"};
+        "mylang_bytes_to_str", "has", "get", "del", "keys", "values",
+        "mylang_map_new", "mylang_map_set_slot", "mylang_map_get_slot",
+        "mylang_map_get_slot_checked", "mylang_map_has", "mylang_map_del",
+        "mylang_map_len", "mylang_map_keys", "mylang_map_values", "main"};
     for (const auto& rc : raw_call_specs()) s.insert(rc.name);
     return s;
   }();
@@ -76,6 +79,16 @@ bool is_unit_enum_type(const TypePtr& et) {
   return true;
 }
 
+bool is_hashable_key_type(const TypePtr& t) {
+  if (!t) return false;
+  if (t->kind == TypeKind::Int || t->kind == TypeKind::U8 ||
+      t->kind == TypeKind::Usize || t->kind == TypeKind::Bool ||
+      t->kind == TypeKind::String || t->kind == TypeKind::Ptr)
+    return true;
+  if (t->kind == TypeKind::Enum) return is_unit_enum_type(t);
+  return false;
+}
+
 class Infer {
  public:
   TypePtr fresh() {
@@ -94,6 +107,12 @@ class Infer {
     if (t->kind == TypeKind::Array) {
       auto out = Type::make(TypeKind::Array);
       out->elem = resolve(t->elem);
+      return out;
+    }
+    if (t->kind == TypeKind::Map) {
+      auto out = Type::make(TypeKind::Map);
+      out->key = resolve(t->key);
+      out->val = resolve(t->val);
       return out;
     }
     if (t->kind == TypeKind::Struct) {
@@ -131,6 +150,8 @@ class Infer {
     t = resolve(t);
     if (t->kind == TypeKind::Var) return t->var_id == id;
     if (t->kind == TypeKind::Array) return occurs(id, t->elem);
+    if (t->kind == TypeKind::Map)
+      return occurs(id, t->key) || occurs(id, t->val);
     if (t->kind == TypeKind::Struct) {
       for (auto& f : t->fields)
         if (occurs(id, f)) return true;
@@ -165,6 +186,10 @@ class Infer {
       type_error(line, "type mismatch: " + type_str(a) + " vs " +
                            type_str(b));
     if (a->kind == TypeKind::Array) unify(a->elem, b->elem, line);
+    if (a->kind == TypeKind::Map) {
+      unify(a->key, b->key, line);
+      unify(a->val, b->val, line);
+    }
     if (a->kind == TypeKind::Struct) {
       if (a->struct_name != b->struct_name)
         type_error(line, "struct type mismatch: " + a->struct_name +
@@ -248,6 +273,17 @@ class Infer {
       auto arr = Type::make(TypeKind::Array);
       arr->elem = resolve_ann(a->elem.get(), line);
       return arr;
+    }
+    if (a->key && a->val) {
+      auto mp = Type::make(TypeKind::Map);
+      mp->key = resolve_ann(a->key.get(), line);
+      mp->val = resolve_ann(a->val.get(), line);
+      auto kr = resolve(mp->key);
+      if (kr->kind != TypeKind::Var && !is_hashable_key_type(kr))
+        type_error(line, "dict key type '" + type_str(kr) +
+                             "' is not hashable (expected str, int, u8, usize, "
+                             "bool, ptr, or unit enum)");
+      return mp;
     }
     if (a->name == "int") return Type::make(TypeKind::Int);
     if (a->name == "u8") return Type::make(TypeKind::U8);
@@ -674,12 +710,70 @@ class Infer {
         if (c->args.size() != 1)
           type_error(c->line, "len expects one argument");
         auto t = infer_expr(env, c->args[0].get());
-        if (resolve(t)->kind == TypeKind::String)
+        auto r = resolve(t);
+        if (r->kind == TypeKind::String || r->kind == TypeKind::Map)
           return Type::make(TypeKind::Int);
         auto arr = Type::make(TypeKind::Array);
         arr->elem = fresh();
         unify(t, arr, c->line);
         return Type::make(TypeKind::Int);
+      }
+      if (qname == "has" || qname == "del") {
+        if (c->args.size() != 2)
+          type_error(c->line, qname + " expects two arguments (dict, key)");
+        auto mt = infer_expr(env, c->args[0].get());
+        auto mp = Type::make(TypeKind::Map);
+        mp->key = fresh();
+        mp->val = fresh();
+        unify(mt, mp, c->line);
+        auto kr = resolve(mp->key);
+        auto kt = infer_expr(env, c->args[1].get());
+        if (kr->kind == TypeKind::U8)
+          check_u8_arg(kt, c->line);
+        else if (kr->kind == TypeKind::Usize)
+          check_usize_arg(kt, c->line);
+        else
+          unify(mp->key, kt, c->line);
+        return Type::make(TypeKind::Bool);
+      }
+      if (qname == "get") {
+        if (c->args.size() != 3)
+          type_error(c->line,
+                     "get expects three arguments (dict, key, default)");
+        auto mt = infer_expr(env, c->args[0].get());
+        auto mp = Type::make(TypeKind::Map);
+        mp->key = fresh();
+        mp->val = fresh();
+        unify(mt, mp, c->line);
+        auto kr = resolve(mp->key);
+        auto kt = infer_expr(env, c->args[1].get());
+        if (kr->kind == TypeKind::U8)
+          check_u8_arg(kt, c->line);
+        else if (kr->kind == TypeKind::Usize)
+          check_usize_arg(kt, c->line);
+        else
+          unify(mp->key, kt, c->line);
+        auto vr = resolve(mp->val);
+        auto dt = infer_expr(env, c->args[2].get());
+        if (vr->kind == TypeKind::U8)
+          check_u8_arg(dt, c->line);
+        else if (vr->kind == TypeKind::Usize)
+          check_usize_arg(dt, c->line);
+        else
+          unify(mp->val, dt, c->line);
+        return resolve(mp->val);
+      }
+      if (qname == "keys" || qname == "values") {
+        if (c->args.size() != 1)
+          type_error(c->line, qname + " expects one argument (dict)");
+        auto mt = infer_expr(env, c->args[0].get());
+        auto mp = Type::make(TypeKind::Map);
+        mp->key = fresh();
+        mp->val = fresh();
+        unify(mt, mp, c->line);
+        auto arr = Type::make(TypeKind::Array);
+        arr->elem = resolve(qname == "keys" ? mp->key : mp->val);
+        return arr;
       }
       if (qname == "cap") {
         if (c->args.size() != 1)
@@ -932,8 +1026,23 @@ class Infer {
     if (auto* ix = dynamic_cast<Index*>(e)) {
       auto bt = infer_expr(env, ix->base.get());
       auto it = infer_expr(env, ix->index.get());
+      auto br = resolve(bt);
+      if (br->kind == TypeKind::Map) {
+        auto kr = resolve(br->key);
+        if (kr->kind == TypeKind::U8)
+          check_u8_arg(it, ix->line);
+        else if (kr->kind == TypeKind::Usize)
+          check_usize_arg(it, ix->line);
+        else
+          unify(br->key, it, ix->line);
+        kr = resolve(br->key);
+        if (kr->kind != TypeKind::Var && !is_hashable_key_type(kr))
+          type_error(ix->line,
+                     "dict key type '" + type_str(kr) + "' is not hashable");
+        return resolve(br->val);
+      }
       unify(it, Type::make(TypeKind::Int), ix->line);
-      if (resolve(bt)->kind == TypeKind::String)
+      if (br->kind == TypeKind::String)
         return Type::make(TypeKind::U8);
       auto arr = Type::make(TypeKind::Array);
       arr->elem = fresh();
@@ -962,6 +1071,23 @@ class Infer {
       auto arr = Type::make(TypeKind::Array);
       arr->elem = resolve(elem);
       return arr;
+    }
+    if (auto* d = dynamic_cast<DictLit*>(e)) {
+      auto kt = fresh();
+      auto vt = fresh();
+      for (auto& [ek, ev] : d->entries) {
+        unify(infer_expr(env, ek.get()), kt, d->line);
+        unify(infer_expr(env, ev.get()), vt, d->line);
+      }
+      auto kr = resolve(kt);
+      if (kr->kind != TypeKind::Var && !is_hashable_key_type(kr))
+        type_error(d->line, "dict key type '" + type_str(kr) +
+                                "' is not hashable (expected str, int, u8, "
+                                "usize, bool, ptr, or unit enum)");
+      auto mp = Type::make(TypeKind::Map);
+      mp->key = kr;
+      mp->val = resolve(vt);
+      return mp;
     }
     if (auto* r = dynamic_cast<Range*>(e)) {
       unify(infer_expr(env, r->start.get()), Type::make(TypeKind::Int),
@@ -1023,6 +1149,29 @@ class Infer {
     }
     if (auto* a = dynamic_cast<IndexAssign*>(s)) {
       auto bt = infer_expr(env, a->base.get());
+      auto br = resolve(bt);
+      if (br->kind == TypeKind::Map) {
+        auto it = infer_expr(env, a->index.get());
+        auto kr = resolve(br->key);
+        if (kr->kind == TypeKind::U8)
+          check_u8_arg(it, sl);
+        else if (kr->kind == TypeKind::Usize)
+          check_usize_arg(it, sl);
+        else
+          unify(br->key, it, sl);
+        kr = resolve(br->key);
+        if (kr->kind != TypeKind::Var && !is_hashable_key_type(kr))
+          type_error(sl, "dict key type '" + type_str(kr) + "' is not hashable");
+        auto vr = resolve(br->val);
+        auto val_t = infer_expr(env, a->value.get());
+        if (vr->kind == TypeKind::U8)
+          check_u8_arg(val_t, sl);
+        else if (vr->kind == TypeKind::Usize)
+          check_usize_arg(val_t, sl);
+        else
+          unify(br->val, val_t, sl);
+        return;
+      }
       unify(infer_expr(env, a->index.get()), Type::make(TypeKind::Int), sl);
       auto arr = Type::make(TypeKind::Array);
       arr->elem = fresh();
@@ -1158,10 +1307,15 @@ class Infer {
         env[f->var] = Type::make(TypeKind::Int);
       } else {
         auto it = infer_expr(env, f->iterable.get());
-        auto arr = Type::make(TypeKind::Array);
-        arr->elem = fresh();
-        unify(it, arr, sl);
-        env[f->var] = resolve(arr->elem);
+        auto ir = resolve(it);
+        if (ir->kind == TypeKind::Map) {
+          env[f->var] = resolve(ir->key);
+        } else {
+          auto arr = Type::make(TypeKind::Array);
+          arr->elem = fresh();
+          unify(it, arr, sl);
+          env[f->var] = resolve(arr->elem);
+        }
       }
       for (auto& st : f->body) check_stmt(env, st.get(), ret, true);
       return;
@@ -1204,6 +1358,8 @@ std::string type_str(const TypePtr& t) {
       return "ptr";
     case TypeKind::Array:
       return "[" + type_str(t->elem) + "]";
+    case TypeKind::Map:
+      return "{" + type_str(t->key) + ": " + type_str(t->val) + "}";
     case TypeKind::Struct:
       return t->struct_name;
     case TypeKind::Enum:

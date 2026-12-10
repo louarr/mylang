@@ -689,6 +689,14 @@ class Parser {
       expect(TokKind::RBracket, "expected ']' in type");
       return t;
     }
+    if (match(TokKind::LBrace)) {
+      auto t = std::make_unique<TypeAnn>();
+      t->key = parse_type_ann();
+      expect(TokKind::Colon, "expected ':' in dict type {K: V}");
+      t->val = parse_type_ann();
+      expect(TokKind::RBrace, "expected '}' in dict type");
+      return t;
+    }
     auto t = std::make_unique<TypeAnn>();
     t->name = expect(TokKind::Ident, "expected type name").value;
     while (match(TokKind::Dot)) {
@@ -753,6 +761,25 @@ class Parser {
       }
       expect(TokKind::RBracket, "expected ']'");
       return a;
+    }
+    if (match(TokKind::LBrace)) {
+      auto d = std::make_unique<DictLit>();
+      d->line = line;
+      skip_nl();
+      if (!check(TokKind::RBrace)) {
+        while (true) {
+          ExprPtr k = parse_expr();
+          expect(TokKind::Colon, "expected ':' after dict key");
+          ExprPtr v = parse_expr();
+          d->entries.emplace_back(std::move(k), std::move(v));
+          skip_nl();
+          if (!match(TokKind::Comma)) break;
+          skip_nl();
+          if (check(TokKind::RBrace)) break;  // trailing comma
+        }
+      }
+      expect(TokKind::RBrace, "expected '}' to close dict literal");
+      return d;
     }
     diag::fail(cur().line, cur().col, "expected expression");
   }

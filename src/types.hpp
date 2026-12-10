@@ -15,6 +15,7 @@ enum class TypeKind {
   String,
   Ptr,
   Array,
+  Map,
   Struct,
   Enum,
   Func,
@@ -25,6 +26,8 @@ struct Type {
   TypeKind kind = TypeKind::Void;
   int var_id = -1;
   std::shared_ptr<Type> elem;                 // Array
+  std::shared_ptr<Type> key;                  // Map
+  std::shared_ptr<Type> val;                  // Map
   std::string struct_name;                    // Struct
   std::vector<std::string> field_names;       // Struct
   std::vector<std::shared_ptr<Type>> fields;  // Struct field types

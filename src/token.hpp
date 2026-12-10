@@ -39,6 +39,8 @@ enum class TokKind {
   RParen,
   LBracket,
   RBracket,
+  LBrace,
+  RBrace,
   Comma,
   Dot,
   DotDot,

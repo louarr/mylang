@@ -507,3 +507,268 @@ char* mylang_bytes_to_str(const MylangArray* bs) {
   out[len] = '\0';
   return out;
 }
+
+/* ---- Dictionaries (open-addressing hash map, golden-ratio growth) ---- */
+
+enum {
+  MYLANG_KEY_U8 = 0,   /* 1-byte u8 / bool */
+  MYLANG_KEY_I32 = 1,  /* 4-byte int / unit enum */
+  MYLANG_KEY_I64 = 2,  /* 8-byte usize / ptr */
+  MYLANG_KEY_STR = 3   /* null-terminated UTF-8 C string */
+};
+
+typedef struct {
+  int32_t len;
+  int32_t cap;
+  int32_t used;
+  int32_t key_kind;
+  int32_t key_sz;
+  int32_t val_sz;
+  uint8_t* states; /* 0 = empty, 1 = occupied, 2 = tombstone */
+  void* keys;
+  void* vals;
+} MylangMap;
+
+static uint64_t mylang_hash_u64(uint64_t x) {
+  x += 0x9e3779b97f4a7c15ULL;
+  x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+  x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+  return x ^ (x >> 31);
+}
+
+static uint64_t mylang_map_hash_key(int32_t key_kind, const void* key) {
+  if (key_kind == MYLANG_KEY_U8) {
+    uint8_t v = *(const uint8_t*)key;
+    return mylang_hash_u64((uint64_t)v);
+  }
+  if (key_kind == MYLANG_KEY_I32) {
+    uint32_t v = *(const uint32_t*)key;
+    return mylang_hash_u64((uint64_t)v);
+  }
+  if (key_kind == MYLANG_KEY_I64) {
+    uint64_t v = *(const uint64_t*)key;
+    return mylang_hash_u64(v);
+  }
+  /* MYLANG_KEY_STR: FNV-1a 64-bit */
+  const char* s = *(const char* const*)key;
+  uint64_t h = 14695981039346656037ULL;
+  if (s) {
+    for (const unsigned char* p = (const unsigned char*)s; *p; ++p) {
+      h ^= (uint64_t)(*p);
+      h *= 1099511628211ULL;
+    }
+  }
+  return h;
+}
+
+static int mylang_map_keys_eq(int32_t key_kind, const void* a, const void* b) {
+  if (key_kind == MYLANG_KEY_U8)
+    return *(const uint8_t*)a == *(const uint8_t*)b;
+  if (key_kind == MYLANG_KEY_I32)
+    return *(const uint32_t*)a == *(const uint32_t*)b;
+  if (key_kind == MYLANG_KEY_I64)
+    return *(const uint64_t*)a == *(const uint64_t*)b;
+  const char* sa = *(const char* const*)a;
+  const char* sb = *(const char* const*)b;
+  if (sa == sb) return 1;
+  if (!sa || !sb) return 0;
+  return strcmp(sa, sb) == 0;
+}
+
+static int32_t mylang_map_grow_cap(int32_t cap) {
+  if (cap < 8) return 8;
+  return (int32_t)(((int64_t)cap * 1618 + 999) / 1000);
+}
+
+static void mylang_map_rehash(MylangMap* m, int32_t new_cap) {
+  uint8_t* nstates = (uint8_t*)calloc((size_t)new_cap, 1);
+  void* nkeys = malloc((size_t)new_cap * (size_t)m->key_sz);
+  void* nvals = malloc((size_t)new_cap * (size_t)m->val_sz);
+  if (!nstates || !nkeys || !nvals) {
+    fprintf(stderr, "out of memory\n");
+    exit(1);
+  }
+  for (int32_t i = 0; i < m->cap; ++i) {
+    if (m->states[i] != 1) continue;
+    const void* ok = (const char*)m->keys + (size_t)i * (size_t)m->key_sz;
+    const void* ov = (const char*)m->vals + (size_t)i * (size_t)m->val_sz;
+    uint64_t h = mylang_map_hash_key(m->key_kind, ok);
+    int32_t idx = (int32_t)(h % (uint64_t)new_cap);
+    while (nstates[idx] == 1) {
+      idx = (idx + 1) % new_cap;
+    }
+    nstates[idx] = 1;
+    memcpy((char*)nkeys + (size_t)idx * (size_t)m->key_sz, ok,
+           (size_t)m->key_sz);
+    memcpy((char*)nvals + (size_t)idx * (size_t)m->val_sz, ov,
+           (size_t)m->val_sz);
+  }
+  free(m->states);
+  free(m->keys);
+  free(m->vals);
+  m->states = nstates;
+  m->keys = nkeys;
+  m->vals = nvals;
+  m->cap = new_cap;
+  m->used = m->len;
+}
+
+void* mylang_map_new(int32_t key_kind, int32_t key_sz, int32_t val_sz) {
+  MylangMap* m = (MylangMap*)calloc(1, sizeof(MylangMap));
+  if (!m) {
+    fprintf(stderr, "out of memory\n");
+    exit(1);
+  }
+  m->key_kind = key_kind;
+  m->key_sz = key_sz;
+  m->val_sz = val_sz;
+  return m;
+}
+
+void* mylang_map_set_slot(void* mp, const void* key, int32_t key_kind,
+                          int32_t key_sz, int32_t val_sz) {
+  MylangMap* m = (MylangMap*)mp;
+  if (m->key_sz == 0) {
+    m->key_kind = key_kind;
+    m->key_sz = key_sz;
+    m->val_sz = val_sz;
+  }
+  if (m->cap == 0 || (m->used + 1) * 10 >= m->cap * 7) {
+    int32_t next_cap =
+        (m->cap > 0 && m->len * 10 < m->cap * 4) ? m->cap
+                                                 : mylang_map_grow_cap(m->cap);
+    mylang_map_rehash(m, next_cap);
+  }
+  uint64_t h = mylang_map_hash_key(m->key_kind, key);
+  int32_t idx = (int32_t)(h % (uint64_t)m->cap);
+  int32_t first_tomb = -1;
+  while (m->states[idx] != 0) {
+    if (m->states[idx] == 1) {
+      const void* ek = (const char*)m->keys + (size_t)idx * (size_t)m->key_sz;
+      if (mylang_map_keys_eq(m->key_kind, ek, key)) {
+        return (char*)m->vals + (size_t)idx * (size_t)m->val_sz;
+      }
+    } else if (first_tomb < 0) {
+      first_tomb = idx;
+    }
+    idx = (idx + 1) % m->cap;
+  }
+  int32_t dst = first_tomb >= 0 ? first_tomb : idx;
+  if (m->states[dst] == 0) m->used += 1;
+  m->states[dst] = 1;
+  m->len += 1;
+  if (m->key_kind == MYLANG_KEY_STR) {
+    const char* s = *(const char* const*)key;
+    size_t slen = s ? strlen(s) : 0;
+    char* dup = (char*)malloc(slen + 1);
+    if (!dup) {
+      fprintf(stderr, "out of memory\n");
+      exit(1);
+    }
+    if (slen > 0 && s) memcpy(dup, s, slen);
+    dup[slen] = '\0';
+    memcpy((char*)m->keys + (size_t)dst * (size_t)m->key_sz, &dup,
+           sizeof(char*));
+  } else {
+    memcpy((char*)m->keys + (size_t)dst * (size_t)m->key_sz, key,
+           (size_t)m->key_sz);
+  }
+  return (char*)m->vals + (size_t)dst * (size_t)m->val_sz;
+}
+
+static int32_t mylang_map_find_idx(const MylangMap* m, const void* key) {
+  if (!m || m->len == 0 || m->cap == 0) return -1;
+  uint64_t h = mylang_map_hash_key(m->key_kind, key);
+  int32_t idx = (int32_t)(h % (uint64_t)m->cap);
+  for (int32_t step = 0; step < m->cap; ++step) {
+    if (m->states[idx] == 0) return -1;
+    if (m->states[idx] == 1) {
+      const void* ek = (const char*)m->keys + (size_t)idx * (size_t)m->key_sz;
+      if (mylang_map_keys_eq(m->key_kind, ek, key)) return idx;
+    }
+    idx = (idx + 1) % m->cap;
+  }
+  return -1;
+}
+
+void* mylang_map_get_slot(void* mp, const void* key) {
+  MylangMap* m = (MylangMap*)mp;
+  int32_t idx = mylang_map_find_idx(m, key);
+  if (idx < 0) return NULL;
+  return (char*)m->vals + (size_t)idx * (size_t)m->val_sz;
+}
+
+void* mylang_map_get_slot_checked(void* mp, const void* key) {
+  void* slot = mylang_map_get_slot(mp, key);
+  if (!slot) {
+    printf("key not found in dict\n");
+    exit(1);
+  }
+  return slot;
+}
+
+int32_t mylang_map_has(void* mp, const void* key) {
+  return mylang_map_find_idx((const MylangMap*)mp, key) >= 0 ? 1 : 0;
+}
+
+int32_t mylang_map_del(void* mp, const void* key) {
+  MylangMap* m = (MylangMap*)mp;
+  int32_t idx = mylang_map_find_idx(m, key);
+  if (idx < 0) return 0;
+  if (m->key_kind == MYLANG_KEY_STR) {
+    char* dup = NULL;
+    memcpy(&dup, (char*)m->keys + (size_t)idx * (size_t)m->key_sz,
+           sizeof(char*));
+    free(dup);
+  }
+  m->states[idx] = 2; /* tombstone */
+  m->len -= 1;
+  return 1;
+}
+
+int32_t mylang_map_len(void* mp) {
+  const MylangMap* m = (const MylangMap*)mp;
+  return m ? m->len : 0;
+}
+
+void mylang_map_keys(void* mp, MylangArray* out) {
+  const MylangMap* m = (const MylangMap*)mp;
+  int32_t n = m ? m->len : 0;
+  void* buf = (n > 0 && m->key_sz > 0)
+                  ? malloc((size_t)n * (size_t)m->key_sz)
+                  : NULL;
+  int32_t k = 0;
+  if (buf) {
+    for (int32_t i = 0; i < m->cap; ++i) {
+      if (m->states[i] != 1) continue;
+      memcpy((char*)buf + (size_t)k * (size_t)m->key_sz,
+             (const char*)m->keys + (size_t)i * (size_t)m->key_sz,
+             (size_t)m->key_sz);
+      ++k;
+    }
+  }
+  out->len = n;
+  out->cap = n;
+  out->data = buf;
+}
+
+void mylang_map_values(void* mp, MylangArray* out) {
+  const MylangMap* m = (const MylangMap*)mp;
+  int32_t n = m ? m->len : 0;
+  void* buf = (n > 0 && m->val_sz > 0)
+                  ? malloc((size_t)n * (size_t)m->val_sz)
+                  : NULL;
+  int32_t k = 0;
+  if (buf) {
+    for (int32_t i = 0; i < m->cap; ++i) {
+      if (m->states[i] != 1) continue;
+      memcpy((char*)buf + (size_t)k * (size_t)m->val_sz,
+             (const char*)m->vals + (size_t)i * (size_t)m->val_sz,
+             (size_t)m->val_sz);
+      ++k;
+    }
+  }
+  out->len = n;
+  out->cap = n;
+  out->data = buf;
+}

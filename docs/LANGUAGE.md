@@ -199,6 +199,7 @@ Types are **mostly inferred**. Optional annotations constrain types at `let`, on
 | `str` | null-terminated UTF-8 C string | `ptr` |
 | `ptr` | opaque native pointer (FFI handles, `dlsym` results) | `ptr` |
 | `[T]` | homogeneous dynamic array (golden-ratio growth) | `%Array = { i32 len, i32 cap, ptr data }` |
+| `{K: V}` | hash map / dictionary (reference semantics, golden-ratio rehash) | `ptr` (`MylangMap*`) |
 | `StructName` | user-defined record | `%StructName = { …fields… }` |
 | `EnumName` | user-defined enum / tagged union | `i32` (unit-only) or `%EnumName = { i32, [N x i64] }` |
 | `(T1, …) -> R` | function | LLVM function |
@@ -301,6 +302,28 @@ splice(s, lo, hi, repl) # replace/insert/delete substring
 str_bytes(s)            # str -> [u8]
 bytes_to_str(bs)        # [u8] -> str
 ```
+
+### 5.4 Dictionaries (`{K: V}`)
+
+```text
+let ages: {str: int} = {"alice": 30, "bob": 25}
+let empty: {int: str} = {}
+ages["carol"] = 28
+ages["alice"]               # lookup (aborts if key missing)
+get(ages, "dan", 0)         # safe lookup with default value
+has(ages, "bob")            # membership check -> bool
+del(ages, "bob")            # remove key -> bool
+len(ages)                   # entry count -> int
+keys(ages)                  # -> [K]
+values(ages)                # -> [V]
+for k in ages               # iterate keys
+  print(k)
+end
+```
+
+- Hashable key types: `str`, `int`, `u8`, `usize`, `bool`, `ptr`, and unit `enum`s
+- Value types: any `mylang` type (including `[T]`, `struct`, `enum`, and nested `{K2: V2}`)
+- Backed by an open-addressing hash table with golden-ratio (~1.618×) bucket growth and reference semantics across function calls (see `examples/dict_demo.myl`)
 
 ---
 
