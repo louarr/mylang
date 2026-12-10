@@ -31,10 +31,15 @@ if(WIN32)
   set(MYLANG_RUN_GOLDEN
       powershell -NoProfile -ExecutionPolicy Bypass
       -File ${CMAKE_SOURCE_DIR}/tests/run_golden.ps1)
+  set(MYLANG_EXPECT_FAIL
+      powershell -NoProfile -ExecutionPolicy Bypass
+      -File ${CMAKE_SOURCE_DIR}/tests/expect_fail.ps1)
   set(MYLANG_FEATURES_OUT ${CMAKE_BINARY_DIR}/features.exe)
 else()
   set(MYLANG_RUN_GOLDEN
       sh ${CMAKE_SOURCE_DIR}/tests/run_golden.sh)
+  set(MYLANG_EXPECT_FAIL
+      sh ${CMAKE_SOURCE_DIR}/tests/expect_fail.sh)
   set(MYLANG_FEATURES_OUT ${CMAKE_BINARY_DIR}/features)
 endif()
 
@@ -59,9 +64,17 @@ mylang_golden(ffi_dynamic examples/ffi_dynamic.myl tests/golden/ffi_dynamic.out)
 mylang_golden(ffi_import_stubs examples/ffi_import_stubs.myl tests/golden/ffi_import_stubs.out)
 mylang_golden(array_ptr examples/array_ptr.myl tests/golden/array_ptr.out)
 mylang_golden(ffi_dlsym_miss examples/ffi_dlsym_miss.myl tests/golden/ffi_dlsym_miss.out)
+mylang_golden(ffi_libm examples/ffi_libm.myl tests/golden/ffi_libm.out)
 if(WIN32)
   mylang_golden(ffi_kernel32 examples/ffi_kernel32.myl tests/golden/ffi_kernel32.out)
 endif()
+
+add_test(
+  NAME compile_fail_reserved_extern
+  COMMAND ${MYLANG_EXPECT_FAIL}
+          $<TARGET_FILE:mylangc>
+          ${CMAKE_SOURCE_DIR}/examples/bad_extern_reserved.myl
+)
 
 add_test(
   NAME check_hello

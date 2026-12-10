@@ -1,4 +1,5 @@
 #include "lexer.hpp"
+#include "diag.hpp"
 #include <cctype>
 #include <stdexcept>
 #include <unordered_map>
@@ -45,10 +46,7 @@ std::vector<Token> lex(const std::string& source) {
     }
   };
 
-  auto err = [&](const std::string& msg) {
-    throw std::runtime_error(msg + " at " + std::to_string(line) + ":" +
-                             std::to_string(col));
-  };
+  auto err = [&](const std::string& msg) { diag::fail(line, col, msg); };
 
   while (i < source.size()) {
     char c = source[i];

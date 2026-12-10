@@ -1,8 +1,13 @@
 #include "types.hpp"
+#include "diag.hpp"
 #include <stdexcept>
 #include <unordered_set>
 
 namespace {
+
+[[noreturn]] void type_error(int line, const std::string& msg) {
+  diag::fail(line > 0 ? line : 0, 0, msg);
+}
 
 bool ffi_scalar_type(const TypePtr& t) {
   return t->kind == TypeKind::Int || t->kind == TypeKind::Float ||
@@ -100,21 +105,21 @@ class Infer {
       return;
     }
     if (a->kind != b->kind)
-      throw std::runtime_error("type mismatch: " + type_str(a) + " vs " +
+      type_error(0, "type mismatch: " + type_str(a) + " vs " +
                                type_str(b));
     if (a->kind == TypeKind::Array) unify(a->elem, b->elem);
     if (a->kind == TypeKind::Struct) {
       if (a->struct_name != b->struct_name)
-        throw std::runtime_error("struct type mismatch: " + a->struct_name +
+        type_error(0, "struct type mismatch: " + a->struct_name +
                                  " vs " + b->struct_name);
       if (a->fields.size() != b->fields.size())
-        throw std::runtime_error("struct field count mismatch");
+        type_error(0, "struct field count mismatch");
       for (size_t i = 0; i < a->fields.size(); ++i)
         unify(a->fields[i], b->fields[i]);
     }
     if (a->kind == TypeKind::Func) {
       if (a->params.size() != b->params.size())
-        throw std::runtime_error("function arity mismatch");
+        type_error(0, "function arity mismatch");
       for (size_t i = 0; i < a->params.size(); ++i)
         unify(a->params[i], b->params[i]);
       unify(a->ret, b->ret);
@@ -138,7 +143,7 @@ class Infer {
     if (a->name == "void") return Type::make(TypeKind::Void);
     auto it = struct_types.find(a->name);
     if (it != struct_types.end()) return resolve(it->second);
-    throw std::runtime_error("unknown type '" + a->name + "'");
+    type_error(0, "unknown type '" + a->name + "'");
   }
 
   TypePtr infer_expr(std::unordered_map<std::string, TypePtr>& env, Expr* e) {
@@ -161,7 +166,7 @@ class Infer {
     if (auto* n = dynamic_cast<Name*>(e)) {
       auto it = env.find(n->id);
       if (it == env.end())
-        throw std::runtime_error("undefined variable '" + n->id + "'");
+        type_error(n->line, "undefined variable '" + n->id + "'");
       return it->second;
     }
     if (auto* u = dynamic_cast<UnaryOp*>(e)) {
@@ -215,89 +220,78 @@ class Infer {
         shared = resolve(num);
       }
       if (shared->kind != TypeKind::Int && shared->kind != TypeKind::Float)
-        throw std::runtime_error("invalid operands for " + b->op + " at line " +
-                                 std::to_string(b->line));
+        type_error(b->line, "invalid operands for " + b->op);
       if (b->op == "==" || b->op == "!=" || b->op == "<" || b->op == ">" ||
           b->op == "<=" || b->op == ">=")
         return Type::make(TypeKind::Bool);
       if (b->op == "+" || b->op == "-" || b->op == "*" || b->op == "/" ||
           b->op == "%") {
         if (b->op == "%" && shared->kind != TypeKind::Int)
-          throw std::runtime_error("% requires int");
+          type_error(0, "% requires int");
         return shared->kind == TypeKind::Float ? Type::make(TypeKind::Float)
                                                : Type::make(TypeKind::Int);
       }
-      throw std::runtime_error("unknown operator " + b->op);
+      type_error(0, "unknown operator " + b->op);
     }
     if (auto* c = dynamic_cast<Call*>(e)) {
       std::string qname = callee_name(c->func.get());
       if (qname.empty())
-        throw std::runtime_error("only direct calls supported at line " +
-                                 std::to_string(c->line));
+        type_error(c->line, "only direct calls supported");
       if (qname == "is_null") {
         if (c->args.size() != 1)
-          throw std::runtime_error("is_null expects one argument at line " +
-                                   std::to_string(c->line));
+          type_error(c->line, "is_null expects one argument");
         unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
         return Type::make(TypeKind::Bool);
       }
       if (qname == "dlopen") {
         if (c->args.size() != 1)
-          throw std::runtime_error("dlopen expects one argument at line " +
-                                   std::to_string(c->line));
+          type_error(c->line, "dlopen expects one argument");
         unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::String));
         return Type::make(TypeKind::Ptr);
       }
       if (qname == "dlsym") {
         if (c->args.size() != 2)
-          throw std::runtime_error("dlsym expects two arguments at line " +
-                                   std::to_string(c->line));
+          type_error(c->line, "dlsym expects two arguments");
         unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
         unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::String));
         return Type::make(TypeKind::Ptr);
       }
       if (qname == "dlclose") {
         if (c->args.size() != 1)
-          throw std::runtime_error("dlclose expects one argument at line " +
-                                   std::to_string(c->line));
+          type_error(c->line, "dlclose expects one argument");
         unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
         return Type::make(TypeKind::Int);
       }
       if (qname == "raw_call0") {
         if (c->args.size() != 1)
-          throw std::runtime_error("raw_call0 expects one argument at line " +
-                                   std::to_string(c->line));
+          type_error(c->line, "raw_call0 expects one argument");
         unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
         return Type::make(TypeKind::Int);
       }
       if (qname == "raw_call1") {
         if (c->args.size() != 2)
-          throw std::runtime_error("raw_call1 expects two arguments at line " +
-                                   std::to_string(c->line));
+          type_error(c->line, "raw_call1 expects two arguments");
         unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
         unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Int));
         return Type::make(TypeKind::Int);
       }
       if (qname == "raw_call1f") {
         if (c->args.size() != 2)
-          throw std::runtime_error("raw_call1f expects two arguments at line " +
-                                   std::to_string(c->line));
+          type_error(c->line, "raw_call1f expects two arguments");
         unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
         unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Float));
         return Type::make(TypeKind::Float);
       }
       if (qname == "raw_call1s") {
         if (c->args.size() != 2)
-          throw std::runtime_error("raw_call1s expects two arguments at line " +
-                                   std::to_string(c->line));
+          type_error(c->line, "raw_call1s expects two arguments");
         unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
         unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::String));
         return Type::make(TypeKind::Int);
       }
       if (qname == "raw_call2") {
         if (c->args.size() != 3)
-          throw std::runtime_error("raw_call2 expects three arguments at line " +
-                                   std::to_string(c->line));
+          type_error(c->line, "raw_call2 expects three arguments");
         unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
         unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Int));
         unify(infer_expr(env, c->args[2].get()), Type::make(TypeKind::Int));
@@ -305,8 +299,7 @@ class Infer {
       }
       if (qname == "raw_call3") {
         if (c->args.size() != 4)
-          throw std::runtime_error("raw_call3 expects four arguments at line " +
-                                   std::to_string(c->line));
+          type_error(c->line, "raw_call3 expects four arguments");
         unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
         for (size_t i = 1; i < 4; ++i)
           unify(infer_expr(env, c->args[i].get()), Type::make(TypeKind::Int));
@@ -314,8 +307,7 @@ class Infer {
       }
       if (qname == "raw_call4") {
         if (c->args.size() != 5)
-          throw std::runtime_error("raw_call4 expects five arguments at line " +
-                                   std::to_string(c->line));
+          type_error(c->line, "raw_call4 expects five arguments");
         unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
         for (size_t i = 1; i < 5; ++i)
           unify(infer_expr(env, c->args[i].get()), Type::make(TypeKind::Int));
@@ -323,9 +315,7 @@ class Infer {
       }
       if (qname == "raw_call4isss") {
         if (c->args.size() != 5)
-          throw std::runtime_error(
-              "raw_call4isss expects five arguments at line " +
-              std::to_string(c->line));
+          type_error(c->line, "raw_call4isss expects five arguments");
         unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
         unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Int));
         unify(infer_expr(env, c->args[2].get()), Type::make(TypeKind::String));
@@ -335,15 +325,13 @@ class Infer {
       }
       if (qname == "raw_call0v") {
         if (c->args.size() != 1)
-          throw std::runtime_error("raw_call0v expects one argument at line " +
-                                   std::to_string(c->line));
+          type_error(c->line, "raw_call0v expects one argument");
         unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
         return Type::make(TypeKind::Void);
       }
       if (qname == "print") {
         if (c->args.size() != 1)
-          throw std::runtime_error("print expects one argument at line " +
-                                   std::to_string(c->line));
+          type_error(c->line, "print expects one argument");
         auto at = resolve(infer_expr(env, c->args[0].get()));
         if (at->kind == TypeKind::Var) {
           unify(at, Type::make(TypeKind::Int));
@@ -351,14 +339,12 @@ class Infer {
         }
         if (at->kind != TypeKind::Int && at->kind != TypeKind::Float &&
             at->kind != TypeKind::Bool && at->kind != TypeKind::String)
-          throw std::runtime_error("print unsupported type at line " +
-                                   std::to_string(c->line));
+          type_error(c->line, "print unsupported type");
         return Type::make(TypeKind::Void);
       }
       if (qname == "len") {
         if (c->args.size() != 1)
-          throw std::runtime_error("len expects one argument at line " +
-                                   std::to_string(c->line));
+          type_error(c->line, "len expects one argument");
         auto t = infer_expr(env, c->args[0].get());
         auto arr = Type::make(TypeKind::Array);
         arr->elem = fresh();
@@ -367,26 +353,22 @@ class Infer {
       }
       if (qname == "assert") {
         if (c->args.size() != 1)
-          throw std::runtime_error("assert expects one argument at line " +
-                                   std::to_string(c->line));
+          type_error(c->line, "assert expects one argument");
         unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Bool));
         return Type::make(TypeKind::Void);
       }
       if (qname == "str") {
         if (c->args.size() != 1)
-          throw std::runtime_error("str expects one argument at line " +
-                                   std::to_string(c->line));
+          type_error(c->line, "str expects one argument");
         auto at = resolve(infer_expr(env, c->args[0].get()));
         if (at->kind != TypeKind::Int && at->kind != TypeKind::Bool &&
             at->kind != TypeKind::Float)
-          throw std::runtime_error("str expects int, float, or bool at line " +
-                                   std::to_string(c->line));
+          type_error(c->line, "str expects int, float, or bool");
         return Type::make(TypeKind::String);
       }
       if (qname == "int") {
         if (c->args.size() != 1)
-          throw std::runtime_error("int expects one argument at line " +
-                                   std::to_string(c->line));
+          type_error(c->line, "int expects one argument");
         unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::String));
         return Type::make(TypeKind::Int);
       }
@@ -394,19 +376,19 @@ class Infer {
       if (sit != struct_types.end()) {
         auto st = resolve(sit->second);
         if (c->args.size() != st->fields.size())
-          throw std::runtime_error("wrong arity constructing '" + qname + "'");
+          type_error(0, "wrong arity constructing '" + qname + "'");
         for (size_t i = 0; i < c->args.size(); ++i)
           unify(infer_expr(env, c->args[i].get()), st->fields[i]);
         return resolve(st);
       }
       auto it = env.find(qname);
       if (it == env.end())
-        throw std::runtime_error("undefined function '" + qname + "'");
+        type_error(0, "undefined function '" + qname + "'");
       auto ft = resolve(it->second);
       if (ft->kind != TypeKind::Func)
-        throw std::runtime_error("'" + qname + "' is not callable");
+        type_error(0, "'" + qname + "' is not callable");
       if (ft->params.size() != c->args.size())
-        throw std::runtime_error("wrong arity calling '" + qname + "'");
+        type_error(0, "wrong arity calling '" + qname + "'");
       for (size_t i = 0; i < c->args.size(); ++i)
         unify(infer_expr(env, c->args[i].get()), ft->params[i]);
       return resolve(ft->ret);
@@ -422,27 +404,23 @@ class Infer {
           for (auto& fname : st->field_names) {
             if (fname != fg->field) continue;
             if (match && match->struct_name != st->struct_name)
-              throw std::runtime_error(
-                  "ambiguous field '" + fg->field +
-                  "' — annotate or use a concrete struct value at line " +
-                  std::to_string(fg->line));
+              type_error(fg->line, "ambiguous field '" + fg->field +
+                                    "' — annotate or use a concrete struct value");
             match = st;
           }
         }
         if (!match)
-          throw std::runtime_error("unknown field '" + fg->field +
-                                   "' at line " + std::to_string(fg->line));
+          type_error(fg->line, "unknown field '" + fg->field + "'");
         unify(base_t, match);
         bt = resolve(base_t);
       }
       if (bt->kind != TypeKind::Struct)
-        throw std::runtime_error("field access on non-struct at line " +
-                                 std::to_string(fg->line));
+        type_error(fg->line, "field access on non-struct");
       for (size_t i = 0; i < bt->field_names.size(); ++i) {
         if (bt->field_names[i] == fg->field) return resolve(bt->fields[i]);
       }
-      throw std::runtime_error("unknown field '" + fg->field + "' on " +
-                               bt->struct_name);
+      type_error(fg->line, "unknown field '" + fg->field + "' on " +
+                                      bt->struct_name);
     }
     if (auto* ix = dynamic_cast<Index*>(e)) {
       auto bt = infer_expr(env, ix->base.get());
@@ -466,14 +444,14 @@ class Infer {
       unify(infer_expr(env, r->end_excl.get()), Type::make(TypeKind::Int));
       return Type::make(TypeKind::Int);  // not used as value
     }
-    throw std::runtime_error("unknown expression");
+    type_error(0, "unknown expression");
   }
 
   void check_stmt(std::unordered_map<std::string, TypePtr>& env, Stmt* s,
                   TypePtr ret, bool in_loop) {
     if (dynamic_cast<Pass*>(s)) return;
     if (dynamic_cast<Break*>(s) || dynamic_cast<Continue*>(s)) {
-      if (!in_loop) throw std::runtime_error("break/continue outside loop");
+      if (!in_loop) type_error(0, "break/continue outside loop");
       return;
     }
     if (auto* e = dynamic_cast<ExprStmt*>(s)) {
@@ -492,18 +470,18 @@ class Infer {
     }
     if (auto* a = dynamic_cast<Assign*>(s)) {
       if (!env.count(a->name))
-        throw std::runtime_error("assignment to undefined '" + a->name + "'");
+        type_error(0, "assignment to undefined '" + a->name + "'");
       unify(env[a->name], infer_expr(env, a->value.get()));
       return;
     }
     if (auto* a = dynamic_cast<AugAssign*>(s)) {
       if (!env.count(a->name))
-        throw std::runtime_error("aug-assign to undefined '" + a->name + "'");
+        type_error(0, "aug-assign to undefined '" + a->name + "'");
       auto t = env[a->name];
       unify(t, infer_expr(env, a->value.get()));
       auto r = resolve(t);
       if (r->kind != TypeKind::Int && r->kind != TypeKind::Float)
-        throw std::runtime_error("aug-assign requires numeric type");
+        type_error(0, "aug-assign requires numeric type");
       return;
     }
     if (auto* a = dynamic_cast<IndexAssign*>(s)) {
@@ -518,12 +496,10 @@ class Infer {
     if (auto* a = dynamic_cast<FieldAssign*>(s)) {
       auto* base_name = dynamic_cast<Name*>(a->base.get());
       if (!base_name)
-        throw std::runtime_error(
-            "field assignment requires a variable at line " +
-            std::to_string(a->line));
+        type_error(a->line, "field assignment requires a variable");
       auto bt = resolve(infer_expr(env, a->base.get()));
       if (bt->kind != TypeKind::Struct)
-        throw std::runtime_error("field assignment on non-struct");
+        type_error(0, "field assignment on non-struct");
       size_t idx = bt->field_names.size();
       for (size_t i = 0; i < bt->field_names.size(); ++i) {
         if (bt->field_names[i] == a->field) {
@@ -532,7 +508,7 @@ class Infer {
         }
       }
       if (idx == bt->field_names.size())
-        throw std::runtime_error("unknown field '" + a->field + "'");
+        type_error(0, "unknown field '" + a->field + "'");
       unify(bt->fields[idx], infer_expr(env, a->value.get()));
       env[base_name->id] = resolve(bt);
       return;
@@ -574,7 +550,7 @@ class Infer {
       for (auto& st : f->body) check_stmt(env, st.get(), ret, true);
       return;
     }
-    throw std::runtime_error("unknown statement");
+    type_error(0, "unknown statement");
   }
 
  private:
@@ -584,7 +560,7 @@ class Infer {
   void bind(int id, TypePtr t) {
     t = resolve(t);
     if (t->kind == TypeKind::Var && t->var_id == id) return;
-    if (occurs(id, t)) throw std::runtime_error("occurs check failed");
+    if (occurs(id, t)) type_error(0, "occurs check failed");
     subst_[id] = t;
   }
 };
@@ -632,7 +608,7 @@ TypedProgram typecheck(Program& program) {
 
   for (auto& sd : program.structs) {
     if (infer.struct_types.count(sd.name))
-      throw std::runtime_error("duplicate struct '" + sd.name + "'");
+      type_error(0, "duplicate struct '" + sd.name + "'");
     auto st = Type::make(TypeKind::Struct);
     st->struct_name = sd.name;
     for (auto& fd : sd.fields) {
@@ -647,32 +623,30 @@ TypedProgram typecheck(Program& program) {
 
   for (auto& fn : program.funcs) {
     if (infer.struct_types.count(fn.name))
-      throw std::runtime_error("name '" + fn.name +
+      type_error(0, "name '" + fn.name +
                                "' conflicts with a struct");
     if (fn.is_extern) {
       if (fn.name == "main")
-        throw std::runtime_error("extern def cannot be named 'main'");
+        type_error(0, "extern def cannot be named 'main'");
       std::string sym = fn.abi_name.empty() ? fn.name : fn.abi_name;
       if (compiler_reserved_syms().count(sym))
-        throw std::runtime_error("extern def symbol '" + sym +
+        type_error(0, "extern def symbol '" + sym +
                                  "' conflicts with a compiler/runtime name");
       if (!fn.ret_ann)
-        throw std::runtime_error("extern def '" + fn.name +
+        type_error(0, "extern def '" + fn.name +
                                  "' requires a return type annotation");
       auto ft = Type::make(TypeKind::Func);
       ft->ret = infer.resolve_ann(fn.ret_ann.get());
       if (!ffi_extern_ret_type(infer.resolve(ft->ret)))
-        throw std::runtime_error(
-            "extern def '" + fn.name +
+        type_error(0, "extern def '" + fn.name +
             "' return type must be int, float, bool, str, ptr, or void");
       for (auto& pd : fn.params) {
         if (!pd.ann)
-          throw std::runtime_error("extern def '" + fn.name +
+          type_error(0, "extern def '" + fn.name +
                                    "' requires types on all parameters");
         auto pt = infer.resolve_ann(pd.ann.get());
         if (!ffi_scalar_type(infer.resolve(pt)))
-          throw std::runtime_error(
-              "extern def '" + fn.name +
+          type_error(0, "extern def '" + fn.name +
               "' parameters must be int, float, bool, str, or ptr");
         ft->params.push_back(pt);
       }
@@ -738,12 +712,12 @@ TypedProgram typecheck(Program& program) {
   }
 
   if (!globals.count("main"))
-    throw std::runtime_error("program must define def main()");
+    type_error(0, "program must define def main()");
   auto main_t = infer.resolve(globals["main"]);
   if (main_t->kind != TypeKind::Func || main_t->ret->kind != TypeKind::Int)
-    throw std::runtime_error("main must return int");
+    type_error(0, "main must return int");
   if (!main_t->params.empty())
-    throw std::runtime_error("main must take no parameters");
+    type_error(0, "main must take no parameters");
 
   out.globals = globals;
   return out;

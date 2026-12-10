@@ -29,8 +29,13 @@ cmake --build build-cpp
 ./build-cpp/mylangc run examples/annotations.myl
 ./build-cpp/mylangc check examples/import_demo.myl
 ./build-cpp/mylangc run examples/import_demo.myl
+./build-cpp/mylangc run examples/ffi_puts.myl
+./build-cpp/mylangc run examples/ffi_dynamic.myl
+./build-cpp/mylangc run examples/ffi_libm.myl
 ./build-cpp/mylangc ir examples/array_for.myl -o out/array_for.ll
 ```
+
+FFI overview: [`docs/LANGUAGE.md`](docs/LANGUAGE.md) sections 3.2–3.3 (`extern def`, `link`, `dlopen` / `raw_call*`).
 
 ## Tests
 

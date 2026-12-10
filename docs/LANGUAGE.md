@@ -137,7 +137,7 @@ Every linked executable includes a tiny C runtime (`mylang_rt.c`). Builtins:
 
 `raw_call*` are low-level: the signature must match the real function or behavior is undefined. A **null** function pointer aborts with an FFI error message. Prefer `extern def` when the symbol is available at link time.
 
-On Unix, the driver passes `-ldl` when linking. On Windows, `kernel32` is used via the system linker.
+On Unix, the driver passes `-ldl` and `-lm` when linking. On Windows, `kernel32` is used via the system linker.
 
 Group FFI stubs in a `.myl` file and import them qualified (`import lib.c_rt` → `c_rt.puts(…)`); see `examples/lib/c_rt.myl`. Link-time Win32 imports: `examples/ffi_kernel32.myl`, `examples/win32_messagebox.myl` (interactive GUI).
 
@@ -412,7 +412,7 @@ mylangc check <file.myl>
 
 Pipeline: lex → parse → (resolve imports) → typecheck/infer → emit LLVM IR → LLVM verify → `clang -O2` link.
 
-Compiler errors use `file:line:col` with a source line and caret when source is available.
+Compiler errors use `file:line:col` with a source line and caret when source is available (parse, lex, and typecheck paths).
 
 Environment:
 
@@ -437,6 +437,13 @@ Not implemented (document when added):
 ---
 
 ## 13. Changelog
+
+### 0.12.0
+
+- Typechecker and parser errors use `diag::fail` with source caret (lexer + most inference errors)
+- `examples/ffi_libm.myl` (`extern sin`); Unix links `-lm` automatically; `examples/lib/user32.myl` stub pack
+- Compile-fail test for reserved `extern` symbols (`examples/bad_extern_reserved.myl`)
+- LLVM float literals always emit `double` form (e.g. `0.0`); `extern` float args coerce from `int`
 
 ### 0.11.0
 

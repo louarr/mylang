@@ -32,9 +32,8 @@ class Parser {
       else if (check(TokKind::Def))
         p.funcs.push_back(parse_func());
       else
-        throw std::runtime_error(
-            "expected 'import', 'link', 'extern', 'def', or 'struct' at " +
-            std::to_string(cur().line) + ":" + std::to_string(cur().col));
+        diag::fail(cur().line, cur().col,
+                   "expected 'import', 'link', 'extern', 'def', or 'struct'");
       skip_nl();
     }
     return p;
@@ -128,7 +127,7 @@ class Parser {
     }
     expect(TokKind::End, "expected 'end' to close struct");
     if (sd.fields.empty())
-      throw std::runtime_error("struct '" + sd.name + "' has no fields");
+      diag::fail(sd.line, 0, "struct '" + sd.name + "' has no fields");
     return sd;
   }
 
@@ -184,7 +183,7 @@ class Parser {
       stmts.push_back(parse_stmt());
       skip_nl();
     }
-    throw std::runtime_error("unexpected end of file in block");
+    diag::fail(cur().line, cur().col, "unexpected end of file in block");
   }
 
   StmtPtr parse_stmt() {
@@ -268,8 +267,7 @@ class Parser {
         s->value = parse_expr();
         return s;
       }
-      throw std::runtime_error("invalid assignment target at line " +
-                               std::to_string(line));
+      diag::fail(line, 0, "invalid assignment target");
     }
     auto s = std::make_unique<ExprStmt>();
     s->line = line;
@@ -557,9 +555,7 @@ class Parser {
       expect(TokKind::RBracket, "expected ']'");
       return a;
     }
-    throw std::runtime_error("expected expression at " +
-                             std::to_string(cur().line) + ":" +
-                             std::to_string(cur().col));
+    diag::fail(cur().line, cur().col, "expected expression");
   }
 };
 

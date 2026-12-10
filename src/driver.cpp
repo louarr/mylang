@@ -267,6 +267,7 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
   link_args.push_back(runtime_c_file().string());
 #ifndef _WIN32
   link_args.push_back("-ldl");
+  link_args.push_back("-lm");
 #endif
   link_args.push_back("-o");
   link_args.push_back(output.string());

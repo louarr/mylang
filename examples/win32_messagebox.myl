@@ -1,9 +1,6 @@
-link "-luser32"
-
-extern def MessageBoxA(hwnd: int, text: str, caption: str, flags: int) -> int
-end
+import lib.user32
 
 def main() -> int
-  MessageBoxA(0, "hello from mylang FFI", "mylang", 0)
+  user32.MessageBoxA(0, "hello from mylang FFI", "mylang", 0)
   return 0
 end

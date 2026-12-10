@@ -1,0 +1,6 @@
+extern def atoi(s: str) -> int
+end
+
+def main() -> int
+  return 0
+end

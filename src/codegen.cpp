@@ -677,8 +677,10 @@ class ModuleGen {
     if (auto* n = dynamic_cast<FloatLit*>(e)) {
       std::ostringstream os;
       os.precision(17);
-      os << n->value;
-      return {"double", os.str()};
+      os << std::fixed << n->value;
+      std::string v = os.str();
+      if (v.find('.') == std::string::npos) v += ".0";
+      return {"double", v};
     }
     if (auto* n = dynamic_cast<BoolLit*>(e))
       return {"i1", n->value ? "1" : "0"};
@@ -1251,6 +1253,10 @@ class ModuleGen {
           std::string z = cg.fresh();
           cg.lines.push_back("  " + z + " = zext i1 " + v + " to i32");
           v = z;
+        } else if (pt->kind == TypeKind::Float && ty == "i32") {
+          std::string f = cg.fresh();
+          cg.lines.push_back("  " + f + " = sitofp i32 " + v + " to double");
+          v = f;
         }
         args << aty << " " << v;
       } else {
