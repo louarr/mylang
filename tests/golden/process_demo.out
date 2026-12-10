@@ -1,0 +1,5 @@
+c1_ok=1 code=0 cwd_ok=1 err=child_stderr_msg
+c2_ok=0 code=7
+c3=stdin_got=from_stdin_str
+c4=stdin_got=interactive_line rc=0
+missing_err=1

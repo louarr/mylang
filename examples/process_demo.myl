@@ -1,0 +1,109 @@
+import lib.process
+import lib.os
+import lib.sys
+import lib.str
+import lib.path
+
+def run_child(args: [str]) -> int
+  let mode = args[2]
+  if mode == "echo-args"
+    let a = args[3]
+    let b = args[4]
+    let ev = os.env_or("MYLANG_PROC_ENV", "unset")
+    let cw = path.basename(os.cwd())
+    print(f"args={a}|{b} env={ev} cwd={cw}")
+    sys.eprint("child_stderr_msg")
+    return 0
+  end
+  if mode == "pipe-stdin"
+    match os.read_line()
+      case os.LineResult.Ok(line):
+        print(f"stdin_got={line}")
+      case os.LineResult.Eof:
+        print("stdin_eof")
+    end
+    return 0
+  end
+  if mode == "exit7"
+    return 7
+  end
+  return 2
+end
+
+def main() -> int
+  let argv = os.args()
+  defer argv.free()
+  if len(argv) >= 3 and argv[1] == "--child"
+    return run_child(argv)
+  end
+
+  let exe = sys.executable()
+
+  # 1. Direct argv-safe execution with spaces, quotes, env, cwd, and separate stdout/stderr
+  let c1 = process.cmd(exe)
+  c1 = c1.args(["--child", "echo-args", "hello world", "a\"b"])
+  c1 = c1.env("MYLANG_PROC_ENV", "val_42")
+  c1 = c1.cwd(os.temp_dir())
+  match c1.output()
+    case process.OutputResult.Err(e):
+      print(f"c1 err: {e}")
+      return 1
+    case process.OutputResult.Ok(out):
+      let expected_cwd = path.basename(os.temp_dir())
+      let so = str.trim(out.stdout)
+      let se = str.trim(out.stderr)
+      let cwd_ok = str.ends_with(so, expected_cwd)
+      print(f"c1_ok={out.ok} code={out.exit_code} cwd_ok={cwd_ok} err={se}")
+      assert(str.contains(so, "args=hello world|a\"b env=val_42"))
+  end
+
+  # 2. Non-zero exit code
+  match process.run(exe, ["--child", "exit7"])
+    case process.OutputResult.Err(e):
+      print(f"c2 err: {e}")
+      return 1
+    case process.OutputResult.Ok(out):
+      print(f"c2_ok={out.ok} code={out.exit_code}")
+  end
+
+  # 3. Command.stdin_str
+  let c3 = process.cmd(exe)
+  c3 = c3.args(["--child", "pipe-stdin"])
+  c3 = c3.stdin_str("from_stdin_str\n")
+  match c3.output()
+    case process.OutputResult.Err(e):
+      print(f"c3 err: {e}")
+      return 1
+    case process.OutputResult.Ok(out):
+      print(f"c3={str.trim(out.stdout)}")
+  end
+
+  # 4. Interactive Child spawn + write_stdin + close_stdin + read_stdout + wait
+  let c4 = process.cmd(exe)
+  c4 = c4.args(["--child", "pipe-stdin"])
+  match c4.spawn()
+    case process.SpawnResult.Err(e):
+      print(f"c4 err: {e}")
+      return 1
+    case process.SpawnResult.Ok(ch):
+      defer ch.free()
+      assert(ch.pid() > 0)
+      let w_ok = ch.write_stdin("interactive_line\n")
+      assert(w_ok)
+      ch.close_stdin()
+      let sout = str.trim(ch.read_stdout())
+      let rc = ch.wait()
+      print(f"c4={sout} rc={rc}")
+  end
+
+  # 5. Missing executable error handling
+  match process.run("mylang_nonexistent_binary_xyz_12345", [])
+    case process.OutputResult.Ok(_):
+      print("unexpected ok")
+      return 1
+    case process.OutputResult.Err(e):
+      print(f"missing_err={len(e) > 0}")
+  end
+
+  return 0
+end

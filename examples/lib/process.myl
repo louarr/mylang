@@ -1,0 +1,157 @@
+# Portable child process spawning, piped I/O, and argv-safe execution (backed by mylang_process.c).
+# Import qualified: import lib.process -> process.run(...), process.cmd(...), etc.
+
+extern def last_error as "mylang_proc_last_error"() -> str
+
+extern def raw_spec_new as "mylang_proc_spec_new"(program: str) -> ptr
+extern def raw_spec_arg as "mylang_proc_spec_arg"(spec: ptr, arg: str) -> void
+extern def raw_spec_cwd as "mylang_proc_spec_cwd"(spec: ptr, dir: str) -> void
+extern def raw_spec_env as "mylang_proc_spec_env"(spec: ptr, k: str, v: str) -> void
+extern def raw_spec_stdin as "mylang_proc_spec_stdin"(spec: ptr, data: str) -> void
+extern def raw_spec_free as "mylang_proc_spec_free"(spec: ptr) -> void
+
+extern def raw_spawn as "mylang_proc_spawn"(spec: ptr) -> ptr
+extern def raw_run_output as "mylang_proc_run_output"(spec: ptr) -> ptr
+extern def raw_out_code as "mylang_proc_out_code"(o: ptr) -> int
+extern def raw_out_stdout as "mylang_proc_out_stdout"(o: ptr) -> str
+extern def raw_out_stderr as "mylang_proc_out_stderr"(o: ptr) -> str
+extern def raw_out_free as "mylang_proc_out_free"(o: ptr) -> void
+
+extern def raw_child_pid as "mylang_proc_child_pid"(ch: ptr) -> int
+extern def raw_write_stdin as "mylang_proc_write_stdin"(ch: ptr, data: str) -> bool
+extern def raw_close_stdin as "mylang_proc_close_stdin"(ch: ptr) -> void
+extern def raw_read_stdout as "mylang_proc_read_stdout"(ch: ptr) -> str
+extern def raw_read_stderr as "mylang_proc_read_stderr"(ch: ptr) -> str
+extern def raw_poll as "mylang_proc_poll"(ch: ptr) -> int
+extern def raw_wait as "mylang_proc_wait"(ch: ptr) -> int
+extern def raw_kill as "mylang_proc_kill"(ch: ptr) -> bool
+extern def raw_child_free as "mylang_proc_child_free"(ch: ptr) -> void
+
+extern def raw_platform as "mylang_os_platform"() -> str
+
+struct Output
+  exit_code: int
+  stdout: str
+  stderr: str
+  ok: bool
+end
+
+enum OutputResult
+  Ok(Output)
+  Err(str)
+end
+
+struct Child
+  handle: ptr
+end
+
+enum SpawnResult
+  Ok(Child)
+  Err(str)
+end
+
+def Child.pid(self) -> int
+  return raw_child_pid(self.handle)
+end
+
+def Child.write_stdin(self, data: str) -> bool
+  return raw_write_stdin(self.handle, data)
+end
+
+def Child.close_stdin(self) -> void
+  raw_close_stdin(self.handle)
+end
+
+def Child.read_stdout(self) -> str
+  return raw_read_stdout(self.handle)
+end
+
+def Child.read_stderr(self) -> str
+  return raw_read_stderr(self.handle)
+end
+
+def Child.poll(self) -> int
+  return raw_poll(self.handle)
+end
+
+def Child.wait(self) -> int
+  return raw_wait(self.handle)
+end
+
+def Child.kill(self) -> bool
+  return raw_kill(self.handle)
+end
+
+def Child.free(self) -> void
+  raw_child_free(self.handle)
+end
+
+struct Command
+  spec: ptr
+end
+
+def cmd(program: str) -> Command
+  return Command(raw_spec_new(program))
+end
+
+def Command.arg(self, a: str) -> Command
+  raw_spec_arg(self.spec, a)
+  return self
+end
+
+def Command.args(self, xs: [str]) -> Command
+  for a in xs
+    raw_spec_arg(self.spec, a)
+  end
+  return self
+end
+
+def Command.cwd(self, dir: str) -> Command
+  raw_spec_cwd(self.spec, dir)
+  return self
+end
+
+def Command.env(self, k: str, v: str) -> Command
+  raw_spec_env(self.spec, k, v)
+  return self
+end
+
+def Command.stdin_str(self, data: str) -> Command
+  raw_spec_stdin(self.spec, data)
+  return self
+end
+
+def Command.output(self) -> OutputResult
+  let op = raw_run_output(self.spec)
+  raw_spec_free(self.spec)
+  if is_null(op)
+    return OutputResult.Err(last_error())
+  end
+  let code = raw_out_code(op)
+  let out = raw_out_stdout(op)
+  let err = raw_out_stderr(op)
+  raw_out_free(op)
+  return OutputResult.Ok(Output(code, out, err, code == 0))
+end
+
+def Command.spawn(self) -> SpawnResult
+  let ch = raw_spawn(self.spec)
+  raw_spec_free(self.spec)
+  if is_null(ch)
+    return SpawnResult.Err(last_error())
+  end
+  return SpawnResult.Ok(Child(ch))
+end
+
+def run(program: str, args: [str]) -> OutputResult
+  let c = cmd(program)
+  c = c.args(args)
+  return c.output()
+end
+
+def run_shell(cmdline: str) -> OutputResult
+  if raw_platform() == "windows"
+    return run("cmd.exe", ["/C", cmdline])
+  end
+  return run("/bin/sh", ["-c", cmdline])
+end
