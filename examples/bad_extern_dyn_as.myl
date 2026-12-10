@@ -1,5 +1,4 @@
 extern dyn def foo as "bar"() -> void
-end
 
 def main() -> int
   return 0

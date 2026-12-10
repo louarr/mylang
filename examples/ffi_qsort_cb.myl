@@ -1,5 +1,4 @@
 extern def qsort(base: ptr, nmemb: usize, size: usize, compar: ptr) -> void
-end
 
 def cmp_i32(a: ptr, b: ptr) -> int
   let va = load_i32(a)

@@ -1,7 +1,6 @@
 import lib.c_rt
 
 extern def c_sprintf as "sprintf"(buf: ptr, fmt: str, ...) -> int
-end
 
 def main() -> int
   let buf = c_rt.malloc(128)

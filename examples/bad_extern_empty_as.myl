@@ -1,5 +1,4 @@
 extern def f as ""() -> int
-end
 
 def main() -> int
   return 0

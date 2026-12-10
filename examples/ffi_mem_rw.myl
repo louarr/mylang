@@ -1,8 +1,6 @@
 extern def mem_alloc as "malloc"(n: usize) -> ptr
-end
 
 extern def mem_free as "free"(p: ptr) -> void
-end
 
 def main() -> int
   let a = mem_alloc(16)

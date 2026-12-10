@@ -1,16 +1,12 @@
 import lib.c_rt
 
 extern dyn def dyn_strlen(s: str) -> usize
-end
 
 extern dyn def dyn_strcmp(a: str, b: str) -> int
-end
 
 extern dyn def dyn_memcpy(dst: ptr, src: ptr, n: usize) -> ptr
-end
 
 extern dyn def dyn_add(a: int, b: int) -> int
-end
 
 def my_add(a: int, b: int) -> int
   return a + b

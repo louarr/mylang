@@ -102,23 +102,18 @@ link "-luser32"
 link "-lm"
 
 extern def puts(s: str) -> int
-end
-
 extern def mem_alloc as "malloc"(n: usize) -> ptr
-end
-
 extern def MessageBoxA(hwnd: int, text: str, caption: str, flags: int) -> int
-end
 ```
 
 - `link "…"` adds a string argument to the `clang` link line (for example `-luser32` / `-lkernel32` with LLVM `clang` on Windows, `-lm` on Linux). `link` lines from imported `.myl` files are merged.
-- `extern def` has **no body** — only a signature terminated with `end`.
+- `extern def` has **no body** and no `end` — it is a single-line signature declaration.
 - **`extern def name as "symbol"`** binds a mylang name to a different **linker symbol** (for example `mem_alloc` → `malloc`). The quoted name is the LLVM/C symbol; reserved-name checks apply to that symbol, not the mylang name.
-- Every `extern def` parameter and the return type **must** be annotated. Trailing `...` is allowed after at least one fixed parameter for C variadic functions (e.g. `extern def c_sprintf as "sprintf"(buf: ptr, fmt: str, ...) -> int end`).
+- Every `extern def` parameter and the return type **must** be annotated. Trailing `...` is allowed after at least one fixed parameter for C variadic functions (e.g. `extern def c_sprintf as "sprintf"(buf: ptr, fmt: str, ...) -> int`).
 - Allowed FFI types: `int`, **`usize`** (C `size_t`, lowered as `i64`), `float`, `bool`, `str`, `ptr`, and `void` (return only).
 - `int` arguments unify with `usize` parameters; the compiler zero-extends to `i64` at the call.
 - Calls use the host **C calling convention** (same as LLVM’s default C ABI). At the native boundary, `extern` **`bool` parameters and returns use `i32`** (Win32 `BOOL`-friendly); mylang `bool` results are converted via `r != 0`.
-- **`extern dyn def name(params...) -> ret end`** declares a **typed dynamic function-pointer signature** (no linker symbol). Call it by passing the `ptr` from `dlsym` or `fn_ptr` as the first argument (`name(fp, args...)`); it performs the same null-pointer abort check and C ABI coercions (`bool`, `usize`, `...`) as `extern def`, replacing ad-hoc `raw_call*` variants.
+- **`extern dyn def name(params...) -> ret`** declares a **typed dynamic function-pointer signature** (no linker symbol). Call it by passing the `ptr` from `dlsym` or `fn_ptr` as the first argument (`name(fp, args...)`); it performs the same null-pointer abort check and C ABI coercions (`bool`, `usize`, `...`) as `extern def`, replacing ad-hoc `raw_call*` variants.
 - **`defer <stmt>`** registers a function-scoped cleanup statement (such as `defer c_rt.free(buf)` or `defer dlclose(lib)`) that runs in LIFO order on function exit (including early `return`, after evaluating any return expression) if reached at runtime.
 - `extern` symbols cannot reuse compiler/runtime names (`printf`, `atoi`, `dlopen`, `main`, …).
 - On **qualified import**, the mylang name is prefixed (`c_rt.puts`) but the C symbol stays the short name unless `as "…"` is used.

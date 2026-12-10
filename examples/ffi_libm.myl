@@ -1,5 +1,4 @@
 extern def sin(x: float) -> float
-end
 
 def main() -> int
   print(sin(0.0))

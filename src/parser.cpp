@@ -204,8 +204,9 @@ class Parser {
 
   FunctionDef parse_extern_func() {
     FunctionDef fn = parse_func_sig(true);
-    skip_nl();
-    expect(TokKind::End, "expected 'end' after extern def signature");
+    if (!at_end() && !check(TokKind::Newline))
+      diag::fail(cur().line, cur().col,
+                 "expected newline after extern def signature");
     return fn;
   }
 

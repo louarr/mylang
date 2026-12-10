@@ -1,7 +1,6 @@
 import lib.c_rt
 
 extern def strspn(s: str, accept: str) -> usize
-end
 
 struct Point
   x: int

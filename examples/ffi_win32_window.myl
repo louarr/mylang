@@ -1,0 +1,133 @@
+link "-luser32"
+link "-lgdi32"
+link "-lkernel32"
+
+extern def GetModuleHandleA(name: ptr) -> ptr
+
+extern def LoadCursorA(inst: ptr, name: ptr) -> ptr
+
+extern def RegisterClassA(wc: ptr) -> int
+
+extern def CreateWindowExA(ex_style: int, cls: str, title: str, style: int, x: int, y: int, w: int, h: int, parent: ptr, menu: ptr, inst: ptr, param: ptr) -> ptr
+
+extern def ShowWindow(hwnd: ptr, cmd: int) -> bool
+
+extern def UpdateWindow(hwnd: ptr) -> bool
+
+extern def GetMessageA(msg: ptr, hwnd: ptr, min_f: int, max_f: int) -> int
+
+extern def TranslateMessage(msg: ptr) -> bool
+
+extern def DispatchMessageA(msg: ptr) -> usize
+
+extern def DefWindowProcA(hwnd: ptr, msg: int, wparam: usize, lparam: usize) -> usize
+
+extern def PostMessageA(hwnd: ptr, msg: int, wparam: usize, lparam: usize) -> bool
+
+extern def PostQuitMessage(code: int) -> void
+
+extern def BeginPaint(hwnd: ptr, ps: ptr) -> ptr
+
+extern def EndPaint(hwnd: ptr, ps: ptr) -> bool
+
+extern def GetClientRect(hwnd: ptr, rc: ptr) -> bool
+
+extern def DrawTextA(hdc: ptr, text: str, count: int, rc: ptr, fmt: int) -> int
+
+struct Rect
+  left: int
+  top: int
+  right: int
+  bottom: int
+end
+
+struct WndClassA
+  style: int
+  lpfnWndProc: ptr
+  cbClsExtra: int
+  cbWndExtra: int
+  hInstance: ptr
+  hIcon: ptr
+  hCursor: ptr
+  hbrBackground: ptr
+  lpszMenuName: ptr
+  lpszClassName: ptr
+end
+
+struct Msg
+  hwnd: ptr
+  message: int
+  wParam: usize
+  lParam: usize
+  time: int
+  pt_x: int
+  pt_y: int
+end
+
+struct PaintStruct
+  hdc: ptr
+  fErase: int
+  rcPaint: Rect
+  fRestore: int
+  fIncUpdate: int
+  r0: int
+  r1: int
+  r2: int
+  r3: int
+  r4: int
+  r5: int
+  r6: int
+  r7: int
+end
+
+def wnd_proc(hwnd: ptr, msg: int, wparam: usize, lparam: usize) -> usize
+  let zero: usize = 0
+  if msg == 15
+    # WM_PAINT
+    let ps = PaintStruct(null(), 0, Rect(0, 0, 0, 0), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    let hdc = BeginPaint(hwnd, addr_of(ps))
+    let rc = Rect(0, 0, 0, 0)
+    GetClientRect(hwnd, addr_of(rc))
+    DrawTextA(hdc, "Hello, World! (mylang Win32 FFI)", -1, addr_of(rc), 37)
+    EndPaint(hwnd, addr_of(ps))
+    print("painted")
+    # Auto-close after first paint for automated verification
+    PostMessageA(hwnd, 16, zero, zero)
+    return zero
+  elif msg == 2
+    # WM_DESTROY
+    print("destroyed")
+    PostQuitMessage(0)
+    return zero
+  end
+  return DefWindowProcA(hwnd, msg, wparam, lparam)
+end
+
+def main() -> int
+  assert(sizeof(WndClassA) == 72)
+  assert(sizeof(Msg) == 48)
+  assert(sizeof(PaintStruct) == 72)
+
+  let hinst = GetModuleHandleA(null())
+  let cls_name = "MylangWin32TestClass"
+  let wc = WndClassA(3, fn_ptr(wnd_proc), 0, 0, hinst, null(), LoadCursorA(null(), int_to_ptr(32512)), int_to_ptr(6), null(), str_to_ptr(cls_name))
+
+  let atom = RegisterClassA(addr_of(wc))
+  assert(atom != 0)
+
+  let hwnd = CreateWindowExA(0, cls_name, "Hello, World! - mylang", 13565952, 200, 200, 480, 240, null(), null(), hinst, null())
+  assert(not is_null(hwnd))
+
+  ShowWindow(hwnd, 5)
+  UpdateWindow(hwnd)
+
+  let z: usize = 0
+  let msg = Msg(null(), 0, z, z, 0, 0, 0)
+  while GetMessageA(addr_of(msg), null(), 0, 0) > 0
+    TranslateMessage(addr_of(msg))
+    DispatchMessageA(addr_of(msg))
+  end
+
+  print("done")
+  return 0
+end

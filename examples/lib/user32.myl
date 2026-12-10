@@ -1,4 +1,3 @@
 link "-luser32"
 
 extern def MessageBoxA(hwnd: int, text: str, caption: str, flags: int) -> int
-end

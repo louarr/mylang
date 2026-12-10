@@ -1,10 +1,8 @@
 link "-lkernel32"
 
 extern def SetLastError(code: int) -> void
-end
 
 extern def GetLastError() -> int
-end
 
 def main() -> int
   SetLastError(42)
