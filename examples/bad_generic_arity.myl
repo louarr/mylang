@@ -1,0 +1,8 @@
+struct Box[T]
+  val: T
+end
+
+def main() -> int
+  let b: Box[int, str] = Box[int](1)
+  return b.val
+end

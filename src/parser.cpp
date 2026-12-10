@@ -127,12 +127,34 @@ class Parser {
     return cd;
   }
 
+  std::vector<std::string> parse_type_params() {
+    expect(TokKind::LBracket, "expected '[' for type parameters");
+    std::vector<std::string> params;
+    std::set<std::string> seen;
+    if (check(TokKind::RBracket))
+      diag::fail(cur().line, cur().col, "empty type parameter list '[]'");
+    while (true) {
+      Token tp = expect(TokKind::Ident, "expected type parameter name");
+      if (!seen.insert(tp.value).second)
+        diag::fail(tp.line, tp.col,
+                   "duplicate type parameter '" + tp.value + "'");
+      params.push_back(tp.value);
+      if (!match(TokKind::Comma)) break;
+      if (check(TokKind::RBracket)) break;
+    }
+    expect(TokKind::RBracket, "expected ']' after type parameters");
+    return params;
+  }
+
   StructDef parse_struct() {
     Token start = expect(TokKind::Struct, "expected 'struct'");
     Token name = expect(TokKind::Ident, "expected struct name");
+    std::vector<std::string> tparams;
+    if (check(TokKind::LBracket)) tparams = parse_type_params();
     skip_nl();
     StructDef sd;
     sd.name = name.value;
+    sd.type_params = std::move(tparams);
     sd.line = start.line;
     while (!check(TokKind::End) && !at_end()) {
       FieldDef fd;
@@ -150,9 +172,12 @@ class Parser {
   EnumDef parse_enum() {
     Token start = expect(TokKind::Enum, "expected 'enum'");
     Token name = expect(TokKind::Ident, "expected enum name");
+    std::vector<std::string> tparams;
+    if (check(TokKind::LBracket)) tparams = parse_type_params();
     skip_nl();
     EnumDef ed;
     ed.name = name.value;
+    ed.type_params = std::move(tparams);
     ed.line = start.line;
     std::set<std::string> seen;
     while (!check(TokKind::End) && !at_end()) {
@@ -196,7 +221,15 @@ class Parser {
     Token name = expect(TokKind::Ident, "expected function name");
     std::string recv_type;
     std::string full_name = name.value;
-    if (!extern_fn && match(TokKind::Dot)) {
+    std::vector<std::string> tparams;
+    if (!extern_fn && check(TokKind::LBracket)) {
+      tparams = parse_type_params();
+      if (match(TokKind::Dot)) {
+        Token mname = expect(TokKind::Ident, "expected method name after '.'");
+        recv_type = name.value;
+        full_name = name.value + "." + mname.value;
+      }
+    } else if (!extern_fn && match(TokKind::Dot)) {
       Token mname = expect(TokKind::Ident, "expected method name after '.'");
       recv_type = name.value;
       full_name = name.value + "." + mname.value;
@@ -251,10 +284,17 @@ class Parser {
     if (match(TokKind::Arrow)) ret_ann = parse_type_ann();
     FunctionDef fn;
     fn.name = std::move(full_name);
+    fn.recv_type = recv_type;
+    fn.type_params = tparams;
     if (!recv_type.empty() && !params.empty() && params[0].name == "self" &&
         !params[0].ann) {
       auto ta = std::make_unique<TypeAnn>();
       ta->name = recv_type;
+      for (const auto& tp : tparams) {
+        auto arg = std::make_unique<TypeAnn>();
+        arg->name = tp;
+        ta->type_args.push_back(std::move(arg));
+      }
       params[0].ann = std::move(ta);
     }
     fn.abi_name = std::move(abi_sym);
@@ -459,15 +499,41 @@ class Parser {
     }
     if (check(TokKind::Ident)) {
       std::string first = advance().value;
-      expect(TokKind::Dot, "expected '.' in enum variant pattern");
-      std::string second = expect(TokKind::Ident, "expected variant name after '.'").value;
-      if (match(TokKind::Dot)) {
-        std::string third = expect(TokKind::Ident, "expected variant name after '.'").value;
-        pat.enum_name = first + "." + second;
-        pat.variant_name = third;
-      } else {
+      if (match(TokKind::LBracket)) {
+        while (true) {
+          pat.enum_type_args.push_back(parse_type_ann());
+          if (!match(TokKind::Comma)) break;
+          if (check(TokKind::RBracket)) break;
+        }
+        expect(TokKind::RBracket, "expected ']' after enum type arguments");
+        expect(TokKind::Dot, "expected '.' after enum type arguments");
         pat.enum_name = first;
-        pat.variant_name = second;
+        pat.variant_name =
+            expect(TokKind::Ident, "expected variant name after '.'").value;
+      } else {
+        expect(TokKind::Dot, "expected '.' in enum variant pattern");
+        std::string second =
+            expect(TokKind::Ident, "expected variant name after '.'").value;
+        if (match(TokKind::LBracket)) {
+          while (true) {
+            pat.enum_type_args.push_back(parse_type_ann());
+            if (!match(TokKind::Comma)) break;
+            if (check(TokKind::RBracket)) break;
+          }
+          expect(TokKind::RBracket, "expected ']' after enum type arguments");
+          expect(TokKind::Dot, "expected '.' after enum type arguments");
+          pat.enum_name = first + "." + second;
+          pat.variant_name =
+              expect(TokKind::Ident, "expected variant name after '.'").value;
+        } else if (match(TokKind::Dot)) {
+          std::string third =
+              expect(TokKind::Ident, "expected variant name after '.'").value;
+          pat.enum_name = first + "." + second;
+          pat.variant_name = third;
+        } else {
+          pat.enum_name = first;
+          pat.variant_name = second;
+        }
       }
       pat.kind = PatternKind::Variant;
       if (match(TokKind::LParen)) {
@@ -749,7 +815,20 @@ class Parser {
         }
         expect(TokKind::RParen, "expected ')'");
         e = std::move(c);
-      } else if (match(TokKind::LBracket)) {
+      } else if (check(TokKind::LBracket)) {
+        // Speculative parse for generic instantiation: Name[T, U](...) /
+        // Name[A, B].Variant / Name[[int]](...) / Name[Option[int]].Some
+        std::vector<TypeAnnPtr> gargs;
+        if ((dynamic_cast<Name*>(e.get()) || dynamic_cast<FieldGet*>(e.get())) &&
+            try_parse_generic_args(gargs)) {
+          auto gi = std::make_unique<GenericInst>();
+          gi->line = e->line;
+          gi->base = std::move(e);
+          gi->type_args = std::move(gargs);
+          e = std::move(gi);
+          continue;
+        }
+        advance();  // consume '['
         if (match(TokKind::DotDot)) {
           auto sl = std::make_unique<Slice>();
           sl->line = e->line;
@@ -793,6 +872,86 @@ class Parser {
     return e;
   }
 
+  TypeAnnPtr try_parse_type_ann_speculative() {
+    if (check(TokKind::LBracket)) {
+      advance();
+      auto el = try_parse_type_ann_speculative();
+      if (!el || !match(TokKind::RBracket)) return nullptr;
+      auto t = std::make_unique<TypeAnn>();
+      t->elem = std::move(el);
+      return t;
+    }
+    if (check(TokKind::LBrace)) {
+      advance();
+      auto k = try_parse_type_ann_speculative();
+      if (!k || !match(TokKind::Colon)) return nullptr;
+      auto v = try_parse_type_ann_speculative();
+      if (!v || !match(TokKind::RBrace)) return nullptr;
+      auto t = std::make_unique<TypeAnn>();
+      t->key = std::move(k);
+      t->val = std::move(v);
+      return t;
+    }
+    if (!check(TokKind::Ident)) return nullptr;
+    auto t = std::make_unique<TypeAnn>();
+    t->name = advance().value;
+    while (match(TokKind::Dot)) {
+      if (!check(TokKind::Ident)) return nullptr;
+      t->name += ".";
+      t->name += advance().value;
+    }
+    if (match(TokKind::LBracket)) {
+      if (check(TokKind::RBracket)) return nullptr;
+      while (true) {
+        auto arg = try_parse_type_ann_speculative();
+        if (!arg) return nullptr;
+        t->type_args.push_back(std::move(arg));
+        if (!match(TokKind::Comma)) break;
+        if (check(TokKind::RBracket)) break;
+      }
+      if (!match(TokKind::RBracket)) return nullptr;
+    }
+    return t;
+  }
+
+  bool try_parse_generic_args(std::vector<TypeAnnPtr>& out) {
+    size_t saved = pos_;
+    if (!match(TokKind::LBracket) || check(TokKind::RBracket)) {
+      pos_ = saved;
+      return false;
+    }
+    std::vector<TypeAnnPtr> args;
+    while (true) {
+      auto a = try_parse_type_ann_speculative();
+      if (!a) {
+        pos_ = saved;
+        return false;
+      }
+      args.push_back(std::move(a));
+      if (!match(TokKind::Comma)) break;
+      if (check(TokKind::RBracket)) break;
+    }
+    if (!match(TokKind::RBracket)) {
+      pos_ = saved;
+      return false;
+    }
+    bool followed_by_call = check(TokKind::LParen);
+    bool followed_by_dot_or_rparen =
+        check(TokKind::Dot) || check(TokKind::RParen);
+    if (!followed_by_call && !followed_by_dot_or_rparen) {
+      pos_ = saved;
+      return false;
+    }
+    bool compound = args.size() > 1 || args[0]->elem != nullptr ||
+                    args[0]->key != nullptr || !args[0]->type_args.empty();
+    if (followed_by_call || compound) {
+      out = std::move(args);
+      return true;
+    }
+    pos_ = saved;
+    return false;
+  }
+
   TypeAnnPtr parse_type_ann() {
     if (match(TokKind::LBracket)) {
       auto t = std::make_unique<TypeAnn>();
@@ -813,6 +972,16 @@ class Parser {
     while (match(TokKind::Dot)) {
       t->name += ".";
       t->name += expect(TokKind::Ident, "expected type name after '.'").value;
+    }
+    if (match(TokKind::LBracket)) {
+      if (check(TokKind::RBracket))
+        diag::fail(cur().line, cur().col, "empty type argument list '[]'");
+      while (true) {
+        t->type_args.push_back(parse_type_ann());
+        if (!match(TokKind::Comma)) break;
+        if (check(TokKind::RBracket)) break;
+      }
+      expect(TokKind::RBracket, "expected ']' after type arguments");
     }
     return t;
   }

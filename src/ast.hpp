@@ -10,11 +10,12 @@ using ExprPtr = std::unique_ptr<Expr>;
 using StmtPtr = std::unique_ptr<Stmt>;
 using TypeAnnPtr = std::unique_ptr<TypeAnn>;
 
-// Surface type syntax: int | float | bool | str | Name | [T] | {K: V}
+// Surface type syntax: int | float | bool | str | Name | Name[T, ...] | [T] | {K: V}
 struct TypeAnn {
-  std::string name;       // non-empty => named type (int, Point, …)
-  TypeAnnPtr elem;        // set => array of elem
-  TypeAnnPtr key;         // set (with val) => dict {key: val}
+  std::string name;               // non-empty => named type (int, Point, …)
+  std::vector<TypeAnnPtr> type_args;  // non-empty => generic instantiation
+  TypeAnnPtr elem;                // set => array of elem
+  TypeAnnPtr key;                 // set (with val) => dict {key: val}
   TypeAnnPtr val;
 };
 
@@ -65,6 +66,10 @@ struct FieldGet : Expr {
 };
 struct TryExpr : Expr {
   ExprPtr operand;
+};
+struct GenericInst : Expr {
+  ExprPtr base;
+  std::vector<TypeAnnPtr> type_args;
 };
 struct ArrayLit : Expr {
   std::vector<ExprPtr> elems;
@@ -150,6 +155,7 @@ struct Pattern {
   bool bool_val = false;
   std::string str_val;
   std::string enum_name;
+  std::vector<TypeAnnPtr> enum_type_args;
   std::string variant_name;
   std::vector<std::string> bindings;
 };
@@ -173,6 +179,7 @@ struct VariantDef {
 
 struct EnumDef {
   std::string name;
+  std::vector<std::string> type_params;
   std::vector<VariantDef> variants;
   int line = 0;
   std::string source_file;
@@ -185,6 +192,7 @@ struct FieldDef {
 
 struct StructDef {
   std::string name;
+  std::vector<std::string> type_params;
   std::vector<FieldDef> fields;
   int line = 0;
   std::string source_file;
@@ -197,6 +205,8 @@ struct ParamDef {
 
 struct FunctionDef {
   std::string name;
+  std::string recv_type;  // non-empty for methods: Type in def Type[T].m(self)
+  std::vector<std::string> type_params;
   std::vector<ParamDef> params;
   TypeAnnPtr ret_ann;
   std::vector<StmtPtr> body;

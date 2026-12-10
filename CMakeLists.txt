@@ -8,6 +8,7 @@ add_executable(mylangc
   src/main.cpp
   src/lexer.cpp
   src/parser.cpp
+  src/monomorph.cpp
   src/types.cpp
   src/codegen.cpp
   src/driver.cpp
@@ -95,6 +96,7 @@ mylang_golden(ergonomics_const_bits examples/ergonomics_const_bits.myl tests/gol
 mylang_golden(scripting_demo examples/scripting_demo.myl tests/golden/scripting_demo.out)
 mylang_golden(methods_and_try examples/methods_and_try.myl tests/golden/methods_and_try.out)
 mylang_golden(memory_arena examples/memory_arena.myl tests/golden/memory_arena.out)
+mylang_golden(generics_demo examples/generics_demo.myl tests/golden/generics_demo.out)
 if(WIN32)
   mylang_golden(ffi_kernel32 examples/ffi_kernel32.myl tests/golden/ffi_kernel32.out)
   mylang_golden(ffi_win32_window examples/ffi_win32_window.myl tests/golden/ffi_win32_window.out)
@@ -194,6 +196,12 @@ add_test(
   COMMAND ${MYLANG_EXPECT_FAIL_CARET}
           $<TARGET_FILE:mylangc>
           ${CMAKE_SOURCE_DIR}/examples/bad_try_non_result.myl
+)
+add_test(
+  NAME compile_fail_generic_arity_caret
+  COMMAND ${MYLANG_EXPECT_FAIL_CARET}
+          $<TARGET_FILE:mylangc>
+          ${CMAKE_SOURCE_DIR}/examples/bad_generic_arity.myl
 )
 
 add_test(

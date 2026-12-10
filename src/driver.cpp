@@ -2,6 +2,7 @@
 #include "codegen.hpp"
 #include "diag.hpp"
 #include "llvm_verify.hpp"
+#include "monomorph.hpp"
 #include "parser.hpp"
 #include "types.hpp"
 #include <atomic>
@@ -152,6 +153,8 @@ static void append_program(Program& dst, Program src, const fs::path& from,
       if (copy.is_extern && !copy.is_dyn && copy.abi_name.empty())
         copy.abi_name = copy.name;
       copy.name = prefix + "." + copy.name;
+      if (!copy.recv_type.empty())
+        copy.recv_type = prefix + "." + copy.recv_type;
     }
     for (auto& existing : dst.funcs) {
       if (existing.name == copy.name)
@@ -219,6 +222,7 @@ Program load_program(const fs::path& entry) {
 }
 
 std::string compile_program(Program& program) {
+  monomorphize(program);
   TypedProgram typed = typecheck(program);
   std::string ir = emit_llir(typed);
   verify_llir_or_throw(ir);
@@ -227,6 +231,7 @@ std::string compile_program(Program& program) {
 
 void check_program(const fs::path& entry) {
   Program p = load_program(entry);
+  monomorphize(p);
   (void)typecheck(p);
 }
 

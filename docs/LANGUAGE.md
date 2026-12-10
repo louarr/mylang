@@ -532,7 +532,7 @@ mylangc check <file.myl>
 - `run`: compile to a temp executable, execute it, and propagate the process exit code (program stdout/stderr pass through)
 - `check`: parse, resolve imports, and typecheck only (prints `ok` on success)
 
-Pipeline: lex → parse → (resolve imports) → typecheck/infer → emit LLVM IR → LLVM verify → `clang -O2` link.
+Pipeline: lex → parse → (resolve imports) → monomorphize → typecheck/infer → emit LLVM IR → LLVM verify → `clang -O2` link.
 
 Compiler errors use `file:line:col` with a source line and caret when source is available (parse, lex, and typecheck paths).
 
@@ -549,7 +549,7 @@ Not implemented (document when added):
 
 - Selective imports (import only some symbols from a module)
 - Classes / inheritance
-- Generics / polymorphism beyond monomorphic inference
+- Traits / interfaces / dynamic dispatch (compile-time monomorphized generics are supported)
 - Closures / nested `def`
 - Sets
 - Exceptions
@@ -571,6 +571,7 @@ Not implemented (document when added):
 - Native signed `i64` type, `i64(x)` / `float(x)` / `int(float)` / `str(x)` conversions, `f"..."` string interpolation, and portable `lib.os` (`args`, `env`, `env_or`, `cwd`, `exit`, `clock_ms`, `platform`, `read_line`) and `lib.str` (`trim`, `starts_with`, `ends_with`, `contains`, `find`, `replace`, `split`, `join`, `to_upper`, `to_lower`, `parse_i64`, `parse_float`) modules
 - Methods on structs and enums (`def Type.method(self, ...)` with chained calls), builtin method syntax on arrays/dicts/strings (`xs.push`, `xs.pop`, `xs.len`, `xs.cap`, `m.has`, `m.get`, `m.del`, `m.keys`, `m.values`, `m.len`, `s.len`), `in` / `not in` membership operator on dicts and strings, and postfix `?` error propagation across matching or distinct Result-like enums (`Ok`/`Err`, running `defer` on early `Err` return)
 - Deterministic memory management (`src/runtime/mylang_mem.c`, `lib.mem`): unified tracked allocator (`mylang_alloc`/`mylang_calloc`/`mylang_realloc`/`mylang_free`), explicit `.free()` on arrays `[T]` and dicts `{K: V}`, nested scoped bump arenas (`mem.arena_push`, `mem.arena_pop`, `mem.arena_reset`, `mem.persist_str`) with golden-ratio block growth, and runtime allocation stats (`mem.live_allocs`, `mem.live_bytes`, `mem.total_allocs`, `mem.arena_used`, `mem.arena_depth`)
+- Parametric generics via AST-level monomorphization (`src/monomorph.hpp`/`src/monomorph.cpp`): generic `struct Box[T]`, `enum Option[T]` / `enum Result[T, E]`, `def f[T](...)`, and generic methods `def Box[T].get(self) -> T`, including qualified module generics (`import lib.result`), nested generic types (`Box[result.Option[int]]`), generic `match` patterns, `sizeof(Box[int])`, and `?` propagation across distinct `Result[T, E]` instantiations; standard `lib.result` module (`examples/lib/result.myl`)
 
 ### 0.17.0
 

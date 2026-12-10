@@ -1,0 +1,99 @@
+import lib.result
+import lib.str
+
+struct Box[T]
+  val: T
+end
+
+def Box[T].get(self) -> T
+  return self.val
+end
+
+struct Pair[A, B]
+  first: A
+  second: B
+end
+
+def Pair[A, B].swap(self) -> Pair[B, A]
+  return Pair[B, A](self.second, self.first)
+end
+
+def identity[T](x: T) -> T
+  return x
+end
+
+def first_or[T](xs: [T], fallback: T) -> T
+  if xs.len() == 0
+    return fallback
+  end
+  return xs[0]
+end
+
+def parse_pos(raw: str) -> result.Result[int, str]
+  let n = str.parse_i64(raw)?
+  if n <= 0
+    return result.Result[int, str].Err("non-positive")
+  end
+  return result.Result[int, str].Ok(int(n))
+end
+
+def double_and_fmt(raw: str) -> result.Result[str, str]
+  let n = parse_pos(raw)?
+  return result.Result[str, str].Ok(f"val={n * 2}")
+end
+
+def main() -> int
+  # 1. Generic structs + methods + sizeof
+  let bi = Box[int](42)
+  let bs = Box[str]("hello")
+  print(bi.get())
+  print(bs.get())
+  assert(sizeof(Box[int]) == 4)
+  assert(sizeof(Box[i64]) == 8)
+
+  # 2. Multi-param generic struct + swap method
+  let p = Pair[str, int]("age", 30)
+  let q = p.swap()
+  print(q.first)
+  print(q.second)
+
+  # 3. Generic free functions (primitives, strings, arrays)
+  print(identity[int](99))
+  print(identity[str]("gen"))
+  let nums: [int] = [7, 8, 9]
+  let empty: [str] = []
+  print(first_or[int](nums, -1))
+  print(first_or[str](empty, "none"))
+
+  # 4. Qualified generic Option[T] + methods + nested Box[Option[int]]
+  let o1 = result.Option[int].Some(123)
+  let o2 = result.Option[int].None
+  print(o1.is_some())
+  print(o1.unwrap_or(0))
+  print(o2.is_some())
+  print(o2.unwrap_or(-5))
+
+  let nested = Box[result.Option[int]](o1)
+  print(nested.get().unwrap_or(0))
+
+  # 5. Qualified generic Result[T, E] + '?' propagation across Result[int, str] -> Result[str, str]
+  let r1 = double_and_fmt("21")
+  print(r1.is_ok())
+  print(r1.unwrap_or("bad"))
+
+  match double_and_fmt("-3")
+    case result.Result[str, str].Ok(s):
+      print(s)
+    case result.Result[str, str].Err(e):
+      print(f"err:{e}")
+  end
+
+  match double_and_fmt("abc")
+    case result.Result[str, str].Ok(s):
+      print(s)
+    case result.Result[str, str].Err(e):
+      print(f"err:{e}")
+  end
+
+  return 0
+end
