@@ -159,6 +159,8 @@ Every linked executable includes a tiny C runtime (`mylang_rt.c`). Builtins:
 | `load_usize(p)` / `store_usize(p, v)` | `(ptr) -> usize` / `(ptr, int\|usize) -> void` | read/write 64-bit `usize` at `p` |
 | `load_ptr(p)` / `store_ptr(p, v)` | `(ptr) -> ptr` / `(ptr, ptr) -> void` | read/write pointer at `p` |
 | `array_ptr(a)` | `([T]) -> ptr` | raw backing buffer pointer of array `a` |
+| `bytes_from_ptr(p, n)` | `(ptr, int\|usize) -> [u8]` | wrap a raw byte buffer pointer + length as a packed `[u8]` array |
+| `u8(x)` | `(int\|u8\|usize) -> u8` | truncate integer to unsigned 8-bit byte |
 | `sizeof(T)` | `(Type) -> usize` | C-ABI byte size of scalar or struct type `T` |
 | `addr_of(x)` | `(lvalue) -> ptr` | address of a local variable, struct field, or array element (for C out-params / structs) |
 | `fn_ptr(f)` | `(func) -> ptr` | C-ABI function pointer to a top-level `def` or `extern def` (for callbacks such as `qsort` or `WNDPROC`) |
@@ -190,6 +192,7 @@ Types are **mostly inferred**. Optional annotations constrain types at `let`, on
 | Type | Description | LLVM lowering (current) |
 |------|-------------|-------------------------|
 | `int` | 32-bit signed integer | `i32` |
+| `u8` | 8-bit unsigned byte (`[u8]` stores 1 byte/element; `u8(x)` / `int(b)` conversions) | `i8` |
 | `usize` | unsigned size (`size_t`) / pointer width (`extern` params/returns, `ptr_to_usize`/`usize_to_ptr`, `sizeof`) | `i64` |
 | `float` | IEEE-754 double | `double` |
 | `bool` | boolean | `i1` |

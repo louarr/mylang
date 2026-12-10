@@ -1,5 +1,5 @@
 # Portable text, binary, and streaming file I/O (backed by mylang_rt.c).
-# Import qualified: import lib.fs -> fs.write_text(...), fs.read_text(...), etc.
+# Import qualified: import lib.fs -> fs.try_read_text(...), fs.try_read_u8(...), etc.
 
 extern def write_text as "mylang_fs_write_text"(path: str, content: str) -> bool
 extern def append_text as "mylang_fs_append_text"(path: str, content: str) -> bool
@@ -11,6 +11,7 @@ extern def read_bytes as "mylang_fs_read_bytes"(path: str, out_len: ptr) -> ptr
 extern def exists as "mylang_fs_exists"(path: str) -> bool
 extern def remove as "mylang_fs_remove"(path: str) -> bool
 extern def file_size as "mylang_fs_file_size"(path: str) -> usize
+extern def last_error as "mylang_fs_last_error"() -> str
 
 extern def open as "mylang_fs_open"(path: str, mode: str) -> ptr
 extern def close as "mylang_fs_close"(f: ptr) -> int
@@ -19,3 +20,72 @@ extern def write as "mylang_fs_write"(f: ptr, buf: ptr, n: usize) -> usize
 extern def seek as "mylang_fs_seek"(f: ptr, off: usize, whence: int) -> int
 extern def tell as "mylang_fs_tell"(f: ptr) -> usize
 extern def flush as "mylang_fs_flush"(f: ptr) -> int
+
+struct IoResult
+  ok: bool
+  err: str
+end
+
+struct TextResult
+  ok: bool
+  value: str
+  err: str
+end
+
+struct BytesResult
+  ok: bool
+  data: [u8]
+  err: str
+end
+
+struct FileResult
+  ok: bool
+  handle: ptr
+  err: str
+end
+
+def try_write_text(path: str, content: str) -> IoResult
+  if write_text(path, content)
+    return IoResult(true, "")
+  end
+  return IoResult(false, last_error())
+end
+
+def try_append_text(path: str, content: str) -> IoResult
+  if append_text(path, content)
+    return IoResult(true, "")
+  end
+  return IoResult(false, last_error())
+end
+
+def try_read_text(path: str) -> TextResult
+  let p = read_text(path)
+  if is_null(p)
+    return TextResult(false, "", last_error())
+  end
+  return TextResult(true, ptr_to_str(p), "")
+end
+
+def try_write_u8(path: str, data: [u8]) -> IoResult
+  if write_bytes(path, array_ptr(data), len(data))
+    return IoResult(true, "")
+  end
+  return IoResult(false, last_error())
+end
+
+def try_read_u8(path: str) -> BytesResult
+  let n: usize = 0
+  let p = read_bytes(path, addr_of(n))
+  if is_null(p)
+    return BytesResult(false, bytes_from_ptr(null(), 0), last_error())
+  end
+  return BytesResult(true, bytes_from_ptr(p, n), "")
+end
+
+def try_open(path: str, mode: str) -> FileResult
+  let h = open(path, mode)
+  if is_null(h)
+    return FileResult(false, null(), last_error())
+  end
+  return FileResult(true, h, "")
+end

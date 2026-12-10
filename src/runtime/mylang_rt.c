@@ -1,6 +1,7 @@
 #ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
 #endif
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -87,58 +88,104 @@ static int64_t mylang_ftell64(FILE* f) {
 #endif
 }
 
+static int g_mylang_fs_errno = 0;
+
+const char* mylang_fs_last_error(void) {
+  if (g_mylang_fs_errno == 0) return "";
+  return strerror(g_mylang_fs_errno);
+}
+
 int mylang_fs_write_bytes(const char* path, const void* data, size_t len) {
-  if (!path || (!data && len > 0)) return 0;
+  if (!path || (!data && len > 0)) {
+    g_mylang_fs_errno = EINVAL;
+    return 0;
+  }
+  errno = 0;
   FILE* f = fopen(path, "wb");
-  if (!f) return 0;
+  if (!f) {
+    g_mylang_fs_errno = errno ? errno : EIO;
+    return 0;
+  }
   size_t written = len > 0 ? fwrite(data, 1, len, f) : 0;
-  int ok = (written == len) && (fclose(f) == 0);
-  return ok ? 1 : 0;
+  int close_rc = fclose(f);
+  if (written != len || close_rc != 0) {
+    g_mylang_fs_errno = errno ? errno : EIO;
+    return 0;
+  }
+  g_mylang_fs_errno = 0;
+  return 1;
 }
 
 int mylang_fs_write_text(const char* path, const char* text) {
-  if (!path || !text) return 0;
+  if (!path || !text) {
+    g_mylang_fs_errno = EINVAL;
+    return 0;
+  }
   return mylang_fs_write_bytes(path, text, strlen(text));
 }
 
 int mylang_fs_append_text(const char* path, const char* text) {
-  if (!path || !text) return 0;
+  if (!path || !text) {
+    g_mylang_fs_errno = EINVAL;
+    return 0;
+  }
+  errno = 0;
   FILE* f = fopen(path, "ab");
-  if (!f) return 0;
+  if (!f) {
+    g_mylang_fs_errno = errno ? errno : EIO;
+    return 0;
+  }
   size_t len = strlen(text);
   size_t written = len > 0 ? fwrite(text, 1, len, f) : 0;
-  int ok = (written == len) && (fclose(f) == 0);
-  return ok ? 1 : 0;
+  int close_rc = fclose(f);
+  if (written != len || close_rc != 0) {
+    g_mylang_fs_errno = errno ? errno : EIO;
+    return 0;
+  }
+  g_mylang_fs_errno = 0;
+  return 1;
 }
 
 void* mylang_fs_read_bytes(const char* path, size_t* out_len) {
   if (out_len) *out_len = 0;
-  if (!path) return NULL;
+  if (!path) {
+    g_mylang_fs_errno = EINVAL;
+    return NULL;
+  }
+  errno = 0;
   FILE* f = fopen(path, "rb");
-  if (!f) return NULL;
+  if (!f) {
+    g_mylang_fs_errno = errno ? errno : ENOENT;
+    return NULL;
+  }
   if (mylang_fseek64(f, 0, SEEK_END) != 0) {
+    g_mylang_fs_errno = errno ? errno : EIO;
     fclose(f);
     return NULL;
   }
   int64_t sz = mylang_ftell64(f);
   if (sz < 0 || mylang_fseek64(f, 0, SEEK_SET) != 0) {
+    g_mylang_fs_errno = errno ? errno : EIO;
     fclose(f);
     return NULL;
   }
   size_t n = (size_t)sz;
   char* buf = (char*)malloc(n + 1);
   if (!buf) {
+    g_mylang_fs_errno = ENOMEM;
     fclose(f);
     return NULL;
   }
   size_t got = n > 0 ? fread(buf, 1, n, f) : 0;
   fclose(f);
   if (got != n) {
+    g_mylang_fs_errno = errno ? errno : EIO;
     free(buf);
     return NULL;
   }
   buf[n] = '\0';
   if (out_len) *out_len = n;
+  g_mylang_fs_errno = 0;
   return buf;
 }
 
@@ -173,8 +220,18 @@ size_t mylang_fs_file_size(const char* path) {
 }
 
 void* mylang_fs_open(const char* path, const char* mode) {
-  if (!path || !mode) return NULL;
-  return (void*)fopen(path, mode);
+  if (!path || !mode) {
+    g_mylang_fs_errno = EINVAL;
+    return NULL;
+  }
+  errno = 0;
+  FILE* f = fopen(path, mode);
+  if (!f) {
+    g_mylang_fs_errno = errno ? errno : EIO;
+    return NULL;
+  }
+  g_mylang_fs_errno = 0;
+  return (void*)f;
 }
 
 int mylang_fs_close(void* f) {

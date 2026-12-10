@@ -32,6 +32,8 @@ std::string llvm_type(const TypePtr& t) {
   switch (t->kind) {
     case TypeKind::Int:
       return "i32";
+    case TypeKind::U8:
+      return "i8";
     case TypeKind::Usize:
       return "i64";
     case TypeKind::Float:
@@ -217,6 +219,8 @@ class ModuleGen {
     switch (t->kind) {
       case TypeKind::Int:
         return 4;
+      case TypeKind::U8:
+        return 1;
       case TypeKind::Usize:
         return 8;
       case TypeKind::Float:
@@ -276,7 +280,7 @@ class ModuleGen {
     if (llvm_ty == "i64") return 8;
     if (llvm_ty == "ptr") return 8;
     if (llvm_ty == "i32") return 4;
-    if (llvm_ty == "i1") return 1;
+    if (llvm_ty == "i8" || llvm_ty == "i1") return 1;
     for (const auto& [name, sz] : struct_bytes_) {
       if (llvm_struct_ty_name(name) == llvm_ty) return sz;
     }
@@ -490,6 +494,12 @@ class ModuleGen {
         cg.lines.push_back("  " + z + " = zext i32 " + val + " to i64");
         ty = "i64";
         val = z;
+      } else if (l->ann && !l->ann->elem && l->ann->name == "u8" &&
+                 ty == "i32") {
+        std::string t = cg.fresh();
+        cg.lines.push_back("  " + t + " = trunc i32 " + val + " to i8");
+        ty = "i8";
+        val = t;
       }
       if (ty == "%Array") {
         auto it = array_elem_ty_.find(val);
@@ -555,7 +565,15 @@ class ModuleGen {
       (void)ity;
       emit_bounds_check(cg, base, idx);
       auto [vty, val] = emit_expr(cg, a->value.get());
-      (void)vty;
+      if (elem_ty == "i8" && vty == "i32") {
+        std::string t = cg.fresh();
+        cg.lines.push_back("  " + t + " = trunc i32 " + val + " to i8");
+        val = t;
+      } else if (elem_ty == "i64" && vty == "i32") {
+        std::string z = cg.fresh();
+        cg.lines.push_back("  " + z + " = zext i32 " + val + " to i64");
+        val = z;
+      }
       std::string data = cg.fresh();
       cg.lines.push_back("  " + data +
                          " = extractvalue %Array " + base + ", 1");
@@ -1053,7 +1071,58 @@ class ModuleGen {
       rty = "i64";
     }
 
+    if (lty == "i32" && rty == "i8") {
+      std::string t = cg.fresh();
+      cg.lines.push_back("  " + t + " = trunc i32 " + lv + " to i8");
+      lv = t;
+      lty = "i8";
+    }
+    if (lty == "i8" && rty == "i32") {
+      std::string t = cg.fresh();
+      cg.lines.push_back("  " + t + " = trunc i32 " + rv + " to i8");
+      rv = t;
+      rty = "i8";
+    }
+
     std::string r = cg.fresh();
+    if (lty == "i8") {
+      if (b->op == "+") {
+        cg.lines.push_back("  " + r + " = add i8 " + lv + ", " + rv);
+        return {"i8", r};
+      }
+      if (b->op == "-") {
+        cg.lines.push_back("  " + r + " = sub i8 " + lv + ", " + rv);
+        return {"i8", r};
+      }
+      if (b->op == "*") {
+        cg.lines.push_back("  " + r + " = mul i8 " + lv + ", " + rv);
+        return {"i8", r};
+      }
+      if (b->op == "/") {
+        cg.lines.push_back("  " + r + " = udiv i8 " + lv + ", " + rv);
+        return {"i8", r};
+      }
+      if (b->op == "%") {
+        cg.lines.push_back("  " + r + " = urem i8 " + lv + ", " + rv);
+        return {"i8", r};
+      }
+      const char* pred = "eq";
+      if (b->op == "==")
+        pred = "eq";
+      else if (b->op == "!=")
+        pred = "ne";
+      else if (b->op == "<")
+        pred = "ult";
+      else if (b->op == ">")
+        pred = "ugt";
+      else if (b->op == "<=")
+        pred = "ule";
+      else
+        pred = "uge";
+      cg.lines.push_back("  " + r + " = icmp " + pred + " i8 " + lv + ", " +
+                         rv);
+      return {"i1", r};
+    }
     if (lty == "i64") {
       if (b->op == "+") {
         cg.lines.push_back("  " + r + " = add i64 " + lv + ", " + rv);
@@ -1150,16 +1219,32 @@ class ModuleGen {
   std::pair<std::string, std::string> emit_call(FnGen& cg, Call* c) {
     std::string qname = callee_name(c->func.get());
     if (qname.empty()) throw std::runtime_error("indirect call");
-    if (structs_.count(qname)) {
-      auto st = structs_[qname];
-      std::string sty = llvm_struct_ty_name(qname);
+    std::string mod_prefix;
+    if (auto dot = cg.name.rfind('.'); dot != std::string::npos)
+      mod_prefix = cg.name.substr(0, dot + 1);
+    std::string struct_qname = qname;
+    if (!structs_.count(struct_qname) && !mod_prefix.empty() &&
+        structs_.count(mod_prefix + qname))
+      struct_qname = mod_prefix + qname;
+    if (structs_.count(struct_qname)) {
+      auto st = structs_[struct_qname];
+      std::string sty = llvm_struct_ty_name(struct_qname);
       std::string cur = "undef";
       for (size_t i = 0; i < c->args.size(); ++i) {
         auto [aty, aval] = emit_expr(cg, c->args[i].get());
-        (void)aty;
+        std::string fty = llvm_type(st->fields[i]);
+        if (fty == "i64" && aty == "i32") {
+          std::string z = cg.fresh();
+          cg.lines.push_back("  " + z + " = zext i32 " + aval + " to i64");
+          aval = z;
+        } else if (fty == "i8" && aty == "i32") {
+          std::string t = cg.fresh();
+          cg.lines.push_back("  " + t + " = trunc i32 " + aval + " to i8");
+          aval = t;
+        }
         std::string nxt = cg.fresh();
         cg.lines.push_back("  " + nxt + " = insertvalue " + sty + " " + cur +
-                           ", " + llvm_type(st->fields[i]) + " " + aval + ", " +
+                           ", " + fty + " " + aval + ", " +
                            std::to_string(i));
         cur = nxt;
       }
@@ -1236,9 +1321,11 @@ class ModuleGen {
       auto [pty, p] = emit_expr(cg, c->args[0].get());
       auto [vty, v] = emit_expr(cg, c->args[1].get());
       (void)pty;
-      (void)vty;
-      std::string b = cg.fresh();
-      cg.lines.push_back("  " + b + " = trunc i32 " + v + " to i8");
+      std::string b = v;
+      if (vty != "i8") {
+        b = cg.fresh();
+        cg.lines.push_back("  " + b + " = trunc " + vty + " " + v + " to i8");
+      }
       cg.lines.push_back("  store i8 " + b + ", ptr " + p);
       return {"void", "0"};
     }
@@ -1329,15 +1416,42 @@ class ModuleGen {
       else if (tname == "usize" || tname == "float" || tname == "str" ||
                tname == "ptr")
         sz = 8;
-      else if (tname == "bool")
+      else if (tname == "bool" || tname == "u8")
         sz = 1;
       else {
         auto sit = struct_bytes_.find(tname);
+        if (sit == struct_bytes_.end() && !mod_prefix.empty())
+          sit = struct_bytes_.find(mod_prefix + tname);
         if (sit == struct_bytes_.end())
           throw std::runtime_error("unknown type in sizeof: " + tname);
         sz = sit->second;
       }
       return {"i64", std::to_string(sz)};
+    }
+    if (qname == "u8") {
+      auto [aty, aval] = emit_expr(cg, c->args[0].get());
+      if (aty == "i8") return {"i8", aval};
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = trunc " + aty + " " + aval + " to i8");
+      return {"i8", r};
+    }
+    if (qname == "bytes_from_ptr") {
+      auto [pty, p] = emit_expr(cg, c->args[0].get());
+      auto [lty, lv] = emit_expr(cg, c->args[1].get());
+      (void)pty;
+      std::string l32 = lv;
+      if (lty == "i64") {
+        l32 = cg.fresh();
+        cg.lines.push_back("  " + l32 + " = trunc i64 " + lv + " to i32");
+      }
+      std::string a0 = cg.fresh();
+      cg.lines.push_back("  " + a0 + " = insertvalue %Array undef, i32 " + l32 +
+                         ", 0");
+      std::string a1 = cg.fresh();
+      cg.lines.push_back("  " + a1 + " = insertvalue %Array " + a0 + ", ptr " +
+                         p + ", 1");
+      array_elem_ty_[a1] = "i8";
+      return {"%Array", a1};
     }
     if (qname == "addr_of") {
       auto [ty, ptr] = emit_lvalue_ptr(cg, c->args[0].get());
@@ -1411,6 +1525,15 @@ class ModuleGen {
         cg.lines.push_back("  " + ignore +
                            " = call i32 (ptr, ...) @printf(ptr " + fmt +
                            ", i32 " + aval + ")");
+      } else if (aty == "i8") {
+        std::string z = cg.fresh();
+        cg.lines.push_back("  " + z + " = zext i8 " + aval + " to i32");
+        cg.lines.push_back("  " + fmt +
+                           " = getelementptr inbounds i8, ptr @.fmt.int, i64 0");
+        std::string ignore = cg.fresh();
+        cg.lines.push_back("  " + ignore +
+                           " = call i32 (ptr, ...) @printf(ptr " + fmt +
+                           ", i32 " + z + ")");
       } else if (aty == "i64") {
         cg.lines.push_back(
             "  " + fmt +
@@ -1492,7 +1615,18 @@ class ModuleGen {
     }
     if (qname == "int") {
       auto [aty, aval] = emit_expr(cg, c->args[0].get());
-      (void)aty;
+      if (aty == "i32") return {"i32", aval};
+      if (aty == "i8" || aty == "i1") {
+        std::string z = cg.fresh();
+        cg.lines.push_back("  " + z + " = zext " + aty + " " + aval +
+                           " to i32");
+        return {"i32", z};
+      }
+      if (aty == "i64") {
+        std::string t = cg.fresh();
+        cg.lines.push_back("  " + t + " = trunc i64 " + aval + " to i32");
+        return {"i32", t};
+      }
       std::string n = cg.fresh();
       cg.lines.push_back("  " + n + " = call i32 @atoi(ptr " + aval + ")");
       return {"i32", n};
@@ -1522,6 +1656,10 @@ class ModuleGen {
       return {"void", "0"};
     }
     auto it = sigs_.find(qname);
+    if (it == sigs_.end() && !mod_prefix.empty()) {
+      it = sigs_.find(mod_prefix + qname);
+      if (it != sigs_.end()) qname = mod_prefix + qname;
+    }
     if (it == sigs_.end())
       throw std::runtime_error("unknown function " + qname);
     const TypePtr& fty = it->second;
@@ -1556,13 +1694,18 @@ class ModuleGen {
             std::string z = cg.fresh();
             cg.lines.push_back("  " + z + " = zext i32 " + v + " to i64");
             v = z;
+          } else if (pt->kind == TypeKind::U8 && ty == "i32") {
+            std::string t = cg.fresh();
+            cg.lines.push_back("  " + t + " = trunc i32 " + v + " to i8");
+            v = t;
           }
           args << aty << " " << v;
         } else {
           // Variadic C default argument promotion
-          if (ty == "i1") {
+          if (ty == "i1" || ty == "i8") {
             std::string z = cg.fresh();
-            cg.lines.push_back("  " + z + " = zext i1 " + v + " to i32");
+            cg.lines.push_back("  " + z + " = zext " + ty + " " + v +
+                               " to i32");
             ty = "i32";
             v = z;
           }
@@ -1575,6 +1718,11 @@ class ModuleGen {
           cg.lines.push_back("  " + z + " = zext i32 " + v + " to i64");
           ty = "i64";
           v = z;
+        } else if (pt->kind == TypeKind::U8 && ty == "i32") {
+          std::string t = cg.fresh();
+          cg.lines.push_back("  " + t + " = trunc i32 " + v + " to i8");
+          ty = "i8";
+          v = t;
         }
         args << ty << " " << v;
       }
@@ -1609,6 +1757,8 @@ class ModuleGen {
       cg.lines.push_back("  " + b + " = icmp ne i32 " + r + ", 0");
       return {"i1", b};
     }
+    if (fty->ret->kind == TypeKind::Array)
+      array_elem_ty_[r] = llvm_type(fty->ret->elem);
     return {my_ret, r};
   }
 };

@@ -1,0 +1,49 @@
+import lib.c_rt
+import lib.fs
+
+def main() -> int
+  # 1. Native u8 scalar & packed [u8] array (1 byte per element)
+  assert(sizeof(u8) == 1)
+  let a: u8 = 200
+  let b: u8 = 50
+  print(a + b)
+  print(a > b)
+  print(int(a))
+
+  let bs = [u8(65), u8(66), u8(67), u8(255)]
+  bs[1] = 90
+  assert(len(bs) == 4)
+  for x in bs
+    print(x)
+  end
+
+  # 2. Packed [u8] binary I/O with BytesResult / IoResult
+  let path = "mylang_u8_test.bin"
+  defer fs.remove(path)
+  let wr = fs.try_write_u8(path, bs)
+  assert(wr.ok)
+  assert(fs.file_size(path) == 4)
+
+  let rd = fs.try_read_u8(path)
+  assert(rd.ok)
+  defer c_rt.free(array_ptr(rd.data))
+  assert(len(rd.data) == 4)
+  print(rd.data[0])
+  print(rd.data[1])
+  print(rd.data[3])
+
+  # 3. Error handling via Result convention on missing file
+  let miss = fs.try_read_text("definitely_missing_mylang_file_xyz.txt")
+  print(miss.ok)
+  assert(miss.err != "")
+
+  let miss_b = fs.try_read_u8("definitely_missing_mylang_file_xyz.bin")
+  print(miss_b.ok)
+  assert(miss_b.err != "")
+
+  let miss_f = fs.try_open("definitely_missing_mylang_file_xyz.bin", "rb")
+  print(miss_f.ok)
+  assert(miss_f.err != "")
+
+  return 0
+end
