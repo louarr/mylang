@@ -6,6 +6,7 @@
 
 static const std::unordered_map<std::string, TokKind> kKeywords = {
     {"def", TokKind::Def},
+    {"fn", TokKind::Fn},
     {"end", TokKind::End},
     {"if", TokKind::If},
     {"elif", TokKind::Elif},
@@ -182,6 +183,9 @@ std::vector<Token> lex(const std::string& source) {
     if (c == '=') {
       if (i + 1 < source.size() && source[i + 1] == '=') {
         tokens.push_back({TokKind::EqEq, "==", sl, sc});
+        advance(2);
+      } else if (i + 1 < source.size() && source[i + 1] == '>') {
+        tokens.push_back({TokKind::FatArrow, "=>", sl, sc});
         advance(2);
       } else {
         tokens.push_back({TokKind::Eq, "=", sl, sc});

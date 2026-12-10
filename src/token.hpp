@@ -10,6 +10,7 @@ enum class TokKind {
   String,
   FString,
   Def,
+  Fn,
   End,
   If,
   Elif,
@@ -48,6 +49,7 @@ enum class TokKind {
   DotDot,
   Ellipsis,
   Arrow,
+  FatArrow,
   Colon,
   Question,
   Eq,
@@ -96,6 +98,7 @@ inline const char* tok_name(TokKind k) {
     case TokKind::String: return "STRING";
     case TokKind::FString: return "FSTRING";
     case TokKind::Def: return "def";
+    case TokKind::Fn: return "fn";
     case TokKind::End: return "end";
     case TokKind::If: return "if";
     case TokKind::Elif: return "elif";
@@ -124,6 +127,7 @@ inline const char* tok_name(TokKind k) {
     case TokKind::Link: return "link";
     case TokKind::Defer: return "defer";
     case TokKind::Ellipsis: return "...";
+    case TokKind::FatArrow: return "=>";
     case TokKind::Question: return "?";
     default: return "?";
   }

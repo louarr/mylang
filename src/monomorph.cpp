@@ -13,7 +13,7 @@ using SubstMap = std::unordered_map<std::string, const TypeAnn*>;
 
 TypeAnnPtr clone_type_ann(const TypeAnn* a, const SubstMap& subst) {
   if (!a) return nullptr;
-  if (!a->elem && !a->key && a->type_args.empty()) {
+  if (!a->elem && !a->key && !a->is_func && a->type_args.empty()) {
     auto it = subst.find(a->name);
     if (it != subst.end()) {
       SubstMap empty;
@@ -27,6 +27,10 @@ TypeAnnPtr clone_type_ann(const TypeAnn* a, const SubstMap& subst) {
   out->elem = clone_type_ann(a->elem.get(), subst);
   out->key = clone_type_ann(a->key.get(), subst);
   out->val = clone_type_ann(a->val.get(), subst);
+  out->is_func = a->is_func;
+  for (const auto& fp : a->fn_params)
+    out->fn_params.push_back(clone_type_ann(fp.get(), subst));
+  out->fn_ret = clone_type_ann(a->fn_ret.get(), subst);
   return out;
 }
 
@@ -80,6 +84,12 @@ std::string sanitize_mangle_part(const std::string& s) {
 }
 
 std::string mangle_type_ann(const TypeAnn& a) {
+  if (a.is_func) {
+    std::string r = "Fn";
+    for (const auto& fp : a.fn_params) r += "_" + mangle_type_ann(*fp);
+    r += "__" + (a.fn_ret ? mangle_type_ann(*a.fn_ret) : std::string("void"));
+    return r;
+  }
   if (a.elem) return "Arr_" + mangle_type_ann(*a.elem);
   if (a.key && a.val)
     return "Map_" + mangle_type_ann(*a.key) + "_" + mangle_type_ann(*a.val);
@@ -341,6 +351,16 @@ class Monomorphizer {
       for (const auto& [k, v] : dl->entries)
         r->entries.emplace_back(clone_expr(k.get(), subst),
                                 clone_expr(v.get(), subst));
+      return r;
+    }
+    if (auto* lam = dynamic_cast<const Lambda*>(e)) {
+      auto r = std::make_unique<Lambda>();
+      r->line = lam->line;
+      for (const auto& p : lam->params)
+        r->params.push_back({p.name, clone_type_ann(p.ann.get(), subst)});
+      r->ret_ann = clone_type_ann(lam->ret_ann.get(), subst);
+      for (const auto& st : lam->body)
+        r->body.push_back(clone_stmt(st.get(), subst));
       return r;
     }
     if (auto* rg = dynamic_cast<const Range*>(e)) {
@@ -628,6 +648,11 @@ class Monomorphizer {
 
   void rewrite_type_ann(TypeAnn* ta, int line) {
     if (!ta) return;
+    if (ta->is_func) {
+      for (auto& fp : ta->fn_params) rewrite_type_ann(fp.get(), line);
+      if (ta->fn_ret) rewrite_type_ann(ta->fn_ret.get(), line);
+      return;
+    }
     if (ta->elem) {
       rewrite_type_ann(ta->elem.get(), line);
       return;
@@ -709,6 +734,12 @@ class Monomorphizer {
         rewrite_expr(k);
         rewrite_expr(v);
       }
+    } else if (auto* lam = dynamic_cast<Lambda*>(e.get())) {
+      for (auto& p : lam->params) {
+        if (p.ann) rewrite_type_ann(p.ann.get(), lam->line);
+      }
+      if (lam->ret_ann) rewrite_type_ann(lam->ret_ann.get(), lam->line);
+      for (auto& st : lam->body) rewrite_stmt(st.get());
     } else if (auto* rg = dynamic_cast<Range*>(e.get())) {
       rewrite_expr(rg->start);
       rewrite_expr(rg->end_excl);

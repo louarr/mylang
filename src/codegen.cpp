@@ -74,6 +74,8 @@ std::string llvm_type(const TypePtr& t) {
       return llvm_struct_ty_name(t->struct_name);
     case TypeKind::Enum:
       return is_unit_enum(t) ? "i32" : llvm_struct_ty_name(t->enum_name);
+    case TypeKind::Func:
+      return "%Closure";
     case TypeKind::Void:
       return "void";
     default:
@@ -149,6 +151,7 @@ class ModuleGen {
 
     std::ostringstream out;
     out << "%Array = type { i32, i32, ptr }\n";
+    out << "%Closure = type { ptr, ptr }\n";
     for (auto& ts : typed_.structs) {
       out << llvm_struct_ty_name(ts.def->name) << " = type { ";
       for (size_t i = 0; i < ts.type->fields.size(); ++i) {
@@ -163,6 +166,7 @@ class ModuleGen {
       out << llvm_struct_ty_name(te.def->name) << " = type { i32, ["
           << words << " x i64] }\n";
     }
+    for (auto& td : extra_type_defs_) out << td << "\n";
     auto need_c_sym = [&](const std::string& sym) {
       return extern_c_syms_.count(sym) == 0;
     };
@@ -259,6 +263,9 @@ class ModuleGen {
   std::unordered_map<std::string, int> enum_payload_words_;
   std::vector<std::string> globals_;
   std::vector<std::string> functions_;
+  std::vector<std::string> extra_type_defs_;
+  std::unordered_set<std::string> emitted_thunks_;
+  int next_closure_id_ = 0;
   std::unordered_map<std::string, std::pair<std::string, int>> strings_;
 
   std::pair<std::string, int> mangle_string(const std::string& s) {
@@ -322,6 +329,8 @@ class ModuleGen {
         return 16;
       case TypeKind::Map:
         return 8;
+      case TypeKind::Func:
+        return 16;
       case TypeKind::Struct: {
         auto it = struct_bytes_.find(t->struct_name);
         if (it == struct_bytes_.end())
@@ -417,6 +426,7 @@ class ModuleGen {
   }
 
   int elem_byte_size(const std::string& llvm_ty) const {
+    if (llvm_ty == "%Closure" || llvm_ty == "%Array") return 16;
     if (llvm_ty == "double") return 8;
     if (llvm_ty == "i64") return 8;
     if (llvm_ty == "ptr") return 8;
@@ -731,6 +741,14 @@ class ModuleGen {
 
   TypePtr type_from_ann(const FnGen& cg, const TypeAnn* a) const {
     if (!a) return nullptr;
+    if (a->is_func) {
+      auto t = Type::make(TypeKind::Func);
+      for (const auto& fp : a->fn_params)
+        t->params.push_back(type_from_ann(cg, fp.get()));
+      t->ret = a->fn_ret ? type_from_ann(cg, a->fn_ret.get())
+                         : Type::make(TypeKind::Void);
+      return t;
+    }
     if (a->elem) {
       auto t = Type::make(TypeKind::Array);
       t->elem = type_from_ann(cg, a->elem.get());
@@ -1225,7 +1243,10 @@ class ModuleGen {
       } else {
         auto [ty, val] = emit_expr(cg, r->value.get());
         emit_defers(cg);
-        cg.lines.push_back("  ret " + ty + " " + val);
+        if (ty == "void" || cg.ret_ty == "void")
+          cg.lines.push_back("  ret void");
+        else
+          cg.lines.push_back("  ret " + ty + " " + val);
       }
       cg.terminated = true;
       return;
@@ -1650,8 +1671,12 @@ class ModuleGen {
         std::string qname = mp + n->id;
         if (consts_.count(qname)) return emit_const_ref(cg, qname);
       }
+      if (sigs_.count(n->id)) return emit_top_fn_closure(cg, n->id);
+      if (!mp.empty() && sigs_.count(mp + n->id))
+        return emit_top_fn_closure(cg, mp + n->id);
       return load_var(cg, n->id);
     }
+    if (auto* lam = dynamic_cast<Lambda*>(e)) return emit_lambda(cg, lam);
     if (auto* tr = dynamic_cast<TryExpr*>(e)) return emit_try(cg, tr);
     if (auto* u = dynamic_cast<UnaryOp*>(e)) {
       if (u->op == "not") {
@@ -1687,6 +1712,8 @@ class ModuleGen {
       if (auto* nm = dynamic_cast<Name*>(fg->base.get())) {
         std::string qname = nm->id + "." + fg->field;
         if (consts_.count(qname)) return emit_const_ref(cg, qname);
+        if (!cg.locals.count(nm->id) && sigs_.count(qname))
+          return emit_top_fn_closure(cg, qname);
       }
       if (auto [et, vidx] = resolve_enum_variant_cg(cg, fg); et) {
         std::vector<ExprPtr> no_args;
@@ -1718,7 +1745,8 @@ class ModuleGen {
         array_elem_ty_[v] = llvm_type(sty->fields[fidx]->elem);
       if (sty->fields[fidx]->kind == TypeKind::Map ||
           sty->fields[fidx]->kind == TypeKind::I64 ||
-          sty->fields[fidx]->kind == TypeKind::Enum)
+          sty->fields[fidx]->kind == TypeKind::Enum ||
+          sty->fields[fidx]->kind == TypeKind::Func)
         val_types_[v] = sty->fields[fidx];
       return {fty, v};
     }
@@ -1740,7 +1768,10 @@ class ModuleGen {
           cg.lines.push_back("  " + v + " = load " + vty + ", ptr " + vslot);
           if (mt->val && mt->val->kind == TypeKind::Array)
             array_elem_ty_[v] = llvm_type(mt->val->elem);
-          if (mt->val && mt->val->kind == TypeKind::Map)
+          if (mt->val && (mt->val->kind == TypeKind::Map ||
+                          mt->val->kind == TypeKind::Func ||
+                          mt->val->kind == TypeKind::I64 ||
+                          mt->val->kind == TypeKind::Enum))
             val_types_[v] = mt->val;
           return {vty, v};
         }
@@ -1759,6 +1790,19 @@ class ModuleGen {
                          ", ptr " + data + ", i32 " + nidx);
       std::string v = cg.fresh();
       cg.lines.push_back("  " + v + " = load " + elem_ty + ", ptr " + ptr);
+      if (elem_ty == "%Closure") {
+        TypePtr arr_t;
+        if (val_types_.count(base) && val_types_[base] &&
+            val_types_[base]->kind == TypeKind::Array)
+          arr_t = val_types_[base];
+        else if (auto* nm = dynamic_cast<Name*>(ix->base.get())) {
+          auto lit = cg.local_types.find(nm->id);
+          if (lit != cg.local_types.end() && lit->second &&
+              lit->second->kind == TypeKind::Array)
+            arr_t = lit->second;
+        }
+        if (arr_t && arr_t->elem) val_types_[v] = arr_t->elem;
+      }
       return {elem_ty, v};
     }
     if (auto* sl = dynamic_cast<Slice*>(e)) {
@@ -1926,6 +1970,12 @@ class ModuleGen {
     cg.lines.push_back("  " + arr2 + " = insertvalue %Array " + arr1 +
                        ", ptr " + mem + ", 2");
     if (!elem_ty.empty()) array_elem_ty_[arr2] = elem_ty;
+    if (elem_ty == "%Closure" && !vals.empty() &&
+        val_types_.count(vals[0].second) && val_types_[vals[0].second]) {
+      auto arr_t = Type::make(TypeKind::Array);
+      arr_t->elem = val_types_[vals[0].second];
+      val_types_[arr2] = arr_t;
+    }
     return {"%Array", arr2};
   }
 
@@ -2506,9 +2556,24 @@ class ModuleGen {
     if (!recv_type.empty()) {
       std::string fq = recv_type + "." + m;
       auto it = sigs_.find(fq);
-      if (it == sigs_.end())
+      if (it == sigs_.end()) {
+        auto sit = structs_.find(recv_type);
+        if (sit != structs_.end()) {
+          const TypePtr& st = sit->second;
+          for (size_t i = 0; i < st->field_names.size(); ++i) {
+            if (st->field_names[i] == m &&
+                st->fields[i]->kind == TypeKind::Func) {
+              std::string fv = cg.fresh();
+              cg.lines.push_back("  " + fv + " = extractvalue " + bty + " " +
+                                 bval + ", " + std::to_string(i));
+              val_types_[fv] = st->fields[i];
+              return emit_closure_call_val(cg, fv, st->fields[i], call_args);
+            }
+          }
+        }
         throw std::runtime_error("unknown method '" + m + "' on '" + recv_type +
                                  "'");
+      }
       const TypePtr& fty = it->second;
       std::string call_target = llvm_link_name(fq);
       std::ostringstream args;
@@ -2667,19 +2732,251 @@ class ModuleGen {
         return {"i32", n32};
       }
     }
+    // Check if fg->field is a struct field of function type (obj.cb(args...)).
+    for (auto& [sname, st] : structs_) {
+      if (llvm_struct_ty_name(sname) != bty) continue;
+      for (size_t i = 0; i < st->field_names.size(); ++i) {
+        if (st->field_names[i] == m && st->fields[i]->kind == TypeKind::Func) {
+          std::string fv = cg.fresh();
+          cg.lines.push_back("  " + fv + " = extractvalue " + bty + " " + bval +
+                             ", " + std::to_string(i));
+          val_types_[fv] = st->fields[i];
+          return emit_closure_call_val(cg, fv, st->fields[i], call_args);
+        }
+      }
+    }
 
     throw std::runtime_error("unknown method '" + m + "' in codegen");
+  }
+
+  std::pair<std::string, std::string> emit_top_fn_closure(
+      FnGen& cg, const std::string& fn_name) {
+    auto it = sigs_.find(fn_name);
+    if (it == sigs_.end())
+      throw std::runtime_error("unknown function '" + fn_name + "'");
+    const TypePtr& ft = it->second;
+    std::string thunk_raw = "__thunk." + fn_name;
+    std::string thunk_sym = llvm_fn_name(thunk_raw);
+    if (emitted_thunks_.insert(thunk_raw).second) {
+      std::string ret_ty = llvm_type(ft->ret);
+      std::ostringstream th;
+      th << "define " << ret_ty << " " << thunk_sym << "(ptr %__env";
+      for (size_t i = 0; i < ft->params.size(); ++i) {
+        th << ", " << llvm_type(ft->params[i]) << " %p" << i;
+      }
+      th << ") {\nentry:\n";
+      std::ostringstream cargs;
+      for (size_t i = 0; i < ft->params.size(); ++i) {
+        if (i) cargs << ", ";
+        cargs << llvm_type(ft->params[i]) << " %p" << i;
+      }
+      if (ret_ty == "void") {
+        th << "  call void " << llvm_link_name(fn_name) << "(" << cargs.str()
+           << ")\n  ret void\n}\n";
+      } else {
+        th << "  %r = call " << ret_ty << " " << llvm_link_name(fn_name) << "("
+           << cargs.str() << ")\n  ret " << ret_ty << " %r\n}\n";
+      }
+      functions_.push_back(th.str());
+    }
+    std::string c0 = cg.fresh();
+    cg.lines.push_back("  " + c0 + " = insertvalue %Closure undef, ptr " +
+                       thunk_sym + ", 0");
+    std::string c1 = cg.fresh();
+    cg.lines.push_back("  " + c1 + " = insertvalue %Closure " + c0 +
+                       ", ptr null, 1");
+    val_types_[c1] = ft;
+    return {"%Closure", c1};
+  }
+
+  std::pair<std::string, std::string> emit_lambda(FnGen& cg, Lambda* lam) {
+    auto it = typed_.lambda_info.find(lam);
+    if (it == typed_.lambda_info.end())
+      throw std::runtime_error("missing type info for lambda");
+    const LambdaInfo& info = it->second;
+    const TypePtr& ft = info.type;
+    int cid = next_closure_id_++;
+    std::string fn_sym = "@__clos_" + std::to_string(cid);
+    std::string env_ty = "%__env_" + std::to_string(cid);
+    std::string env_ptr = "null";
+
+    if (!info.captures.empty()) {
+      std::ostringstream td;
+      td << env_ty << " = type { ";
+      int off = 0, max_al = 1;
+      for (size_t i = 0; i < info.captures.size(); ++i) {
+        if (i) td << ", ";
+        const TypePtr& ct = info.captures[i].second;
+        td << llvm_type(ct);
+        int al = field_align_bytes(ct);
+        int sz = field_size_bytes(ct);
+        max_al = std::max(max_al, al);
+        off = (off + al - 1) / al * al;
+        off += sz;
+      }
+      off = (off + max_al - 1) / max_al * max_al;
+      if (off < 8) off = 8;
+      td << " }";
+      extra_type_defs_.push_back(td.str());
+
+      env_ptr = cg.fresh("env");
+      cg.lines.push_back("  " + env_ptr + " = call ptr @mylang_alloc(i64 " +
+                         std::to_string(off) + ")");
+      for (size_t i = 0; i < info.captures.size(); ++i) {
+        const std::string& cname = info.captures[i].first;
+        auto [cty, cval] = load_var(cg, cname);
+        std::string gp = cg.fresh();
+        cg.lines.push_back("  " + gp + " = getelementptr inbounds " + env_ty +
+                           ", ptr " + env_ptr + ", i32 0, i32 " +
+                           std::to_string(i));
+        cg.lines.push_back("  store " + cty + " " + cval + ", ptr " + gp);
+      }
+    }
+
+    // Emit the closure body function
+    FnGen icg;
+    icg.name = cg.name;  // preserve module prefix for qualified lookups
+    icg.ret_type = ft->ret;
+    icg.ret_ty = llvm_type(ft->ret);
+    std::ostringstream hdr;
+    hdr << "define " << icg.ret_ty << " " << fn_sym << "(ptr %__env";
+    for (size_t i = 0; i < lam->params.size(); ++i) {
+      std::string pname = lam->params[i].name;
+      std::string ty = llvm_type(ft->params[i]);
+      hdr << ", " << ty << " %" << pname;
+      icg.locals[pname] = {ty, "%" + pname};
+      icg.local_types[pname] = ft->params[i];
+      if (ft->params[i]->kind == TypeKind::Array)
+        icg.array_elem[pname] = llvm_type(ft->params[i]->elem);
+    }
+    hdr << ") {";
+    icg.lines.push_back(hdr.str());
+    icg.lines.push_back("entry:");
+
+    for (size_t i = 0; i < info.captures.size(); ++i) {
+      const std::string& cname = info.captures[i].first;
+      const TypePtr& ct = info.captures[i].second;
+      std::string cty = llvm_type(ct);
+      std::string slot = "%loc.cap." + std::to_string(i) + "." + cname;
+      icg.lines.push_back("  " + slot + " = getelementptr inbounds " + env_ty +
+                          ", ptr %__env, i32 0, i32 " + std::to_string(i));
+      icg.locals[cname] = {cty, slot};
+      icg.local_types[cname] = ct;
+      if (ct->kind == TypeKind::Array)
+        icg.array_elem[cname] = llvm_type(ct->elem);
+    }
+
+    for (auto& st : lam->body) {
+      if (icg.terminated) break;
+      emit_stmt(icg, st.get());
+    }
+    if (!icg.terminated) {
+      emit_defers(icg);
+      if (icg.ret_ty == "void")
+        icg.lines.push_back("  ret void");
+      else if (icg.ret_ty == "ptr")
+        icg.lines.push_back("  ret ptr null");
+      else if (icg.ret_ty == "double")
+        icg.lines.push_back("  ret double 0.0");
+      else if (!icg.ret_ty.empty() && icg.ret_ty[0] == '%')
+        icg.lines.push_back("  ret " + icg.ret_ty + " zeroinitializer");
+      else
+        icg.lines.push_back("  ret " + icg.ret_ty + " 0");
+    }
+    icg.lines.push_back("}");
+    std::ostringstream body;
+    for (auto& l : icg.lines) body << l << "\n";
+    functions_.push_back(body.str());
+
+    std::string c0 = cg.fresh();
+    cg.lines.push_back("  " + c0 + " = insertvalue %Closure undef, ptr " +
+                       fn_sym + ", 0");
+    std::string c1 = cg.fresh();
+    cg.lines.push_back("  " + c1 + " = insertvalue %Closure " + c0 +
+                       ", ptr " + env_ptr + ", 1");
+    val_types_[c1] = ft;
+    return {"%Closure", c1};
+  }
+
+  std::pair<std::string, std::string> emit_closure_call_val(
+      FnGen& cg, const std::string& clos_val, const TypePtr& fty,
+      const std::vector<ExprPtr>& call_args) {
+    if (!fty || fty->kind != TypeKind::Func)
+      throw std::runtime_error("missing function signature for indirect call");
+    std::string fn_p = cg.fresh();
+    cg.lines.push_back("  " + fn_p + " = extractvalue %Closure " + clos_val +
+                       ", 0");
+    std::string env_p = cg.fresh();
+    cg.lines.push_back("  " + env_p + " = extractvalue %Closure " + clos_val +
+                       ", 1");
+    std::ostringstream args;
+    args << "ptr " << env_p;
+    for (size_t i = 0; i < call_args.size(); ++i) {
+      auto [ty, v] = emit_expr(cg, call_args[i].get());
+      const TypePtr& pt = fty->params[i];
+      if (pt->kind == TypeKind::Usize && ty == "i32") {
+        std::string z = cg.fresh();
+        cg.lines.push_back("  " + z + " = zext i32 " + v + " to i64");
+        ty = "i64";
+        v = z;
+      } else if (pt->kind == TypeKind::I64 && ty == "i32") {
+        std::string s = cg.fresh();
+        cg.lines.push_back("  " + s + " = sext i32 " + v + " to i64");
+        ty = "i64";
+        v = s;
+      } else if (pt->kind == TypeKind::U8 && ty == "i32") {
+        std::string t = cg.fresh();
+        cg.lines.push_back("  " + t + " = trunc i32 " + v + " to i8");
+        ty = "i8";
+        v = t;
+      }
+      args << ", " << ty << " " << v;
+    }
+    std::string my_ret = llvm_type(fty->ret);
+    if (my_ret == "void") {
+      cg.lines.push_back("  call void " + fn_p + "(" + args.str() + ")");
+      return {"void", "0"};
+    }
+    std::string r = cg.fresh();
+    cg.lines.push_back("  " + r + " = call " + my_ret + " " + fn_p + "(" +
+                       args.str() + ")");
+    if (fty->ret->kind == TypeKind::Array)
+      array_elem_ty_[r] = llvm_type(fty->ret->elem);
+    if (fty->ret->kind == TypeKind::Map || fty->ret->kind == TypeKind::I64 ||
+        fty->ret->kind == TypeKind::Enum || fty->ret->kind == TypeKind::Func ||
+        fty->ret->kind == TypeKind::Array)
+      val_types_[r] = fty->ret;
+    return {my_ret, r};
+  }
+
+  std::pair<std::string, std::string> emit_indirect_call(FnGen& cg, Call* c) {
+    auto [cty, cval] = emit_expr(cg, c->func.get());
+    if (cty != "%Closure")
+      throw std::runtime_error("indirect call on non-closure value");
+    TypePtr fty;
+    auto vit = val_types_.find(cval);
+    if (vit != val_types_.end()) fty = vit->second;
+    if (!fty) {
+      if (auto* nm = dynamic_cast<Name*>(c->func.get())) {
+        auto lit = cg.local_types.find(nm->id);
+        if (lit != cg.local_types.end()) fty = lit->second;
+      }
+    }
+    return emit_closure_call_val(cg, cval, fty, c->args);
   }
 
   std::pair<std::string, std::string> emit_call(FnGen& cg, Call* c) {
     if (auto [et, vidx] = resolve_enum_variant_cg(cg, c->func.get()); et) {
       return emit_enum_construct(cg, et, vidx, c->args);
     }
+    if (auto* nm = dynamic_cast<Name*>(c->func.get())) {
+      if (cg.locals.count(nm->id)) return emit_indirect_call(cg, c);
+    }
     std::string qname = callee_name(c->func.get());
     if (qname.empty()) {
       if (auto* fg = dynamic_cast<FieldGet*>(c->func.get()))
         return emit_method_call(cg, fg, c->args);
-      throw std::runtime_error("indirect call");
+      return emit_indirect_call(cg, c);
     }
     std::string mod_prefix = mod_prefix_of(cg);
     std::string struct_qname = qname;
@@ -3543,7 +3840,8 @@ class ModuleGen {
     if (fty->ret->kind == TypeKind::Array)
       array_elem_ty_[r] = llvm_type(fty->ret->elem);
     if (fty->ret->kind == TypeKind::Map || fty->ret->kind == TypeKind::I64 ||
-        fty->ret->kind == TypeKind::Enum)
+        fty->ret->kind == TypeKind::Enum || fty->ret->kind == TypeKind::Func ||
+        fty->ret->kind == TypeKind::Array)
       val_types_[r] = fty->ret;
     return {my_ret, r};
   }

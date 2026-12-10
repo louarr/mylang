@@ -10,13 +10,16 @@ using ExprPtr = std::unique_ptr<Expr>;
 using StmtPtr = std::unique_ptr<Stmt>;
 using TypeAnnPtr = std::unique_ptr<TypeAnn>;
 
-// Surface type syntax: int | float | bool | str | Name | Name[T, ...] | [T] | {K: V}
+// Surface type syntax: int | float | bool | str | Name | Name[T, ...] | [T] | {K: V} | fn(T1, T2) -> R
 struct TypeAnn {
   std::string name;               // non-empty => named type (int, Point, …)
   std::vector<TypeAnnPtr> type_args;  // non-empty => generic instantiation
   TypeAnnPtr elem;                // set => array of elem
   TypeAnnPtr key;                 // set (with val) => dict {key: val}
   TypeAnnPtr val;
+  bool is_func = false;           // true => fn(fn_params...) -> fn_ret
+  std::vector<TypeAnnPtr> fn_params;
+  TypeAnnPtr fn_ret;              // nullptr => void
 };
 
 struct Expr {
@@ -77,6 +80,17 @@ struct ArrayLit : Expr {
 struct DictLit : Expr {
   std::vector<std::pair<ExprPtr, ExprPtr>> entries;
 };
+struct ParamDef {
+  std::string name;
+  TypeAnnPtr ann;
+};
+
+struct Lambda : Expr {
+  std::vector<ParamDef> params;
+  TypeAnnPtr ret_ann;  // optional
+  std::vector<StmtPtr> body;
+};
+
 struct Range : Expr {
   ExprPtr start;
   ExprPtr end_excl;
@@ -196,11 +210,6 @@ struct StructDef {
   std::vector<FieldDef> fields;
   int line = 0;
   std::string source_file;
-};
-
-struct ParamDef {
-  std::string name;
-  TypeAnnPtr ann;
 };
 
 struct FunctionDef {

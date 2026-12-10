@@ -249,8 +249,129 @@ class Infer {
   std::unordered_map<std::string, TypePtr> struct_types;
   std::unordered_map<std::string, TypePtr> enum_types;
   std::unordered_map<std::string, TypePtr> const_types;
+  std::unordered_set<std::string> local_names;
+  std::unordered_map<const Lambda*, LambdaInfo> lambdas;
   std::string cur_mod_prefix;
   TypePtr cur_ret_type;
+
+  static void collect_free_expr(const Expr* e,
+                                const std::unordered_set<std::string>& bound,
+                                std::vector<std::string>& out,
+                                std::unordered_set<std::string>& seen) {
+    if (!e) return;
+    if (auto* nm = dynamic_cast<const Name*>(e)) {
+      if (!bound.count(nm->id) && seen.insert(nm->id).second)
+        out.push_back(nm->id);
+      return;
+    }
+    if (auto* u = dynamic_cast<const UnaryOp*>(e)) {
+      collect_free_expr(u->operand.get(), bound, out, seen);
+    } else if (auto* b = dynamic_cast<const BinOp*>(e)) {
+      collect_free_expr(b->left.get(), bound, out, seen);
+      collect_free_expr(b->right.get(), bound, out, seen);
+    } else if (auto* c = dynamic_cast<const Call*>(e)) {
+      collect_free_expr(c->func.get(), bound, out, seen);
+      for (const auto& a : c->args) collect_free_expr(a.get(), bound, out, seen);
+    } else if (auto* ix = dynamic_cast<const Index*>(e)) {
+      collect_free_expr(ix->base.get(), bound, out, seen);
+      collect_free_expr(ix->index.get(), bound, out, seen);
+    } else if (auto* sl = dynamic_cast<const Slice*>(e)) {
+      collect_free_expr(sl->base.get(), bound, out, seen);
+      collect_free_expr(sl->start.get(), bound, out, seen);
+      collect_free_expr(sl->end_excl.get(), bound, out, seen);
+    } else if (auto* fg = dynamic_cast<const FieldGet*>(e)) {
+      collect_free_expr(fg->base.get(), bound, out, seen);
+    } else if (auto* tr = dynamic_cast<const TryExpr*>(e)) {
+      collect_free_expr(tr->operand.get(), bound, out, seen);
+    } else if (auto* al = dynamic_cast<const ArrayLit*>(e)) {
+      for (const auto& el : al->elems)
+        collect_free_expr(el.get(), bound, out, seen);
+    } else if (auto* dl = dynamic_cast<const DictLit*>(e)) {
+      for (const auto& [k, v] : dl->entries) {
+        collect_free_expr(k.get(), bound, out, seen);
+        collect_free_expr(v.get(), bound, out, seen);
+      }
+    } else if (auto* rg = dynamic_cast<const Range*>(e)) {
+      collect_free_expr(rg->start.get(), bound, out, seen);
+      collect_free_expr(rg->end_excl.get(), bound, out, seen);
+    } else if (auto* lam = dynamic_cast<const Lambda*>(e)) {
+      auto inner_bound = bound;
+      for (const auto& p : lam->params) inner_bound.insert(p.name);
+      collect_free_stmts(lam->body, inner_bound, out, seen);
+    }
+  }
+
+  static void collect_free_stmts(const std::vector<StmtPtr>& stmts,
+                                 std::unordered_set<std::string>& bound,
+                                 std::vector<std::string>& out,
+                                 std::unordered_set<std::string>& seen) {
+    for (const auto& sp : stmts) {
+      const Stmt* s = sp.get();
+      if (auto* es = dynamic_cast<const ExprStmt*>(s)) {
+        collect_free_expr(es->expr.get(), bound, out, seen);
+      } else if (auto* l = dynamic_cast<const Let*>(s)) {
+        collect_free_expr(l->value.get(), bound, out, seen);
+        bound.insert(l->name);
+      } else if (auto* a = dynamic_cast<const Assign*>(s)) {
+        if (!bound.count(a->name) && seen.insert(a->name).second)
+          out.push_back(a->name);
+        collect_free_expr(a->value.get(), bound, out, seen);
+      } else if (auto* a = dynamic_cast<const AugAssign*>(s)) {
+        if (!bound.count(a->name) && seen.insert(a->name).second)
+          out.push_back(a->name);
+        collect_free_expr(a->value.get(), bound, out, seen);
+      } else if (auto* a = dynamic_cast<const IndexAssign*>(s)) {
+        collect_free_expr(a->base.get(), bound, out, seen);
+        collect_free_expr(a->index.get(), bound, out, seen);
+        collect_free_expr(a->value.get(), bound, out, seen);
+      } else if (auto* a = dynamic_cast<const FieldAssign*>(s)) {
+        collect_free_expr(a->base.get(), bound, out, seen);
+        collect_free_expr(a->value.get(), bound, out, seen);
+      } else if (auto* r = dynamic_cast<const Return*>(s)) {
+        collect_free_expr(r->value.get(), bound, out, seen);
+      } else if (auto* d = dynamic_cast<const Defer*>(s)) {
+        std::vector<StmtPtr> dummy;
+        // walk single stmt without moving
+        const Stmt* ds = d->stmt.get();
+        if (auto* es2 = dynamic_cast<const ExprStmt*>(ds))
+          collect_free_expr(es2->expr.get(), bound, out, seen);
+        else if (auto* a2 = dynamic_cast<const Assign*>(ds)) {
+          if (!bound.count(a2->name) && seen.insert(a2->name).second)
+            out.push_back(a2->name);
+          collect_free_expr(a2->value.get(), bound, out, seen);
+        }
+      } else if (auto* i = dynamic_cast<const If*>(s)) {
+        collect_free_expr(i->cond.get(), bound, out, seen);
+        auto b1 = bound;
+        collect_free_stmts(i->then_body, b1, out, seen);
+        for (const auto& [ec, eb] : i->elifs) {
+          collect_free_expr(ec.get(), bound, out, seen);
+          auto bi = bound;
+          collect_free_stmts(eb, bi, out, seen);
+        }
+        auto b2 = bound;
+        collect_free_stmts(i->else_body, b2, out, seen);
+      } else if (auto* w = dynamic_cast<const While*>(s)) {
+        collect_free_expr(w->cond.get(), bound, out, seen);
+        auto bw = bound;
+        collect_free_stmts(w->body, bw, out, seen);
+      } else if (auto* f = dynamic_cast<const For*>(s)) {
+        collect_free_expr(f->iterable.get(), bound, out, seen);
+        auto bf = bound;
+        bf.insert(f->var);
+        collect_free_stmts(f->body, bf, out, seen);
+      } else if (auto* m = dynamic_cast<const Match*>(s)) {
+        collect_free_expr(m->scrutinee.get(), bound, out, seen);
+        for (const auto& arm : m->arms) {
+          auto bm = bound;
+          for (const auto& bn : arm.pat.bindings) {
+            if (bn != "_") bm.insert(bn);
+          }
+          collect_free_stmts(arm.body, bm, out, seen);
+        }
+      }
+    }
+  }
 
   TypePtr find_enum(const std::string& name) {
     auto it = enum_types.find(name);
@@ -284,6 +405,14 @@ class Infer {
 
   TypePtr resolve_ann(const TypeAnn* a, int line = 0) {
     if (!a) return fresh();
+    if (a->is_func) {
+      auto ft = Type::make(TypeKind::Func);
+      for (const auto& fp : a->fn_params)
+        ft->params.push_back(resolve_ann(fp.get(), line));
+      ft->ret = a->fn_ret ? resolve_ann(a->fn_ret.get(), line)
+                          : Type::make(TypeKind::Void);
+      return ft;
+    }
     if (a->elem) {
       auto arr = Type::make(TypeKind::Array);
       arr->elem = resolve_ann(a->elem.get(), line);
@@ -319,7 +448,62 @@ class Infer {
     type_error(line, "unknown type '" + a->name + "'");
   }
 
+  TypePtr infer_lambda(std::unordered_map<std::string, TypePtr>& env,
+                       Lambda* lam, TypePtr expected_fn = nullptr) {
+    auto ft = Type::make(TypeKind::Func);
+    TypePtr exp = expected_fn ? resolve(expected_fn) : nullptr;
+    for (size_t i = 0; i < lam->params.size(); ++i) {
+      TypePtr pt = lam->params[i].ann
+                       ? resolve_ann(lam->params[i].ann.get(), lam->line)
+                       : fresh();
+      if (exp && exp->kind == TypeKind::Func &&
+          exp->params.size() == lam->params.size()) {
+        unify(pt, exp->params[i], lam->line);
+      }
+      ft->params.push_back(pt);
+    }
+    ft->ret = lam->ret_ann ? resolve_ann(lam->ret_ann.get(), lam->line) : fresh();
+    if (exp && exp->kind == TypeKind::Func) {
+      unify(ft->ret, exp->ret, lam->line);
+    }
+
+    // Determine captured outer local variables in deterministic order.
+    std::unordered_set<std::string> bound;
+    for (const auto& p : lam->params) bound.insert(p.name);
+    std::vector<std::string> free_vars;
+    std::unordered_set<std::string> seen;
+    collect_free_stmts(lam->body, bound, free_vars, seen);
+    LambdaInfo info;
+    info.type = ft;
+    for (const auto& fv : free_vars) {
+      if (local_names.count(fv) && env.count(fv)) {
+        info.captures.emplace_back(fv, env[fv]);
+      }
+    }
+
+    auto inner_env = env;
+    auto saved_locals = local_names;
+    auto saved_ret = cur_ret_type;
+    for (size_t i = 0; i < lam->params.size(); ++i) {
+      inner_env[lam->params[i].name] = ft->params[i];
+      local_names.insert(lam->params[i].name);
+    }
+    cur_ret_type = ft->ret;
+    for (auto& st : lam->body) check_stmt(inner_env, st.get(), ft->ret, false);
+    cur_ret_type = saved_ret;
+    local_names = std::move(saved_locals);
+
+    if (resolve(ft->ret)->kind == TypeKind::Var)
+      unify(ft->ret, Type::make(TypeKind::Void), lam->line);
+
+    lambdas[lam] = std::move(info);
+    return resolve(ft);
+  }
+
   TypePtr infer_expr(std::unordered_map<std::string, TypePtr>& env, Expr* e) {
+    if (auto* lam = dynamic_cast<Lambda*>(e)) {
+      return infer_lambda(env, lam);
+    }
     if (auto* n = dynamic_cast<IntLit*>(e)) {
       (void)n;
       return Type::make(TypeKind::Int);
@@ -552,8 +736,6 @@ class Infer {
         return resolve(et);
       }
       std::string qname = callee_name(c->func.get());
-      if (qname.empty() && !dynamic_cast<FieldGet*>(c->func.get()))
-        type_error(c->line, "only direct calls supported");
       if (qname == "is_null") {
         if (c->args.size() != 1)
           type_error(c->line, "is_null expects one argument");
@@ -753,7 +935,7 @@ class Infer {
           type_error(c->line, "fn_ptr expects one function argument");
         std::string fname = callee_name(c->args[0].get());
         auto it = env.find(fname);
-        if (fname.empty() || it == env.end() ||
+        if (fname.empty() || it == env.end() || local_names.count(fname) ||
             resolve(it->second)->kind != TypeKind::Func)
           type_error(c->line, "fn_ptr expects a top-level function name");
         if (resolve(it->second)->is_dyn)
@@ -1204,8 +1386,13 @@ class Infer {
                 type_error(c->line, "wrong arity calling method '" + mkey + "'");
               unify(bt, ft->params[0], c->line);
               for (size_t i = 0; i < c->args.size(); ++i) {
-                auto at = infer_expr(env, c->args[i].get());
                 auto pt = resolve(ft->params[i + 1]);
+                TypePtr at;
+                if (auto* lam = dynamic_cast<Lambda*>(c->args[i].get());
+                    lam && pt->kind == TypeKind::Func)
+                  at = infer_lambda(env, lam, pt);
+                else
+                  at = infer_expr(env, c->args[i].get());
                 if (pt->kind == TypeKind::Usize)
                   check_usize_arg(at, c->line);
                 else if (pt->kind == TypeKind::I64)
@@ -1219,7 +1406,43 @@ class Infer {
             }
           }
         }
-        type_error(c->line, "undefined function '" + qname + "'");
+        // If c->func is a bare undefined Name, report undefined function.
+        if (dynamic_cast<Name*>(c->func.get()))
+          type_error(c->line, "undefined function '" + qname + "'");
+        // Otherwise, evaluate c->func as a first-class function expression
+        // (e.g. ops[0](x), make_adder(10)(5), obj.cb(x), (fn(x) => x)(1)).
+        auto ft = resolve(infer_expr(env, c->func.get()));
+        if (ft->kind == TypeKind::Var) {
+          auto fn_t = Type::make(TypeKind::Func);
+          for (size_t i = 0; i < c->args.size(); ++i)
+            fn_t->params.push_back(infer_expr(env, c->args[i].get()));
+          fn_t->ret = fresh();
+          unify(ft, fn_t, c->line);
+          return resolve(fn_t->ret);
+        }
+        if (ft->kind != TypeKind::Func)
+          type_error(c->line, "expression of type '" + type_str(ft) +
+                                  "' is not callable");
+        if (ft->params.size() != c->args.size())
+          type_error(c->line, "wrong arity calling function value");
+        for (size_t i = 0; i < c->args.size(); ++i) {
+          auto pt = resolve(ft->params[i]);
+          TypePtr at;
+          if (auto* lam = dynamic_cast<Lambda*>(c->args[i].get());
+              lam && pt->kind == TypeKind::Func)
+            at = infer_lambda(env, lam, pt);
+          else
+            at = infer_expr(env, c->args[i].get());
+          if (pt->kind == TypeKind::Usize)
+            check_usize_arg(at, c->line);
+          else if (pt->kind == TypeKind::I64)
+            check_i64_arg(at, c->line);
+          else if (pt->kind == TypeKind::U8)
+            check_u8_arg(at, c->line);
+          else
+            unify(at, ft->params[i], c->line);
+        }
+        return resolve(ft->ret);
       }
       auto ft = resolve(it->second);
       if (ft->kind != TypeKind::Func)
@@ -1251,8 +1474,13 @@ class Infer {
       if (ft->params.size() != c->args.size())
         type_error(c->line, "wrong arity calling '" + qname + "'");
       for (size_t i = 0; i < c->args.size(); ++i) {
-        auto at = infer_expr(env, c->args[i].get());
         auto pt = resolve(ft->params[i]);
+        TypePtr at;
+        if (auto* lam = dynamic_cast<Lambda*>(c->args[i].get());
+            lam && pt->kind == TypeKind::Func)
+          at = infer_lambda(env, lam, pt);
+        else
+          at = infer_expr(env, c->args[i].get());
         if (pt->kind == TypeKind::Usize)
           check_usize_arg(at, c->line);
         else if (pt->kind == TypeKind::I64)
@@ -1269,6 +1497,11 @@ class Infer {
         std::string qname = nm->id + "." + fg->field;
         auto cit = const_types.find(qname);
         if (cit != const_types.end()) return resolve(cit->second);
+        if (!local_names.count(nm->id)) {
+          auto fit = env.find(qname);
+          if (fit != env.end() && resolve(fit->second)->kind == TypeKind::Func)
+            return resolve(fit->second);
+        }
       }
       if (auto [et, vidx] = resolve_enum_variant(fg, fg->line); et) {
         if (!et->variant_fields[vidx].empty())
@@ -1402,7 +1635,12 @@ class Infer {
     if (auto* l = dynamic_cast<Let*>(s)) {
       if (l->ann) {
         auto want = resolve_ann(l->ann.get(), sl);
-        auto got = infer_expr(env, l->value.get());
+        TypePtr got;
+        if (auto* lam = dynamic_cast<Lambda*>(l->value.get());
+            lam && resolve(want)->kind == TypeKind::Func)
+          got = infer_lambda(env, lam, resolve(want));
+        else
+          got = infer_expr(env, l->value.get());
         if (resolve(want)->kind == TypeKind::Usize)
           check_usize_arg(got, sl);
         else if (resolve(want)->kind == TypeKind::I64)
@@ -1415,6 +1653,7 @@ class Infer {
       } else {
         env[l->name] = resolve(infer_expr(env, l->value.get()));
       }
+      local_names.insert(l->name);
       return;
     }
     if (auto* a = dynamic_cast<Assign*>(s)) {
@@ -1527,10 +1766,18 @@ class Infer {
       return;
     }
     if (auto* r = dynamic_cast<Return*>(s)) {
-      if (!r->value)
+      if (!r->value) {
         unify(ret, Type::make(TypeKind::Void), sl);
-      else
-        unify(ret, infer_expr(env, r->value.get()), sl);
+      } else {
+        auto rr = resolve(ret);
+        TypePtr vt;
+        if (auto* lam = dynamic_cast<Lambda*>(r->value.get());
+            lam && rr->kind == TypeKind::Func)
+          vt = infer_lambda(env, lam, rr);
+        else
+          vt = infer_expr(env, r->value.get());
+        unify(ret, vt, sl);
+      }
       return;
     }
     if (auto* i = dynamic_cast<If*>(s)) {
@@ -1587,11 +1834,17 @@ class Infer {
                                      std::to_string(vfields.size()) +
                                      " binding(s), got " +
                                      std::to_string(pat.bindings.size()));
+          auto saved_arm_locals = local_names;
           for (size_t i = 0; i < pat.bindings.size(); ++i) {
-            if (pat.bindings[i] != "_")
+            if (pat.bindings[i] != "_") {
               arm_env[pat.bindings[i]] = resolve(vfields[i]);
+              local_names.insert(pat.bindings[i]);
+            }
           }
           covered_variants.insert(vidx);
+          for (auto& st : arm.body) check_stmt(arm_env, st.get(), ret, in_loop);
+          local_names = std::move(saved_arm_locals);
+          continue;
         }
         for (auto& st : arm.body) check_stmt(arm_env, st.get(), ret, in_loop);
       }
@@ -1628,6 +1881,7 @@ class Infer {
           env[f->var] = resolve(arr->elem);
         }
       }
+      local_names.insert(f->var);
       for (auto& st : f->body) check_stmt(env, st.get(), ret, true);
       return;
     }
@@ -1680,7 +1934,7 @@ std::string type_str(const TypePtr& t) {
     case TypeKind::Var:
       return "?" + std::to_string(t->var_id);
     case TypeKind::Func: {
-      std::string s = "(";
+      std::string s = "fn(";
       for (size_t i = 0; i < t->params.size(); ++i) {
         if (i) s += ", ";
         s += type_str(t->params[i]);
@@ -1921,11 +2175,15 @@ TypedProgram typecheck(Program& program) {
       continue;
     }
     auto env = globals;
-    for (size_t i = 0; i < fn.params.size(); ++i)
+    infer.local_names.clear();
+    for (size_t i = 0; i < fn.params.size(); ++i) {
       env[fn.params[i].name] = ft->params[i];
+      infer.local_names.insert(fn.params[i].name);
+    }
     infer.cur_ret_type = ft->ret;
     for (auto& st : fn.body) infer.check_stmt(env, st.get(), ft->ret, false);
     infer.cur_ret_type = nullptr;
+    infer.local_names.clear();
     for (auto& p : ft->params) {
       if (infer.resolve(p)->kind == TypeKind::Var)
         infer.unify(p, Type::make(TypeKind::Int));
@@ -1974,6 +2232,21 @@ TypedProgram typecheck(Program& program) {
     type_error(0, "main must return int");
   if (!main_t->params.empty())
     type_error(0, "main must take no parameters");
+
+  for (auto& [lam_ptr, info] : infer.lambdas) {
+    for (auto& p : info.type->params) {
+      if (infer.resolve(p)->kind == TypeKind::Var)
+        infer.unify(p, Type::make(TypeKind::Int));
+    }
+    if (infer.resolve(info.type->ret)->kind == TypeKind::Var)
+      infer.unify(info.type->ret, Type::make(TypeKind::Void));
+    LambdaInfo resolved_info;
+    resolved_info.type = infer.resolve(info.type);
+    for (auto& [cname, ct] : info.captures) {
+      resolved_info.captures.emplace_back(cname, infer.resolve(ct));
+    }
+    out.lambda_info[lam_ptr] = std::move(resolved_info);
+  }
 
   out.globals = globals;
   return out;

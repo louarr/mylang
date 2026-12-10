@@ -1,0 +1,45 @@
+# Standard generic higher-order collection utilities.
+
+def map[A, B](xs: [A], f: fn(A) -> B) -> [B]
+    let out: [B] = []
+    for x in xs
+        out.push(f(x))
+    end
+    return out
+end
+
+def filter[T](xs: [T], pred: fn(T) -> bool) -> [T]
+    let out: [T] = []
+    for x in xs
+        if pred(x)
+            out.push(x)
+        end
+    end
+    return out
+end
+
+def reduce[A, B](xs: [A], init: B, f: fn(B, A) -> B) -> B
+    let acc: B = init
+    for x in xs
+        acc = f(acc, x)
+    end
+    return acc
+end
+
+def any[T](xs: [T], pred: fn(T) -> bool) -> bool
+    for x in xs
+        if pred(x)
+            return true
+        end
+    end
+    return false
+end
+
+def all[T](xs: [T], pred: fn(T) -> bool) -> bool
+    for x in xs
+        if not pred(x)
+            return false
+        end
+    end
+    return true
+end

@@ -550,7 +550,6 @@ Not implemented (document when added):
 - Selective imports (import only some symbols from a module)
 - Classes / inheritance
 - Traits / interfaces / dynamic dispatch (compile-time monomorphized generics are supported)
-- Closures / nested `def`
 - Sets
 - Exceptions
 - Parallelism
@@ -572,6 +571,7 @@ Not implemented (document when added):
 - Methods on structs and enums (`def Type.method(self, ...)` with chained calls), builtin method syntax on arrays/dicts/strings (`xs.push`, `xs.pop`, `xs.len`, `xs.cap`, `m.has`, `m.get`, `m.del`, `m.keys`, `m.values`, `m.len`, `s.len`), `in` / `not in` membership operator on dicts and strings, and postfix `?` error propagation across matching or distinct Result-like enums (`Ok`/`Err`, running `defer` on early `Err` return)
 - Deterministic memory management (`src/runtime/mylang_mem.c`, `lib.mem`): unified tracked allocator (`mylang_alloc`/`mylang_calloc`/`mylang_realloc`/`mylang_free`), explicit `.free()` on arrays `[T]` and dicts `{K: V}`, nested scoped bump arenas (`mem.arena_push`, `mem.arena_pop`, `mem.arena_reset`, `mem.persist_str`) with golden-ratio block growth, and runtime allocation stats (`mem.live_allocs`, `mem.live_bytes`, `mem.total_allocs`, `mem.arena_used`, `mem.arena_depth`)
 - Parametric generics via AST-level monomorphization (`src/monomorph.hpp`/`src/monomorph.cpp`): generic `struct Box[T]`, `enum Option[T]` / `enum Result[T, E]`, `def f[T](...)`, and generic methods `def Box[T].get(self) -> T`, including qualified module generics (`import lib.result`), nested generic types (`Box[result.Option[int]]`), generic `match` patterns, `sizeof(Box[int])`, and `?` propagation across distinct `Result[T, E]` instantiations; standard `lib.result` module (`examples/lib/result.myl`)
+- First-class functions & closures: `fn(T1, T2) -> R` function types, single-expression (`fn(x) => expr`) and multi-statement (`fn(x: int) -> int ... end`) lambdas with bidirectional parameter type inference, nested `def` closures, first-class top-level and qualified module functions (with zero-allocation thunks), heap-backed mutable capture environments (`%Closure = { code_ptr, env_ptr }` allocated via `mylang_alloc`), indirect calls on variables/arrays/dicts/struct fields/returned closures, and generic higher-order `lib.iter` (`map`, `filter`, `reduce`, `any`, `all`)
 
 ### 0.17.0
 

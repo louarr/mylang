@@ -345,6 +345,33 @@ class Parser {
       s->value = parse_expr();
       return s;
     }
+    if (check(TokKind::Def)) {
+      // Nested def desugars to: let name = fn(params...) [-> ret] body end
+      advance();
+      Token fn_name = expect(TokKind::Ident, "expected nested function name");
+      auto lam = std::make_unique<Lambda>();
+      lam->line = line;
+      expect(TokKind::LParen, "expected '(' after nested function name");
+      if (!check(TokKind::RParen)) {
+        while (true) {
+          Token pn = expect(TokKind::Ident, "expected parameter name");
+          TypeAnnPtr ann;
+          if (match(TokKind::Colon)) ann = parse_type_ann();
+          lam->params.push_back({pn.value, std::move(ann)});
+          if (!match(TokKind::Comma)) break;
+        }
+      }
+      expect(TokKind::RParen, "expected ')' after nested function parameters");
+      if (match(TokKind::Arrow)) lam->ret_ann = parse_type_ann();
+      skip_nl();
+      lam->body = parse_block({TokKind::End});
+      expect(TokKind::End, "expected 'end' to close nested function");
+      auto s = std::make_unique<Let>();
+      s->line = line;
+      s->name = fn_name.value;
+      s->value = std::move(lam);
+      return s;
+    }
     if (check(TokKind::If)) return parse_if();
     if (check(TokKind::Match)) return parse_match();
     if (check(TokKind::While)) return parse_while();
@@ -943,7 +970,8 @@ class Parser {
       return false;
     }
     bool compound = args.size() > 1 || args[0]->elem != nullptr ||
-                    args[0]->key != nullptr || !args[0]->type_args.empty();
+                    args[0]->key != nullptr || !args[0]->type_args.empty() ||
+                    args[0]->is_func;
     if (followed_by_call || compound) {
       out = std::move(args);
       return true;
@@ -953,6 +981,21 @@ class Parser {
   }
 
   TypeAnnPtr parse_type_ann() {
+    if (match(TokKind::Fn)) {
+      auto t = std::make_unique<TypeAnn>();
+      t->is_func = true;
+      expect(TokKind::LParen, "expected '(' after 'fn' in function type");
+      if (!check(TokKind::RParen)) {
+        while (true) {
+          t->fn_params.push_back(parse_type_ann());
+          if (!match(TokKind::Comma)) break;
+          if (check(TokKind::RParen)) break;
+        }
+      }
+      expect(TokKind::RParen, "expected ')' in function type");
+      if (match(TokKind::Arrow)) t->fn_ret = parse_type_ann();
+      return t;
+    }
     if (match(TokKind::LBracket)) {
       auto t = std::make_unique<TypeAnn>();
       t->elem = parse_type_ann();
@@ -988,6 +1031,34 @@ class Parser {
 
   ExprPtr parse_primary() {
     int line = cur().line;
+    if (match(TokKind::Fn)) {
+      auto lam = std::make_unique<Lambda>();
+      lam->line = line;
+      expect(TokKind::LParen, "expected '(' after 'fn'");
+      if (!check(TokKind::RParen)) {
+        while (true) {
+          Token pn = expect(TokKind::Ident, "expected parameter name");
+          TypeAnnPtr ann;
+          if (match(TokKind::Colon)) ann = parse_type_ann();
+          lam->params.push_back({pn.value, std::move(ann)});
+          if (!match(TokKind::Comma)) break;
+          if (check(TokKind::RParen)) break;
+        }
+      }
+      expect(TokKind::RParen, "expected ')' after lambda parameters");
+      if (match(TokKind::Arrow)) lam->ret_ann = parse_type_ann();
+      if (match(TokKind::FatArrow)) {
+        auto ret = std::make_unique<Return>();
+        ret->line = cur().line;
+        ret->value = parse_expr();
+        lam->body.push_back(std::move(ret));
+      } else {
+        skip_nl();
+        lam->body = parse_block({TokKind::End});
+        expect(TokKind::End, "expected 'end' to close fn");
+      }
+      return lam;
+    }
     if (match(TokKind::True)) {
       auto e = std::make_unique<BoolLit>();
       e->line = line;

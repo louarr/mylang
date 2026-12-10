@@ -1,0 +1,9 @@
+def apply(f: fn(int) -> int, x: int) -> int
+    return f(x)
+end
+
+def main() -> int
+    let bad = fn(s: str) -> int => s.len()
+    print(apply(bad, 10))
+    return 0
+end

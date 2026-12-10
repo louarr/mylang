@@ -1,0 +1,106 @@
+import lib.math
+import lib.iter
+
+struct Button
+    label: str
+    on_click: fn(int) -> int
+end
+
+def triple(x: int) -> int
+    return x * 3
+end
+
+def add(a: int, b: int) -> int
+    return a + b
+end
+
+def apply(f: fn(int) -> int, x: int) -> int
+    return f(x)
+end
+
+def make_adder(n: int) -> fn(int) -> int
+    return fn(x) => x + n
+end
+
+def make_counter(start: int) -> fn() -> int
+    let n = start
+    return fn() -> int
+        n += 1
+        return n
+    end
+end
+
+def make_linear(m: int) -> fn(int) -> fn(int) -> int
+    return fn(b: int) -> fn(int) -> int
+        return fn(x: int) => m * x + b
+    end
+end
+
+def run_void(cb: fn(int) -> void, x: int)
+    cb(x)
+end
+
+def main() -> int
+    # 1. Top-level and qualified functions as first-class values
+    print(apply(triple, 7))
+    print(apply(math.square, 6))
+
+    # 2. Single-expression and block lambdas + nested def
+    let dbl = fn(x: int) => x * 2
+    print(dbl(21))
+
+    let base = 10
+    def add_base(x: int) -> int
+        let tmp = x + base
+        return tmp
+    end
+    print(add_base(5))
+
+    # 3. Returning closures + immediate call
+    let add10 = make_adder(10)
+    print(add10(5))
+    print(make_adder(100)(23))
+
+    # 4. Stateful mutable closures (independent environments)
+    let c1 = make_counter(100)
+    let c2 = make_counter(0)
+    print(c1())
+    print(c1())
+    print(c2())
+    print(c1())
+
+    # 5. Nested closures (curried linear function: 3*4 + 10 = 22)
+    print(make_linear(3)(10)(4))
+
+    # 6. Generic higher-order functions (lib.iter) with inferred lambda params
+    let nums = [1, 2, 3, 4, 5]
+    let doubled = iter.map[int, int](nums, fn(x) => x * 2)
+    let evens = iter.filter[int](nums, fn(x) => x % 2 == 0)
+    let total = iter.reduce[int, int](doubled, 0, fn(acc, x) => acc + x)
+    print(total)
+    print(evens.len())
+    print(iter.any[int](nums, fn(x) => x > 4))
+    print(iter.all[int](nums, fn(x) => x > 0))
+
+    # 7. Array of functions/closures
+    let ops: [fn(int, int) -> int] = [add, fn(a: int, b: int) => a - b, fn(a: int, b: int) => a * b]
+    print(ops[0](10, 3))
+    print(ops[1](10, 3))
+    print(ops[2](10, 3))
+
+    # 8. Struct callback field
+    let scale = 4
+    let btn = Button("go", fn(v: int) => v * scale)
+    print(btn.on_click(5))
+
+    # 9. Dict of closures
+    let dispatch = {"inc": fn(x: int) => x + 1, "dec": fn(x: int) => x - 1}
+    print(dispatch["inc"](41))
+    print(dispatch["dec"](41))
+
+    # 10. IIFE + void lambda
+    print((fn(x: int) => x + 100)(23))
+    run_void(fn(x) => print(x + 1), 99)
+
+    return 0
+end

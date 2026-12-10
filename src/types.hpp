@@ -69,6 +69,11 @@ struct TypedConst {
   TypePtr type;
 };
 
+struct LambdaInfo {
+  TypePtr type;
+  std::vector<std::pair<std::string, TypePtr>> captures;
+};
+
 struct TypedProgram {
   std::vector<TypedStruct> structs;
   std::vector<TypedEnum> enums;
@@ -78,6 +83,7 @@ struct TypedProgram {
   std::unordered_map<std::string, TypePtr> struct_types;
   std::unordered_map<std::string, TypePtr> enum_types;
   std::unordered_map<std::string, TypePtr> const_types;
+  std::unordered_map<const Lambda*, LambdaInfo> lambda_info;
 };
 
 std::string type_str(const TypePtr& t);
