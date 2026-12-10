@@ -644,12 +644,32 @@ class Parser {
         expect(TokKind::RParen, "expected ')'");
         e = std::move(c);
       } else if (match(TokKind::LBracket)) {
-        auto ix = std::make_unique<Index>();
-        ix->line = e->line;
-        ix->base = std::move(e);
-        ix->index = parse_expr();
-        expect(TokKind::RBracket, "expected ']'");
-        e = std::move(ix);
+        if (match(TokKind::DotDot)) {
+          auto sl = std::make_unique<Slice>();
+          sl->line = e->line;
+          sl->base = std::move(e);
+          if (!check(TokKind::RBracket)) sl->end_excl = parse_expr();
+          expect(TokKind::RBracket, "expected ']'");
+          e = std::move(sl);
+        } else {
+          ExprPtr first = parse_expr();
+          if (match(TokKind::DotDot)) {
+            auto sl = std::make_unique<Slice>();
+            sl->line = e->line;
+            sl->base = std::move(e);
+            sl->start = std::move(first);
+            if (!check(TokKind::RBracket)) sl->end_excl = parse_expr();
+            expect(TokKind::RBracket, "expected ']'");
+            e = std::move(sl);
+          } else {
+            auto ix = std::make_unique<Index>();
+            ix->line = e->line;
+            ix->base = std::move(e);
+            ix->index = std::move(first);
+            expect(TokKind::RBracket, "expected ']'");
+            e = std::move(ix);
+          }
+        }
       } else if (match(TokKind::Dot)) {
         auto fg = std::make_unique<FieldGet>();
         fg->line = e->line;

@@ -65,7 +65,7 @@ std::string llvm_type(const TypePtr& t) {
     case TypeKind::Ptr:
       return "ptr";
     case TypeKind::Array:
-      return "%Array";  // {i32, ptr}
+      return "%Array";  // {i32 len, i32 cap, ptr data}
     case TypeKind::Struct:
       return llvm_struct_ty_name(t->struct_name);
     case TypeKind::Enum:
@@ -133,7 +133,7 @@ class ModuleGen {
     }
 
     std::ostringstream out;
-    out << "%Array = type { i32, ptr }\n";
+    out << "%Array = type { i32, i32, ptr }\n";
     for (auto& ts : typed_.structs) {
       out << llvm_struct_ty_name(ts.def->name) << " = type { ";
       for (size_t i = 0; i < ts.type->fields.size(); ++i) {
@@ -171,6 +171,18 @@ class ModuleGen {
     out << "declare ptr @mylang_dlsym(ptr, ptr)\n";
     out << "declare i32 @mylang_dlclose(ptr)\n";
     out << "declare void @mylang_ffie_null_abort(ptr)\n";
+    out << "declare i32 @mylang_norm_index(i32, i32)\n";
+    out << "declare void @mylang_arr_slice(ptr, i32, i32, i32, i32, i32, ptr)\n";
+    out << "declare void @mylang_arr_splice(ptr, i32, i32, ptr, i32, ptr)\n";
+    out << "declare void @mylang_arr_concat(ptr, ptr, i32, ptr)\n";
+    out << "declare ptr @mylang_arr_push_slot(ptr, i32)\n";
+    out << "declare ptr @mylang_arr_pop_slot(ptr, i32)\n";
+    out << "declare void @mylang_arr_splice_mut(ptr, i32, i32, ptr, i32)\n";
+    out << "declare ptr @mylang_str_slice(ptr, i32, i32, i32, i32)\n";
+    out << "declare ptr @mylang_str_splice(ptr, i32, i32, ptr)\n";
+    out << "declare i8 @mylang_str_byte_at(ptr, i32)\n";
+    out << "declare void @mylang_str_bytes(ptr, ptr)\n";
+    out << "declare ptr @mylang_bytes_to_str(ptr)\n";
     std::unordered_set<std::string> emitted_extern_syms;
     for (auto& tf : typed_.funcs) {
       if (!tf.def->is_extern || tf.def->is_dyn) continue;
@@ -604,6 +616,56 @@ class ModuleGen {
     return {ty, v};
   }
 
+  std::string llvm_type_from_ann(const FnGen& cg, const TypeAnn* a) const {
+    if (!a) return "";
+    if (a->elem) return "%Array";
+    if (a->name == "int") return "i32";
+    if (a->name == "u8") return "i8";
+    if (a->name == "usize") return "i64";
+    if (a->name == "float") return "double";
+    if (a->name == "bool") return "i1";
+    if (a->name == "str" || a->name == "ptr") return "ptr";
+    if (structs_.count(a->name)) return llvm_struct_ty_name(a->name);
+    std::string mp = mod_prefix_of(cg);
+    if (!mp.empty() && structs_.count(mp + a->name))
+      return llvm_struct_ty_name(mp + a->name);
+    if (auto et = find_enum_cg(cg, a->name)) return llvm_type(et);
+    return "";
+  }
+
+  std::string resolve_array_elem_ty(const FnGen& cg, Expr* arr_expr,
+                                    const std::string& arr_val) const {
+    if (!arr_val.empty()) {
+      auto it = array_elem_ty_.find(arr_val);
+      if (it != array_elem_ty_.end() && !it->second.empty()) return it->second;
+    }
+    if (auto* nm = dynamic_cast<Name*>(arr_expr)) {
+      auto it = cg.array_elem.find(nm->id);
+      if (it != cg.array_elem.end() && !it->second.empty()) return it->second;
+    }
+    if (auto* fg = dynamic_cast<FieldGet*>(arr_expr)) {
+      for (const auto& [sn, st] : structs_) {
+        (void)sn;
+        for (size_t i = 0; i < st->field_names.size(); ++i) {
+          if (st->field_names[i] == fg->field &&
+              st->fields[i]->kind == TypeKind::Array)
+            return llvm_type(st->fields[i]->elem);
+        }
+      }
+    }
+    return "i32";
+  }
+
+  std::string emit_norm_index(FnGen& cg, const std::string& arr,
+                              const std::string& idx) {
+    std::string len = cg.fresh();
+    cg.lines.push_back("  " + len + " = extractvalue %Array " + arr + ", 0");
+    std::string norm = cg.fresh();
+    cg.lines.push_back("  " + norm + " = call i32 @mylang_norm_index(i32 " +
+                       idx + ", i32 " + len + ")");
+    return norm;
+  }
+
   std::pair<std::string, std::string> emit_lvalue_ptr(FnGen& cg, Expr* e) {
     if (auto* nm = dynamic_cast<Name*>(e)) {
       auto it = cg.locals.find(nm->id);
@@ -614,22 +676,18 @@ class ModuleGen {
       return {ty, slot};
     }
     if (auto* ix = dynamic_cast<Index*>(e)) {
-      std::string elem_ty = "i32";
-      if (auto* nm = dynamic_cast<Name*>(ix->base.get())) {
-        if (cg.array_elem.count(nm->id)) elem_ty = cg.array_elem[nm->id];
-      }
       auto [bty, base] = emit_expr(cg, ix->base.get());
       (void)bty;
-      if (array_elem_ty_.count(base)) elem_ty = array_elem_ty_[base];
+      std::string elem_ty = resolve_array_elem_ty(cg, ix->base.get(), base);
       auto [ity, idx] = emit_expr(cg, ix->index.get());
       (void)ity;
-      emit_bounds_check(cg, base, idx);
+      std::string nidx = emit_norm_index(cg, base, idx);
       std::string data = cg.fresh();
       cg.lines.push_back("  " + data + " = extractvalue %Array " + base +
-                         ", 1");
+                         ", 2");
       std::string ptr = cg.fresh();
       cg.lines.push_back("  " + ptr + " = getelementptr inbounds " + elem_ty +
-                         ", ptr " + data + ", i32 " + idx);
+                         ", ptr " + data + ", i32 " + nidx);
       return {elem_ty, ptr};
     }
     if (auto* fg = dynamic_cast<FieldGet*>(e)) {
@@ -696,9 +754,17 @@ class ModuleGen {
         val = t;
       }
       if (ty == "%Array") {
+        std::string ann_et =
+            (l->ann && l->ann->elem)
+                ? llvm_type_from_ann(cg, l->ann->elem.get())
+                : "";
         auto it = array_elem_ty_.find(val);
-        if (it != array_elem_ty_.end()) cg.array_elem[l->name] = it->second;
-        else cg.array_elem[l->name] = "i32";
+        if (!ann_et.empty())
+          cg.array_elem[l->name] = ann_et;
+        else if (it != array_elem_ty_.end() && !it->second.empty())
+          cg.array_elem[l->name] = it->second;
+        else
+          cg.array_elem[l->name] = "";
       }
       auto slot = ensure_local(cg, l->name, ty);
       cg.lines.push_back("  store " + ty + " " + val + ", ptr " + slot);
@@ -749,15 +815,12 @@ class ModuleGen {
       return;
     }
     if (auto* a = dynamic_cast<IndexAssign*>(s)) {
-      std::string elem_ty = "i32";
-      if (auto* nm = dynamic_cast<Name*>(a->base.get())) {
-        if (cg.array_elem.count(nm->id)) elem_ty = cg.array_elem[nm->id];
-      }
       auto [bty, base] = emit_expr(cg, a->base.get());
       (void)bty;
+      std::string elem_ty = resolve_array_elem_ty(cg, a->base.get(), base);
       auto [ity, idx] = emit_expr(cg, a->index.get());
       (void)ity;
-      emit_bounds_check(cg, base, idx);
+      std::string nidx = emit_norm_index(cg, base, idx);
       auto [vty, val] = emit_expr(cg, a->value.get());
       if (elem_ty == "i8" && vty == "i32") {
         std::string t = cg.fresh();
@@ -770,10 +833,10 @@ class ModuleGen {
       }
       std::string data = cg.fresh();
       cg.lines.push_back("  " + data +
-                         " = extractvalue %Array " + base + ", 1");
+                         " = extractvalue %Array " + base + ", 2");
       std::string ptr = cg.fresh();
       cg.lines.push_back("  " + ptr + " = getelementptr inbounds " + elem_ty +
-                         ", ptr " + data + ", i32 " + idx);
+                         ", ptr " + data + ", i32 " + nidx);
       cg.lines.push_back("  store " + elem_ty + " " + val + ", ptr " + ptr);
       return;
     }
@@ -1146,7 +1209,7 @@ class ModuleGen {
     std::string len = cg.fresh();
     cg.lines.push_back("  " + len + " = extractvalue %Array " + arr + ", 0");
     std::string data = cg.fresh();
-    cg.lines.push_back("  " + data + " = extractvalue %Array " + arr + ", 1");
+    cg.lines.push_back("  " + data + " = extractvalue %Array " + arr + ", 2");
 
     auto idx_slot = ensure_local(cg, stmt->var + ".__i", "i32");
     cg.lines.push_back("  store i32 0, ptr " + idx_slot);
@@ -1264,25 +1327,67 @@ class ModuleGen {
       return {fty, v};
     }
     if (auto* ix = dynamic_cast<Index*>(e)) {
-      std::string elem_ty = "i32";
-      if (auto* nm = dynamic_cast<Name*>(ix->base.get())) {
-        if (cg.array_elem.count(nm->id)) elem_ty = cg.array_elem[nm->id];
-      }
       auto [bty, base] = emit_expr(cg, ix->base.get());
-      (void)bty;
-      if (array_elem_ty_.count(base)) elem_ty = array_elem_ty_[base];
       auto [ity, idx] = emit_expr(cg, ix->index.get());
       (void)ity;
-      emit_bounds_check(cg, base, idx);
+      if (bty == "ptr") {
+        std::string b = cg.fresh();
+        cg.lines.push_back("  " + b + " = call i8 @mylang_str_byte_at(ptr " +
+                           base + ", i32 " + idx + ")");
+        return {"i8", b};
+      }
+      std::string elem_ty = resolve_array_elem_ty(cg, ix->base.get(), base);
+      std::string nidx = emit_norm_index(cg, base, idx);
       std::string data = cg.fresh();
       cg.lines.push_back("  " + data +
-                         " = extractvalue %Array " + base + ", 1");
+                         " = extractvalue %Array " + base + ", 2");
       std::string ptr = cg.fresh();
       cg.lines.push_back("  " + ptr + " = getelementptr inbounds " + elem_ty +
-                         ", ptr " + data + ", i32 " + idx);
+                         ", ptr " + data + ", i32 " + nidx);
       std::string v = cg.fresh();
       cg.lines.push_back("  " + v + " = load " + elem_ty + ", ptr " + ptr);
       return {elem_ty, v};
+    }
+    if (auto* sl = dynamic_cast<Slice*>(e)) {
+      auto [bty, base] = emit_expr(cg, sl->base.get());
+      std::string lo = "0", hi = "0";
+      int has_lo = 0, has_hi = 0;
+      if (sl->start) {
+        auto [lty, lv] = emit_expr(cg, sl->start.get());
+        (void)lty;
+        lo = lv;
+        has_lo = 1;
+      }
+      if (sl->end_excl) {
+        auto [hty, hv] = emit_expr(cg, sl->end_excl.get());
+        (void)hty;
+        hi = hv;
+        has_hi = 1;
+      }
+      if (bty == "ptr") {
+        std::string r = cg.fresh();
+        cg.lines.push_back("  " + r + " = call ptr @mylang_str_slice(ptr " +
+                           base + ", i32 " + lo + ", i32 " +
+                           std::to_string(has_lo) + ", i32 " + hi + ", i32 " +
+                           std::to_string(has_hi) + ")");
+        return {"ptr", r};
+      }
+      std::string elem_ty = resolve_array_elem_ty(cg, sl->base.get(), base);
+      int esz = elem_byte_size(elem_ty);
+      std::string src_slot = "%arr.src." + std::to_string(cg.tmp++);
+      std::string out_slot = "%arr.out." + std::to_string(cg.tmp++);
+      hoist_alloca(cg, src_slot, "%Array");
+      hoist_alloca(cg, out_slot, "%Array");
+      cg.lines.push_back("  store %Array " + base + ", ptr " + src_slot);
+      cg.lines.push_back("  call void @mylang_arr_slice(ptr " + src_slot +
+                         ", i32 " + lo + ", i32 " + std::to_string(has_lo) +
+                         ", i32 " + hi + ", i32 " + std::to_string(has_hi) +
+                         ", i32 " + std::to_string(esz) + ", ptr " + out_slot +
+                         ")");
+      std::string res = cg.fresh();
+      cg.lines.push_back("  " + res + " = load %Array, ptr " + out_slot);
+      array_elem_ty_[res] = elem_ty;
+      return {"%Array", res};
     }
     if (auto* a = dynamic_cast<ArrayLit*>(e)) return emit_array(cg, a);
     throw std::runtime_error("unsupported expression in codegen");
@@ -1318,7 +1423,7 @@ class ModuleGen {
   }
 
   std::pair<std::string, std::string> emit_array(FnGen& cg, ArrayLit* a) {
-    std::string elem_ty = "i32";
+    std::string elem_ty;
     std::vector<std::pair<std::string, std::string>> vals;
     for (auto& el : a->elems) {
       auto v = emit_expr(cg, el.get());
@@ -1326,28 +1431,33 @@ class ModuleGen {
       elem_ty = v.first;
     }
     int n = (int)vals.size();
-    std::string bytes = cg.fresh();
-    // size = n * sizeof(elem); use i64
-    int esz = elem_byte_size(elem_ty);
-    cg.lines.push_back("  " + bytes + " = mul i64 " + std::to_string(n) +
-                       ", " + std::to_string(esz));
-    std::string mem = cg.fresh();
-    cg.lines.push_back("  " + mem + " = call ptr @malloc(i64 " + bytes + ")");
-    for (int i = 0; i < n; ++i) {
-      std::string p = cg.fresh();
-      cg.lines.push_back("  " + p + " = getelementptr inbounds " + elem_ty +
-                         ", ptr " + mem + ", i32 " + std::to_string(i));
-      cg.lines.push_back("  store " + elem_ty + " " + vals[i].second +
-                         ", ptr " + p);
+    std::string mem = "null";
+    if (n > 0) {
+      std::string bytes = cg.fresh();
+      int esz = elem_byte_size(elem_ty);
+      cg.lines.push_back("  " + bytes + " = mul i64 " + std::to_string(n) +
+                         ", " + std::to_string(esz));
+      mem = cg.fresh();
+      cg.lines.push_back("  " + mem + " = call ptr @malloc(i64 " + bytes + ")");
+      for (int i = 0; i < n; ++i) {
+        std::string p = cg.fresh();
+        cg.lines.push_back("  " + p + " = getelementptr inbounds " + elem_ty +
+                           ", ptr " + mem + ", i32 " + std::to_string(i));
+        cg.lines.push_back("  store " + elem_ty + " " + vals[i].second +
+                           ", ptr " + p);
+      }
     }
     std::string arr0 = cg.fresh();
     cg.lines.push_back("  " + arr0 + " = insertvalue %Array undef, i32 " +
                        std::to_string(n) + ", 0");
     std::string arr1 = cg.fresh();
     cg.lines.push_back("  " + arr1 + " = insertvalue %Array " + arr0 +
-                       ", ptr " + mem + ", 1");
-    array_elem_ty_[arr1] = elem_ty;
-    return {"%Array", arr1};
+                       ", i32 " + std::to_string(n) + ", 1");
+    std::string arr2 = cg.fresh();
+    cg.lines.push_back("  " + arr2 + " = insertvalue %Array " + arr1 +
+                       ", ptr " + mem + ", 2");
+    if (!elem_ty.empty()) array_elem_ty_[arr2] = elem_ty;
+    return {"%Array", arr2};
   }
 
   std::pair<std::string, std::string> emit_binop(FnGen& cg, BinOp* b) {
@@ -1395,6 +1505,32 @@ class ModuleGen {
       else
         cg.lines.push_back("  " + r + " = icmp ne i32 " + cmp + ", 0");
       return {"i1", r};
+    }
+
+    if (b->op == "+" && lty == "%Array" && rty == "%Array") {
+      std::string elem_ty;
+      if (array_elem_ty_.count(lv) && !array_elem_ty_[lv].empty())
+        elem_ty = array_elem_ty_[lv];
+      else if (array_elem_ty_.count(rv) && !array_elem_ty_[rv].empty())
+        elem_ty = array_elem_ty_[rv];
+      else
+        elem_ty = resolve_array_elem_ty(cg, b->left.get(), lv);
+      int esz = elem_byte_size(elem_ty);
+      std::string a_slot = "%arr.lhs." + std::to_string(cg.tmp++);
+      std::string b_slot = "%arr.rhs." + std::to_string(cg.tmp++);
+      std::string o_slot = "%arr.cat." + std::to_string(cg.tmp++);
+      hoist_alloca(cg, a_slot, "%Array");
+      hoist_alloca(cg, b_slot, "%Array");
+      hoist_alloca(cg, o_slot, "%Array");
+      cg.lines.push_back("  store %Array " + lv + ", ptr " + a_slot);
+      cg.lines.push_back("  store %Array " + rv + ", ptr " + b_slot);
+      cg.lines.push_back("  call void @mylang_arr_concat(ptr " + a_slot +
+                         ", ptr " + b_slot + ", i32 " + std::to_string(esz) +
+                         ", ptr " + o_slot + ")");
+      std::string res = cg.fresh();
+      cg.lines.push_back("  " + res + " = load %Array, ptr " + o_slot);
+      array_elem_ty_[res] = elem_ty;
+      return {"%Array", res};
     }
 
     if (b->op == "+" && lty == "ptr" && rty == "ptr") {
@@ -1785,7 +1921,7 @@ class ModuleGen {
       auto [aty, aval] = emit_expr(cg, c->args[0].get());
       (void)aty;
       std::string r = cg.fresh();
-      cg.lines.push_back("  " + r + " = extractvalue %Array " + aval + ", 1");
+      cg.lines.push_back("  " + r + " = extractvalue %Array " + aval + ", 2");
       return {"ptr", r};
     }
     if (qname == "sizeof") {
@@ -1835,10 +1971,13 @@ class ModuleGen {
       cg.lines.push_back("  " + a0 + " = insertvalue %Array undef, i32 " + l32 +
                          ", 0");
       std::string a1 = cg.fresh();
-      cg.lines.push_back("  " + a1 + " = insertvalue %Array " + a0 + ", ptr " +
-                         p + ", 1");
-      array_elem_ty_[a1] = "i8";
-      return {"%Array", a1};
+      cg.lines.push_back("  " + a1 + " = insertvalue %Array " + a0 + ", i32 " +
+                         l32 + ", 1");
+      std::string a2 = cg.fresh();
+      cg.lines.push_back("  " + a2 + " = insertvalue %Array " + a1 + ", ptr " +
+                         p + ", 2");
+      array_elem_ty_[a2] = "i8";
+      return {"%Array", a2};
     }
     if (qname == "addr_of") {
       auto [ty, ptr] = emit_lvalue_ptr(cg, c->args[0].get());
@@ -1960,10 +2099,163 @@ class ModuleGen {
     }
     if (qname == "len") {
       auto [aty, aval] = emit_expr(cg, c->args[0].get());
-      (void)aty;
+      if (aty == "ptr") {
+        std::string n64 = cg.fresh();
+        cg.lines.push_back("  " + n64 + " = call i64 @strlen(ptr " + aval +
+                           ")");
+        std::string n32 = cg.fresh();
+        cg.lines.push_back("  " + n32 + " = trunc i64 " + n64 + " to i32");
+        return {"i32", n32};
+      }
       std::string n = cg.fresh();
       cg.lines.push_back("  " + n + " = extractvalue %Array " + aval + ", 0");
       return {"i32", n};
+    }
+    if (qname == "cap") {
+      auto [aty, aval] = emit_expr(cg, c->args[0].get());
+      (void)aty;
+      std::string capv = cg.fresh();
+      cg.lines.push_back("  " + capv + " = extractvalue %Array " + aval +
+                         ", 1");
+      return {"i32", capv};
+    }
+    if (qname == "push") {
+      auto [aty, arr_ptr] = emit_lvalue_ptr(cg, c->args[0].get());
+      (void)aty;
+      auto [vty, vval] = emit_expr(cg, c->args[1].get());
+      std::string elem_ty;
+      if (auto* nm = dynamic_cast<Name*>(c->args[0].get())) {
+        auto it = cg.array_elem.find(nm->id);
+        if (it != cg.array_elem.end() && !it->second.empty())
+          elem_ty = it->second;
+        else {
+          cg.array_elem[nm->id] = vty;
+          elem_ty = vty;
+        }
+      } else {
+        elem_ty = resolve_array_elem_ty(cg, c->args[0].get(), "");
+      }
+      if (elem_ty == "i8" && vty == "i32") {
+        std::string t = cg.fresh();
+        cg.lines.push_back("  " + t + " = trunc i32 " + vval + " to i8");
+        vval = t;
+      } else if (elem_ty == "i64" && vty == "i32") {
+        std::string z = cg.fresh();
+        cg.lines.push_back("  " + z + " = zext i32 " + vval + " to i64");
+        vval = z;
+      }
+      int esz = elem_byte_size(elem_ty);
+      std::string slot = cg.fresh();
+      cg.lines.push_back("  " + slot +
+                         " = call ptr @mylang_arr_push_slot(ptr " + arr_ptr +
+                         ", i32 " + std::to_string(esz) + ")");
+      cg.lines.push_back("  store " + elem_ty + " " + vval + ", ptr " + slot);
+      return {"void", "0"};
+    }
+    if (qname == "pop") {
+      auto [aty, arr_ptr] = emit_lvalue_ptr(cg, c->args[0].get());
+      (void)aty;
+      std::string elem_ty = resolve_array_elem_ty(cg, c->args[0].get(), "");
+      int esz = elem_byte_size(elem_ty);
+      std::string slot = cg.fresh();
+      cg.lines.push_back("  " + slot +
+                         " = call ptr @mylang_arr_pop_slot(ptr " + arr_ptr +
+                         ", i32 " + std::to_string(esz) + ")");
+      std::string v = cg.fresh();
+      cg.lines.push_back("  " + v + " = load " + elem_ty + ", ptr " + slot);
+      return {elem_ty, v};
+    }
+    if (qname == "splice") {
+      auto [t0, v0] = emit_expr(cg, c->args[0].get());
+      auto [t1, lo] = emit_expr(cg, c->args[1].get());
+      auto [t2, hi] = emit_expr(cg, c->args[2].get());
+      auto [t3, repl] = emit_expr(cg, c->args[3].get());
+      (void)t1;
+      (void)t2;
+      (void)t3;
+      if (t0 == "ptr") {
+        std::string r = cg.fresh();
+        cg.lines.push_back("  " + r + " = call ptr @mylang_str_splice(ptr " +
+                           v0 + ", i32 " + lo + ", i32 " + hi + ", ptr " +
+                           repl + ")");
+        return {"ptr", r};
+      }
+      std::string elem_ty = resolve_array_elem_ty(cg, c->args[0].get(), v0);
+      if (elem_ty == "i32" && array_elem_ty_.count(repl) &&
+          !array_elem_ty_[repl].empty())
+        elem_ty = array_elem_ty_[repl];
+      int esz = elem_byte_size(elem_ty);
+      std::string s_slot = "%sp.src." + std::to_string(cg.tmp++);
+      std::string r_slot = "%sp.rep." + std::to_string(cg.tmp++);
+      std::string o_slot = "%sp.out." + std::to_string(cg.tmp++);
+      hoist_alloca(cg, s_slot, "%Array");
+      hoist_alloca(cg, r_slot, "%Array");
+      hoist_alloca(cg, o_slot, "%Array");
+      cg.lines.push_back("  store %Array " + v0 + ", ptr " + s_slot);
+      cg.lines.push_back("  store %Array " + repl + ", ptr " + r_slot);
+      cg.lines.push_back("  call void @mylang_arr_splice(ptr " + s_slot +
+                         ", i32 " + lo + ", i32 " + hi + ", ptr " + r_slot +
+                         ", i32 " + std::to_string(esz) + ", ptr " + o_slot +
+                         ")");
+      std::string res = cg.fresh();
+      cg.lines.push_back("  " + res + " = load %Array, ptr " + o_slot);
+      array_elem_ty_[res] = elem_ty;
+      return {"%Array", res};
+    }
+    if (qname == "splice_mut") {
+      auto [aty, arr_ptr] = emit_lvalue_ptr(cg, c->args[0].get());
+      (void)aty;
+      auto [t1, lo] = emit_expr(cg, c->args[1].get());
+      auto [t2, hi] = emit_expr(cg, c->args[2].get());
+      auto [t3, repl] = emit_expr(cg, c->args[3].get());
+      (void)t1;
+      (void)t2;
+      (void)t3;
+      std::string elem_ty;
+      if (auto* nm = dynamic_cast<Name*>(c->args[0].get())) {
+        auto it = cg.array_elem.find(nm->id);
+        if (it != cg.array_elem.end() && !it->second.empty())
+          elem_ty = it->second;
+      }
+      if (elem_ty.empty() && array_elem_ty_.count(repl) &&
+          !array_elem_ty_[repl].empty()) {
+        elem_ty = array_elem_ty_[repl];
+        if (auto* nm = dynamic_cast<Name*>(c->args[0].get()))
+          cg.array_elem[nm->id] = elem_ty;
+      }
+      if (elem_ty.empty())
+        elem_ty = resolve_array_elem_ty(cg, c->args[0].get(), "");
+      int esz = elem_byte_size(elem_ty);
+      std::string r_slot = "%spm.rep." + std::to_string(cg.tmp++);
+      hoist_alloca(cg, r_slot, "%Array");
+      cg.lines.push_back("  store %Array " + repl + ", ptr " + r_slot);
+      cg.lines.push_back("  call void @mylang_arr_splice_mut(ptr " + arr_ptr +
+                         ", i32 " + lo + ", i32 " + hi + ", ptr " + r_slot +
+                         ", i32 " + std::to_string(esz) + ")");
+      return {"void", "0"};
+    }
+    if (qname == "str_bytes") {
+      auto [sty, sval] = emit_expr(cg, c->args[0].get());
+      (void)sty;
+      std::string o_slot = "%sb.out." + std::to_string(cg.tmp++);
+      hoist_alloca(cg, o_slot, "%Array");
+      cg.lines.push_back("  call void @mylang_str_bytes(ptr " + sval +
+                         ", ptr " + o_slot + ")");
+      std::string res = cg.fresh();
+      cg.lines.push_back("  " + res + " = load %Array, ptr " + o_slot);
+      array_elem_ty_[res] = "i8";
+      return {"%Array", res};
+    }
+    if (qname == "bytes_to_str") {
+      auto [bty, bval] = emit_expr(cg, c->args[0].get());
+      (void)bty;
+      std::string b_slot = "%bs.in." + std::to_string(cg.tmp++);
+      hoist_alloca(cg, b_slot, "%Array");
+      cg.lines.push_back("  store %Array " + bval + ", ptr " + b_slot);
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = call ptr @mylang_bytes_to_str(ptr " +
+                         b_slot + ")");
+      return {"ptr", r};
     }
     if (qname == "str") {
       auto [aty, aval] = emit_expr(cg, c->args[0].get());

@@ -198,7 +198,7 @@ Types are **mostly inferred**. Optional annotations constrain types at `let`, on
 | `bool` | boolean | `i1` |
 | `str` | null-terminated UTF-8 C string | `ptr` |
 | `ptr` | opaque native pointer (FFI handles, `dlsym` results) | `ptr` |
-| `[T]` | homogeneous array | `%Array = { i32 len, ptr data }` |
+| `[T]` | homogeneous dynamic array (golden-ratio growth) | `%Array = { i32 len, i32 cap, ptr data }` |
 | `StructName` | user-defined record | `%StructName = { …fields… }` |
 | `EnumName` | user-defined enum / tagged union | `i32` (unit-only) or `%EnumName = { i32, [N x i64] }` |
 | `(T1, …) -> R` | function | LLVM function |
@@ -267,18 +267,26 @@ assert(cond)
 
 Trailing commas are allowed in argument lists.
 
-### 5.2 Arrays
+### 5.2 Arrays, slicing, and splicing
 
 ```text
 let xs = [1, 2, 3,]
 xs[0]
+xs[-1]                  # negative indexing (from end)
 xs[i] = 9
+xs[1..3]                # slice (also xs[..hi], xs[lo..], xs[..], negative bounds)
+xs + ys                 # array concatenation
 len(xs)
+cap(xs)
+push(xs, 4)             # in-place append (golden-ratio ~1.618x capacity growth)
+pop(xs)                 # in-place pop
+splice(xs, lo, hi, repl)      # functional splice -> new [T]
+splice_mut(xs, lo, hi, repl)  # in-place splice on mutable list
 ```
 
-- Indexing is 0-based
-- Out-of-range index aborts the program at runtime
-- Arrays are heap-allocated; element type is homogeneous
+- Indexing is 0-based; negative indices normalize as `len + idx`
+- Out-of-range indices and slice bounds abort the program at runtime
+- Arrays are heap-allocated; element type is homogeneous (see `examples/slice_splice.myl`)
 
 ### 5.3 Strings
 
@@ -286,6 +294,12 @@ len(xs)
 "hello " + "world"
 "a" == "a"
 "a" != "b"
+len(s)                  # byte length
+s[0]                    # byte at index as u8 (supports negative indices)
+s[lo..hi]               # byte-indexed substring slice (supports negative bounds)
+splice(s, lo, hi, repl) # replace/insert/delete substring
+str_bytes(s)            # str -> [u8]
+bytes_to_str(bs)        # [u8] -> str
 ```
 
 ---

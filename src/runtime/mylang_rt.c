@@ -264,3 +264,246 @@ int mylang_fs_flush(void* f) {
   if (!f) return -1;
   return fflush((FILE*)f);
 }
+
+/* ---- Dynamic arrays, slicing, splicing, and string byte helpers ---- */
+
+typedef struct {
+  int32_t len;
+  int32_t cap;
+  void* data;
+} MylangArray;
+
+/* Golden-ratio geometric growth (~1.618x), initial minimum capacity 4. */
+static int32_t mylang_grow_cap(int32_t cap, int32_t needed) {
+  int64_t next = cap < 4 ? 4 : ((int64_t)cap * 1618 + 999) / 1000;
+  while (next < (int64_t)needed) {
+    next = (next * 1618 + 999) / 1000;
+  }
+  return (int32_t)next;
+}
+
+int32_t mylang_norm_index(int32_t idx, int32_t len) {
+  if (idx < 0) idx += len;
+  if (idx < 0 || idx >= len) {
+    printf("array index out of range\n");
+    exit(1);
+  }
+  return idx;
+}
+
+static void mylang_norm_range(int32_t len, int32_t lo, int32_t has_lo,
+                              int32_t hi, int32_t has_hi,
+                              int32_t* out_lo, int32_t* out_hi) {
+  int32_t a = has_lo ? (lo < 0 ? len + lo : lo) : 0;
+  int32_t b = has_hi ? (hi < 0 ? len + hi : hi) : len;
+  if (a < 0 || b < 0 || a > b || b > len) {
+    printf("slice range out of bounds\n");
+    exit(1);
+  }
+  *out_lo = a;
+  *out_hi = b;
+}
+
+void mylang_arr_slice(const MylangArray* src, int32_t lo, int32_t has_lo,
+                      int32_t hi, int32_t has_hi, int32_t elem_sz,
+                      MylangArray* out) {
+  int32_t a = 0, b = 0;
+  mylang_norm_range(src->len, lo, has_lo, hi, has_hi, &a, &b);
+  int32_t n = b - a;
+  void* buf = n > 0 ? malloc((size_t)n * (size_t)elem_sz) : NULL;
+  if (n > 0 && buf && src->data) {
+    memcpy(buf, (const char*)src->data + (size_t)a * (size_t)elem_sz,
+           (size_t)n * (size_t)elem_sz);
+  }
+  out->len = n;
+  out->cap = n;
+  out->data = buf;
+}
+
+void mylang_arr_splice(const MylangArray* src, int32_t lo, int32_t hi,
+                       const MylangArray* repl, int32_t elem_sz,
+                       MylangArray* out) {
+  int32_t a = 0, b = 0;
+  mylang_norm_range(src->len, lo, 1, hi, 1, &a, &b);
+  int32_t tail = src->len - b;
+  int32_t n = a + repl->len + tail;
+  void* buf = n > 0 ? malloc((size_t)n * (size_t)elem_sz) : NULL;
+  if (buf) {
+    char* dst = (char*)buf;
+    if (a > 0 && src->data) {
+      memcpy(dst, src->data, (size_t)a * (size_t)elem_sz);
+      dst += (size_t)a * (size_t)elem_sz;
+    }
+    if (repl->len > 0 && repl->data) {
+      memcpy(dst, repl->data, (size_t)repl->len * (size_t)elem_sz);
+      dst += (size_t)repl->len * (size_t)elem_sz;
+    }
+    if (tail > 0 && src->data) {
+      memcpy(dst, (const char*)src->data + (size_t)b * (size_t)elem_sz,
+             (size_t)tail * (size_t)elem_sz);
+    }
+  }
+  out->len = n;
+  out->cap = n;
+  out->data = buf;
+}
+
+void mylang_arr_concat(const MylangArray* lhs, const MylangArray* rhs,
+                       int32_t elem_sz, MylangArray* out) {
+  int32_t n = lhs->len + rhs->len;
+  void* buf = n > 0 ? malloc((size_t)n * (size_t)elem_sz) : NULL;
+  if (buf) {
+    char* dst = (char*)buf;
+    if (lhs->len > 0 && lhs->data) {
+      memcpy(dst, lhs->data, (size_t)lhs->len * (size_t)elem_sz);
+      dst += (size_t)lhs->len * (size_t)elem_sz;
+    }
+    if (rhs->len > 0 && rhs->data) {
+      memcpy(dst, rhs->data, (size_t)rhs->len * (size_t)elem_sz);
+    }
+  }
+  out->len = n;
+  out->cap = n;
+  out->data = buf;
+}
+
+void* mylang_arr_push_slot(MylangArray* arr, int32_t elem_sz) {
+  int32_t needed = arr->len + 1;
+  if (needed > arr->cap) {
+    int32_t new_cap = mylang_grow_cap(arr->cap, needed);
+    void* next = realloc(arr->data, (size_t)new_cap * (size_t)elem_sz);
+    if (!next) {
+      fprintf(stderr, "out of memory\n");
+      exit(1);
+    }
+    arr->data = next;
+    arr->cap = new_cap;
+  }
+  char* slot = (char*)arr->data + (size_t)arr->len * (size_t)elem_sz;
+  arr->len = needed;
+  return slot;
+}
+
+void* mylang_arr_pop_slot(MylangArray* arr, int32_t elem_sz) {
+  if (arr->len <= 0) {
+    printf("pop from empty array\n");
+    exit(1);
+  }
+  arr->len -= 1;
+  return (char*)arr->data + (size_t)arr->len * (size_t)elem_sz;
+}
+
+void mylang_arr_splice_mut(MylangArray* arr, int32_t lo, int32_t hi,
+                           const MylangArray* repl, int32_t elem_sz) {
+  int32_t a = 0, b = 0;
+  mylang_norm_range(arr->len, lo, 1, hi, 1, &a, &b);
+  int32_t rlen = repl->len;
+  void* rcopy = NULL;
+  const void* rdata = repl->data;
+  if (rlen > 0 && repl->data && repl->data == arr->data) {
+    rcopy = malloc((size_t)rlen * (size_t)elem_sz);
+    if (!rcopy) {
+      fprintf(stderr, "out of memory\n");
+      exit(1);
+    }
+    memcpy(rcopy, repl->data, (size_t)rlen * (size_t)elem_sz);
+    rdata = rcopy;
+  }
+  int32_t tail = arr->len - b;
+  int32_t new_len = a + rlen + tail;
+  if (new_len > arr->cap) {
+    int32_t new_cap = mylang_grow_cap(arr->cap, new_len);
+    void* next = realloc(arr->data, (size_t)new_cap * (size_t)elem_sz);
+    if (!next) {
+      free(rcopy);
+      fprintf(stderr, "out of memory\n");
+      exit(1);
+    }
+    arr->data = next;
+    arr->cap = new_cap;
+  }
+  if (tail > 0 && arr->data) {
+    memmove((char*)arr->data + (size_t)(a + rlen) * (size_t)elem_sz,
+            (const char*)arr->data + (size_t)b * (size_t)elem_sz,
+            (size_t)tail * (size_t)elem_sz);
+  }
+  if (rlen > 0 && rdata && arr->data) {
+    memcpy((char*)arr->data + (size_t)a * (size_t)elem_sz, rdata,
+           (size_t)rlen * (size_t)elem_sz);
+  }
+  arr->len = new_len;
+  free(rcopy);
+}
+
+char* mylang_str_slice(const char* s, int32_t lo, int32_t has_lo,
+                       int32_t hi, int32_t has_hi) {
+  int32_t len = s ? (int32_t)strlen(s) : 0;
+  int32_t a = 0, b = 0;
+  mylang_norm_range(len, lo, has_lo, hi, has_hi, &a, &b);
+  int32_t n = b - a;
+  char* out = (char*)malloc((size_t)n + 1);
+  if (!out) {
+    fprintf(stderr, "out of memory\n");
+    exit(1);
+  }
+  if (n > 0 && s) memcpy(out, s + a, (size_t)n);
+  out[n] = '\0';
+  return out;
+}
+
+char* mylang_str_splice(const char* s, int32_t lo, int32_t hi,
+                        const char* repl) {
+  int32_t len = s ? (int32_t)strlen(s) : 0;
+  int32_t rlen = repl ? (int32_t)strlen(repl) : 0;
+  int32_t a = 0, b = 0;
+  mylang_norm_range(len, lo, 1, hi, 1, &a, &b);
+  int32_t tail = len - b;
+  int32_t n = a + rlen + tail;
+  char* out = (char*)malloc((size_t)n + 1);
+  if (!out) {
+    fprintf(stderr, "out of memory\n");
+    exit(1);
+  }
+  char* dst = out;
+  if (a > 0 && s) {
+    memcpy(dst, s, (size_t)a);
+    dst += a;
+  }
+  if (rlen > 0 && repl) {
+    memcpy(dst, repl, (size_t)rlen);
+    dst += rlen;
+  }
+  if (tail > 0 && s) {
+    memcpy(dst, s + b, (size_t)tail);
+    dst += tail;
+  }
+  *dst = '\0';
+  return out;
+}
+
+uint8_t mylang_str_byte_at(const char* s, int32_t idx) {
+  int32_t len = s ? (int32_t)strlen(s) : 0;
+  int32_t i = mylang_norm_index(idx, len);
+  return (uint8_t)s[i];
+}
+
+void mylang_str_bytes(const char* s, MylangArray* out) {
+  int32_t len = s ? (int32_t)strlen(s) : 0;
+  void* buf = len > 0 ? malloc((size_t)len) : NULL;
+  if (len > 0 && buf && s) memcpy(buf, s, (size_t)len);
+  out->len = len;
+  out->cap = len;
+  out->data = buf;
+}
+
+char* mylang_bytes_to_str(const MylangArray* bs) {
+  int32_t len = bs ? bs->len : 0;
+  char* out = (char*)malloc((size_t)len + 1);
+  if (!out) {
+    fprintf(stderr, "out of memory\n");
+    exit(1);
+  }
+  if (len > 0 && bs->data) memcpy(out, bs->data, (size_t)len);
+  out[len] = '\0';
+  return out;
+}

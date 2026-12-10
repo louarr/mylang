@@ -52,6 +52,11 @@ struct Index : Expr {
   ExprPtr base;
   ExprPtr index;
 };
+struct Slice : Expr {
+  ExprPtr base;
+  ExprPtr start;     // optional (nullptr => 0)
+  ExprPtr end_excl;  // optional (nullptr => len)
+};
 struct FieldGet : Expr {
   ExprPtr base;
   std::string field;

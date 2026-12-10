@@ -34,7 +34,13 @@ const std::unordered_set<std::string>& compiler_reserved_syms() {
         "store_u8",   "load_i32",    "store_i32",    "load_f64",
         "store_f64",  "load_usize",  "store_usize",  "load_ptr",
         "store_ptr",  "array_ptr",   "sizeof",       "addr_of",
-        "fn_ptr",     "u8",          "bytes_from_ptr", "main"};
+        "fn_ptr",     "u8",          "bytes_from_ptr", "cap",
+        "push",       "pop",         "splice",         "splice_mut",
+        "str_bytes",  "bytes_to_str", "mylang_norm_index", "mylang_arr_slice",
+        "mylang_arr_splice", "mylang_arr_concat", "mylang_arr_push_slot",
+        "mylang_arr_pop_slot", "mylang_arr_splice_mut", "mylang_str_slice",
+        "mylang_str_splice", "mylang_str_byte_at", "mylang_str_bytes",
+        "mylang_bytes_to_str", "main"};
     for (const auto& rc : raw_call_specs()) s.insert(rc.name);
     return s;
   }();
@@ -315,12 +321,19 @@ class Infer {
       auto rt = infer_expr(env, b->right.get());
       auto la0 = resolve(lt);
       auto ra0 = resolve(rt);
-      // string concat
+      // string or array concat
       if (b->op == "+") {
         if (la0->kind == TypeKind::String || ra0->kind == TypeKind::String) {
           unify(lt, Type::make(TypeKind::String), b->line);
           unify(rt, Type::make(TypeKind::String), b->line);
           return Type::make(TypeKind::String);
+        }
+        if (la0->kind == TypeKind::Array || ra0->kind == TypeKind::Array) {
+          auto arr = Type::make(TypeKind::Array);
+          arr->elem = fresh();
+          unify(lt, arr, b->line);
+          unify(rt, arr, b->line);
+          return resolve(arr);
         }
       }
       // string equality
@@ -661,10 +674,133 @@ class Infer {
         if (c->args.size() != 1)
           type_error(c->line, "len expects one argument");
         auto t = infer_expr(env, c->args[0].get());
+        if (resolve(t)->kind == TypeKind::String)
+          return Type::make(TypeKind::Int);
         auto arr = Type::make(TypeKind::Array);
         arr->elem = fresh();
         unify(t, arr, c->line);
         return Type::make(TypeKind::Int);
+      }
+      if (qname == "cap") {
+        if (c->args.size() != 1)
+          type_error(c->line, "cap expects one argument");
+        auto t = infer_expr(env, c->args[0].get());
+        auto arr = Type::make(TypeKind::Array);
+        arr->elem = fresh();
+        unify(t, arr, c->line);
+        return Type::make(TypeKind::Int);
+      }
+      if (qname == "push") {
+        if (c->args.size() != 2)
+          type_error(c->line, "push expects two arguments (list, value)");
+        auto check_lv = [&](auto&& self, Expr* target) -> void {
+          if (dynamic_cast<Name*>(target)) return;
+          if (auto* fg = dynamic_cast<FieldGet*>(target)) {
+            self(self, fg->base.get());
+            return;
+          }
+          if (dynamic_cast<Index*>(target)) return;
+          type_error(c->line, "push requires a mutable list variable or field");
+        };
+        check_lv(check_lv, c->args[0].get());
+        auto t = infer_expr(env, c->args[0].get());
+        auto arr = Type::make(TypeKind::Array);
+        arr->elem = fresh();
+        unify(t, arr, c->line);
+        auto elem_r = resolve(arr->elem);
+        auto val_t = infer_expr(env, c->args[1].get());
+        if (elem_r->kind == TypeKind::U8)
+          check_u8_arg(val_t, c->line);
+        else if (elem_r->kind == TypeKind::Usize)
+          check_usize_arg(val_t, c->line);
+        else
+          unify(arr->elem, val_t, c->line);
+        return Type::make(TypeKind::Void);
+      }
+      if (qname == "pop") {
+        if (c->args.size() != 1)
+          type_error(c->line, "pop expects one argument (list)");
+        auto check_lv = [&](auto&& self, Expr* target) -> void {
+          if (dynamic_cast<Name*>(target)) return;
+          if (auto* fg = dynamic_cast<FieldGet*>(target)) {
+            self(self, fg->base.get());
+            return;
+          }
+          if (dynamic_cast<Index*>(target)) return;
+          type_error(c->line, "pop requires a mutable list variable or field");
+        };
+        check_lv(check_lv, c->args[0].get());
+        auto t = infer_expr(env, c->args[0].get());
+        auto arr = Type::make(TypeKind::Array);
+        arr->elem = fresh();
+        unify(t, arr, c->line);
+        return resolve(arr->elem);
+      }
+      if (qname == "splice") {
+        if (c->args.size() != 4)
+          type_error(c->line,
+                     "splice expects four arguments (target, lo, hi, repl)");
+        auto t0 = infer_expr(env, c->args[0].get());
+        unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Int),
+              c->line);
+        unify(infer_expr(env, c->args[2].get()), Type::make(TypeKind::Int),
+              c->line);
+        auto t3 = infer_expr(env, c->args[3].get());
+        if (resolve(t0)->kind == TypeKind::String ||
+            resolve(t3)->kind == TypeKind::String) {
+          unify(t0, Type::make(TypeKind::String), c->line);
+          unify(t3, Type::make(TypeKind::String), c->line);
+          return Type::make(TypeKind::String);
+        }
+        auto arr = Type::make(TypeKind::Array);
+        arr->elem = fresh();
+        unify(t0, arr, c->line);
+        unify(t3, arr, c->line);
+        return resolve(arr);
+      }
+      if (qname == "splice_mut") {
+        if (c->args.size() != 4)
+          type_error(c->line,
+                     "splice_mut expects four arguments (list, lo, hi, repl)");
+        auto check_lv = [&](auto&& self, Expr* target) -> void {
+          if (dynamic_cast<Name*>(target)) return;
+          if (auto* fg = dynamic_cast<FieldGet*>(target)) {
+            self(self, fg->base.get());
+            return;
+          }
+          if (dynamic_cast<Index*>(target)) return;
+          type_error(c->line,
+                     "splice_mut requires a mutable list variable or field");
+        };
+        check_lv(check_lv, c->args[0].get());
+        auto t0 = infer_expr(env, c->args[0].get());
+        unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Int),
+              c->line);
+        unify(infer_expr(env, c->args[2].get()), Type::make(TypeKind::Int),
+              c->line);
+        auto t3 = infer_expr(env, c->args[3].get());
+        auto arr = Type::make(TypeKind::Array);
+        arr->elem = fresh();
+        unify(t0, arr, c->line);
+        unify(t3, arr, c->line);
+        return Type::make(TypeKind::Void);
+      }
+      if (qname == "str_bytes") {
+        if (c->args.size() != 1)
+          type_error(c->line, "str_bytes expects one argument");
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::String),
+              c->line);
+        auto arr = Type::make(TypeKind::Array);
+        arr->elem = Type::make(TypeKind::U8);
+        return arr;
+      }
+      if (qname == "bytes_to_str") {
+        if (c->args.size() != 1)
+          type_error(c->line, "bytes_to_str expects one argument");
+        auto want = Type::make(TypeKind::Array);
+        want->elem = Type::make(TypeKind::U8);
+        unify(infer_expr(env, c->args[0].get()), want, c->line);
+        return Type::make(TypeKind::String);
       }
       if (qname == "assert") {
         if (c->args.size() != 1)
@@ -797,16 +933,32 @@ class Infer {
       auto bt = infer_expr(env, ix->base.get());
       auto it = infer_expr(env, ix->index.get());
       unify(it, Type::make(TypeKind::Int), ix->line);
+      if (resolve(bt)->kind == TypeKind::String)
+        return Type::make(TypeKind::U8);
       auto arr = Type::make(TypeKind::Array);
       arr->elem = fresh();
       unify(bt, arr, ix->line);
       return resolve(arr->elem);
     }
+    if (auto* sl = dynamic_cast<Slice*>(e)) {
+      auto bt = infer_expr(env, sl->base.get());
+      if (sl->start)
+        unify(infer_expr(env, sl->start.get()), Type::make(TypeKind::Int),
+              sl->line);
+      if (sl->end_excl)
+        unify(infer_expr(env, sl->end_excl.get()), Type::make(TypeKind::Int),
+              sl->line);
+      if (resolve(bt)->kind == TypeKind::String)
+        return Type::make(TypeKind::String);
+      auto arr = Type::make(TypeKind::Array);
+      arr->elem = fresh();
+      unify(bt, arr, sl->line);
+      return resolve(arr);
+    }
     if (auto* a = dynamic_cast<ArrayLit*>(e)) {
       auto elem = fresh();
       for (auto& el : a->elems)
         unify(infer_expr(env, el.get()), elem, a->line);
-      if (a->elems.empty()) unify(elem, Type::make(TypeKind::Int), a->line);
       auto arr = Type::make(TypeKind::Array);
       arr->elem = resolve(elem);
       return arr;
