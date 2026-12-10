@@ -1,0 +1,47 @@
+import lib.c_rt
+
+struct Point
+  x: int
+  y: int
+end
+
+struct Box
+  inner: Point
+end
+
+def bump_if(n: int, flag: bool) -> int
+  if flag
+    let p = addr_of(n)
+    store_i32(p, load_i32(p) + 7)
+  end
+  return n
+end
+
+def main() -> int
+  # local variable out-param
+  let x = 10
+  store_i32(addr_of(x), 42)
+  print(x)
+
+  # struct and nested field out-params
+  let b = Box(Point(1, 2))
+  store_i32(addr_of(b.inner.y), 99)
+  print(b.inner.y)
+
+  # array element out-param
+  let arr = [5, 6, 7]
+  store_i32(addr_of(arr[1]), 60)
+  print(arr[1])
+
+  # param promoted inside branch
+  print(bump_if(10, true))
+  print(bump_if(10, false))
+
+  # C memcpy between stack structs via addr_of + sizeof
+  let src = Point(11, 22)
+  let dst = Point(0, 0)
+  let _ = c_rt.memcpy(addr_of(dst), addr_of(src), sizeof(Point))
+  print(dst.x)
+  print(dst.y)
+  return 0
+end

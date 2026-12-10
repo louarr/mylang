@@ -1,0 +1,18 @@
+import lib.c_rt
+
+extern def c_sprintf as "sprintf"(buf: ptr, fmt: str, ...) -> int
+end
+
+def main() -> int
+  let buf = c_rt.malloc(128)
+  let n1 = c_sprintf(buf, "plain")
+  print(n1)
+  print(ptr_to_str(buf))
+
+  let u: usize = 99
+  let n2 = c_sprintf(buf, "%s=%d %.1f %d %llu", "val", 42, 2.5, true, u)
+  print(n2)
+  print(ptr_to_str(buf))
+  c_rt.free(buf)
+  return 0
+end

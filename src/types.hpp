@@ -28,6 +28,8 @@ struct Type {
   std::vector<std::shared_ptr<Type>> fields;  // Struct field types
   std::vector<std::shared_ptr<Type>> params;  // Func
   std::shared_ptr<Type> ret;                  // Func
+  bool is_variadic = false;                   // Func (extern only)
+  bool is_dyn = false;                        // Func (extern dyn def)
 
   static std::shared_ptr<Type> make(TypeKind k) {
     auto t = std::make_shared<Type>();

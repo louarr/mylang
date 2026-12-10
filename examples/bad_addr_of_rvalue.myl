@@ -1,0 +1,4 @@
+def main() -> int
+  let p = addr_of(1 + 2)
+  return 0
+end

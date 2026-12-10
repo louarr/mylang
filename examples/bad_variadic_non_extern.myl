@@ -1,0 +1,7 @@
+def foo(a: int, ...) -> int
+  return a
+end
+
+def main() -> int
+  return 0
+end

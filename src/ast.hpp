@@ -102,6 +102,9 @@ struct Return : Stmt {
 struct Pass : Stmt {};
 struct Break : Stmt {};
 struct Continue : Stmt {};
+struct Defer : Stmt {
+  StmtPtr stmt;
+};
 struct If : Stmt {
   ExprPtr cond;
   std::vector<StmtPtr> then_body;
@@ -143,6 +146,8 @@ struct FunctionDef {
   std::vector<StmtPtr> body;
   int line = 0;
   bool is_extern = false;
+  bool is_dyn = false;
+  bool is_variadic = false;
   std::string abi_name;  // C/LLVM symbol; if empty, use name
   std::string source_file;
 };

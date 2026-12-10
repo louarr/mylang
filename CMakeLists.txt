@@ -79,6 +79,12 @@ mylang_golden(ffi_strcmp_dyn examples/ffi_strcmp_dyn.myl tests/golden/ffi_strcmp
 mylang_golden(ffi_mem_rw examples/ffi_mem_rw.myl tests/golden/ffi_mem_rw.out)
 mylang_golden(ffi_bool_ret examples/ffi_bool_ret.myl tests/golden/ffi_bool_ret.out)
 mylang_golden(usize_ops examples/usize_ops.myl tests/golden/usize_ops.out)
+mylang_golden(ffi_ergonomics examples/ffi_ergonomics.myl tests/golden/ffi_ergonomics.out)
+mylang_golden(ffi_addr_of examples/ffi_addr_of.myl tests/golden/ffi_addr_of.out)
+mylang_golden(ffi_qsort_cb examples/ffi_qsort_cb.myl tests/golden/ffi_qsort_cb.out)
+mylang_golden(ffi_variadic examples/ffi_variadic.myl tests/golden/ffi_variadic.out)
+mylang_golden(ffi_defer examples/ffi_defer.myl tests/golden/ffi_defer.out)
+mylang_golden(ffi_dyn_typed examples/ffi_dyn_typed.myl tests/golden/ffi_dyn_typed.out)
 if(WIN32)
   mylang_golden(ffi_kernel32 examples/ffi_kernel32.myl tests/golden/ffi_kernel32.out)
 endif()
@@ -118,6 +124,42 @@ add_test(
   COMMAND ${MYLANG_EXPECT_FAIL_CARET}
           $<TARGET_FILE:mylangc>
           ${CMAKE_SOURCE_DIR}/examples/bad_import_err.myl
+)
+add_test(
+  NAME compile_fail_addr_of_rvalue_caret
+  COMMAND ${MYLANG_EXPECT_FAIL_CARET}
+          $<TARGET_FILE:mylangc>
+          ${CMAKE_SOURCE_DIR}/examples/bad_addr_of_rvalue.myl
+)
+add_test(
+  NAME compile_fail_sizeof_expr_caret
+  COMMAND ${MYLANG_EXPECT_FAIL_CARET}
+          $<TARGET_FILE:mylangc>
+          ${CMAKE_SOURCE_DIR}/examples/bad_sizeof_expr.myl
+)
+add_test(
+  NAME compile_fail_variadic_non_extern_caret
+  COMMAND ${MYLANG_EXPECT_FAIL_CARET}
+          $<TARGET_FILE:mylangc>
+          ${CMAKE_SOURCE_DIR}/examples/bad_variadic_non_extern.myl
+)
+add_test(
+  NAME compile_fail_fn_ptr_var_caret
+  COMMAND ${MYLANG_EXPECT_FAIL_CARET}
+          $<TARGET_FILE:mylangc>
+          ${CMAKE_SOURCE_DIR}/examples/bad_fn_ptr_var.myl
+)
+add_test(
+  NAME compile_fail_defer_return_caret
+  COMMAND ${MYLANG_EXPECT_FAIL_CARET}
+          $<TARGET_FILE:mylangc>
+          ${CMAKE_SOURCE_DIR}/examples/bad_defer_return.myl
+)
+add_test(
+  NAME compile_fail_extern_dyn_as_caret
+  COMMAND ${MYLANG_EXPECT_FAIL_CARET}
+          $<TARGET_FILE:mylangc>
+          ${CMAKE_SOURCE_DIR}/examples/bad_extern_dyn_as.myl
 )
 
 add_test(

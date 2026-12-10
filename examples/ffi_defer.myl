@@ -1,0 +1,35 @@
+import lib.c_rt
+
+def read_and_free() -> int
+  let buf = c_rt.malloc(8)
+  defer c_rt.free(buf)
+  defer print("freed")
+  store_i32(buf, 77)
+  return load_i32(buf)
+end
+
+def cond_defer(flag: bool, early: bool) -> int
+  if early
+    return 10
+  end
+  defer print("outer")
+  if flag
+    defer print("inner")
+  end
+  print("body")
+  return 20
+end
+
+def void_defer()
+  defer print("void_done")
+  print("void_body")
+end
+
+def main() -> int
+  print(read_and_free())
+  print(cond_defer(false, true))
+  print(cond_defer(false, false))
+  print(cond_defer(true, false))
+  void_defer()
+  return 0
+end

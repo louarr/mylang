@@ -1,0 +1,5 @@
+def main() -> int
+  let x = 5
+  let p = fn_ptr(x)
+  return 0
+end

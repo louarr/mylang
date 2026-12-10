@@ -1,0 +1,39 @@
+import lib.c_rt
+
+extern dyn def dyn_strlen(s: str) -> usize
+end
+
+extern dyn def dyn_strcmp(a: str, b: str) -> int
+end
+
+extern dyn def dyn_memcpy(dst: ptr, src: ptr, n: usize) -> ptr
+end
+
+extern dyn def dyn_add(a: int, b: int) -> int
+end
+
+def my_add(a: int, b: int) -> int
+  return a + b
+end
+
+def main() -> int
+  let lib = dlopen("")
+  assert(not is_null(lib))
+  defer dlclose(lib)
+
+  let p_strlen = dlsym(lib, "strlen")
+  let p_strcmp = dlsym(lib, "strcmp")
+  let p_memcpy = dlsym(lib, "memcpy")
+
+  print(dyn_strlen(p_strlen, "hello"))
+  print(dyn_strcmp(p_strcmp, "abc", "xyz") < 0)
+
+  let buf = c_rt.malloc(16)
+  defer c_rt.free(buf)
+  let _ = dyn_memcpy(p_memcpy, buf, str_to_ptr("ok!"), 4)
+  print(ptr_to_str(buf))
+
+  # Typed dynamic call to a mylang function via fn_ptr
+  print(dyn_add(fn_ptr(my_add), 19, 23))
+  return 0
+end

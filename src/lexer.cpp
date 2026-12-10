@@ -28,6 +28,7 @@ static const std::unordered_map<std::string, TokKind> kKeywords = {
     {"extern", TokKind::Extern},
     {"as", TokKind::As},
     {"link", TokKind::Link},
+    {"defer", TokKind::Defer},
 };
 
 std::vector<Token> lex(const std::string& source) {
@@ -93,7 +94,11 @@ std::vector<Token> lex(const std::string& source) {
       continue;
     }
     if (c == '.') {
-      if (i + 1 < source.size() && source[i + 1] == '.') {
+      if (i + 2 < source.size() && source[i + 1] == '.' &&
+          source[i + 2] == '.') {
+        tokens.push_back({TokKind::Ellipsis, "...", sl, sc});
+        advance(3);
+      } else if (i + 1 < source.size() && source[i + 1] == '.') {
         tokens.push_back({TokKind::DotDot, "..", sl, sc});
         advance(2);
       } else {

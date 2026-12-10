@@ -124,7 +124,8 @@ static void append_program(Program& dst, Program src, const fs::path& from,
     FunctionDef copy = std::move(f);
     if (copy.source_file.empty()) copy.source_file = from.string();
     if (!prefix.empty()) {
-      if (copy.is_extern && copy.abi_name.empty()) copy.abi_name = copy.name;
+      if (copy.is_extern && !copy.is_dyn && copy.abi_name.empty())
+        copy.abi_name = copy.name;
       copy.name = prefix + "." + copy.name;
     }
     for (auto& existing : dst.funcs) {
@@ -267,7 +268,9 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
   for (const auto& lib : dedupe_links(program.links)) link_args.push_back(lib);
   for (const auto& arg : extra_link_args()) link_args.push_back(arg);
   link_args.push_back(runtime_c_file().string());
-#ifndef _WIN32
+#ifdef _WIN32
+  link_args.push_back("-llegacy_stdio_definitions");
+#else
   link_args.push_back("-ldl");
   link_args.push_back("-lm");
 #endif

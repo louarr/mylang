@@ -1,0 +1,28 @@
+extern def qsort(base: ptr, nmemb: usize, size: usize, compar: ptr) -> void
+end
+
+def cmp_i32(a: ptr, b: ptr) -> int
+  let va = load_i32(a)
+  let vb = load_i32(b)
+  if va < vb
+    return -1
+  elif va > vb
+    return 1
+  end
+  return 0
+end
+
+def add2(a: int, b: int) -> int
+  return a + b
+end
+
+def main() -> int
+  let arr = [42, 7, 19, 3, 25]
+  qsort(array_ptr(arr), len(arr), sizeof(int), fn_ptr(cmp_i32))
+  for v in arr
+    print(v)
+  end
+  let fp = fn_ptr(add2)
+  print(raw_call2(fp, 10, 32))
+  return 0
+end

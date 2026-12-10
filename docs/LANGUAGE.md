@@ -114,10 +114,12 @@ end
 - `link "…"` adds a string argument to the `clang` link line (for example `-luser32` / `-lkernel32` with LLVM `clang` on Windows, `-lm` on Linux). `link` lines from imported `.myl` files are merged.
 - `extern def` has **no body** — only a signature terminated with `end`.
 - **`extern def name as "symbol"`** binds a mylang name to a different **linker symbol** (for example `mem_alloc` → `malloc`). The quoted name is the LLVM/C symbol; reserved-name checks apply to that symbol, not the mylang name.
-- Every `extern def` parameter and the return type **must** be annotated.
-- Allowed FFI types: `int`, **`usize`** (C `size_t`, lowered as `i64`), `float`, `bool`, `str`, `ptr`, and `void` (return only). `usize` is for **`extern` parameters only** (not as a return type).
+- Every `extern def` parameter and the return type **must** be annotated. Trailing `...` is allowed after at least one fixed parameter for C variadic functions (e.g. `extern def c_sprintf as "sprintf"(buf: ptr, fmt: str, ...) -> int end`).
+- Allowed FFI types: `int`, **`usize`** (C `size_t`, lowered as `i64`), `float`, `bool`, `str`, `ptr`, and `void` (return only).
 - `int` arguments unify with `usize` parameters; the compiler zero-extends to `i64` at the call.
 - Calls use the host **C calling convention** (same as LLVM’s default C ABI). At the native boundary, `extern` **`bool` parameters and returns use `i32`** (Win32 `BOOL`-friendly); mylang `bool` results are converted via `r != 0`.
+- **`extern dyn def name(params...) -> ret end`** declares a **typed dynamic function-pointer signature** (no linker symbol). Call it by passing the `ptr` from `dlsym` or `fn_ptr` as the first argument (`name(fp, args...)`); it performs the same null-pointer abort check and C ABI coercions (`bool`, `usize`, `...`) as `extern def`, replacing ad-hoc `raw_call*` variants.
+- **`defer <stmt>`** registers a function-scoped cleanup statement (such as `defer c_rt.free(buf)` or `defer dlclose(lib)`) that runs in LIFO order on function exit (including early `return`, after evaluating any return expression) if reached at runtime.
 - `extern` symbols cannot reuse compiler/runtime names (`printf`, `atoi`, `dlopen`, `main`, …).
 - On **qualified import**, the mylang name is prefixed (`c_rt.puts`) but the C symbol stays the short name unless `as "…"` is used.
 
@@ -130,6 +132,7 @@ Every linked executable includes a tiny C runtime (`mylang_rt.c`). Builtins:
 | `dlopen(path)` | `(str) -> ptr` | `LoadLibrary` / `dlopen`; `dlopen("")` loads the host C library (`ucrtbase.dll` / `libc.so.6`) |
 | `dlsym(lib, name)` | `(ptr, str) -> ptr` | `GetProcAddress` / `dlsym` on that handle (no fallback if the handle is non-null) |
 | `is_null(p)` | `(ptr) -> bool` | whether `p` is null |
+| `null()` | `() -> ptr` | null native pointer |
 | `dlclose(lib)` | `(ptr) -> int` | `FreeLibrary` / `dlclose` (0 = success) |
 | `raw_call0(f)` | `(ptr) -> int` | C cdecl call `int f()` |
 | `raw_call1(f, a)` | `(ptr, int) -> int` | C cdecl `int f(int)` |
@@ -153,10 +156,17 @@ Every linked executable includes a tiny C runtime (`mylang_rt.c`). Builtins:
 | `int_to_ptr(n)` | `(int) -> ptr` | `inttoptr` via `i64` (Win32-style null/small handles) |
 | `ptr_to_usize(p)` | `(ptr) -> usize` | full pointer width as `usize` |
 | `usize_to_ptr(n)` | `(usize) -> ptr` | `inttoptr` from `i64` (`int` args zero-extend) |
+| `ptr_to_str(p)` / `str_to_ptr(s)` | `(ptr) -> str` / `(str) -> ptr` | zero-cost pointer/C-string cast |
 | `ptr_add(p, off)` | `(ptr, int\|usize) -> ptr` | byte-offset pointer arithmetic (`getelementptr i8`) |
 | `load_u8(p)` / `store_u8(p, v)` | `(ptr) -> int` / `(ptr, int) -> void` | read/write unsigned byte (`0..255`) at `p` |
 | `load_i32(p)` / `store_i32(p, v)` | `(ptr) -> int` / `(ptr, int) -> void` | read/write 32-bit `int` at `p` |
+| `load_f64(p)` / `store_f64(p, v)` | `(ptr) -> float` / `(ptr, float) -> void` | read/write 64-bit `float` at `p` |
+| `load_usize(p)` / `store_usize(p, v)` | `(ptr) -> usize` / `(ptr, int\|usize) -> void` | read/write 64-bit `usize` at `p` |
 | `load_ptr(p)` / `store_ptr(p, v)` | `(ptr) -> ptr` / `(ptr, ptr) -> void` | read/write pointer at `p` |
+| `array_ptr(a)` | `([T]) -> ptr` | raw backing buffer pointer of array `a` |
+| `sizeof(T)` | `(Type) -> usize` | C-ABI byte size of scalar or struct type `T` |
+| `addr_of(x)` | `(lvalue) -> ptr` | address of a local variable, struct field, or array element (for C out-params / structs) |
+| `fn_ptr(f)` | `(func) -> ptr` | C-ABI function pointer to a top-level `def` or `extern def` (for callbacks such as `qsort` or `WNDPROC`) |
 
 `raw_call*` are low-level: the signature must match the real function or behavior is undefined. A **null** function pointer aborts with an FFI error message. Prefer `extern def` when the symbol is available at link time.
 
@@ -185,7 +195,7 @@ Types are **mostly inferred**. Optional annotations constrain types at `let`, on
 | Type | Description | LLVM lowering (current) |
 |------|-------------|-------------------------|
 | `int` | 32-bit signed integer | `i32` |
-| `usize` | unsigned size (`size_t`) / pointer width (`extern` params, `ptr_to_usize`/`usize_to_ptr`) | `i64` |
+| `usize` | unsigned size (`size_t`) / pointer width (`extern` params/returns, `ptr_to_usize`/`usize_to_ptr`, `sizeof`) | `i64` |
 | `float` | IEEE-754 double | `double` |
 | `bool` | boolean | `i1` |
 | `str` | null-terminated UTF-8 C string | `ptr` |
@@ -461,6 +471,15 @@ Not implemented (document when added):
 ---
 
 ## 13. Changelog
+
+### 0.17.0
+
+- Allow `usize` as `extern def` return type (e.g. `strspn`, `fread`, `fwrite`)
+- FFI pointer and memory builtins: `null()`, `ptr_to_str`/`str_to_ptr`, `load_f64`/`store_f64`, `load_usize`/`store_usize`, `array_ptr(a)`, and `sizeof(T)` (with exact C-ABI struct alignment tracking)
+- Stack/lvalue pointer builtin `addr_of(x)` for local variables, nested struct fields, and array elements (enabling C out-params and struct `memcpy`), with entry-block parameter promotion dominance fix
+- C callback function pointers via `fn_ptr(f) -> ptr` (`examples/ffi_qsort_cb.myl`) and variadic `extern def` with trailing `...` (`examples/ffi_variadic.myl`, with `-llegacy_stdio_definitions` on Windows)
+- Typed dynamic function-pointer calls via `extern dyn def` (`examples/ffi_dyn_typed.myl`) and function-scoped LIFO `defer <stmt>` cleanup (`examples/ffi_defer.myl`)
+- Golden tests `ffi_ergonomics`, `ffi_addr_of`, `ffi_qsort_cb`, `ffi_variadic`, `ffi_defer`, and `ffi_dyn_typed`, plus 6 caret compile-fail tests
 
 ### 0.16.0
 

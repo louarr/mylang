@@ -132,12 +132,21 @@ class Parser {
   }
 
   FunctionDef parse_func_sig(bool extern_fn) {
-    if (extern_fn)
+    bool is_dyn = false;
+    if (extern_fn) {
       expect(TokKind::Extern, "expected 'extern'");
+      if (check(TokKind::Ident) && cur().value == "dyn") {
+        advance();
+        is_dyn = true;
+      }
+    }
     Token start = expect(TokKind::Def, "expected 'def'");
     Token name = expect(TokKind::Ident, "expected function name");
     std::string abi_sym;
     if (extern_fn && match(TokKind::As)) {
+      if (is_dyn)
+        diag::fail(cur().line, cur().col,
+                   "extern dyn def cannot have an 'as' symbol alias");
       Token sym_tok =
           expect(TokKind::String, "expected quoted C symbol after 'as'");
       abi_sym = sym_tok.value;
@@ -156,8 +165,20 @@ class Parser {
     }
     expect(TokKind::LParen, "expected '('");
     std::vector<ParamDef> params;
+    bool is_variadic = false;
     if (!check(TokKind::RParen)) {
       while (true) {
+        if (check(TokKind::Ellipsis)) {
+          Token el = advance();
+          if (!extern_fn)
+            diag::fail(el.line, el.col,
+                       "variadic '...' is only allowed in extern def");
+          if (params.empty())
+            diag::fail(el.line, el.col,
+                       "variadic extern def requires at least one fixed parameter");
+          is_variadic = true;
+          break;
+        }
         ParamDef pd;
         pd.name = expect(TokKind::Ident, "expected parameter").value;
         if (match(TokKind::Colon)) pd.ann = parse_type_ann();
@@ -176,6 +197,8 @@ class Parser {
     fn.ret_ann = std::move(ret_ann);
     fn.line = start.line;
     fn.is_extern = extern_fn;
+    fn.is_dyn = is_dyn;
+    fn.is_variadic = is_variadic;
     return fn;
   }
 
@@ -238,6 +261,18 @@ class Parser {
     if (match(TokKind::Pass)) {
       auto s = std::make_unique<Pass>();
       s->line = line;
+      return s;
+    }
+    if (match(TokKind::Defer)) {
+      auto s = std::make_unique<Defer>();
+      s->line = line;
+      s->stmt = parse_stmt();
+      if (dynamic_cast<Return*>(s->stmt.get()) ||
+          dynamic_cast<Break*>(s->stmt.get()) ||
+          dynamic_cast<Continue*>(s->stmt.get()) ||
+          dynamic_cast<Defer*>(s->stmt.get()))
+        diag::fail(s->line, 0,
+                   "defer cannot wrap return, break, continue, or defer");
       return s;
     }
 

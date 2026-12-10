@@ -17,7 +17,8 @@ bool ffi_scalar_type(const TypePtr& t) {
 }
 
 bool ffi_extern_ret_type(const TypePtr& t) {
-  return ffi_scalar_type(t) || t->kind == TypeKind::Void;
+  return ffi_scalar_type(t) || t->kind == TypeKind::Usize ||
+         t->kind == TypeKind::Void;
 }
 
 const std::unordered_set<std::string>& compiler_reserved_syms() {
@@ -27,10 +28,13 @@ const std::unordered_set<std::string>& compiler_reserved_syms() {
         "snprintf",   "atoi",        "mylang_dlopen", "mylang_dlsym",
         "mylang_dlclose", "mylang_ffie_null_abort", "print", "len",
         "assert",     "str",         "int",          "dlopen",
-        "dlsym",      "dlclose",     "is_null",      "ptr_to_int",
-        "int_to_ptr", "ptr_to_usize", "usize_to_ptr", "ptr_add",
-        "load_u8",    "store_u8",    "load_i32",     "store_i32",
-        "load_ptr",   "store_ptr",   "main"};
+        "dlsym",      "dlclose",     "is_null",      "null",
+        "ptr_to_int", "int_to_ptr",  "ptr_to_usize", "usize_to_ptr",
+        "ptr_to_str", "str_to_ptr",  "ptr_add",      "load_u8",
+        "store_u8",   "load_i32",    "store_i32",    "load_f64",
+        "store_f64",  "load_usize",  "store_usize",  "load_ptr",
+        "store_ptr",  "array_ptr",   "sizeof",       "addr_of",
+        "fn_ptr",     "main"};
     for (const auto& rc : raw_call_specs()) s.insert(rc.name);
     return s;
   }();
@@ -77,6 +81,8 @@ class Infer {
       auto out = Type::make(TypeKind::Func);
       for (auto& p : t->params) out->params.push_back(resolve(p));
       out->ret = resolve(t->ret);
+      out->is_variadic = t->is_variadic;
+      out->is_dyn = t->is_dyn;
       return out;
     }
     return t;
@@ -274,6 +280,25 @@ class Infer {
               c->line);
         return Type::make(TypeKind::Bool);
       }
+      if (qname == "null") {
+        if (!c->args.empty())
+          type_error(c->line, "null expects no arguments");
+        return Type::make(TypeKind::Ptr);
+      }
+      if (qname == "ptr_to_str") {
+        if (c->args.size() != 1)
+          type_error(c->line, "ptr_to_str expects one argument");
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr),
+              c->line);
+        return Type::make(TypeKind::String);
+      }
+      if (qname == "str_to_ptr") {
+        if (c->args.size() != 1)
+          type_error(c->line, "str_to_ptr expects one argument");
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::String),
+              c->line);
+        return Type::make(TypeKind::Ptr);
+      }
       if (qname == "ptr_to_int") {
         if (c->args.size() != 1)
           type_error(c->line, "ptr_to_int expects one argument");
@@ -340,6 +365,89 @@ class Infer {
         unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Ptr),
               c->line);
         return Type::make(TypeKind::Void);
+      }
+      if (qname == "load_f64") {
+        if (c->args.size() != 1)
+          type_error(c->line, "load_f64 expects one argument");
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr),
+              c->line);
+        return Type::make(TypeKind::Float);
+      }
+      if (qname == "store_f64") {
+        if (c->args.size() != 2)
+          type_error(c->line, "store_f64 expects two arguments");
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr),
+              c->line);
+        unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Float),
+              c->line);
+        return Type::make(TypeKind::Void);
+      }
+      if (qname == "load_usize") {
+        if (c->args.size() != 1)
+          type_error(c->line, "load_usize expects one argument");
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr),
+              c->line);
+        return Type::make(TypeKind::Usize);
+      }
+      if (qname == "store_usize") {
+        if (c->args.size() != 2)
+          type_error(c->line, "store_usize expects two arguments");
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr),
+              c->line);
+        check_usize_arg(infer_expr(env, c->args[1].get()), c->line);
+        return Type::make(TypeKind::Void);
+      }
+      if (qname == "array_ptr") {
+        if (c->args.size() != 1)
+          type_error(c->line, "array_ptr expects one argument");
+        auto t = infer_expr(env, c->args[0].get());
+        auto arr = Type::make(TypeKind::Array);
+        arr->elem = fresh();
+        unify(t, arr, c->line);
+        return Type::make(TypeKind::Ptr);
+      }
+      if (qname == "sizeof") {
+        if (c->args.size() != 1)
+          type_error(c->line, "sizeof expects one type argument");
+        std::string tname = callee_name(c->args[0].get());
+        if (tname != "int" && tname != "usize" && tname != "float" &&
+            tname != "bool" && tname != "str" && tname != "ptr" &&
+            !struct_types.count(tname))
+          type_error(c->line,
+                     "sizeof expects a type name (int, usize, float, bool, "
+                     "str, ptr, or struct)");
+        return Type::make(TypeKind::Usize);
+      }
+      if (qname == "addr_of") {
+        if (c->args.size() != 1)
+          type_error(c->line, "addr_of expects one argument");
+        auto check_lvalue = [&](auto&& self, Expr* target) -> void {
+          if (dynamic_cast<Name*>(target)) return;
+          if (auto* fg = dynamic_cast<FieldGet*>(target)) {
+            self(self, fg->base.get());
+            return;
+          }
+          if (dynamic_cast<Index*>(target)) return;
+          type_error(c->line,
+                     "addr_of requires a variable, field, or array element");
+        };
+        check_lvalue(check_lvalue, c->args[0].get());
+        auto t = resolve(infer_expr(env, c->args[0].get()));
+        if (t->kind == TypeKind::Func)
+          type_error(c->line, "addr_of cannot take the address of a function");
+        return Type::make(TypeKind::Ptr);
+      }
+      if (qname == "fn_ptr") {
+        if (c->args.size() != 1)
+          type_error(c->line, "fn_ptr expects one function argument");
+        std::string fname = callee_name(c->args[0].get());
+        auto it = env.find(fname);
+        if (fname.empty() || it == env.end() ||
+            resolve(it->second)->kind != TypeKind::Func)
+          type_error(c->line, "fn_ptr expects a top-level function name");
+        if (resolve(it->second)->is_dyn)
+          type_error(c->line, "fn_ptr cannot be used on extern dyn def");
+        return Type::make(TypeKind::Ptr);
       }
       if (qname == "dlopen") {
         if (c->args.size() != 1)
@@ -441,6 +549,26 @@ class Infer {
       auto ft = resolve(it->second);
       if (ft->kind != TypeKind::Func)
         type_error(c->line, "'" + qname + "' is not callable");
+      if (ft->is_variadic) {
+        if (c->args.size() < ft->params.size())
+          type_error(c->line, "too few arguments calling '" + qname + "'");
+        for (size_t i = 0; i < ft->params.size(); ++i) {
+          auto at = infer_expr(env, c->args[i].get());
+          auto pt = resolve(ft->params[i]);
+          if (pt->kind == TypeKind::Usize)
+            check_usize_arg(at, c->line);
+          else
+            unify(at, ft->params[i], c->line);
+        }
+        for (size_t i = ft->params.size(); i < c->args.size(); ++i) {
+          auto at = resolve(infer_expr(env, c->args[i].get()));
+          if (!ffi_scalar_type(at) && at->kind != TypeKind::Usize)
+            type_error(c->line,
+                       "variadic extern argument must be int, usize, float, "
+                       "bool, str, or ptr");
+        }
+        return resolve(ft->ret);
+      }
       if (ft->params.size() != c->args.size())
         type_error(c->line, "wrong arity calling '" + qname + "'");
       for (size_t i = 0; i < c->args.size(); ++i) {
@@ -516,6 +644,10 @@ class Infer {
     if (dynamic_cast<Pass*>(s)) return;
     if (dynamic_cast<Break*>(s) || dynamic_cast<Continue*>(s)) {
       if (!in_loop) type_error(sl, "break/continue outside loop");
+      return;
+    }
+    if (auto* d = dynamic_cast<Defer*>(s)) {
+      check_stmt(env, d->stmt.get(), ret, false);
       return;
     }
     if (auto* e = dynamic_cast<ExprStmt*>(s)) {
@@ -673,6 +805,7 @@ std::string type_str(const TypePtr& t) {
         if (i) s += ", ";
         s += type_str(t->params[i]);
       }
+      if (t->is_variadic) s += ", ...";
       s += ") -> " + type_str(t->ret);
       return s;
     }
@@ -709,22 +842,28 @@ TypedProgram typecheck(Program& program) {
     if (fn.is_extern) {
       if (fn.name == "main")
         type_error(fn.line, "extern def cannot be named 'main'");
-      std::string sym = fn.abi_name.empty() ? fn.name : fn.abi_name;
-      if (compiler_reserved_syms().count(sym))
-        type_error(fn.line, "extern def symbol '" + sym +
-                                    "' conflicts with a compiler/runtime name");
+      if (fn.is_dyn) {
+        if (compiler_reserved_syms().count(fn.name))
+          type_error(fn.line, "extern dyn def name '" + fn.name +
+                                  "' conflicts with a compiler/runtime name");
+      } else {
+        std::string sym = fn.abi_name.empty() ? fn.name : fn.abi_name;
+        if (compiler_reserved_syms().count(sym))
+          type_error(fn.line, "extern def symbol '" + sym +
+                                  "' conflicts with a compiler/runtime name");
+      }
       if (!fn.ret_ann)
         type_error(fn.line, "extern def '" + fn.name +
                                     "' requires a return type annotation");
       auto ft = Type::make(TypeKind::Func);
+      ft->is_variadic = fn.is_variadic;
+      ft->is_dyn = fn.is_dyn;
       ft->ret = infer.resolve_ann(fn.ret_ann.get(), fn.line);
       auto ret_t = infer.resolve(ft->ret);
-      if (ret_t->kind == TypeKind::Usize)
-        type_error(fn.line, "extern def '" + fn.name +
-                                    "' cannot return usize (use int or ptr)");
       if (!ffi_extern_ret_type(ret_t))
         type_error(fn.line, "extern def '" + fn.name +
-                                 "' return type must be int, float, bool, str, ptr, or void");
+                                 "' return type must be int, usize, float, bool, str, ptr, or void");
+      if (fn.is_dyn) ft->params.push_back(Type::make(TypeKind::Ptr));
       for (auto& pd : fn.params) {
         if (!pd.ann)
           type_error(fn.line, "extern def '" + fn.name +
@@ -736,36 +875,40 @@ TypedProgram typecheck(Program& program) {
                                   "' parameters must be int, usize, float, bool, str, or ptr");
         ft->params.push_back(pt);
       }
-      if (sym == "malloc") {
-        if (ft->params.size() != 1 ||
-            infer.resolve(ft->params[0])->kind != TypeKind::Usize ||
-            ret_t->kind != TypeKind::Ptr)
-          type_error(fn.line,
-                     "extern def symbol 'malloc' must have signature (usize) -> ptr");
-      } else if (sym == "memcpy") {
-        if (ft->params.size() != 3 ||
-            infer.resolve(ft->params[0])->kind != TypeKind::Ptr ||
-            infer.resolve(ft->params[1])->kind != TypeKind::Ptr ||
-            infer.resolve(ft->params[2])->kind != TypeKind::Usize ||
-            ret_t->kind != TypeKind::Ptr)
-          type_error(fn.line,
-                     "extern def symbol 'memcpy' must have signature (ptr, ptr, usize) -> ptr");
-      }
-      auto prev = extern_sym_sigs.find(sym);
-      if (prev != extern_sym_sigs.end()) {
-        const auto& pft = prev->second;
-        bool same = pft->params.size() == ft->params.size() &&
-                    infer.resolve(pft->ret)->kind == ret_t->kind;
-        for (size_t i = 0; same && i < ft->params.size(); ++i) {
-          if (infer.resolve(pft->params[i])->kind !=
-              infer.resolve(ft->params[i])->kind)
-            same = false;
+      if (!fn.is_dyn) {
+        std::string sym = fn.abi_name.empty() ? fn.name : fn.abi_name;
+        if (sym == "malloc") {
+          if (ft->params.size() != 1 ||
+              infer.resolve(ft->params[0])->kind != TypeKind::Usize ||
+              ret_t->kind != TypeKind::Ptr)
+            type_error(fn.line,
+                       "extern def symbol 'malloc' must have signature (usize) -> ptr");
+        } else if (sym == "memcpy") {
+          if (ft->params.size() != 3 ||
+              infer.resolve(ft->params[0])->kind != TypeKind::Ptr ||
+              infer.resolve(ft->params[1])->kind != TypeKind::Ptr ||
+              infer.resolve(ft->params[2])->kind != TypeKind::Usize ||
+              ret_t->kind != TypeKind::Ptr)
+            type_error(fn.line,
+                       "extern def symbol 'memcpy' must have signature (ptr, ptr, usize) -> ptr");
         }
-        if (!same)
-          type_error(fn.line, "conflicting extern signatures for symbol '" +
-                                  sym + "'");
-      } else {
-        extern_sym_sigs[sym] = ft;
+        auto prev = extern_sym_sigs.find(sym);
+        if (prev != extern_sym_sigs.end()) {
+          const auto& pft = prev->second;
+          bool same = pft->params.size() == ft->params.size() &&
+                      pft->is_variadic == ft->is_variadic &&
+                      infer.resolve(pft->ret)->kind == ret_t->kind;
+          for (size_t i = 0; same && i < ft->params.size(); ++i) {
+            if (infer.resolve(pft->params[i])->kind !=
+                infer.resolve(ft->params[i])->kind)
+              same = false;
+          }
+          if (!same)
+            type_error(fn.line, "conflicting extern signatures for symbol '" +
+                                    sym + "'");
+        } else {
+          extern_sym_sigs[sym] = ft;
+        }
       }
       globals[fn.name] = ft;
       continue;

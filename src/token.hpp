@@ -31,6 +31,7 @@ enum class TokKind {
   Extern,
   As,
   Link,
+  Defer,
   LParen,
   RParen,
   LBracket,
@@ -38,6 +39,7 @@ enum class TokKind {
   Comma,
   Dot,
   DotDot,
+  Ellipsis,
   Arrow,
   Colon,
   Eq,
@@ -96,6 +98,8 @@ inline const char* tok_name(TokKind k) {
     case TokKind::Extern: return "extern";
     case TokKind::As: return "as";
     case TokKind::Link: return "link";
+    case TokKind::Defer: return "defer";
+    case TokKind::Ellipsis: return "...";
     default: return "?";
   }
 }

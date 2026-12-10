@@ -1,0 +1,55 @@
+import lib.c_rt
+
+extern def strspn(s: str, accept: str) -> usize
+end
+
+struct Point
+  x: int
+  y: int
+end
+
+struct Padded
+  flag: bool
+  val: float
+end
+
+def main() -> int
+  # extern returning usize
+  let n: usize = strspn("12345abc", "0123456789")
+  print(n)
+
+  # null()
+  print(is_null(null()))
+
+  # ptr_to_str / str_to_ptr
+  let buf = c_rt.malloc(8)
+  store_u8(buf, 104)
+  store_u8(ptr_add(buf, 1), 105)
+  store_u8(ptr_add(buf, 2), 0)
+  print(ptr_to_str(buf))
+  c_rt.free(buf)
+
+  let sp = str_to_ptr("abc")
+  print(load_u8(ptr_add(sp, 1)))
+
+  # load_f64 / store_f64 and load_usize / store_usize
+  let mem = c_rt.malloc(16)
+  store_f64(mem, 3.5)
+  store_usize(ptr_add(mem, 8), 123456)
+  print(load_f64(mem))
+  print(load_usize(ptr_add(mem, 8)))
+  c_rt.free(mem)
+
+  # sizeof
+  print(sizeof(int))
+  print(sizeof(usize))
+  print(sizeof(bool))
+  print(sizeof(Point))
+  print(sizeof(Padded))
+
+  # array_ptr
+  let arr = [10, 20, 30]
+  let ap = array_ptr(arr)
+  print(load_i32(ptr_add(ap, sizeof(int) * 2)))
+  return 0
+end

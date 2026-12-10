@@ -76,6 +76,7 @@ struct FnGen {
   std::vector<std::string> lines;
   bool terminated = false;
   std::vector<LoopCtx> loops;
+  std::vector<std::pair<std::string, Stmt*>> defers;
 
   std::string fresh(const std::string& prefix = "t") {
     return "%" + prefix + std::to_string(tmp++);
@@ -90,7 +91,7 @@ class ModuleGen {
   explicit ModuleGen(const TypedProgram& typed) : typed_(typed) {
     for (auto& tf : typed_.funcs) {
       sigs_[tf.def->name] = tf.type;
-      if (tf.def->is_extern) {
+      if (tf.def->is_extern && !tf.def->is_dyn) {
         std::string sym = tf.def->abi_name.empty() ? tf.def->name
                                                     : tf.def->abi_name;
         abi_syms_[tf.def->name] = sym;
@@ -141,7 +142,7 @@ class ModuleGen {
     out << "declare void @mylang_ffie_null_abort(ptr)\n";
     std::unordered_set<std::string> emitted_extern_syms;
     for (auto& tf : typed_.funcs) {
-      if (!tf.def->is_extern) continue;
+      if (!tf.def->is_extern || tf.def->is_dyn) continue;
       std::string sym =
           tf.def->abi_name.empty() ? tf.def->name : tf.def->abi_name;
       if (emitted_extern_syms.insert(sym).second)
@@ -170,6 +171,7 @@ class ModuleGen {
   std::unordered_set<std::string> extern_c_syms_;
   std::unordered_map<std::string, TypePtr> structs_;
   std::unordered_map<std::string, int> struct_bytes_;
+  std::unordered_map<std::string, int> struct_aligns_;
   std::vector<std::string> globals_;
   std::vector<std::string> functions_;
   std::unordered_map<std::string, std::pair<std::string, int>> strings_;
@@ -201,6 +203,10 @@ class ModuleGen {
   }
 
   int field_align_bytes(const TypePtr& t) const {
+    if (t->kind == TypeKind::Struct) {
+      auto it = struct_aligns_.find(t->struct_name);
+      if (it != struct_aligns_.end()) return it->second;
+    }
     int sz = field_size_bytes(t);
     if (sz >= 8) return 8;
     if (sz >= 4) return 4;
@@ -220,6 +226,8 @@ class ModuleGen {
       case TypeKind::String:
       case TypeKind::Ptr:
         return 8;
+      case TypeKind::Array:
+        return 16;
       case TypeKind::Struct: {
         auto it = struct_bytes_.find(t->struct_name);
         if (it == struct_bytes_.end())
@@ -257,6 +265,7 @@ class ModuleGen {
         }
         off = (off + max_al - 1) / max_al * max_al;
         struct_bytes_[ts.def->name] = off;
+        struct_aligns_[ts.def->name] = max_al;
         progress = true;
       }
     }
@@ -264,6 +273,7 @@ class ModuleGen {
 
   int elem_byte_size(const std::string& llvm_ty) const {
     if (llvm_ty == "double") return 8;
+    if (llvm_ty == "i64") return 8;
     if (llvm_ty == "ptr") return 8;
     if (llvm_ty == "i32") return 4;
     if (llvm_ty == "i1") return 1;
@@ -300,6 +310,7 @@ class ModuleGen {
       if (i) d << ", ";
       d << llvm_ffi_type(ft->params[i]);
     }
+    if (ft->is_variadic) d << ", ...";
     d << ")";
     return d.str();
   }
@@ -331,6 +342,7 @@ class ModuleGen {
       emit_stmt(cg, st.get());
     }
     if (!cg.terminated) {
+      emit_defers(cg);
       if (cg.ret_ty == "void")
         cg.lines.push_back("  ret void");
       else
@@ -347,20 +359,39 @@ class ModuleGen {
     auto it = cg.locals.find(name);
     if (it != cg.locals.end()) {
       if (!it->second.second.starts_with("%loc.")) {
-        // promote param to alloca
+        // promote param to alloca in entry block so it dominates all branches
         std::string slot = "%loc." + name;
-        cg.lines.push_back("  " + slot + " = alloca " + ty);
-        cg.lines.push_back("  store " + ty + " " + it->second.second + ", ptr " +
-                           slot);
+        std::string init_a = "  " + slot + " = alloca " + ty;
+        std::string init_s =
+            "  store " + ty + " " + it->second.second + ", ptr " + slot;
+        cg.lines.insert(cg.lines.begin() + 2, {init_a, init_s});
         it->second = {ty, slot};
         return slot;
       }
       return it->second.second;
     }
     std::string slot = "%loc." + name;
-    cg.lines.push_back("  " + slot + " = alloca " + ty);
+    cg.lines.insert(cg.lines.begin() + 2, "  " + slot + " = alloca " + ty);
     cg.locals[name] = {ty, slot};
     return slot;
+  }
+
+  void emit_defers(FnGen& cg) {
+    for (size_t i = cg.defers.size(); i > 0; --i) {
+      auto [flag, st] = cg.defers[i - 1];
+      std::string run_l = cg.label("defer.run");
+      std::string skip_l = cg.label("defer.done");
+      std::string act = cg.fresh();
+      cg.lines.push_back("  " + act + " = load i1, ptr " + flag);
+      cg.lines.push_back("  br i1 " + act + ", label %" + run_l + ", label %" +
+                         skip_l);
+      cg.lines.push_back(run_l + ":");
+      cg.terminated = false;
+      emit_stmt(cg, st);
+      if (!cg.terminated) cg.lines.push_back("  br label %" + skip_l);
+      cg.terminated = false;
+      cg.lines.push_back(skip_l + ":");
+    }
   }
 
   std::pair<std::string, std::string> load_var(FnGen& cg,
@@ -563,11 +594,22 @@ class ModuleGen {
       cg.lines.push_back("  store " + fty + " " + val + ", ptr " + fptr);
       return;
     }
+    if (auto* d = dynamic_cast<Defer*>(s)) {
+      std::string flag = "%defer.active." + std::to_string(cg.defers.size());
+      cg.lines.insert(cg.lines.begin() + 2,
+                      {"  " + flag + " = alloca i1",
+                       "  store i1 false, ptr " + flag});
+      cg.lines.push_back("  store i1 true, ptr " + flag);
+      cg.defers.push_back({flag, d->stmt.get()});
+      return;
+    }
     if (auto* r = dynamic_cast<Return*>(s)) {
       if (!r->value) {
+        emit_defers(cg);
         cg.lines.push_back("  ret void");
       } else {
         auto [ty, val] = emit_expr(cg, r->value.get());
+        emit_defers(cg);
         cg.lines.push_back("  ret " + ty + " " + val);
       }
       cg.terminated = true;
@@ -1230,6 +1272,82 @@ class ModuleGen {
       cg.lines.push_back("  store ptr " + v + ", ptr " + p);
       return {"void", "0"};
     }
+    if (qname == "null") {
+      return {"ptr", "null"};
+    }
+    if (qname == "ptr_to_str" || qname == "str_to_ptr") {
+      auto [ty, val] = emit_expr(cg, c->args[0].get());
+      (void)ty;
+      return {"ptr", val};
+    }
+    if (qname == "load_f64") {
+      auto [pty, p] = emit_expr(cg, c->args[0].get());
+      (void)pty;
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = load double, ptr " + p);
+      return {"double", r};
+    }
+    if (qname == "store_f64") {
+      auto [pty, p] = emit_expr(cg, c->args[0].get());
+      auto [vty, v] = emit_expr(cg, c->args[1].get());
+      (void)pty;
+      (void)vty;
+      cg.lines.push_back("  store double " + v + ", ptr " + p);
+      return {"void", "0"};
+    }
+    if (qname == "load_usize") {
+      auto [pty, p] = emit_expr(cg, c->args[0].get());
+      (void)pty;
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = load i64, ptr " + p);
+      return {"i64", r};
+    }
+    if (qname == "store_usize") {
+      auto [pty, p] = emit_expr(cg, c->args[0].get());
+      auto [vty, v] = emit_expr(cg, c->args[1].get());
+      (void)pty;
+      std::string v64 = v;
+      if (vty == "i32") {
+        v64 = cg.fresh();
+        cg.lines.push_back("  " + v64 + " = zext i32 " + v + " to i64");
+      }
+      cg.lines.push_back("  store i64 " + v64 + ", ptr " + p);
+      return {"void", "0"};
+    }
+    if (qname == "array_ptr") {
+      auto [aty, aval] = emit_expr(cg, c->args[0].get());
+      (void)aty;
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = extractvalue %Array " + aval + ", 1");
+      return {"ptr", r};
+    }
+    if (qname == "sizeof") {
+      std::string tname = callee_name(c->args[0].get());
+      int sz = 0;
+      if (tname == "int")
+        sz = 4;
+      else if (tname == "usize" || tname == "float" || tname == "str" ||
+               tname == "ptr")
+        sz = 8;
+      else if (tname == "bool")
+        sz = 1;
+      else {
+        auto sit = struct_bytes_.find(tname);
+        if (sit == struct_bytes_.end())
+          throw std::runtime_error("unknown type in sizeof: " + tname);
+        sz = sit->second;
+      }
+      return {"i64", std::to_string(sz)};
+    }
+    if (qname == "addr_of") {
+      auto [ty, ptr] = emit_lvalue_ptr(cg, c->args[0].get());
+      (void)ty;
+      return {"ptr", ptr};
+    }
+    if (qname == "fn_ptr") {
+      std::string fname = callee_name(c->args[0].get());
+      return {"ptr", llvm_link_name(fname)};
+    }
     if (qname == "dlopen") {
       auto [aty, aval] = emit_expr(cg, c->args[0].get());
       (void)aty;
@@ -1406,29 +1524,50 @@ class ModuleGen {
     auto it = sigs_.find(qname);
     if (it == sigs_.end())
       throw std::runtime_error("unknown function " + qname);
-    const bool is_extern = abi_syms_.count(qname) != 0;
-  const TypePtr& fty = it->second;
+    const TypePtr& fty = it->second;
+    const bool is_dyn = fty->is_dyn;
+    const bool is_extern = is_dyn || abi_syms_.count(qname) != 0;
+    std::string call_target = llvm_link_name(qname);
+    size_t arg_start = 0;
+    if (is_dyn) {
+      auto [fpty, fp] = emit_expr(cg, c->args[0].get());
+      (void)fpty;
+      emit_ffie_null_check(cg, fp, qname);
+      call_target = fp;
+      arg_start = 1;
+    }
     std::ostringstream args;
-    for (size_t i = 0; i < c->args.size(); ++i) {
-      if (i) args << ", ";
+    for (size_t i = arg_start; i < c->args.size(); ++i) {
+      if (i > arg_start) args << ", ";
       auto [ty, v] = emit_expr(cg, c->args[i].get());
       if (is_extern) {
-        const TypePtr& pt = fty->params[i];
-        std::string aty = llvm_ffi_type(pt);
-        if (pt->kind == TypeKind::Bool && ty == "i1") {
-          std::string z = cg.fresh();
-          cg.lines.push_back("  " + z + " = zext i1 " + v + " to i32");
-          v = z;
-        } else if (pt->kind == TypeKind::Float && ty == "i32") {
-          std::string f = cg.fresh();
-          cg.lines.push_back("  " + f + " = sitofp i32 " + v + " to double");
-          v = f;
-        } else if (pt->kind == TypeKind::Usize && ty == "i32") {
-          std::string z = cg.fresh();
-          cg.lines.push_back("  " + z + " = zext i32 " + v + " to i64");
-          v = z;
+        if (i < fty->params.size()) {
+          const TypePtr& pt = fty->params[i];
+          std::string aty = llvm_ffi_type(pt);
+          if (pt->kind == TypeKind::Bool && ty == "i1") {
+            std::string z = cg.fresh();
+            cg.lines.push_back("  " + z + " = zext i1 " + v + " to i32");
+            v = z;
+          } else if (pt->kind == TypeKind::Float && ty == "i32") {
+            std::string f = cg.fresh();
+            cg.lines.push_back("  " + f + " = sitofp i32 " + v + " to double");
+            v = f;
+          } else if (pt->kind == TypeKind::Usize && ty == "i32") {
+            std::string z = cg.fresh();
+            cg.lines.push_back("  " + z + " = zext i32 " + v + " to i64");
+            v = z;
+          }
+          args << aty << " " << v;
+        } else {
+          // Variadic C default argument promotion
+          if (ty == "i1") {
+            std::string z = cg.fresh();
+            cg.lines.push_back("  " + z + " = zext i1 " + v + " to i32");
+            ty = "i32";
+            v = z;
+          }
+          args << ty << " " << v;
         }
-        args << aty << " " << v;
       } else {
         const TypePtr& pt = fty->params[i];
         if (pt->kind == TypeKind::Usize && ty == "i32") {
@@ -1446,14 +1585,25 @@ class ModuleGen {
     std::string llvm_ret =
         is_extern ? llvm_ffi_type(fty->ret) : llvm_type(fty->ret);
     std::string my_ret = llvm_type(fty->ret);
+    std::string call_sig = llvm_ret;
+    if (is_extern && fty->is_variadic) {
+      std::ostringstream vs;
+      vs << llvm_ret << " (";
+      for (size_t i = arg_start; i < fty->params.size(); ++i) {
+        if (i > arg_start) vs << ", ";
+        vs << llvm_ffi_type(fty->params[i]);
+      }
+      vs << ", ...)";
+      call_sig = vs.str();
+    }
     if (llvm_ret == "void") {
-      cg.lines.push_back("  call void " + llvm_link_name(qname) + "(" +
+      cg.lines.push_back("  call " + call_sig + " " + call_target + "(" +
                          args.str() + ")");
       return {"void", "0"};
     }
     std::string r = cg.fresh();
-    cg.lines.push_back("  " + r + " = call " + llvm_ret + " " +
-                       llvm_link_name(qname) + "(" + args.str() + ")");
+    cg.lines.push_back("  " + r + " = call " + call_sig + " " + call_target +
+                       "(" + args.str() + ")");
     if (is_extern && fty->ret->kind == TypeKind::Bool && llvm_ret == "i32") {
       std::string b = cg.fresh();
       cg.lines.push_back("  " + b + " = icmp ne i32 " + r + ", 0");
