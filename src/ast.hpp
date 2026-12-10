@@ -5,8 +5,16 @@
 
 struct Expr;
 struct Stmt;
+struct TypeAnn;
 using ExprPtr = std::unique_ptr<Expr>;
 using StmtPtr = std::unique_ptr<Stmt>;
+using TypeAnnPtr = std::unique_ptr<TypeAnn>;
+
+// Surface type syntax: int | float | bool | str | Name | [T]
+struct TypeAnn {
+  std::string name;       // non-empty => named type (int, Point, …)
+  TypeAnnPtr elem;        // set => array of elem
+};
 
 struct Expr {
   int line = 0;
@@ -44,6 +52,10 @@ struct Index : Expr {
   ExprPtr base;
   ExprPtr index;
 };
+struct FieldGet : Expr {
+  ExprPtr base;
+  std::string field;
+};
 struct ArrayLit : Expr {
   std::vector<ExprPtr> elems;
 };
@@ -62,6 +74,7 @@ struct ExprStmt : Stmt {
 };
 struct Let : Stmt {
   std::string name;
+  TypeAnnPtr ann;
   ExprPtr value;
 };
 struct Assign : Stmt {
@@ -73,13 +86,18 @@ struct IndexAssign : Stmt {
   ExprPtr index;
   ExprPtr value;
 };
+struct FieldAssign : Stmt {
+  ExprPtr base;
+  std::string field;
+  ExprPtr value;
+};
 struct AugAssign : Stmt {
   std::string name;
-  std::string op; // "+", "-", "*", "/"
+  std::string op;  // "+", "-", "*", "/"
   ExprPtr value;
 };
 struct Return : Stmt {
-  ExprPtr value; // optional
+  ExprPtr value;  // optional
 };
 struct Pass : Stmt {};
 struct Break : Stmt {};
@@ -88,7 +106,7 @@ struct If : Stmt {
   ExprPtr cond;
   std::vector<StmtPtr> then_body;
   std::vector<std::pair<ExprPtr, std::vector<StmtPtr>>> elifs;
-  std::vector<StmtPtr> else_body; // empty if none
+  std::vector<StmtPtr> else_body;  // empty if none
   bool has_else = false;
 };
 struct While : Stmt {
@@ -101,13 +119,32 @@ struct For : Stmt {
   std::vector<StmtPtr> body;
 };
 
+struct FieldDef {
+  std::string name;
+  TypeAnnPtr ann;
+};
+
+struct StructDef {
+  std::string name;
+  std::vector<FieldDef> fields;
+  int line = 0;
+};
+
+struct ParamDef {
+  std::string name;
+  TypeAnnPtr ann;
+};
+
 struct FunctionDef {
   std::string name;
-  std::vector<std::string> params;
+  std::vector<ParamDef> params;
+  TypeAnnPtr ret_ann;
   std::vector<StmtPtr> body;
   int line = 0;
 };
 
 struct Program {
+  std::vector<std::string> imports;  // bare name or quoted path from source
+  std::vector<StructDef> structs;
   std::vector<FunctionDef> funcs;
 };

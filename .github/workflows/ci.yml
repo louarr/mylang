@@ -1,0 +1,25 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install LLVM clang
+        run: choco install llvm -y
+
+      - name: Configure
+        run: cmake -S . -B build-cpp -G Ninja -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build-cpp
+
+      - name: Test
+        run: ctest --test-dir build-cpp --output-on-failure

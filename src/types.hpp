@@ -5,12 +5,25 @@
 #include <unordered_map>
 #include <vector>
 
-enum class TypeKind { Int, Float, Bool, Void, String, Array, Func, Var };
+enum class TypeKind {
+  Int,
+  Float,
+  Bool,
+  Void,
+  String,
+  Array,
+  Struct,
+  Func,
+  Var
+};
 
 struct Type {
   TypeKind kind = TypeKind::Void;
   int var_id = -1;
   std::shared_ptr<Type> elem;                 // Array
+  std::string struct_name;                    // Struct
+  std::vector<std::string> field_names;       // Struct
+  std::vector<std::shared_ptr<Type>> fields;  // Struct field types
   std::vector<std::shared_ptr<Type>> params;  // Func
   std::shared_ptr<Type> ret;                  // Func
 
@@ -28,9 +41,16 @@ struct TypedFunc {
   TypePtr type;
 };
 
+struct TypedStruct {
+  StructDef* def = nullptr;
+  TypePtr type;
+};
+
 struct TypedProgram {
+  std::vector<TypedStruct> structs;
   std::vector<TypedFunc> funcs;
   std::unordered_map<std::string, TypePtr> globals;
+  std::unordered_map<std::string, TypePtr> struct_types;
 };
 
 std::string type_str(const TypePtr& t);

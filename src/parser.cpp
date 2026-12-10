@@ -14,7 +14,19 @@ class Parser {
     skip_nl();
     Program p;
     while (!at_end()) {
-      p.funcs.push_back(parse_func());
+      if (check(TokKind::Import)) {
+        p.imports.push_back(parse_import_path());
+        skip_nl();
+        continue;
+      }
+      if (check(TokKind::Struct))
+        p.structs.push_back(parse_struct());
+      else if (check(TokKind::Def))
+        p.funcs.push_back(parse_func());
+      else
+        throw std::runtime_error(
+            "expected 'import', 'def', or 'struct' at " +
+            std::to_string(cur().line) + ":" + std::to_string(cur().col));
       skip_nl();
     }
     return p;
@@ -63,25 +75,57 @@ class Parser {
            check(TokKind::Eof);
   }
 
+  std::string parse_import_path() {
+    expect(TokKind::Import, "expected 'import'");
+    if (match(TokKind::String)) return tokens_[pos_ - 1].value;
+    return expect(TokKind::Ident, "expected module name or string path").value;
+  }
+
+  StructDef parse_struct() {
+    Token start = expect(TokKind::Struct, "expected 'struct'");
+    Token name = expect(TokKind::Ident, "expected struct name");
+    skip_nl();
+    StructDef sd;
+    sd.name = name.value;
+    sd.line = start.line;
+    while (!check(TokKind::End) && !at_end()) {
+      FieldDef fd;
+      fd.name = expect(TokKind::Ident, "expected field name").value;
+      if (match(TokKind::Colon)) fd.ann = parse_type_ann();
+      sd.fields.push_back(std::move(fd));
+      skip_nl();
+    }
+    expect(TokKind::End, "expected 'end' to close struct");
+    if (sd.fields.empty())
+      throw std::runtime_error("struct '" + sd.name + "' has no fields");
+    return sd;
+  }
+
   FunctionDef parse_func() {
     Token start = expect(TokKind::Def, "expected 'def'");
     Token name = expect(TokKind::Ident, "expected function name");
     expect(TokKind::LParen, "expected '('");
-    std::vector<std::string> params;
+    std::vector<ParamDef> params;
     if (!check(TokKind::RParen)) {
       while (true) {
-        params.push_back(expect(TokKind::Ident, "expected parameter").value);
+        ParamDef pd;
+        pd.name = expect(TokKind::Ident, "expected parameter").value;
+        if (match(TokKind::Colon)) pd.ann = parse_type_ann();
+        params.push_back(std::move(pd));
         if (!match(TokKind::Comma)) break;
         if (check(TokKind::RParen)) break;  // trailing comma
       }
     }
     expect(TokKind::RParen, "expected ')'");
+    TypeAnnPtr ret_ann;
+    if (match(TokKind::Arrow)) ret_ann = parse_type_ann();
     skip_nl();
     auto body = parse_block({TokKind::End});
     expect(TokKind::End, "expected 'end' to close function");
     FunctionDef fn;
     fn.name = name.value;
     fn.params = std::move(params);
+    fn.ret_ann = std::move(ret_ann);
     fn.body = std::move(body);
     fn.line = start.line;
     return fn;
@@ -104,6 +148,7 @@ class Parser {
       auto s = std::make_unique<Let>();
       s->line = line;
       s->name = expect(TokKind::Ident, "expected name after let").value;
+      if (match(TokKind::Colon)) s->ann = parse_type_ann();
       expect(TokKind::Eq, "expected '='");
       s->value = parse_expr();
       return s;
@@ -162,15 +207,24 @@ class Parser {
 
     ExprPtr e = parse_expr();
     if (match(TokKind::Eq)) {
-      // index assign: a[i] = v
-      auto* idx = dynamic_cast<Index*>(e.get());
-      if (!idx) throw std::runtime_error("invalid assignment target");
-      auto s = std::make_unique<IndexAssign>();
-      s->line = line;
-      s->base = std::move(idx->base);
-      s->index = std::move(idx->index);
-      s->value = parse_expr();
-      return s;
+      if (auto* idx = dynamic_cast<Index*>(e.get())) {
+        auto s = std::make_unique<IndexAssign>();
+        s->line = line;
+        s->base = std::move(idx->base);
+        s->index = std::move(idx->index);
+        s->value = parse_expr();
+        return s;
+      }
+      if (auto* fg = dynamic_cast<FieldGet*>(e.get())) {
+        auto s = std::make_unique<FieldAssign>();
+        s->line = line;
+        s->base = std::move(fg->base);
+        s->field = fg->field;
+        s->value = parse_expr();
+        return s;
+      }
+      throw std::runtime_error("invalid assignment target at line " +
+                               std::to_string(line));
     }
     auto s = std::make_unique<ExprStmt>();
     s->line = line;
@@ -369,14 +423,33 @@ class Parser {
         e = std::move(c);
       } else if (match(TokKind::LBracket)) {
         auto ix = std::make_unique<Index>();
+        ix->line = e->line;
         ix->base = std::move(e);
         ix->index = parse_expr();
         expect(TokKind::RBracket, "expected ']'");
         e = std::move(ix);
+      } else if (match(TokKind::Dot)) {
+        auto fg = std::make_unique<FieldGet>();
+        fg->line = e->line;
+        fg->base = std::move(e);
+        fg->field = expect(TokKind::Ident, "expected field name after '.'").value;
+        e = std::move(fg);
       } else
         break;
     }
     return e;
+  }
+
+  TypeAnnPtr parse_type_ann() {
+    if (match(TokKind::LBracket)) {
+      auto t = std::make_unique<TypeAnn>();
+      t->elem = parse_type_ann();
+      expect(TokKind::RBracket, "expected ']' in type");
+      return t;
+    }
+    auto t = std::make_unique<TypeAnn>();
+    t->name = expect(TokKind::Ident, "expected type name").value;
+    return t;
   }
 
   ExprPtr parse_primary() {

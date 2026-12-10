@@ -2,7 +2,6 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <sstream>
 #include <string>
 #include <vector>
 
@@ -13,15 +12,8 @@ static void usage() {
       << "mylangc — mylang compiler (C++)\n"
       << "  mylangc build <input.myl> -o <out.exe> [--emit-ir <out.ll>]\n"
       << "  mylangc ir <input.myl> [-o <out.ll>]\n"
-      << "  mylangc run <input.myl>\n";
-}
-
-static std::string read_file(const fs::path& p) {
-  std::ifstream in(p, std::ios::binary);
-  if (!in) throw std::runtime_error("cannot open " + p.string());
-  std::ostringstream ss;
-  ss << in.rdbuf();
-  return ss.str();
+      << "  mylangc run <input.myl>\n"
+      << "  mylangc check <input.myl>\n";
 }
 
 int main(int argc, char** argv) {
@@ -30,6 +22,23 @@ int main(int argc, char** argv) {
     if (args.empty()) {
       usage();
       return 1;
+    }
+    auto need_input = [&](size_t i) -> fs::path {
+      if (i >= args.size()) {
+        usage();
+        throw std::runtime_error("missing input file");
+      }
+      return args[i];
+    };
+
+    if (args[0] == "check") {
+      if (args.size() != 2) {
+        usage();
+        return 1;
+      }
+      check_program(need_input(1));
+      std::cout << "ok\n";
+      return 0;
     }
     if (args[0] == "build") {
       fs::path input;
@@ -53,8 +62,7 @@ int main(int argc, char** argv) {
       }
       if (output.has_parent_path())
         fs::create_directories(output.parent_path());
-      auto src = read_file(input);
-      build_executable(src, output, have_emit ? &emit_ir : nullptr);
+      build_executable_from_file(input, output, have_emit ? &emit_ir : nullptr);
       std::cout << "wrote " << output.string() << "\n";
       return 0;
     }
@@ -73,7 +81,7 @@ int main(int argc, char** argv) {
         usage();
         return 1;
       }
-      auto ll = compile_to_llir(read_file(input));
+      auto ll = compile_to_llir_file(input);
       if (!output.empty()) {
         if (output.has_parent_path())
           fs::create_directories(output.parent_path());
@@ -89,7 +97,7 @@ int main(int argc, char** argv) {
         usage();
         return 1;
       }
-      return run_program(read_file(args[1]));
+      return run_program_file(need_input(1));
     }
     usage();
     return 1;

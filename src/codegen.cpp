@@ -18,6 +18,8 @@ std::string llvm_type(const TypePtr& t) {
       return "ptr";
     case TypeKind::Array:
       return "%Array";  // {i32, ptr}
+    case TypeKind::Struct:
+      return "%" + t->struct_name;
     case TypeKind::Void:
       return "void";
     default:
@@ -55,24 +57,35 @@ class ModuleGen {
  public:
   explicit ModuleGen(const TypedProgram& typed) : typed_(typed) {
     for (auto& tf : typed_.funcs) sigs_[tf.def->name] = tf.type;
+    for (auto& ts : typed_.structs) structs_[ts.def->name] = ts.type;
   }
 
   std::string emit() {
     for (auto& tf : typed_.funcs) emit_function(*tf.def, tf.type);
 
     std::ostringstream out;
-    // Let clang pick the host triple to avoid override warnings.
     out << "%Array = type { i32, ptr }\n";
+    for (auto& ts : typed_.structs) {
+      out << "%" << ts.def->name << " = type { ";
+      for (size_t i = 0; i < ts.type->fields.size(); ++i) {
+        if (i) out << ", ";
+        out << llvm_type(ts.type->fields[i]);
+      }
+      out << " }\n";
+    }
     out << "declare i32 @printf(ptr, ...)\n";
     out << "declare ptr @malloc(i64)\n";
     out << "declare ptr @memcpy(ptr, ptr, i64)\n";
     out << "declare i64 @strlen(ptr)\n";
     out << "declare i32 @strcmp(ptr, ptr)\n";
     out << "declare void @exit(i32)\n";
+    out << "declare i32 @snprintf(ptr, i64, ptr, ...)\n";
+    out << "declare i32 @atoi(ptr)\n";
     out << "@.fmt.int = private unnamed_addr constant [4 x i8] c\"%d\\0A\\00\"\n";
     out << "@.fmt.float = private unnamed_addr constant [4 x i8] c\"%g\\0A\\00\"\n";
     out << "@.fmt.bool = private unnamed_addr constant [4 x i8] c\"%d\\0A\\00\"\n";
     out << "@.fmt.str = private unnamed_addr constant [4 x i8] c\"%s\\0A\\00\"\n";
+    out << "@.fmt.digit = private unnamed_addr constant [3 x i8] c\"%d\\00\"\n";
     out << "@.msg.assert = private unnamed_addr constant [17 x i8] "
            "c\"assertion failed\\00\"\n";
     out << "@.msg.bounds = private unnamed_addr constant [25 x i8] "
@@ -85,6 +98,7 @@ class ModuleGen {
  private:
   const TypedProgram& typed_;
   std::unordered_map<std::string, TypePtr> sigs_;
+  std::unordered_map<std::string, TypePtr> structs_;
   std::vector<std::string> globals_;
   std::vector<std::string> functions_;
   std::unordered_map<std::string, std::pair<std::string, int>> strings_;
@@ -119,11 +133,12 @@ class ModuleGen {
     hdr << "define " << cg.ret_ty << " @" << fn.name << "(";
     for (size_t i = 0; i < fn.params.size(); ++i) {
       if (i) hdr << ", ";
+      std::string pname = fn.params[i].name;
       std::string ty = llvm_type(ft->params[i]);
-      hdr << ty << " %" << fn.params[i];
-      cg.locals[fn.params[i]] = {ty, "%" + fn.params[i]};
+      hdr << ty << " %" << pname;
+      cg.locals[pname] = {ty, "%" + pname};
       if (ft->params[i]->kind == TypeKind::Array) {
-        cg.array_elem[fn.params[i]] = llvm_type(ft->params[i]->elem);
+        cg.array_elem[pname] = llvm_type(ft->params[i]->elem);
       }
     }
     hdr << ") {";
@@ -273,6 +288,38 @@ class ModuleGen {
       cg.lines.push_back("  " + ptr + " = getelementptr inbounds " + elem_ty +
                          ", ptr " + data + ", i32 " + idx);
       cg.lines.push_back("  store " + elem_ty + " " + val + ", ptr " + ptr);
+      return;
+    }
+    if (auto* a = dynamic_cast<FieldAssign*>(s)) {
+      auto* base_name = dynamic_cast<Name*>(a->base.get());
+      if (!base_name)
+        throw std::runtime_error("field assign requires a variable");
+      auto [bty, base_val] = load_var(cg, base_name->id);
+      TypePtr sty;
+      for (auto& [n, t] : structs_) {
+        if ("%" + n == bty) {
+          sty = t;
+          break;
+        }
+      }
+      if (!sty) throw std::runtime_error("field assign on non-struct local");
+      size_t fidx = sty->field_names.size();
+      for (size_t i = 0; i < sty->field_names.size(); ++i) {
+        if (sty->field_names[i] == a->field) {
+          fidx = i;
+          break;
+        }
+      }
+      if (fidx == sty->field_names.size())
+        throw std::runtime_error("unknown field in codegen");
+      auto [vty, val] = emit_expr(cg, a->value.get());
+      (void)vty;
+      std::string updated = cg.fresh();
+      cg.lines.push_back("  " + updated + " = insertvalue " + bty + " " +
+                         base_val + ", " + llvm_type(sty->fields[fidx]) + " " +
+                         val + ", " + std::to_string(fidx));
+      auto slot = ensure_local(cg, base_name->id, bty);
+      cg.lines.push_back("  store " + bty + " " + updated + ", ptr " + slot);
       return;
     }
     if (auto* r = dynamic_cast<Return*>(s)) {
@@ -509,6 +556,31 @@ class ModuleGen {
     }
     if (auto* b = dynamic_cast<BinOp*>(e)) return emit_binop(cg, b);
     if (auto* c = dynamic_cast<Call*>(e)) return emit_call(cg, c);
+    if (auto* fg = dynamic_cast<FieldGet*>(e)) {
+      auto [bty, base] = emit_expr(cg, fg->base.get());
+      TypePtr sty;
+      for (auto& [n, t] : structs_) {
+        if ("%" + n == bty) {
+          sty = t;
+          break;
+        }
+      }
+      if (!sty) throw std::runtime_error("field get on non-struct");
+      size_t fidx = sty->field_names.size();
+      for (size_t i = 0; i < sty->field_names.size(); ++i) {
+        if (sty->field_names[i] == fg->field) {
+          fidx = i;
+          break;
+        }
+      }
+      if (fidx == sty->field_names.size())
+        throw std::runtime_error("unknown field in codegen");
+      std::string fty = llvm_type(sty->fields[fidx]);
+      std::string v = cg.fresh();
+      cg.lines.push_back("  " + v + " = extractvalue " + bty + " " + base +
+                         ", " + std::to_string(fidx));
+      return {fty, v};
+    }
     if (auto* ix = dynamic_cast<Index*>(e)) {
       std::string elem_ty = "i32";
       if (auto* nm = dynamic_cast<Name*>(ix->base.get())) {
@@ -740,6 +812,22 @@ class ModuleGen {
   std::pair<std::string, std::string> emit_call(FnGen& cg, Call* c) {
     auto* fname = dynamic_cast<Name*>(c->func.get());
     if (!fname) throw std::runtime_error("indirect call");
+    if (structs_.count(fname->id)) {
+      auto st = structs_[fname->id];
+      std::string sty = "%" + fname->id;
+      std::string cur = "undef";
+      for (size_t i = 0; i < c->args.size(); ++i) {
+        auto [aty, aval] = emit_expr(cg, c->args[i].get());
+        (void)aty;
+        std::string nxt = cg.fresh();
+        cg.lines.push_back("  " + nxt + " = insertvalue " + sty + " " + cur +
+                           ", " + llvm_type(st->fields[i]) + " " + aval + ", " +
+                           std::to_string(i));
+        cur = nxt;
+      }
+      if (c->args.empty()) cur = "undef";
+      return {sty, cur};
+    }
     if (fname->id == "print") {
       auto [aty, aval] = emit_expr(cg, c->args[0].get());
       std::string fmt = cg.fresh();
@@ -784,6 +872,34 @@ class ModuleGen {
       (void)aty;
       std::string n = cg.fresh();
       cg.lines.push_back("  " + n + " = extractvalue %Array " + aval + ", 0");
+      return {"i32", n};
+    }
+    if (fname->id == "str") {
+      auto [aty, aval] = emit_expr(cg, c->args[0].get());
+      std::string val = aval;
+      if (aty == "i1") {
+        val = cg.fresh();
+        cg.lines.push_back("  " + val + " = zext i1 " + aval + " to i32");
+        aty = "i32";
+      }
+      (void)aty;
+      std::string buf = cg.fresh();
+      cg.lines.push_back("  " + buf + " = call ptr @malloc(i64 32)");
+      std::string fmt = cg.fresh();
+      cg.lines.push_back(
+          "  " + fmt +
+          " = getelementptr inbounds i8, ptr @.fmt.digit, i64 0");
+      std::string ignore = cg.fresh();
+      cg.lines.push_back("  " + ignore +
+                         " = call i32 (ptr, i64, ptr, ...) @snprintf(ptr " +
+                         buf + ", i64 32, ptr " + fmt + ", i32 " + val + ")");
+      return {"ptr", buf};
+    }
+    if (fname->id == "int") {
+      auto [aty, aval] = emit_expr(cg, c->args[0].get());
+      (void)aty;
+      std::string n = cg.fresh();
+      cg.lines.push_back("  " + n + " = call i32 @atoi(ptr " + aval + ")");
       return {"i32", n};
     }
     if (fname->id == "assert") {

@@ -1,0 +1,7 @@
+import "lib/math.myl"
+
+def main() -> int
+  print(square(6))
+  print(cube(2))
+  return 0
+end

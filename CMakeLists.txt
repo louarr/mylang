@@ -37,6 +37,13 @@ endfunction()
 mylang_golden(hello examples/hello.myl tests/golden/hello.out)
 mylang_golden(factorial examples/factorial.myl tests/golden/factorial.out)
 mylang_golden(array_for examples/array_for.myl tests/golden/array_for.out)
+mylang_golden(structs examples/structs.myl tests/golden/structs.out)
+mylang_golden(annotations examples/annotations.myl tests/golden/annotations.out)
+mylang_golden(import_demo examples/import_demo.myl tests/golden/import_demo.out)
+add_test(
+  NAME check_hello
+  COMMAND $<TARGET_FILE:mylangc> check ${CMAKE_SOURCE_DIR}/examples/hello.myl
+)
 add_test(
   NAME features_build
   COMMAND $<TARGET_FILE:mylangc> build ${CMAKE_SOURCE_DIR}/examples/features.myl

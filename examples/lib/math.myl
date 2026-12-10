@@ -1,0 +1,7 @@
+def square(n: int) -> int
+  return n * n
+end
+
+def cube(n: int) -> int
+  return n * n * n
+end

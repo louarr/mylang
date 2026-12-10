@@ -26,12 +26,17 @@ enum class TokKind {
   Break,
   Continue,
   Pass,
+  Struct,
+  Import,
   LParen,
   RParen,
   LBracket,
   RBracket,
   Comma,
+  Dot,
   DotDot,
+  Arrow,
+  Colon,
   Eq,
   PlusEq,
   MinusEq,
@@ -83,6 +88,8 @@ inline const char* tok_name(TokKind k) {
     case TokKind::Break: return "break";
     case TokKind::Continue: return "continue";
     case TokKind::Pass: return "pass";
+    case TokKind::Struct: return "struct";
+    case TokKind::Import: return "import";
     default: return "?";
   }
 }

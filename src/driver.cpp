@@ -4,6 +4,7 @@
 #include "types.hpp"
 #include <cstdlib>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -18,6 +19,14 @@
 
 namespace fs = std::filesystem;
 
+static std::string read_file(const fs::path& p) {
+  std::ifstream in(p, std::ios::binary);
+  if (!in) throw std::runtime_error("cannot open " + p.string());
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  return ss.str();
+}
+
 static std::string find_clang() {
   if (const char* env = std::getenv("MYLANG_CLANG")) return env;
 #ifdef _WIN32
@@ -28,12 +37,12 @@ static std::string find_clang() {
 }
 
 #ifdef _WIN32
-static int run_process(const std::string& exe, const std::vector<std::string>& args) {
+static int run_process(const std::string& exe,
+                       const std::vector<std::string>& args) {
   std::ostringstream cmd;
   cmd << "\"" << exe << "\"";
   for (const auto& a : args) cmd << " \"" << a << "\"";
   std::string cmdline = cmd.str();
-
   STARTUPINFOA si{};
   si.cb = sizeof(si);
   PROCESS_INFORMATION pi{};
@@ -51,7 +60,8 @@ static int run_process(const std::string& exe, const std::vector<std::string>& a
   return static_cast<int>(code);
 }
 #else
-static int run_process(const std::string& exe, const std::vector<std::string>& args) {
+static int run_process(const std::string& exe,
+                       const std::vector<std::string>& args) {
   std::ostringstream cmd;
   cmd << "\"" << exe << "\"";
   for (const auto& a : args) cmd << " \"" << a << "\"";
@@ -59,15 +69,79 @@ static int run_process(const std::string& exe, const std::vector<std::string>& a
 }
 #endif
 
-std::string compile_to_llir(const std::string& source) {
-  Program prog = parse(source);
-  TypedProgram typed = typecheck(prog);
+static fs::path resolve_import(const fs::path& base_dir,
+                               const std::string& spec) {
+  fs::path p(spec);
+  if (p.extension() != ".myl") p = fs::path(spec + ".myl");
+  if (p.is_relative()) p = base_dir / p;
+  p = fs::weakly_canonical(p);
+  if (!fs::exists(p))
+    throw std::runtime_error("import not found: " + p.string());
+  return p;
+}
+
+static void append_program(Program& dst, Program src, const fs::path& from) {
+  for (auto& s : src.structs) {
+    for (auto& existing : dst.structs) {
+      if (existing.name == s.name)
+        throw std::runtime_error("duplicate struct '" + s.name +
+                                 "' while loading " + from.string());
+    }
+    dst.structs.push_back(std::move(s));
+  }
+  for (auto& f : src.funcs) {
+    for (auto& existing : dst.funcs) {
+      if (existing.name == f.name)
+        throw std::runtime_error("duplicate function '" + f.name +
+                                 "' while loading " + from.string());
+    }
+    dst.funcs.push_back(std::move(f));
+  }
+}
+
+static void load_recursive(const fs::path& file, Program& out,
+                         std::set<fs::path>& visited) {
+  fs::path canon = fs::weakly_canonical(file);
+  if (visited.count(canon))
+    throw std::runtime_error("import cycle involving " + canon.string());
+  visited.insert(canon);
+
+  Program local = parse(read_file(canon));
+  fs::path base = canon.parent_path();
+
+  for (const auto& imp : local.imports) {
+    fs::path child = resolve_import(base, imp);
+    load_recursive(child, out, visited);
+  }
+
+  append_program(out, std::move(local), canon);
+}
+
+Program load_program(const fs::path& entry) {
+  Program out;
+  std::set<fs::path> visited;
+  load_recursive(entry, out, visited);
+  return out;
+}
+
+std::string compile_program(Program& program) {
+  TypedProgram typed = typecheck(program);
   return emit_llir(typed);
 }
 
-void build_executable(const std::string& source, const fs::path& output,
-                      const fs::path* emit_ir) {
-  std::string llir = compile_to_llir(source);
+void check_program(const fs::path& entry) {
+  Program p = load_program(entry);
+  (void)typecheck(p);
+}
+
+std::string compile_to_llir_file(const fs::path& entry) {
+  Program p = load_program(entry);
+  return compile_program(p);
+}
+
+void build_executable_from_file(const fs::path& entry, const fs::path& output,
+                                const fs::path* emit_ir) {
+  std::string llir = compile_to_llir_file(entry);
   if (emit_ir) {
     std::ofstream out(*emit_ir);
     out << llir;
@@ -90,7 +164,7 @@ void build_executable(const std::string& source, const fs::path& output,
                              std::to_string(rc) + ")");
 }
 
-int run_program(const std::string& source) {
+int run_program_file(const fs::path& entry) {
   fs::path tmp_dir = fs::temp_directory_path() / "mylangc";
   fs::create_directories(tmp_dir);
 #ifdef _WIN32
@@ -98,6 +172,6 @@ int run_program(const std::string& source) {
 #else
   fs::path exe = tmp_dir / "run";
 #endif
-  build_executable(source, exe, nullptr);
+  build_executable_from_file(entry, exe, nullptr);
   return run_process(exe.string(), {});
 }

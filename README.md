@@ -25,6 +25,10 @@ cmake --build build-cpp
 ./out/hello.exe
 
 ./build-cpp/mylangc run examples/factorial.myl
+./build-cpp/mylangc run examples/structs.myl
+./build-cpp/mylangc run examples/annotations.myl
+./build-cpp/mylangc check examples/import_demo.myl
+./build-cpp/mylangc run examples/import_demo.myl
 ./build-cpp/mylangc ir examples/array_for.myl -o out/array_for.ll
 ```
 

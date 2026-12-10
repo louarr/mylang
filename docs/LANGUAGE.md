@@ -75,7 +75,22 @@ Spaces and tabs separate tokens. Newlines are significant as statement separator
 
 ## 3. Program structure
 
-A program is a sequence of **top-level function definitions**. There is no top-level executable code outside functions.
+A program is a sequence of **top-level** `import`, `struct`, and `def` declarations (any order). There is no top-level executable code outside functions.
+
+### 3.1 Imports
+
+```text
+import math
+import "lib/helpers.myl"
+```
+
+- `import math` loads `math.myl` from the **same directory** as the file being compiled
+- `import "path"` loads a path relative to that directory (`.myl` appended if missing)
+- Imported files are processed first (depth-first); symbols merge into one program
+- Duplicate `struct` / `def` names across files are an error
+- Import cycles are rejected
+
+There are **no namespaces** yet — imported names share the global program scope.
 
 Every program must define:
 
@@ -93,7 +108,7 @@ end
 
 ## 4. Types
 
-Types are inferred. There is no surface syntax for annotations yet.
+Types are **mostly inferred**. Optional annotations constrain types at `let`, on `def` parameters, and on `def` return types.
 
 | Type | Description | LLVM lowering (current) |
 |------|-------------|-------------------------|
@@ -102,6 +117,7 @@ Types are inferred. There is no surface syntax for annotations yet.
 | `bool` | boolean | `i1` |
 | `str` | null-terminated UTF-8 C string | `ptr` |
 | `[T]` | homogeneous array | `%Array = { i32 len, ptr data }` |
+| `StructName` | user-defined record | `%StructName = { …fields… }` |
 | `(T1, …) -> R` | function | LLVM function |
 | `void` | only as the result of some builtins / empty `return` | `void` |
 
@@ -117,6 +133,29 @@ Types are inferred. There is no surface syntax for annotations yet.
 - `and` / `or` / `not` require `bool` and short-circuit
 - Array literals unify element types; empty `[]` defaults element type to `int`
 - Function parameter and return types are inferred from use (monomorphic)
+- Optional annotations override or constrain inference (must unify)
+
+### 4.2 Type annotation syntax
+
+```text
+let x: int = 1
+let xs: [int] = [1, 2]
+let p: Point = Point(1, 2)
+
+def f(a: int, b: float) -> int
+  ...
+end
+```
+
+Annotation forms:
+
+| Syntax | Meaning |
+|--------|---------|
+| `int` `float` `bool` `str` | primitives |
+| `StructName` | user struct |
+| `[T]` | array of `T` |
+
+Struct fields may optionally be annotated (`x: int`). Colons here are **only** for types, not for control-flow headers.
 
 ---
 
@@ -125,7 +164,7 @@ Types are inferred. There is no surface syntax for annotations yet.
 Precedence (high → low):
 
 1. Primary: literals, names, `(…)`, `[…]`
-2. Postfix: call `f(…)`, index `a[i]`
+2. Postfix: call `f(…)`, index `a[i]`, field `a.x`
 3. Unary: `-x`, `not x`
 4. `* / %`
 5. `+ -` (also string concatenation for `str + str`)
@@ -249,7 +288,25 @@ Any expression may stand alone as a statement (typically a call).
 
 ---
 
-## 7. Functions
+## 7. Structs
+
+```text
+struct Point
+  x
+  y
+end
+```
+
+- Fields are named; types are inferred from construction and use
+- Construct with `Point(args…)` — one argument per field, in declaration order
+- Read with `p.x`; assign with `p.x = value` (base must be a variable)
+- If a parameter’s type is still unknown, a field access may pin it to the unique struct that declares that field (error if ambiguous)
+- Nested field assignment (`p.inner.x = …`) is **not** supported yet
+- Struct names must not collide with function names
+
+---
+
+## 8. Functions
 
 ```text
 def add(a, b)
@@ -265,48 +322,52 @@ end
 
 ---
 
-## 8. Builtins
+## 9. Builtins
 
 | Builtin | Signature (conceptual) | Behavior |
 |---------|------------------------|----------|
 | `print(x)` | `(int\|float\|bool\|str) -> void` | print value and a newline |
 | `len(a)` | `([T]) -> int` | array length |
 | `assert(cond)` | `(bool) -> void` | if `cond` is false, print a message and exit with code `1` |
+| `str(x)` | `(int \| bool) -> str` | decimal string (heap allocated) |
+| `int(s)` | `(str) -> int` | parse integer prefix via libc `atoi` |
 
 ---
 
-## 9. Runtime / ABI notes
+## 10. Runtime / ABI notes
 
 - Entry point is LLVM `@main` returning `i32`
-- Uses libc: `printf`, `malloc`, `memcpy`, `strlen`, `strcmp`, `exit`
+- Uses libc: `printf`, `malloc`, `memcpy`, `strlen`, `strcmp`, `snprintf`, `atoi`, `exit`
 - Target triple is left unset so `clang` selects the host triple
 - No garbage collector; arrays/strings from `+` / literals that allocate are not freed (acceptable for current scope)
 
 ---
 
-## 10. Compiler interface
+## 11. Compiler interface
 
 ```text
 mylangc build <file.myl> -o <out.exe> [--emit-ir <out.ll>]
 mylangc ir <file.myl> [-o <out.ll>]
 mylangc run <file.myl>
+mylangc check <file.myl>
 ```
 
-- `build` / `ir`: compile only  
+- `build` / `ir`: compile the entry file and its import graph  
 - `run`: compile to a temp executable, execute it, and propagate the process exit code (program stdout/stderr pass through)
+- `check`: parse, resolve imports, and typecheck only (prints `ok` on success)
 
-Pipeline: lex → parse → typecheck/infer → emit LLVM IR → `clang -O2` link.
+Pipeline: lex → parse → (resolve imports) → typecheck/infer → emit LLVM IR → `clang -O2` link.
 
 ---
 
-## 11. Explicit non-goals (current)
+## 12. Explicit non-goals (current)
 
 Not implemented (document when added):
 
-- Modules / imports
-- Classes / structs / enums
+- Namespaced modules / selective imports
+- Classes / enums / inheritance
+- Nested field assignment
 - Generics / polymorphism beyond monomorphic inference
-- Type annotations
 - Closures / nested `def`
 - Dictionaries / sets
 - Exceptions
@@ -315,7 +376,26 @@ Not implemented (document when added):
 
 ---
 
-## 12. Changelog
+## 13. Changelog
+
+### 0.6.0
+
+- Top-level `import` (bare name or quoted path), transitive file merge
+- `mylangc check` for parse + typecheck without linking
+- GitHub Actions CI (build + CTest on Windows)
+- Example `examples/import_demo.myl` + `examples/lib/math.myl`
+
+### 0.5.0
+
+- Optional type annotations: `let x: int`, `def f(x: int) -> int`, struct field `x: int`
+- Builtin `str` / `int` conversions
+- Example `examples/annotations.myl` + golden test
+
+### 0.4.0
+
+- `struct` / `end` records with inferred field types
+- Construction `Name(…)`, field get `p.x`, field assign `p.x = …`
+- Example `examples/structs.myl` + golden test
 
 ### 0.3.0
 

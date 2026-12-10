@@ -23,6 +23,13 @@ class Infer {
       out->elem = resolve(t->elem);
       return out;
     }
+    if (t->kind == TypeKind::Struct) {
+      auto out = Type::make(TypeKind::Struct);
+      out->struct_name = t->struct_name;
+      out->field_names = t->field_names;
+      for (auto& f : t->fields) out->fields.push_back(resolve(f));
+      return out;
+    }
     if (t->kind == TypeKind::Func) {
       auto out = Type::make(TypeKind::Func);
       for (auto& p : t->params) out->params.push_back(resolve(p));
@@ -36,6 +43,11 @@ class Infer {
     t = resolve(t);
     if (t->kind == TypeKind::Var) return t->var_id == id;
     if (t->kind == TypeKind::Array) return occurs(id, t->elem);
+    if (t->kind == TypeKind::Struct) {
+      for (auto& f : t->fields)
+        if (occurs(id, f)) return true;
+      return false;
+    }
     if (t->kind == TypeKind::Func) {
       for (auto& p : t->params)
         if (occurs(id, p)) return true;
@@ -59,6 +71,15 @@ class Infer {
       throw std::runtime_error("type mismatch: " + type_str(a) + " vs " +
                                type_str(b));
     if (a->kind == TypeKind::Array) unify(a->elem, b->elem);
+    if (a->kind == TypeKind::Struct) {
+      if (a->struct_name != b->struct_name)
+        throw std::runtime_error("struct type mismatch: " + a->struct_name +
+                                 " vs " + b->struct_name);
+      if (a->fields.size() != b->fields.size())
+        throw std::runtime_error("struct field count mismatch");
+      for (size_t i = 0; i < a->fields.size(); ++i)
+        unify(a->fields[i], b->fields[i]);
+    }
     if (a->kind == TypeKind::Func) {
       if (a->params.size() != b->params.size())
         throw std::runtime_error("function arity mismatch");
@@ -66,6 +87,24 @@ class Infer {
         unify(a->params[i], b->params[i]);
       unify(a->ret, b->ret);
     }
+  }
+
+  std::unordered_map<std::string, TypePtr> struct_types;
+
+  TypePtr resolve_ann(const TypeAnn* a) {
+    if (!a) return fresh();
+    if (a->elem) {
+      auto arr = Type::make(TypeKind::Array);
+      arr->elem = resolve_ann(a->elem.get());
+      return arr;
+    }
+    if (a->name == "int") return Type::make(TypeKind::Int);
+    if (a->name == "float") return Type::make(TypeKind::Float);
+    if (a->name == "bool") return Type::make(TypeKind::Bool);
+    if (a->name == "str") return Type::make(TypeKind::String);
+    auto it = struct_types.find(a->name);
+    if (it != struct_types.end()) return resolve(it->second);
+    throw std::runtime_error("unknown type '" + a->name + "'");
   }
 
   TypePtr infer_expr(std::unordered_map<std::string, TypePtr>& env, Expr* e) {
@@ -191,6 +230,33 @@ class Infer {
         unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Bool));
         return Type::make(TypeKind::Void);
       }
+      if (fname->id == "str") {
+        if (c->args.size() != 1)
+          throw std::runtime_error("str expects one argument at line " +
+                                   std::to_string(c->line));
+        auto at = resolve(infer_expr(env, c->args[0].get()));
+        if (at->kind != TypeKind::Int && at->kind != TypeKind::Bool)
+          throw std::runtime_error("str expects int or bool at line " +
+                                   std::to_string(c->line));
+        return Type::make(TypeKind::String);
+      }
+      if (fname->id == "int") {
+        if (c->args.size() != 1)
+          throw std::runtime_error("int expects one argument at line " +
+                                   std::to_string(c->line));
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::String));
+        return Type::make(TypeKind::Int);
+      }
+      auto sit = struct_types.find(fname->id);
+      if (sit != struct_types.end()) {
+        auto st = resolve(sit->second);
+        if (c->args.size() != st->fields.size())
+          throw std::runtime_error("wrong arity constructing '" + fname->id +
+                                   "'");
+        for (size_t i = 0; i < c->args.size(); ++i)
+          unify(infer_expr(env, c->args[i].get()), st->fields[i]);
+        return resolve(st);
+      }
       auto it = env.find(fname->id);
       if (it == env.end())
         throw std::runtime_error("undefined function '" + fname->id + "'");
@@ -202,6 +268,39 @@ class Infer {
       for (size_t i = 0; i < c->args.size(); ++i)
         unify(infer_expr(env, c->args[i].get()), ft->params[i]);
       return resolve(ft->ret);
+    }
+    if (auto* fg = dynamic_cast<FieldGet*>(e)) {
+      auto base_t = infer_expr(env, fg->base.get());
+      auto bt = resolve(base_t);
+      if (bt->kind == TypeKind::Var) {
+        TypePtr match;
+        for (auto& [sname, st0] : struct_types) {
+          (void)sname;
+          auto st = resolve(st0);
+          for (auto& fname : st->field_names) {
+            if (fname != fg->field) continue;
+            if (match && match->struct_name != st->struct_name)
+              throw std::runtime_error(
+                  "ambiguous field '" + fg->field +
+                  "' — annotate or use a concrete struct value at line " +
+                  std::to_string(fg->line));
+            match = st;
+          }
+        }
+        if (!match)
+          throw std::runtime_error("unknown field '" + fg->field +
+                                   "' at line " + std::to_string(fg->line));
+        unify(base_t, match);
+        bt = resolve(base_t);
+      }
+      if (bt->kind != TypeKind::Struct)
+        throw std::runtime_error("field access on non-struct at line " +
+                                 std::to_string(fg->line));
+      for (size_t i = 0; i < bt->field_names.size(); ++i) {
+        if (bt->field_names[i] == fg->field) return resolve(bt->fields[i]);
+      }
+      throw std::runtime_error("unknown field '" + fg->field + "' on " +
+                               bt->struct_name);
     }
     if (auto* ix = dynamic_cast<Index*>(e)) {
       auto bt = infer_expr(env, ix->base.get());
@@ -240,7 +339,13 @@ class Infer {
       return;
     }
     if (auto* l = dynamic_cast<Let*>(s)) {
-      env[l->name] = resolve(infer_expr(env, l->value.get()));
+      if (l->ann) {
+        auto want = resolve_ann(l->ann.get());
+        unify(want, infer_expr(env, l->value.get()));
+        env[l->name] = resolve(want);
+      } else {
+        env[l->name] = resolve(infer_expr(env, l->value.get()));
+      }
       return;
     }
     if (auto* a = dynamic_cast<Assign*>(s)) {
@@ -266,6 +371,28 @@ class Infer {
       arr->elem = fresh();
       unify(bt, arr);
       unify(arr->elem, infer_expr(env, a->value.get()));
+      return;
+    }
+    if (auto* a = dynamic_cast<FieldAssign*>(s)) {
+      auto* base_name = dynamic_cast<Name*>(a->base.get());
+      if (!base_name)
+        throw std::runtime_error(
+            "field assignment requires a variable at line " +
+            std::to_string(a->line));
+      auto bt = resolve(infer_expr(env, a->base.get()));
+      if (bt->kind != TypeKind::Struct)
+        throw std::runtime_error("field assignment on non-struct");
+      size_t idx = bt->field_names.size();
+      for (size_t i = 0; i < bt->field_names.size(); ++i) {
+        if (bt->field_names[i] == a->field) {
+          idx = i;
+          break;
+        }
+      }
+      if (idx == bt->field_names.size())
+        throw std::runtime_error("unknown field '" + a->field + "'");
+      unify(bt->fields[idx], infer_expr(env, a->value.get()));
+      env[base_name->id] = resolve(bt);
       return;
     }
     if (auto* r = dynamic_cast<Return*>(s)) {
@@ -337,6 +464,8 @@ std::string type_str(const TypePtr& t) {
       return "str";
     case TypeKind::Array:
       return "[" + type_str(t->elem) + "]";
+    case TypeKind::Struct:
+      return t->struct_name;
     case TypeKind::Var:
       return "?" + std::to_string(t->var_id);
     case TypeKind::Func: {
@@ -357,10 +486,36 @@ TypedProgram typecheck(Program& program) {
   TypedProgram out;
   std::unordered_map<std::string, TypePtr> globals;
 
+  for (auto& sd : program.structs) {
+    if (infer.struct_types.count(sd.name))
+      throw std::runtime_error("duplicate struct '" + sd.name + "'");
+    auto st = Type::make(TypeKind::Struct);
+    st->struct_name = sd.name;
+    for (auto& fd : sd.fields) {
+      st->field_names.push_back(fd.name);
+      if (fd.ann)
+        st->fields.push_back(infer.resolve_ann(fd.ann.get()));
+      else
+        st->fields.push_back(infer.fresh());
+    }
+    infer.struct_types[sd.name] = st;
+  }
+
   for (auto& fn : program.funcs) {
+    if (infer.struct_types.count(fn.name))
+      throw std::runtime_error("name '" + fn.name +
+                               "' conflicts with a struct");
     auto ft = Type::make(TypeKind::Func);
-    for (size_t i = 0; i < fn.params.size(); ++i) ft->params.push_back(infer.fresh());
-    ft->ret = infer.fresh();
+    for (auto& pd : fn.params) {
+      if (pd.ann)
+        ft->params.push_back(infer.resolve_ann(pd.ann.get()));
+      else
+        ft->params.push_back(infer.fresh());
+    }
+    if (fn.ret_ann)
+      ft->ret = infer.resolve_ann(fn.ret_ann.get());
+    else
+      ft->ret = infer.fresh();
     globals[fn.name] = ft;
   }
 
@@ -368,9 +523,8 @@ TypedProgram typecheck(Program& program) {
     auto ft = globals[fn.name];
     auto env = globals;
     for (size_t i = 0; i < fn.params.size(); ++i)
-      env[fn.params[i]] = ft->params[i];
+      env[fn.params[i].name] = ft->params[i];
     for (auto& st : fn.body) infer.check_stmt(env, st.get(), ft->ret, false);
-    // Default still-unbound type variables to int (or void for unused returns).
     for (auto& p : ft->params) {
       if (infer.resolve(p)->kind == TypeKind::Var)
         infer.unify(p, Type::make(TypeKind::Int));
@@ -383,6 +537,23 @@ TypedProgram typecheck(Program& program) {
     tf.def = &fn;
     tf.type = ft;
     out.funcs.push_back(tf);
+  }
+
+  for (auto& sd : program.structs) {
+    auto st = infer.resolve(infer.struct_types[sd.name]);
+    for (auto& f : st->fields) {
+      if (f->kind == TypeKind::Var) {
+        infer.unify(f, Type::make(TypeKind::Int));
+        f = infer.resolve(f);
+      }
+    }
+    st = infer.resolve(st);
+    infer.struct_types[sd.name] = st;
+    TypedStruct ts;
+    ts.def = &sd;
+    ts.type = st;
+    out.structs.push_back(ts);
+    out.struct_types[sd.name] = st;
   }
 
   if (!globals.count("main"))

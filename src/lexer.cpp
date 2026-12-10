@@ -22,6 +22,8 @@ static const std::unordered_map<std::string, TokKind> kKeywords = {
     {"break", TokKind::Break},
     {"continue", TokKind::Continue},
     {"pass", TokKind::Pass},
+    {"struct", TokKind::Struct},
+    {"import", TokKind::Import},
 };
 
 std::vector<Token> lex(const std::string& source) {
@@ -89,9 +91,14 @@ std::vector<Token> lex(const std::string& source) {
       advance();
       continue;
     }
-    if (c == '.' && i + 1 < source.size() && source[i + 1] == '.') {
-      tokens.push_back({TokKind::DotDot, "..", sl, sc});
-      advance(2);
+    if (c == '.') {
+      if (i + 1 < source.size() && source[i + 1] == '.') {
+        tokens.push_back({TokKind::DotDot, "..", sl, sc});
+        advance(2);
+      } else {
+        tokens.push_back({TokKind::Dot, ".", sl, sc});
+        advance();
+      }
       continue;
     }
     if (c == '+') {
@@ -105,13 +112,21 @@ std::vector<Token> lex(const std::string& source) {
       continue;
     }
     if (c == '-') {
-      if (i + 1 < source.size() && source[i + 1] == '=') {
+      if (i + 1 < source.size() && source[i + 1] == '>') {
+        tokens.push_back({TokKind::Arrow, "->", sl, sc});
+        advance(2);
+      } else if (i + 1 < source.size() && source[i + 1] == '=') {
         tokens.push_back({TokKind::MinusEq, "-=", sl, sc});
         advance(2);
       } else {
         tokens.push_back({TokKind::Minus, "-", sl, sc});
         advance();
       }
+      continue;
+    }
+    if (c == ':') {
+      tokens.push_back({TokKind::Colon, ":", sl, sc});
+      advance();
       continue;
     }
     if (c == '*') {

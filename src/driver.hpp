@@ -1,10 +1,14 @@
 #pragma once
+#include "ast.hpp"
 #include <filesystem>
 #include <string>
 
-std::string compile_to_llir(const std::string& source);
-void build_executable(const std::string& source,
-                      const std::filesystem::path& output,
-                      const std::filesystem::path* emit_ir = nullptr);
-// Compile to a temp executable, run it, return the process exit code.
-int run_program(const std::string& source);
+Program load_program(const std::filesystem::path& entry);
+std::string compile_program(Program& program);
+void check_program(const std::filesystem::path& entry);
+
+void build_executable_from_file(const std::filesystem::path& entry,
+                                const std::filesystem::path& output,
+                                const std::filesystem::path* emit_ir = nullptr);
+int run_program_file(const std::filesystem::path& entry);
+std::string compile_to_llir_file(const std::filesystem::path& entry);
