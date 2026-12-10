@@ -6,6 +6,25 @@
 
 namespace {
 
+std::string llvm_struct_ty_name(const std::string& name) {
+  if (name.find('.') != std::string::npos) return "%\"" + name + "\"";
+  return "%" + name;
+}
+
+std::string llvm_fn_name(const std::string& name) {
+  if (name.find('.') != std::string::npos) return "@\"" + name + "\"";
+  return "@" + name;
+}
+
+std::string callee_name(Expr* func) {
+  if (auto* fname = dynamic_cast<Name*>(func)) return fname->id;
+  if (auto* fg = dynamic_cast<FieldGet*>(func)) {
+    if (auto* nm = dynamic_cast<Name*>(fg->base.get()))
+      return nm->id + "." + fg->field;
+  }
+  return {};
+}
+
 std::string llvm_type(const TypePtr& t) {
   switch (t->kind) {
     case TypeKind::Int:
@@ -19,7 +38,7 @@ std::string llvm_type(const TypePtr& t) {
     case TypeKind::Array:
       return "%Array";  // {i32, ptr}
     case TypeKind::Struct:
-      return "%" + t->struct_name;
+      return llvm_struct_ty_name(t->struct_name);
     case TypeKind::Void:
       return "void";
     default:
@@ -66,7 +85,7 @@ class ModuleGen {
     std::ostringstream out;
     out << "%Array = type { i32, ptr }\n";
     for (auto& ts : typed_.structs) {
-      out << "%" << ts.def->name << " = type { ";
+      out << llvm_struct_ty_name(ts.def->name) << " = type { ";
       for (size_t i = 0; i < ts.type->fields.size(); ++i) {
         if (i) out << ", ";
         out << llvm_type(ts.type->fields[i]);
@@ -86,6 +105,7 @@ class ModuleGen {
     out << "@.fmt.bool = private unnamed_addr constant [4 x i8] c\"%d\\0A\\00\"\n";
     out << "@.fmt.str = private unnamed_addr constant [4 x i8] c\"%s\\0A\\00\"\n";
     out << "@.fmt.digit = private unnamed_addr constant [3 x i8] c\"%d\\00\"\n";
+    out << "@.fmt.float.g = private unnamed_addr constant [3 x i8] c\"%g\\00\"\n";
     out << "@.msg.assert = private unnamed_addr constant [17 x i8] "
            "c\"assertion failed\\00\"\n";
     out << "@.msg.bounds = private unnamed_addr constant [25 x i8] "
@@ -130,7 +150,7 @@ class ModuleGen {
     cg.ret_ty = llvm_type(ft->ret);
 
     std::ostringstream hdr;
-    hdr << "define " << cg.ret_ty << " @" << fn.name << "(";
+    hdr << "define " << cg.ret_ty << " " << llvm_fn_name(fn.name) << "(";
     for (size_t i = 0; i < fn.params.size(); ++i) {
       if (i) hdr << ", ";
       std::string pname = fn.params[i].name;
@@ -297,7 +317,7 @@ class ModuleGen {
       auto [bty, base_val] = load_var(cg, base_name->id);
       TypePtr sty;
       for (auto& [n, t] : structs_) {
-        if ("%" + n == bty) {
+        if (llvm_struct_ty_name(n) == bty) {
           sty = t;
           break;
         }
@@ -560,7 +580,7 @@ class ModuleGen {
       auto [bty, base] = emit_expr(cg, fg->base.get());
       TypePtr sty;
       for (auto& [n, t] : structs_) {
-        if ("%" + n == bty) {
+        if (llvm_struct_ty_name(n) == bty) {
           sty = t;
           break;
         }
@@ -810,11 +830,11 @@ class ModuleGen {
   }
 
   std::pair<std::string, std::string> emit_call(FnGen& cg, Call* c) {
-    auto* fname = dynamic_cast<Name*>(c->func.get());
-    if (!fname) throw std::runtime_error("indirect call");
-    if (structs_.count(fname->id)) {
-      auto st = structs_[fname->id];
-      std::string sty = "%" + fname->id;
+    std::string qname = callee_name(c->func.get());
+    if (qname.empty()) throw std::runtime_error("indirect call");
+    if (structs_.count(qname)) {
+      auto st = structs_[qname];
+      std::string sty = llvm_struct_ty_name(qname);
       std::string cur = "undef";
       for (size_t i = 0; i < c->args.size(); ++i) {
         auto [aty, aval] = emit_expr(cg, c->args[i].get());
@@ -828,7 +848,7 @@ class ModuleGen {
       if (c->args.empty()) cur = "undef";
       return {sty, cur};
     }
-    if (fname->id == "print") {
+    if (qname == "print") {
       auto [aty, aval] = emit_expr(cg, c->args[0].get());
       std::string fmt = cg.fresh();
       if (aty == "i32") {
@@ -867,15 +887,29 @@ class ModuleGen {
         throw std::runtime_error("cannot print type");
       return {"void", "0"};
     }
-    if (fname->id == "len") {
+    if (qname == "len") {
       auto [aty, aval] = emit_expr(cg, c->args[0].get());
       (void)aty;
       std::string n = cg.fresh();
       cg.lines.push_back("  " + n + " = extractvalue %Array " + aval + ", 0");
       return {"i32", n};
     }
-    if (fname->id == "str") {
+    if (qname == "str") {
       auto [aty, aval] = emit_expr(cg, c->args[0].get());
+      if (aty == "double") {
+        std::string buf = cg.fresh();
+        cg.lines.push_back("  " + buf + " = call ptr @malloc(i64 64)");
+        std::string fmt = cg.fresh();
+        cg.lines.push_back(
+            "  " + fmt +
+            " = getelementptr inbounds i8, ptr @.fmt.float.g, i64 0");
+        std::string ignore = cg.fresh();
+        cg.lines.push_back("  " + ignore +
+                           " = call i32 (ptr, i64, ptr, ...) @snprintf(ptr " +
+                           buf + ", i64 64, ptr " + fmt + ", double " + aval +
+                           ")");
+        return {"ptr", buf};
+      }
       std::string val = aval;
       if (aty == "i1") {
         val = cg.fresh();
@@ -895,14 +929,14 @@ class ModuleGen {
                          buf + ", i64 32, ptr " + fmt + ", i32 " + val + ")");
       return {"ptr", buf};
     }
-    if (fname->id == "int") {
+    if (qname == "int") {
       auto [aty, aval] = emit_expr(cg, c->args[0].get());
       (void)aty;
       std::string n = cg.fresh();
       cg.lines.push_back("  " + n + " = call i32 @atoi(ptr " + aval + ")");
       return {"i32", n};
     }
-    if (fname->id == "assert") {
+    if (qname == "assert") {
       auto [cty, cval] = emit_expr(cg, c->args[0].get());
       (void)cty;
       std::string ok = cg.label("assert.ok");
@@ -926,9 +960,9 @@ class ModuleGen {
       cg.lines.push_back(ok + ":");
       return {"void", "0"};
     }
-    auto it = sigs_.find(fname->id);
+    auto it = sigs_.find(qname);
     if (it == sigs_.end())
-      throw std::runtime_error("unknown function " + fname->id);
+      throw std::runtime_error("unknown function " + qname);
     std::ostringstream args;
     for (size_t i = 0; i < c->args.size(); ++i) {
       if (i) args << ", ";
@@ -940,12 +974,13 @@ class ModuleGen {
     }
     std::string ret = llvm_type(it->second->ret);
     if (ret == "void") {
-      cg.lines.push_back("  call void @" + fname->id + "(" + args.str() + ")");
+      cg.lines.push_back("  call void " + llvm_fn_name(qname) + "(" +
+                         args.str() + ")");
       return {"void", "0"};
     }
     std::string r = cg.fresh();
-    cg.lines.push_back("  " + r + " = call " + ret + " @" + fname->id + "(" +
-                       args.str() + ")");
+    cg.lines.push_back("  " + r + " = call " + ret + " " + llvm_fn_name(qname) +
+                       "(" + args.str() + ")");
     return {ret, r};
   }
 };

@@ -11,6 +11,7 @@ add_executable(mylangc
   src/types.cpp
   src/codegen.cpp
   src/driver.cpp
+  src/llvm_verify.cpp
 )
 
 target_include_directories(mylangc PRIVATE src)

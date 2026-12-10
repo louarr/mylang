@@ -1,12 +1,13 @@
 #include "driver.hpp"
 #include "codegen.hpp"
+#include "diag.hpp"
+#include "llvm_verify.hpp"
 #include "parser.hpp"
 #include "types.hpp"
 #include <cstdlib>
 #include <fstream>
 #include <set>
 #include <sstream>
-#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -21,10 +22,24 @@ namespace fs = std::filesystem;
 
 static std::string read_file(const fs::path& p) {
   std::ifstream in(p, std::ios::binary);
-  if (!in) throw std::runtime_error("cannot open " + p.string());
+  if (!in) diag::fail(0, 0, "cannot open " + p.string());
   std::ostringstream ss;
   ss << in.rdbuf();
   return ss.str();
+}
+
+static std::string spec_to_path(const std::string& spec) {
+  std::string s = spec;
+  for (char& c : s) {
+    if (c == '.') c = '/';
+  }
+  return s;
+}
+
+static std::string module_name_from_spec(const std::string& spec) {
+  auto pos = spec.rfind('.');
+  if (pos == std::string::npos) return spec;
+  return spec.substr(pos + 1);
 }
 
 static std::string find_clang() {
@@ -50,7 +65,7 @@ static int run_process(const std::string& exe,
   buf.push_back('\0');
   if (!CreateProcessA(nullptr, buf.data(), nullptr, nullptr, FALSE, 0, nullptr,
                       nullptr, &si, &pi)) {
-    throw std::runtime_error("failed to launch " + exe);
+    diag::fail(0, 0, "failed to launch " + exe);
   }
   WaitForSingleObject(pi.hProcess, INFINITE);
   DWORD code = 1;
@@ -70,63 +85,102 @@ static int run_process(const std::string& exe,
 #endif
 
 static fs::path resolve_import(const fs::path& base_dir,
-                               const std::string& spec) {
-  fs::path p(spec);
-  if (p.extension() != ".myl") p = fs::path(spec + ".myl");
+                               const ImportDecl& imp) {
+  std::string rel =
+      imp.path_literal ? imp.spec : spec_to_path(imp.spec);
+  fs::path p(rel);
+  if (p.extension() != ".myl") p = fs::path(rel + ".myl");
   if (p.is_relative()) p = base_dir / p;
   p = fs::weakly_canonical(p);
-  if (!fs::exists(p))
-    throw std::runtime_error("import not found: " + p.string());
+  if (!fs::exists(p)) diag::fail(0, 0, "import not found: " + p.string());
   return p;
 }
 
-static void append_program(Program& dst, Program src, const fs::path& from) {
+static void append_program(Program& dst, Program src, const fs::path& from,
+                           const std::string& prefix = "") {
   for (auto& s : src.structs) {
+    StructDef copy = std::move(s);
+    if (!prefix.empty()) copy.name = prefix + "." + copy.name;
     for (auto& existing : dst.structs) {
-      if (existing.name == s.name)
-        throw std::runtime_error("duplicate struct '" + s.name +
-                                 "' while loading " + from.string());
+      if (existing.name == copy.name)
+        diag::fail(0, 0, "duplicate struct '" + copy.name + "' from " +
+                             from.string());
     }
-    dst.structs.push_back(std::move(s));
+    dst.structs.push_back(std::move(copy));
   }
   for (auto& f : src.funcs) {
+    FunctionDef copy = std::move(f);
+    if (!prefix.empty()) copy.name = prefix + "." + copy.name;
     for (auto& existing : dst.funcs) {
-      if (existing.name == f.name)
-        throw std::runtime_error("duplicate function '" + f.name +
-                                 "' while loading " + from.string());
+      if (existing.name == copy.name)
+        diag::fail(0, 0, "duplicate function '" + copy.name + "' from " +
+                             from.string());
     }
-    dst.funcs.push_back(std::move(f));
+    dst.funcs.push_back(std::move(copy));
   }
 }
 
-static void load_recursive(const fs::path& file, Program& out,
-                         std::set<fs::path>& visited) {
+static Program parse_file(const fs::path& canon) {
+  auto text = read_file(canon);
+  diag::set_source(canon, text);
+  return parse(text);
+}
+
+static void process_imports(const Program& local, const fs::path& base,
+                            Program& out, std::set<fs::path>& vis);
+
+static void load_qualified_module(const fs::path& file, const std::string& spec,
+                                  Program& out, std::set<fs::path>& vis) {
   fs::path canon = fs::weakly_canonical(file);
-  if (visited.count(canon))
-    throw std::runtime_error("import cycle involving " + canon.string());
-  visited.insert(canon);
+  if (vis.count(canon))
+    diag::fail(0, 0, "import cycle involving " + canon.string());
+  vis.insert(canon);
 
-  Program local = parse(read_file(canon));
-  fs::path base = canon.parent_path();
+  Program local = parse_file(canon);
+  process_imports(local, canon.parent_path(), out, vis);
+  const std::string mod = module_name_from_spec(spec);
+  append_program(out, std::move(local), canon, mod);
+}
 
+static void load_flat(const fs::path& file, Program& out, std::set<fs::path>& vis) {
+  fs::path canon = fs::weakly_canonical(file);
+  if (vis.count(canon))
+    diag::fail(0, 0, "import cycle involving " + canon.string());
+  vis.insert(canon);
+
+  Program local = parse_file(canon);
+  process_imports(local, canon.parent_path(), out, vis);
+  append_program(out, std::move(local), canon);
+}
+
+static void process_imports(const Program& local, const fs::path& base,
+                            Program& out, std::set<fs::path>& vis) {
   for (const auto& imp : local.imports) {
     fs::path child = resolve_import(base, imp);
-    load_recursive(child, out, visited);
+    if (imp.mode == ImportMode::Qualified)
+      load_qualified_module(child, imp.spec, out, vis);
+    else
+      load_flat(child, out, vis);
   }
+}
 
-  append_program(out, std::move(local), canon);
+static void load_entry(const fs::path& file, Program& out,
+                       std::set<fs::path>& vis) {
+  load_flat(file, out, vis);
 }
 
 Program load_program(const fs::path& entry) {
   Program out;
   std::set<fs::path> visited;
-  load_recursive(entry, out, visited);
+  load_entry(entry, out, visited);
   return out;
 }
 
 std::string compile_program(Program& program) {
   TypedProgram typed = typecheck(program);
-  return emit_llir(typed);
+  std::string ir = emit_llir(typed);
+  verify_llir_or_throw(ir);
+  return ir;
 }
 
 void check_program(const fs::path& entry) {
@@ -160,8 +214,8 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
       clang, {ll_path.string(), "-O2", "-Wno-override-module", "-o",
               output.string()});
   if (rc != 0)
-    throw std::runtime_error("clang failed while linking executable (exit " +
-                             std::to_string(rc) + ")");
+    diag::fail(0, 0, "clang failed while linking executable (exit " +
+                         std::to_string(rc) + ")");
 }
 
 int run_program_file(const fs::path& entry) {

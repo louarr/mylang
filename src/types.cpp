@@ -3,6 +3,15 @@
 
 namespace {
 
+std::string callee_name(Expr* func) {
+  if (auto* fname = dynamic_cast<Name*>(func)) return fname->id;
+  if (auto* fg = dynamic_cast<FieldGet*>(func)) {
+    if (auto* nm = dynamic_cast<Name*>(fg->base.get()))
+      return nm->id + "." + fg->field;
+  }
+  return {};
+}
+
 class Infer {
  public:
   TypePtr fresh() {
@@ -196,9 +205,11 @@ class Infer {
       throw std::runtime_error("unknown operator " + b->op);
     }
     if (auto* c = dynamic_cast<Call*>(e)) {
-      auto* fname = dynamic_cast<Name*>(c->func.get());
-      if (!fname) throw std::runtime_error("only direct calls supported");
-      if (fname->id == "print") {
+      std::string qname = callee_name(c->func.get());
+      if (qname.empty())
+        throw std::runtime_error("only direct calls supported at line " +
+                                 std::to_string(c->line));
+      if (qname == "print") {
         if (c->args.size() != 1)
           throw std::runtime_error("print expects one argument at line " +
                                    std::to_string(c->line));
@@ -213,7 +224,7 @@ class Infer {
                                    std::to_string(c->line));
         return Type::make(TypeKind::Void);
       }
-      if (fname->id == "len") {
+      if (qname == "len") {
         if (c->args.size() != 1)
           throw std::runtime_error("len expects one argument at line " +
                                    std::to_string(c->line));
@@ -223,48 +234,48 @@ class Infer {
         unify(t, arr);
         return Type::make(TypeKind::Int);
       }
-      if (fname->id == "assert") {
+      if (qname == "assert") {
         if (c->args.size() != 1)
           throw std::runtime_error("assert expects one argument at line " +
                                    std::to_string(c->line));
         unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Bool));
         return Type::make(TypeKind::Void);
       }
-      if (fname->id == "str") {
+      if (qname == "str") {
         if (c->args.size() != 1)
           throw std::runtime_error("str expects one argument at line " +
                                    std::to_string(c->line));
         auto at = resolve(infer_expr(env, c->args[0].get()));
-        if (at->kind != TypeKind::Int && at->kind != TypeKind::Bool)
-          throw std::runtime_error("str expects int or bool at line " +
+        if (at->kind != TypeKind::Int && at->kind != TypeKind::Bool &&
+            at->kind != TypeKind::Float)
+          throw std::runtime_error("str expects int, float, or bool at line " +
                                    std::to_string(c->line));
         return Type::make(TypeKind::String);
       }
-      if (fname->id == "int") {
+      if (qname == "int") {
         if (c->args.size() != 1)
           throw std::runtime_error("int expects one argument at line " +
                                    std::to_string(c->line));
         unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::String));
         return Type::make(TypeKind::Int);
       }
-      auto sit = struct_types.find(fname->id);
+      auto sit = struct_types.find(qname);
       if (sit != struct_types.end()) {
         auto st = resolve(sit->second);
         if (c->args.size() != st->fields.size())
-          throw std::runtime_error("wrong arity constructing '" + fname->id +
-                                   "'");
+          throw std::runtime_error("wrong arity constructing '" + qname + "'");
         for (size_t i = 0; i < c->args.size(); ++i)
           unify(infer_expr(env, c->args[i].get()), st->fields[i]);
         return resolve(st);
       }
-      auto it = env.find(fname->id);
+      auto it = env.find(qname);
       if (it == env.end())
-        throw std::runtime_error("undefined function '" + fname->id + "'");
+        throw std::runtime_error("undefined function '" + qname + "'");
       auto ft = resolve(it->second);
       if (ft->kind != TypeKind::Func)
-        throw std::runtime_error("'" + fname->id + "' is not callable");
+        throw std::runtime_error("'" + qname + "' is not callable");
       if (ft->params.size() != c->args.size())
-        throw std::runtime_error("wrong arity calling '" + fname->id + "'");
+        throw std::runtime_error("wrong arity calling '" + qname + "'");
       for (size_t i = 0; i < c->args.size(); ++i)
         unify(infer_expr(env, c->args[i].get()), ft->params[i]);
       return resolve(ft->ret);

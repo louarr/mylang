@@ -1,4 +1,5 @@
 #include "driver.hpp"
+#include "diag.hpp"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -100,6 +101,9 @@ int main(int argc, char** argv) {
       return run_program_file(need_input(1));
     }
     usage();
+    return 1;
+  } catch (const diag::Error& e) {
+    std::cerr << e.what() << "\n";
     return 1;
   } catch (const std::exception& e) {
     std::cerr << "error: " << e.what() << "\n";

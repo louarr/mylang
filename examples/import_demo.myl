@@ -1,7 +1,7 @@
-import "lib/math.myl"
+import lib.math
 
 def main() -> int
-  print(square(6))
-  print(cube(2))
+  print(math.square(6))
+  print(math.cube(2))
   return 0
 end

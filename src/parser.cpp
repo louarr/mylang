@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "diag.hpp"
 #include "lexer.hpp"
 #include <cctype>
 #include <set>
@@ -15,7 +16,7 @@ class Parser {
     Program p;
     while (!at_end()) {
       if (check(TokKind::Import)) {
-        p.imports.push_back(parse_import_path());
+        p.imports.push_back(parse_import_decl());
         skip_nl();
         continue;
       }
@@ -57,10 +58,9 @@ class Parser {
 
   Token expect(TokKind k, const std::string& msg) {
     if (!check(k)) {
-      throw std::runtime_error(msg + " (got " + tok_name(cur().kind) + " '" +
-                               cur().value + "' at " +
-                               std::to_string(cur().line) + ":" +
-                               std::to_string(cur().col) + ")");
+      diag::fail(cur().line, cur().col,
+                 msg + " (got " + tok_name(cur().kind) + " '" + cur().value +
+                     "')");
     }
     return advance();
   }
@@ -75,10 +75,29 @@ class Parser {
            check(TokKind::Eof);
   }
 
-  std::string parse_import_path() {
+  ImportDecl parse_import_decl() {
     expect(TokKind::Import, "expected 'import'");
-    if (match(TokKind::String)) return tokens_[pos_ - 1].value;
-    return expect(TokKind::Ident, "expected module name or string path").value;
+  ImportDecl imp;
+    if (match(TokKind::String)) {
+      imp.spec = tokens_[pos_ - 1].value;
+      imp.mode = ImportMode::Flat;
+      imp.path_literal = true;
+      return imp;
+    }
+    std::string first = expect(TokKind::Ident, "expected module name or string path").value;
+    if (match(TokKind::Dot)) {
+      imp.spec = first;
+      while (true) {
+        imp.spec += ".";
+        imp.spec += expect(TokKind::Ident, "expected identifier after '.'").value;
+        if (!match(TokKind::Dot)) break;
+      }
+      imp.mode = ImportMode::Qualified;
+      return imp;
+    }
+    imp.spec = first;
+    imp.mode = ImportMode::Flat;
+    return imp;
   }
 
   StructDef parse_struct() {
@@ -449,6 +468,10 @@ class Parser {
     }
     auto t = std::make_unique<TypeAnn>();
     t->name = expect(TokKind::Ident, "expected type name").value;
+    while (match(TokKind::Dot)) {
+      t->name += ".";
+      t->name += expect(TokKind::Ident, "expected type name after '.'").value;
+    }
     return t;
   }
 

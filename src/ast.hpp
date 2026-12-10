@@ -143,8 +143,16 @@ struct FunctionDef {
   int line = 0;
 };
 
+enum class ImportMode { Flat, Qualified };
+
+struct ImportDecl {
+  std::string spec;  // e.g. lib.math, math, or path from string literal
+  ImportMode mode = ImportMode::Flat;
+  bool path_literal = false;  // true when spec came from import "..."
+};
+
 struct Program {
-  std::vector<std::string> imports;  // bare name or quoted path from source
+  std::vector<ImportDecl> imports;
   std::vector<StructDef> structs;
   std::vector<FunctionDef> funcs;
 };

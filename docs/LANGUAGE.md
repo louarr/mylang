@@ -82,15 +82,16 @@ A program is a sequence of **top-level** `import`, `struct`, and `def` declarati
 ```text
 import math
 import "lib/helpers.myl"
+import lib.math
 ```
 
-- `import math` loads `math.myl` from the **same directory** as the file being compiled
-- `import "path"` loads a path relative to that directory (`.myl` appended if missing)
-- Imported files are processed first (depth-first); symbols merge into one program
+- `import math` loads `math.myl` from the **same directory** as the file being compiled (flat merge)
+- `import "path"` loads a path relative to that directory (`.myl` appended if missing); paths are **not** dotted-to-slash rewritten
+- `import lib.math` loads `lib/math.myl` and exposes that file’s `def` / `struct` names under the **last** path segment as a qualifier (`math.square`, `math.Point`, …)
+- Flat imports merge symbols into the global program scope
+- Imported files are processed first (depth-first)
 - Duplicate `struct` / `def` names across files are an error
 - Import cycles are rejected
-
-There are **no namespaces** yet — imported names share the global program scope.
 
 Every program must define:
 
@@ -329,7 +330,7 @@ end
 | `print(x)` | `(int\|float\|bool\|str) -> void` | print value and a newline |
 | `len(a)` | `([T]) -> int` | array length |
 | `assert(cond)` | `(bool) -> void` | if `cond` is false, print a message and exit with code `1` |
-| `str(x)` | `(int \| bool) -> str` | decimal string (heap allocated) |
+| `str(x)` | `(int \| float \| bool) -> str` | decimal string (heap allocated; `%g` for float) |
 | `int(s)` | `(str) -> int` | parse integer prefix via libc `atoi` |
 
 ---
@@ -356,7 +357,9 @@ mylangc check <file.myl>
 - `run`: compile to a temp executable, execute it, and propagate the process exit code (program stdout/stderr pass through)
 - `check`: parse, resolve imports, and typecheck only (prints `ok` on success)
 
-Pipeline: lex → parse → (resolve imports) → typecheck/infer → emit LLVM IR → `clang -O2` link.
+Pipeline: lex → parse → (resolve imports) → typecheck/infer → emit LLVM IR → LLVM verify → `clang -O2` link.
+
+Compiler errors use `file:line:col` with a source line and caret when source is available.
 
 ---
 
@@ -364,7 +367,7 @@ Pipeline: lex → parse → (resolve imports) → typecheck/infer → emit LLVM 
 
 Not implemented (document when added):
 
-- Namespaced modules / selective imports
+- Selective imports (import only some symbols from a module)
 - Classes / enums / inheritance
 - Nested field assignment
 - Generics / polymorphism beyond monomorphic inference
@@ -377,6 +380,14 @@ Not implemented (document when added):
 ---
 
 ## 13. Changelog
+
+### 0.7.0
+
+- Diagnostics: `file:line:col` messages with caret snippets for parse/driver failures
+- Qualified imports: `import lib.math` → call `math.square(…)`; dotted type names in annotations
+- `str(float)`; `print` accepts int, float, bool, and str
+- LLVM IR syntax-checked with `clang -x ir` before linking
+- `examples/import_demo.myl` uses `import lib.math`
 
 ### 0.6.0
 
