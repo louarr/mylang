@@ -947,6 +947,57 @@ class ModuleGen {
                          a2 + ")");
       return {"i32", r};
     }
+    if (qname == "raw_call3") {
+      auto [fty, fp] = emit_expr(cg, c->args[0].get());
+      std::vector<std::string> ints;
+      for (size_t i = 1; i < 4; ++i) {
+        auto [t, v] = emit_expr(cg, c->args[i].get());
+        (void)t;
+        ints.push_back(v);
+      }
+      (void)fty;
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = call i32 " + fp + "(i32 " + ints[0] +
+                         ", i32 " + ints[1] + ", i32 " + ints[2] + ")");
+      return {"i32", r};
+    }
+    if (qname == "raw_call4") {
+      auto [fty, fp] = emit_expr(cg, c->args[0].get());
+      std::vector<std::string> ints;
+      for (size_t i = 1; i < 5; ++i) {
+        auto [t, v] = emit_expr(cg, c->args[i].get());
+        (void)t;
+        ints.push_back(v);
+      }
+      (void)fty;
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = call i32 " + fp + "(i32 " + ints[0] +
+                         ", i32 " + ints[1] + ", i32 " + ints[2] + ", i32 " +
+                         ints[3] + ")");
+      return {"i32", r};
+    }
+    if (qname == "raw_call4isss") {
+      auto [fty, fp] = emit_expr(cg, c->args[0].get());
+      auto [i1t, i1] = emit_expr(cg, c->args[1].get());
+      auto [s1t, s1] = emit_expr(cg, c->args[2].get());
+      auto [s2t, s2] = emit_expr(cg, c->args[3].get());
+      auto [i2t, i2] = emit_expr(cg, c->args[4].get());
+      (void)fty;
+      (void)i1t;
+      (void)s1t;
+      (void)s2t;
+      (void)i2t;
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = call i32 " + fp + "(i32 " + i1 + ", ptr " +
+                         s1 + ", ptr " + s2 + ", i32 " + i2 + ")");
+      return {"i32", r};
+    }
+    if (qname == "raw_call0v") {
+      auto [fty, fp] = emit_expr(cg, c->args[0].get());
+      (void)fty;
+      cg.lines.push_back("  call void " + fp + "()");
+      return {"void", "0"};
+    }
     if (qname == "print") {
       auto [aty, aval] = emit_expr(cg, c->args[0].get());
       std::string fmt = cg.fresh();

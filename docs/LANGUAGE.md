@@ -98,7 +98,7 @@ import lib.math
 Declare C ABI symbols from shared libraries / import libraries and pass extra inputs to the linker:
 
 ```text
-link "user32.lib"
+link "-luser32"
 link "-lm"
 
 extern def puts(s: str) -> int
@@ -108,7 +108,7 @@ extern def MessageBoxA(hwnd: int, text: str, caption: str, flags: int) -> int
 end
 ```
 
-- `link "…"` adds a string argument to the `clang` link line (for example `user32.lib` on Windows, `-lm` on Linux). `link` lines from imported `.myl` files are merged.
+- `link "…"` adds a string argument to the `clang` link line (for example `-luser32` / `-lkernel32` with LLVM `clang` on Windows, `-lm` on Linux). `link` lines from imported `.myl` files are merged.
 - `extern def` has **no body** — only a signature terminated with `end`.
 - Every `extern def` parameter and the return type **must** be annotated.
 - Allowed FFI types: `int`, `float`, `bool`, `str`, `ptr`.
@@ -128,10 +128,15 @@ Every linked executable includes a tiny C runtime (`mylang_rt.c`). Builtins:
 | `raw_call1(f, a)` | `(ptr, int) -> int` | C cdecl `int f(int)` |
 | `raw_call1s(f, s)` | `(ptr, str) -> int` | C cdecl `int f(char*)` |
 | `raw_call2(f, a, b)` | `(ptr, int, int) -> int` | C cdecl `int f(int, int)` |
+| `raw_call3` / `raw_call4` | `(ptr, int, …) -> int` | C cdecl `int f(int, …)` (3 or 4 int args) |
+| `raw_call4isss` | `(ptr, int, str, str, int) -> int` | e.g. `MessageBoxA` via `dlsym` |
+| `raw_call0v(f)` | `(ptr) -> void` | C cdecl `void f()` |
 
 `raw_call*` are low-level: the signature must match the real function or behavior is undefined. Prefer `extern def` when the symbol is available at link time.
 
 On Unix, the driver passes `-ldl` when linking. On Windows, `kernel32` is used via the system linker.
+
+Group FFI stubs in a `.myl` file and import them qualified (`import lib.c_rt` → `c_rt.puts(…)`); see `examples/lib/c_rt.myl`. Link-time Win32 imports: `examples/ffi_kernel32.myl`, `examples/win32_messagebox.myl` (interactive GUI).
 
 Every program must define:
 
@@ -374,7 +379,7 @@ end
 | `str(x)` | `(int \| float \| bool) -> str` | decimal string (heap allocated; `%g` for float) |
 | `int(s)` | `(str) -> int` | parse integer prefix via libc `atoi` |
 | `dlopen` / `dlsym` / `dlclose` | see **3.3** | dynamic library lookup |
-| `raw_call0` / `raw_call1` / `raw_call1s` / `raw_call2` | see **3.3** | indirect C cdecl calls through `ptr` |
+| `raw_call*` family | see **3.3** | indirect C cdecl calls through `ptr` |
 
 ---
 
@@ -428,6 +433,11 @@ Not implemented (document when added):
 ---
 
 ## 13. Changelog
+
+### 0.10.0
+
+- More `raw_call*` helpers (`raw_call3`, `raw_call4`, `raw_call4isss`, `raw_call0v`)
+- Examples: `ffi_kernel32.myl`, qualified stubs `lib/c_rt.myl`, `win32_messagebox.myl`
 
 ### 0.9.0
 

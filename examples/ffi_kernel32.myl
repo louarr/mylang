@@ -1,0 +1,9 @@
+link "-lkernel32"
+
+extern def GetLastError() -> int
+end
+
+def main() -> int
+  print(GetLastError())
+  return 0
+end

@@ -1,0 +1,3 @@
+# Qualified FFI stubs for the host C runtime (import as c.puts, etc.).
+extern def puts(s: str) -> int
+end

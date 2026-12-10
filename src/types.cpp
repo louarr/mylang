@@ -270,6 +270,43 @@ class Infer {
         unify(infer_expr(env, c->args[2].get()), Type::make(TypeKind::Int));
         return Type::make(TypeKind::Int);
       }
+      if (qname == "raw_call3") {
+        if (c->args.size() != 4)
+          throw std::runtime_error("raw_call3 expects four arguments at line " +
+                                   std::to_string(c->line));
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
+        for (size_t i = 1; i < 4; ++i)
+          unify(infer_expr(env, c->args[i].get()), Type::make(TypeKind::Int));
+        return Type::make(TypeKind::Int);
+      }
+      if (qname == "raw_call4") {
+        if (c->args.size() != 5)
+          throw std::runtime_error("raw_call4 expects five arguments at line " +
+                                   std::to_string(c->line));
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
+        for (size_t i = 1; i < 5; ++i)
+          unify(infer_expr(env, c->args[i].get()), Type::make(TypeKind::Int));
+        return Type::make(TypeKind::Int);
+      }
+      if (qname == "raw_call4isss") {
+        if (c->args.size() != 5)
+          throw std::runtime_error(
+              "raw_call4isss expects five arguments at line " +
+              std::to_string(c->line));
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
+        unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Int));
+        unify(infer_expr(env, c->args[2].get()), Type::make(TypeKind::String));
+        unify(infer_expr(env, c->args[3].get()), Type::make(TypeKind::String));
+        unify(infer_expr(env, c->args[4].get()), Type::make(TypeKind::Int));
+        return Type::make(TypeKind::Int);
+      }
+      if (qname == "raw_call0v") {
+        if (c->args.size() != 1)
+          throw std::runtime_error("raw_call0v expects one argument at line " +
+                                   std::to_string(c->line));
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
+        return Type::make(TypeKind::Void);
+      }
       if (qname == "print") {
         if (c->args.size() != 1)
           throw std::runtime_error("print expects one argument at line " +

@@ -1,0 +1,6 @@
+import lib.c_rt
+
+def main() -> int
+  c_rt.puts("hello via qualified FFI stubs")
+  return 0
+end

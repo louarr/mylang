@@ -46,6 +46,8 @@ mylang_golden(annotations examples/annotations.myl tests/golden/annotations.out)
 mylang_golden(import_demo examples/import_demo.myl tests/golden/import_demo.out)
 mylang_golden(ffi_puts examples/ffi_puts.myl tests/golden/ffi_puts.out)
 mylang_golden(ffi_dynamic examples/ffi_dynamic.myl tests/golden/ffi_dynamic.out)
+mylang_golden(ffi_kernel32 examples/ffi_kernel32.myl tests/golden/ffi_kernel32.out)
+mylang_golden(ffi_import_stubs examples/ffi_import_stubs.myl tests/golden/ffi_import_stubs.out)
 add_test(
   NAME check_hello
   COMMAND $<TARGET_FILE:mylangc> check ${CMAKE_SOURCE_DIR}/examples/hello.myl
