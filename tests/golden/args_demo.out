@@ -1,0 +1,31 @@
+1
+1
+1
+app.exe
+8
+1.5
+1
+0
+2
+src/main.myl
+--literal-file
+1
+0
+custom.bin
+4
+1
+1
+0
+unknown option: --bogus
+0
+missing value for option: --output
+Usage: mytool [OPTIONS] [ARGS...]
+Build and inspect files
+
+Options:
+  -v, --verbose  Enable verbose logs
+  -f, --force  Overwrite existing outputs
+  -o, --output <val>  Output path (default: a.out)
+  -j, --jobs <val>  Parallel jobs (default: 4)
+      --scale <val>  Scale factor (default: 1.5)
+  -h, --help  Show this help message

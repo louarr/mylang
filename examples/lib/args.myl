@@ -1,0 +1,338 @@
+# Portable CLI argument parser and help generator.
+# Import qualified: import lib.args -> args.new_parser(...).flag(...).option(...).parse(...)
+
+extern def raw_argc as "mylang_os_argc"() -> int
+extern def raw_argv as "mylang_os_argv"(i: int) -> str
+extern def raw_find as "mylang_str_find"(s: str, sub: str) -> int
+extern def raw_starts_with as "mylang_str_starts_with"(s: str, prefix: str) -> bool
+extern def raw_parse_i64 as "mylang_str_parse_i64"(s: str, out: ptr) -> bool
+extern def raw_parse_float as "mylang_str_parse_float"(s: str, out: ptr) -> bool
+
+struct FlagSpec
+  long_name: str
+  short_name: str
+  takes_value: bool
+  default_val: str
+  help: str
+end
+
+struct Parser
+  prog: str
+  about: str
+  specs: [FlagSpec]
+end
+
+struct Parsed
+  flags: {str: bool}
+  values: {str: str}
+  present: {str: bool}
+  positionals: [str]
+  ok: bool
+  error: str
+  help_requested: bool
+end
+
+def new_parser(prog: str, about: str) -> Parser
+  let specs: [FlagSpec] = []
+  return Parser(prog, about, specs)
+end
+
+def Parser.flag(self, long_name: str, short_name: str, help: str) -> Parser
+  let specs = self.specs
+  specs.push(FlagSpec(long_name, short_name, false, "", help))
+  return Parser(self.prog, self.about, specs)
+end
+
+def Parser.option(self, long_name: str, short_name: str, default_val: str, help: str) -> Parser
+  let specs = self.specs
+  specs.push(FlagSpec(long_name, short_name, true, default_val, help))
+  return Parser(self.prog, self.about, specs)
+end
+
+def find_by_long(specs: [FlagSpec], name: str) -> int
+  for i in 0..specs.len()
+    if specs[i].long_name == name
+      return i
+    end
+  end
+  return -1
+end
+
+def find_by_short(specs: [FlagSpec], ch: str) -> int
+  for i in 0..specs.len()
+    if len(specs[i].short_name) > 0 and specs[i].short_name == ch
+      return i
+    end
+  end
+  return -1
+end
+
+def make_err(flags: {str: bool}, values: {str: str}, present: {str: bool}, pos: [str], msg: str) -> Parsed
+  return Parsed(flags, values, present, pos, false, msg, false)
+end
+
+def Parser.parse(self, argv: [str]) -> Parsed
+  let flags: {str: bool} = {}
+  let values: {str: str} = {}
+  let present: {str: bool} = {}
+  let pos: [str] = []
+
+  for sp in self.specs
+    if sp.takes_value
+      values[sp.long_name] = sp.default_val
+    else
+      flags[sp.long_name] = false
+    end
+  end
+
+  let i = 0
+  let n = argv.len()
+  let end_of_opts = false
+  let help_req = false
+
+  while i < n
+    let tok = argv[i]
+    i += 1
+
+    if end_of_opts
+      pos.push(tok)
+      continue
+    end
+
+    if tok == "--"
+      end_of_opts = true
+      continue
+    end
+
+    if tok == "-h" or tok == "--help"
+      help_req = true
+      continue
+    end
+
+    if raw_starts_with(tok, "--") and len(tok) > 2
+      let body = tok[2..]
+      let eq = raw_find(body, "=")
+      let name = body
+      let inline_val = ""
+      let has_inline = false
+      if eq >= 0
+        name = body[..eq]
+        inline_val = body[eq + 1..]
+        has_inline = true
+      end
+
+      let idx = find_by_long(self.specs, name)
+      if idx < 0 and raw_starts_with(name, "no-") and not has_inline
+        let pos_name = name[3..]
+        let nidx = find_by_long(self.specs, pos_name)
+        if nidx >= 0 and not self.specs[nidx].takes_value
+          flags[pos_name] = false
+          present[pos_name] = true
+          continue
+        end
+      end
+
+      if idx < 0
+        return make_err(flags, values, present, pos, f"unknown option: --{name}")
+      end
+
+      let sp = self.specs[idx]
+      if sp.takes_value
+        if has_inline
+          values[sp.long_name] = inline_val
+          present[sp.long_name] = true
+        else
+          if i >= n
+            return make_err(flags, values, present, pos, f"missing value for option: --{sp.long_name}")
+          end
+          values[sp.long_name] = argv[i]
+          present[sp.long_name] = true
+          i += 1
+        end
+      else
+        if has_inline
+          if inline_val == "true" or inline_val == "1"
+            flags[sp.long_name] = true
+          elif inline_val == "false" or inline_val == "0"
+            flags[sp.long_name] = false
+          else
+            return make_err(flags, values, present, pos, f"invalid boolean for --{sp.long_name}: {inline_val}")
+          end
+        else
+          flags[sp.long_name] = true
+        end
+        present[sp.long_name] = true
+      end
+      continue
+    end
+
+    if raw_starts_with(tok, "-") and len(tok) > 1
+      let body = tok[1..]
+      let eq = raw_find(body, "=")
+      if eq == 1
+        let ch = body[..1]
+        let idx = find_by_short(self.specs, ch)
+        if idx < 0
+          return make_err(flags, values, present, pos, f"unknown option: -{ch}")
+        end
+        let sp = self.specs[idx]
+        if not sp.takes_value
+          return make_err(flags, values, present, pos, f"flag -{ch} does not take a value")
+        end
+        values[sp.long_name] = body[2..]
+        present[sp.long_name] = true
+        continue
+      end
+
+      let blen = len(body)
+      let j = 0
+      while j < blen
+        let ch = body[j..j + 1]
+        if ch == "h"
+          help_req = true
+          j += 1
+          continue
+        end
+        let idx = find_by_short(self.specs, ch)
+        if idx < 0
+          return make_err(flags, values, present, pos, f"unknown option: -{ch}")
+        end
+        let sp = self.specs[idx]
+        if sp.takes_value
+          if j + 1 < blen
+            values[sp.long_name] = body[j + 1..]
+            present[sp.long_name] = true
+          else
+            if i >= n
+              return make_err(flags, values, present, pos, f"missing value for option: -{ch}")
+            end
+            values[sp.long_name] = argv[i]
+            present[sp.long_name] = true
+            i += 1
+          end
+          break
+        else
+          flags[sp.long_name] = true
+          present[sp.long_name] = true
+          j += 1
+        end
+      end
+      continue
+    end
+
+    pos.push(tok)
+  end
+
+  return Parsed(flags, values, present, pos, true, "", help_req)
+end
+
+def Parser.parse_os(self) -> Parsed
+  let out: [str] = []
+  let n = raw_argc()
+  for i in 1..n
+    out.push(raw_argv(i))
+  end
+  return self.parse(out)
+end
+
+def Parser.usage(self) -> str
+  let out = f"Usage: {self.prog} [OPTIONS] [ARGS...]"
+  if len(self.about) > 0
+    out = out + "\n" + self.about
+  end
+  out = out + "\n\nOptions:"
+  for sp in self.specs
+    let left = "  "
+    if len(sp.short_name) > 0
+      left = left + f"-{sp.short_name}, "
+    else
+      left = left + "    "
+    end
+    left = left + f"--{sp.long_name}"
+    if sp.takes_value
+      left = left + " <val>"
+    end
+    let line = left
+    if len(sp.help) > 0
+      line = line + "  " + sp.help
+    end
+    if sp.takes_value and len(sp.default_val) > 0
+      line = line + f" (default: {sp.default_val})"
+    end
+    out = out + "\n" + line
+  end
+  out = out + "\n  -h, --help  Show this help message"
+  return out
+end
+
+def Parsed.flag(self, name: str) -> bool
+  if name in self.flags
+    return self.flags[name]
+  end
+  return false
+end
+
+def Parsed.is_set(self, name: str) -> bool
+  if name in self.present
+    return self.present[name]
+  end
+  return false
+end
+
+def Parsed.get(self, name: str) -> str
+  if name in self.values
+    return self.values[name]
+  end
+  return ""
+end
+
+def Parsed.get_or(self, name: str, fallback: str) -> str
+  if name in self.values and len(self.values[name]) > 0
+    return self.values[name]
+  end
+  return fallback
+end
+
+def Parsed.get_i64(self, name: str, fallback: i64) -> i64
+  if not (name in self.values)
+    return fallback
+  end
+  let out: i64 = 0
+  if raw_parse_i64(self.values[name], addr_of(out))
+    return out
+  end
+  return fallback
+end
+
+def Parsed.get_int(self, name: str, fallback: int) -> int
+  if not (name in self.values)
+    return fallback
+  end
+  let out: i64 = 0
+  if raw_parse_i64(self.values[name], addr_of(out))
+    return int(out)
+  end
+  return fallback
+end
+
+def Parsed.get_float(self, name: str, fallback: float) -> float
+  if not (name in self.values)
+    return fallback
+  end
+  let out: float = 0.0
+  if raw_parse_float(self.values[name], addr_of(out))
+    return out
+  end
+  return fallback
+end
+
+def Parsed.pos_count(self) -> int
+  return self.positionals.len()
+end
+
+def Parsed.pos(self, idx: int) -> str
+  if idx < 0 or idx >= self.positionals.len()
+    return ""
+  end
+  return self.positionals[idx]
+end

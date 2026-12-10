@@ -1,0 +1,382 @@
+# Portable lexical path manipulation and filesystem directory utilities.
+# Import qualified: import lib.path -> path.join(...), path.clean(...), path.list_dir(...), etc.
+
+extern def sep as "mylang_path_sep"() -> str
+extern def exists as "mylang_path_exists"(p: str) -> bool
+extern def is_file as "mylang_path_is_file"(p: str) -> bool
+extern def is_dir as "mylang_path_is_dir"(p: str) -> bool
+extern def mkdir as "mylang_path_mkdir"(p: str) -> bool
+extern def rmdir as "mylang_path_rmdir"(p: str) -> bool
+extern def raw_cwd as "mylang_os_cwd"() -> ptr
+extern def raw_replace as "mylang_str_replace"(s: str, old_s: str, new_s: str) -> str
+extern def raw_dir_open as "mylang_dir_open"(p: str) -> ptr
+extern def raw_dir_count as "mylang_dir_count"(d: ptr) -> int
+extern def raw_dir_item as "mylang_dir_item"(d: ptr, i: int) -> str
+extern def raw_dir_close as "mylang_dir_close"(d: ptr) -> void
+
+const BYTE_DOT: u8 = 46
+const BYTE_SLASH: u8 = 47
+const BYTE_COLON: u8 = 58
+const BYTE_BSLASH: u8 = 92
+const BYTE_A_UP: u8 = 65
+const BYTE_Z_UP: u8 = 90
+const BYTE_A_LO: u8 = 97
+const BYTE_Z_LO: u8 = 122
+
+def is_ascii_alpha(b: u8) -> bool
+  return (b >= BYTE_A_UP and b <= BYTE_Z_UP) or (b >= BYTE_A_LO and b <= BYTE_Z_LO)
+end
+
+def has_drive_prefix(p: str) -> bool
+  return len(p) >= 2 and is_ascii_alpha(p[0]) and p[1] == BYTE_COLON
+end
+
+def to_posix(p: str) -> str
+  return raw_replace(p, "\\", "/")
+end
+
+def to_native(p: str) -> str
+  let s = sep()
+  if s == "\\"
+    return raw_replace(p, "/", "\\")
+  end
+  return raw_replace(p, "\\", "/")
+end
+
+def is_abs(p: str) -> bool
+  let n = len(p)
+  if n == 0
+    return false
+  end
+  if p[0] == BYTE_SLASH or p[0] == BYTE_BSLASH
+    return true
+  end
+  if n >= 3 and has_drive_prefix(p)
+    return p[2] == BYTE_SLASH or p[2] == BYTE_BSLASH
+  end
+  return false
+end
+
+def clean(p: str) -> str
+  if len(p) == 0
+    return "."
+  end
+  let norm = to_posix(p)
+  let drive = ""
+  let idx = 0
+  if has_drive_prefix(norm)
+    drive = norm[..2]
+    idx = 2
+  end
+  let rooted = false
+  if idx < len(norm) and norm[idx] == BYTE_SLASH
+    rooted = true
+    while idx < len(norm) and norm[idx] == BYTE_SLASH
+      idx += 1
+    end
+  end
+
+  let stack: [str] = []
+  let n = len(norm)
+  while idx < n
+    let start = idx
+    while idx < n and norm[idx] != BYTE_SLASH
+      idx += 1
+    end
+    let part = norm[start..idx]
+    while idx < n and norm[idx] == BYTE_SLASH
+      idx += 1
+    end
+    if part == "" or part == "."
+      continue
+    end
+    if part == ".."
+      let slen = stack.len()
+      if slen > 0 and stack[slen - 1] != ".."
+        let _ignored = stack.pop()
+      elif not rooted
+        stack.push("..")
+      end
+    else
+      stack.push(part)
+    end
+  end
+
+  if stack.len() == 0
+    if rooted
+      return drive + "/"
+    end
+    if len(drive) > 0
+      return drive + "."
+    end
+    return "."
+  end
+
+  let out = drive
+  if rooted
+    out = out + "/"
+  end
+  for i in 0..stack.len()
+    if i > 0
+      out = out + "/"
+    end
+    out = out + stack[i]
+  end
+  return out
+end
+
+def join(a: str, b: str) -> str
+  if len(b) == 0
+    return clean(a)
+  end
+  if len(a) == 0 or is_abs(b)
+    return clean(b)
+  end
+  return clean(a + "/" + b)
+end
+
+def join_all(parts: [str]) -> str
+  if parts.len() == 0
+    return "."
+  end
+  let acc = parts[0]
+  for i in 1..parts.len()
+    acc = join(acc, parts[i])
+  end
+  return clean(acc)
+end
+
+def last_slash(s: str) -> int
+  let pos = -1
+  for i in 0..len(s)
+    if s[i] == BYTE_SLASH
+      pos = i
+    end
+  end
+  return pos
+end
+
+def dirname(p: str) -> str
+  let c = clean(p)
+  if c == "/" or c == "."
+    return c
+  end
+  if has_drive_prefix(c) and len(c) == 3 and c[2] == BYTE_SLASH
+    return c
+  end
+  let idx = last_slash(c)
+  if idx < 0
+    if has_drive_prefix(c)
+      return c[..2] + "."
+    end
+    return "."
+  end
+  if idx == 0
+    return "/"
+  end
+  if idx == 2 and has_drive_prefix(c)
+    return c[..3]
+  end
+  return c[..idx]
+end
+
+def basename(p: str) -> str
+  if len(p) == 0
+    return ""
+  end
+  let c = clean(p)
+  if c == "/"
+    return "/"
+  end
+  if has_drive_prefix(c) and len(c) == 3 and c[2] == BYTE_SLASH
+    return "/"
+  end
+  let idx = last_slash(c)
+  if idx < 0
+    return c
+  end
+  return c[idx + 1..]
+end
+
+def ext(p: str) -> str
+  let b = basename(p)
+  let dot = -1
+  for i in 0..len(b)
+    if b[i] == BYTE_DOT
+      dot = i
+    end
+  end
+  if dot <= 0
+    return ""
+  end
+  return b[dot..]
+end
+
+def stem(p: str) -> str
+  let b = basename(p)
+  let e = ext(b)
+  if len(e) == 0
+    return b
+  end
+  return b[..len(b) - len(e)]
+end
+
+def has_ext(p: str, want: str) -> bool
+  if len(want) == 0
+    return len(ext(p)) == 0
+  end
+  let target = want
+  if target[0] != BYTE_DOT
+    target = "." + target
+  end
+  return ext(p) == target
+end
+
+def with_ext(p: str, new_ext: str) -> str
+  let b = basename(p)
+  let e = ext(b)
+  let base_no_ext = b
+  if len(e) > 0
+    base_no_ext = b[..len(b) - len(e)]
+  end
+  let suffix = new_ext
+  if len(suffix) > 0 and suffix[0] != BYTE_DOT
+    suffix = "." + suffix
+  end
+  let d = dirname(p)
+  if d == "."
+    return base_no_ext + suffix
+  end
+  return join(d, base_no_ext + suffix)
+end
+
+def split(p: str) -> [str]
+  let c = clean(p)
+  let out: [str] = []
+  let idx = 0
+  if has_drive_prefix(c)
+    if len(c) >= 3 and c[2] == BYTE_SLASH
+      out.push(c[..3])
+      idx = 3
+    else
+      out.push(c[..2])
+      idx = 2
+    end
+  elif len(c) >= 1 and c[0] == BYTE_SLASH
+    out.push("/")
+    idx = 1
+  end
+  let n = len(c)
+  while idx < n
+    let start = idx
+    while idx < n and c[idx] != BYTE_SLASH
+      idx += 1
+    end
+    if idx > start
+      out.push(c[start..idx])
+    end
+    idx += 1
+  end
+  return out
+end
+
+def relative(base: str, target: str) -> str
+  let cb = clean(base)
+  let ct = clean(target)
+  if cb == ct
+    return "."
+  end
+  let bp = split(cb)
+  let tp = split(ct)
+  let ba = is_abs(cb)
+  let ta = is_abs(ct)
+  if (ba and not ta) or (not ba and ta)
+    return ct
+  end
+  if is_abs(cb) and bp.len() > 0 and tp.len() > 0 and bp[0] != tp[0]
+    return ct
+  end
+  let common = 0
+  while common < bp.len() and common < tp.len() and bp[common] == tp[common]
+    common += 1
+  end
+  let out: [str] = []
+  for i in common..bp.len()
+    if bp[i] != "."
+      out.push("..")
+    end
+  end
+  for i in common..tp.len()
+    if tp[i] != "."
+      out.push(tp[i])
+    end
+  end
+  if out.len() == 0
+    return "."
+  end
+  return join_all(out)
+end
+
+def abs(p: str) -> str
+  if is_abs(p)
+    return clean(p)
+  end
+  let cp = raw_cwd()
+  if is_null(cp)
+    return clean(p)
+  end
+  return join(ptr_to_str(cp), p)
+end
+
+def mkdir_all(p: str) -> bool
+  let c = clean(p)
+  if c == "." or c == "/" or is_dir(c)
+    return true
+  end
+  let parts = split(c)
+  let cur = ""
+  for i in 0..parts.len()
+    if i == 0
+      cur = parts[0]
+    elif cur == "/" or (has_drive_prefix(cur) and len(cur) == 3)
+      cur = cur + parts[i]
+    else
+      cur = cur + "/" + parts[i]
+    end
+    if cur == "/" or cur == "." or (has_drive_prefix(cur) and len(cur) == 3)
+      continue
+    end
+    if not is_dir(cur)
+      if not mkdir(cur)
+        return false
+      end
+    end
+  end
+  return is_dir(c)
+end
+
+def list_dir(p: str) -> [str]
+  let out: [str] = []
+  let d = raw_dir_open(p)
+  if is_null(d)
+    return out
+  end
+  defer raw_dir_close(d)
+  let n = raw_dir_count(d)
+  for i in 0..n
+    out.push(raw_dir_item(d, i))
+  end
+  return out
+end
+
+def walk(root: str, on_entry: fn(str, bool) -> void)
+  let entries = list_dir(root)
+  for name in entries
+    let full = join(root, name)
+    let dir_flag = is_dir(full)
+    on_entry(full, dir_flag)
+    if dir_flag
+      walk(full, on_entry)
+    end
+  end
+end

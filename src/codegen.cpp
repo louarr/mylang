@@ -483,7 +483,7 @@ class ModuleGen {
     if (fn.name == "main" && fn.params.empty()) {
       hdr << "define " << cg.ret_ty << " @main(i32 %__argc, ptr %__argv) {";
       cg.lines.push_back(hdr.str());
-      cg.lines.push_back("entry:");
+      cg.lines.push_back("fn.entry:");
       cg.lines.push_back(
           "  call void @mylang_init_args(i32 %__argc, ptr %__argv)");
     } else {
@@ -501,7 +501,7 @@ class ModuleGen {
       }
       hdr << ") {";
       cg.lines.push_back(hdr.str());
-      cg.lines.push_back("entry:");
+      cg.lines.push_back("fn.entry:");
     }
 
     for (auto& st : fn.body) {
@@ -2851,7 +2851,7 @@ class ModuleGen {
     }
     hdr << ") {";
     icg.lines.push_back(hdr.str());
-    icg.lines.push_back("entry:");
+    icg.lines.push_back("fn.entry:");
 
     for (size_t i = 0; i < info.captures.size(); ++i) {
       const std::string& cname = info.captures[i].first;

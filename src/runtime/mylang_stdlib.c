@@ -2,12 +2,20 @@
 
 #include <ctype.h>
 #include <limits.h>
+#include <sys/stat.h>
 
 #ifdef _WIN32
 #include <direct.h>
+#include <io.h>
+#include <process.h>
 #else
+#include <dirent.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #endif
 
 static int32_t g_mylang_argc = 0;
@@ -177,7 +185,7 @@ char* mylang_str_replace(const char* s, const char* old_s, const char* new_s) {
     size_t chunk = (size_t)(hit - cur);
     if (len + chunk + nlen + 1 > cap) {
       while (len + chunk + nlen + 1 > cap) cap = (cap * 1618 + 999) / 1000;
-      out = (char*)realloc(out, cap);
+      out = (char*)mylang_realloc(out, cap);
       if (!out) exit(1);
     }
     if (chunk > 0) {
@@ -242,4 +250,497 @@ int32_t mylang_str_parse_float(const char* s, double* out) {
   if (*endp != '\0') return 0;
   *out = v;
   return 1;
+}
+
+/* ---- Path & directory stdlib helpers ---- */
+
+const char* mylang_path_sep(void) {
+#ifdef _WIN32
+  return "\\";
+#else
+  return "/";
+#endif
+}
+
+int32_t mylang_path_exists(const char* p) {
+  if (!p || !p[0]) return 0;
+#ifdef _WIN32
+  struct _stat st;
+  return _stat(p, &st) == 0 ? 1 : 0;
+#else
+  struct stat st;
+  return stat(p, &st) == 0 ? 1 : 0;
+#endif
+}
+
+int32_t mylang_path_is_file(const char* p) {
+  if (!p || !p[0]) return 0;
+#ifdef _WIN32
+  struct _stat st;
+  if (_stat(p, &st) != 0) return 0;
+  return (st.st_mode & _S_IFREG) != 0 ? 1 : 0;
+#else
+  struct stat st;
+  if (stat(p, &st) != 0) return 0;
+  return S_ISREG(st.st_mode) ? 1 : 0;
+#endif
+}
+
+int32_t mylang_path_is_dir(const char* p) {
+  if (!p || !p[0]) return 0;
+#ifdef _WIN32
+  struct _stat st;
+  if (_stat(p, &st) != 0) return 0;
+  return (st.st_mode & _S_IFDIR) != 0 ? 1 : 0;
+#else
+  struct stat st;
+  if (stat(p, &st) != 0) return 0;
+  return S_ISDIR(st.st_mode) ? 1 : 0;
+#endif
+}
+
+int32_t mylang_path_mkdir(const char* p) {
+  if (!p || !p[0]) return 0;
+  if (mylang_path_is_dir(p)) return 1;
+#ifdef _WIN32
+  return _mkdir(p) == 0 ? 1 : (mylang_path_is_dir(p) ? 1 : 0);
+#else
+  return mkdir(p, 0755) == 0 ? 1 : (mylang_path_is_dir(p) ? 1 : 0);
+#endif
+}
+
+int32_t mylang_path_rmdir(const char* p) {
+  if (!p || !p[0]) return 0;
+#ifdef _WIN32
+  return _rmdir(p) == 0 ? 1 : 0;
+#else
+  return rmdir(p) == 0 ? 1 : 0;
+#endif
+}
+
+typedef struct {
+  char** items;
+  int32_t count;
+  int32_t cap;
+} MylangDirList;
+
+static int mylang_cstr_cmp(const void* a, const void* b) {
+  const char* sa = *(const char* const*)a;
+  const char* sb = *(const char* const*)b;
+  return strcmp(sa, sb);
+}
+
+static void mylang_dir_push(MylangDirList* dl, const char* name) {
+  if (dl->count >= dl->cap) {
+    int32_t ncap = dl->cap == 0 ? 8 : (dl->cap * 1618 + 999) / 1000;
+    if (ncap <= dl->cap) ncap = dl->cap + 4;
+    char** ni = (char**)mylang_realloc(dl->items, (size_t)ncap * sizeof(char*));
+    if (!ni) exit(1);
+    dl->items = ni;
+    dl->cap = ncap;
+  }
+  size_t n = strlen(name);
+  char* cp = (char*)mylang_alloc(n + 1);
+  if (!cp) exit(1);
+  memcpy(cp, name, n + 1);
+  dl->items[dl->count++] = cp;
+}
+
+void* mylang_dir_open(const char* p) {
+  if (!p || !p[0]) return NULL;
+  MylangDirList* dl = (MylangDirList*)mylang_calloc(1, sizeof(MylangDirList));
+  if (!dl) return NULL;
+#ifdef _WIN32
+  size_t plen = strlen(p);
+  char* pat = (char*)mylang_alloc(plen + 3);
+  if (!pat) {
+    mylang_free(dl);
+    return NULL;
+  }
+  memcpy(pat, p, plen);
+  if (plen > 0 && p[plen - 1] != '/' && p[plen - 1] != '\\') {
+    pat[plen] = '\\';
+    pat[plen + 1] = '*';
+    pat[plen + 2] = '\0';
+  } else {
+    pat[plen] = '*';
+    pat[plen + 1] = '\0';
+  }
+  WIN32_FIND_DATAA ffd;
+  HANDLE h = FindFirstFileA(pat, &ffd);
+  mylang_free(pat);
+  if (h == INVALID_HANDLE_VALUE) {
+    mylang_free(dl);
+    return NULL;
+  }
+  do {
+    if (strcmp(ffd.cFileName, ".") == 0 || strcmp(ffd.cFileName, "..") == 0)
+      continue;
+    mylang_dir_push(dl, ffd.cFileName);
+  } while (FindNextFileA(h, &ffd));
+  FindClose(h);
+#else
+  DIR* d = opendir(p);
+  if (!d) {
+    mylang_free(dl);
+    return NULL;
+  }
+  struct dirent* ent;
+  while ((ent = readdir(d)) != NULL) {
+    if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
+      continue;
+    mylang_dir_push(dl, ent->d_name);
+  }
+  closedir(d);
+#endif
+  if (dl->count > 1)
+    qsort(dl->items, (size_t)dl->count, sizeof(char*), mylang_cstr_cmp);
+  return dl;
+}
+
+int32_t mylang_dir_count(void* handle) {
+  if (!handle) return 0;
+  return ((MylangDirList*)handle)->count;
+}
+
+const char* mylang_dir_item(void* handle, int32_t i) {
+  if (!handle) return "";
+  MylangDirList* dl = (MylangDirList*)handle;
+  if (i < 0 || i >= dl->count) return "";
+  size_t n = strlen(dl->items[i]);
+  char* cp = (char*)mylang_alloc(n + 1);
+  if (!cp) exit(1);
+  memcpy(cp, dl->items[i], n + 1);
+  return cp;
+}
+
+void mylang_dir_close(void* handle) {
+  if (!handle) return;
+  MylangDirList* dl = (MylangDirList*)handle;
+  for (int32_t i = 0; i < dl->count; ++i) mylang_free(dl->items[i]);
+  mylang_free(dl->items);
+  mylang_free(dl);
+}
+
+/* ---- Hardened OS & Sys stdlib helpers ---- */
+
+int32_t mylang_os_set_env(const char* name, const char* val) {
+  if (!name || !name[0]) return 0;
+  if (!val) val = "";
+#ifdef _WIN32
+  return _putenv_s(name, val) == 0 ? 1 : 0;
+#else
+  return setenv(name, val, 1) == 0 ? 1 : 0;
+#endif
+}
+
+int32_t mylang_os_unset_env(const char* name) {
+  if (!name || !name[0]) return 0;
+#ifdef _WIN32
+  return _putenv_s(name, "") == 0 ? 1 : 0;
+#else
+  return unsetenv(name) == 0 ? 1 : 0;
+#endif
+}
+
+int32_t mylang_os_chdir(const char* dir) {
+  if (!dir || !dir[0]) return 0;
+#ifdef _WIN32
+  return _chdir(dir) == 0 ? 1 : 0;
+#else
+  return chdir(dir) == 0 ? 1 : 0;
+#endif
+}
+
+int32_t mylang_os_pid(void) {
+#ifdef _WIN32
+  return (int32_t)GetCurrentProcessId();
+#else
+  return (int32_t)getpid();
+#endif
+}
+
+void mylang_os_sleep_ms(int32_t ms) {
+  if (ms <= 0) return;
+#ifdef _WIN32
+  Sleep((DWORD)ms);
+#else
+  struct timespec ts;
+  ts.tv_sec = ms / 1000;
+  ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+  nanosleep(&ts, NULL);
+#endif
+}
+
+int64_t mylang_os_time_ms(void) {
+#ifdef _WIN32
+  FILETIME ft;
+  GetSystemTimeAsFileTime(&ft);
+  uint64_t t = ((uint64_t)ft.dwHighDateTime << 32) | (uint64_t)ft.dwLowDateTime;
+  /* Windows FILETIME epoch (1601) -> Unix epoch (1970) in 100ns ticks */
+  const uint64_t kEpochDiff = 116444736000000000ULL;
+  if (t < kEpochDiff) return 0;
+  return (int64_t)((t - kEpochDiff) / 10000ULL);
+#else
+  struct timespec ts;
+  if (clock_gettime(CLOCK_REALTIME, &ts) != 0) return 0;
+  return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+#endif
+}
+
+int32_t mylang_os_cpu_count(void) {
+#ifdef _WIN32
+  SYSTEM_INFO si;
+  GetSystemInfo(&si);
+  return si.dwNumberOfProcessors > 0 ? (int32_t)si.dwNumberOfProcessors : 1;
+#else
+  long n = sysconf(_SC_NPROCESSORS_ONLN);
+  return n > 0 ? (int32_t)n : 1;
+#endif
+}
+
+char* mylang_os_temp_dir(void) {
+#ifdef _WIN32
+  char buf[MAX_PATH + 2];
+  DWORD n = GetTempPathA(MAX_PATH + 1, buf);
+  if (n > 0 && n <= MAX_PATH) {
+    while (n > 1 && (buf[n - 1] == '\\' || buf[n - 1] == '/')) --n;
+    char* out = (char*)mylang_alloc((size_t)n + 1);
+    if (!out) exit(1);
+    memcpy(out, buf, (size_t)n);
+    out[n] = '\0';
+    return out;
+  }
+  const char* fallback = ".";
+#else
+  const char* fallback = getenv("TMPDIR");
+  if (!fallback || !fallback[0]) fallback = "/tmp";
+#endif
+  size_t flen = strlen(fallback);
+  while (flen > 1 && fallback[flen - 1] == '/') --flen;
+  char* out = (char*)mylang_alloc(flen + 1);
+  if (!out) exit(1);
+  memcpy(out, fallback, flen);
+  out[flen] = '\0';
+  return out;
+}
+
+char* mylang_os_home_dir(void) {
+#ifdef _WIN32
+  const char* h = getenv("USERPROFILE");
+  if (h && h[0]) {
+    size_t n = strlen(h);
+    char* out = (char*)mylang_alloc(n + 1);
+    if (!out) exit(1);
+    memcpy(out, h, n + 1);
+    return out;
+  }
+  const char* drv = getenv("HOMEDRIVE");
+  const char* hp = getenv("HOMEPATH");
+  if (drv && hp) {
+    size_t n1 = strlen(drv), n2 = strlen(hp);
+    char* out = (char*)mylang_alloc(n1 + n2 + 1);
+    if (!out) exit(1);
+    memcpy(out, drv, n1);
+    memcpy(out + n1, hp, n2 + 1);
+    return out;
+  }
+  return NULL;
+#else
+  const char* h = getenv("HOME");
+  if (!h || !h[0]) return NULL;
+  size_t n = strlen(h);
+  char* out = (char*)mylang_alloc(n + 1);
+  if (!out) exit(1);
+  memcpy(out, h, n + 1);
+  return out;
+#endif
+}
+
+int32_t mylang_os_exec(const char* cmd) {
+  if (!cmd || !cmd[0]) return -1;
+  int rc = system(cmd);
+  if (rc < 0) return -1;
+#ifdef _WIN32
+  return (int32_t)rc;
+#else
+  if (WIFEXITED(rc)) return (int32_t)WEXITSTATUS(rc);
+  return -1;
+#endif
+}
+
+char* mylang_os_exec_capture(const char* cmd, int32_t* out_code) {
+  if (out_code) *out_code = -1;
+  if (!cmd || !cmd[0]) return NULL;
+#ifdef _WIN32
+  FILE* fp = _popen(cmd, "r");
+#else
+  FILE* fp = popen(cmd, "r");
+#endif
+  if (!fp) return NULL;
+  size_t cap = 256;
+  size_t len = 0;
+  char* buf = (char*)mylang_alloc(cap);
+  if (!buf) exit(1);
+  char chunk[512];
+  for (;;) {
+    size_t got = fread(chunk, 1, sizeof(chunk), fp);
+    if (got == 0) break;
+    if (len + got + 1 > cap) {
+      while (len + got + 1 > cap) cap = (cap * 1618 + 999) / 1000;
+      char* nb = (char*)mylang_realloc(buf, cap);
+      if (!nb) exit(1);
+      buf = nb;
+    }
+    memcpy(buf + len, chunk, got);
+    len += got;
+  }
+  buf[len] = '\0';
+#ifdef _WIN32
+  int rc = _pclose(fp);
+  if (out_code) *out_code = (int32_t)rc;
+#else
+  int rc = pclose(fp);
+  if (out_code) {
+    if (rc >= 0 && WIFEXITED(rc))
+      *out_code = (int32_t)WEXITSTATUS(rc);
+    else
+      *out_code = -1;
+  }
+#endif
+  return buf;
+}
+
+const char* mylang_sys_arch(void) {
+#if defined(__x86_64__) || defined(_M_X64)
+  return "x86_64";
+#elif defined(__aarch64__) || defined(_M_ARM64)
+  return "arm64";
+#elif defined(__i386__) || defined(_M_IX86)
+  return "x86";
+#elif defined(__arm__) || defined(_M_ARM)
+  return "arm";
+#else
+  return "unknown";
+#endif
+}
+
+int32_t mylang_sys_pointer_size(void) { return (int32_t)sizeof(void*); }
+
+const char* mylang_sys_endian(void) {
+  uint16_t x = 1;
+  return (*(const uint8_t*)&x) == 1 ? "little" : "big";
+}
+
+char* mylang_sys_executable(void) {
+#ifdef _WIN32
+  char buf[MAX_PATH + 2];
+  DWORD n = GetModuleFileNameA(NULL, buf, MAX_PATH + 1);
+  if (n > 0 && n <= MAX_PATH) {
+    char* out = (char*)mylang_alloc((size_t)n + 1);
+    if (!out) exit(1);
+    memcpy(out, buf, (size_t)n);
+    out[n] = '\0';
+    return out;
+  }
+#elif defined(__APPLE__)
+  uint32_t sz = 0;
+  _NSGetExecutablePath(NULL, &sz);
+  if (sz > 0) {
+    char* out = (char*)mylang_alloc((size_t)sz + 1);
+    if (!out) exit(1);
+    if (_NSGetExecutablePath(out, &sz) == 0) {
+      out[sz] = '\0';
+      return out;
+    }
+    mylang_free(out);
+  }
+#else
+  char buf[4096];
+  ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+  if (n > 0) {
+    char* out = (char*)mylang_alloc((size_t)n + 1);
+    if (!out) exit(1);
+    memcpy(out, buf, (size_t)n);
+    out[n] = '\0';
+    return out;
+  }
+#endif
+  const char* fb = mylang_os_argv(0);
+  size_t flen = strlen(fb);
+  char* out = (char*)mylang_alloc(flen + 1);
+  if (!out) exit(1);
+  memcpy(out, fb, flen + 1);
+  return out;
+}
+
+void mylang_sys_write(const char* s) {
+  if (!s) return;
+  fputs(s, stdout);
+}
+
+void mylang_sys_writeln(const char* s) {
+  if (!s) s = "";
+  fputs(s, stdout);
+  fputc('\n', stdout);
+}
+
+void mylang_sys_ewrite(const char* s) {
+  if (!s) return;
+  fputs(s, stderr);
+}
+
+void mylang_sys_eprint(const char* s) {
+  if (!s) s = "";
+  fputs(s, stderr);
+  fputc('\n', stderr);
+}
+
+void mylang_sys_flush(void) {
+  fflush(stdout);
+  fflush(stderr);
+}
+
+int32_t mylang_sys_isatty_stdout(void) {
+#ifdef _WIN32
+  return _isatty(_fileno(stdout)) ? 1 : 0;
+#else
+  return isatty(fileno(stdout)) ? 1 : 0;
+#endif
+}
+
+int32_t mylang_sys_isatty_stdin(void) {
+#ifdef _WIN32
+  return _isatty(_fileno(stdin)) ? 1 : 0;
+#else
+  return isatty(fileno(stdin)) ? 1 : 0;
+#endif
+}
+
+char* mylang_sys_read_all_stdin(void) {
+  size_t cap = 256;
+  size_t len = 0;
+  char* buf = (char*)mylang_alloc(cap);
+  if (!buf) exit(1);
+  char chunk[512];
+  for (;;) {
+    size_t got = fread(chunk, 1, sizeof(chunk), stdin);
+    if (got == 0) break;
+    if (len + got + 1 > cap) {
+      while (len + got + 1 > cap) cap = (cap * 1618 + 999) / 1000;
+      char* nb = (char*)mylang_realloc(buf, cap);
+      if (!nb) exit(1);
+      buf = nb;
+    }
+    memcpy(buf + len, chunk, got);
+    len += got;
+  }
+  buf[len] = '\0';
+  return buf;
+}
+
+void mylang_sys_panic(const char* msg) {
+  fprintf(stderr, "panic: %s\n", msg ? msg : "");
+  fflush(stderr);
+  exit(1);
 }

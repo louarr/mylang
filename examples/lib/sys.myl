@@ -1,0 +1,55 @@
+# System/runtime introspection, standard streams, and process control.
+# Import qualified: import lib.sys -> sys.os(), sys.arch(), sys.write(...), sys.eprint(...), etc.
+
+extern def os as "mylang_os_platform"() -> str
+extern def arch as "mylang_sys_arch"() -> str
+extern def pointer_size as "mylang_sys_pointer_size"() -> int
+extern def endian as "mylang_sys_endian"() -> str
+extern def raw_executable as "mylang_sys_executable"() -> ptr
+extern def raw_argc as "mylang_os_argc"() -> int
+extern def raw_argv as "mylang_os_argv"(i: int) -> str
+extern def write as "mylang_sys_write"(s: str) -> void
+extern def writeln as "mylang_sys_writeln"(s: str) -> void
+extern def ewrite as "mylang_sys_ewrite"(s: str) -> void
+extern def eprint as "mylang_sys_eprint"(s: str) -> void
+extern def flush as "mylang_sys_flush"() -> void
+extern def is_tty_stdout as "mylang_sys_isatty_stdout"() -> bool
+extern def is_tty_stdin as "mylang_sys_isatty_stdin"() -> bool
+extern def read_all_stdin as "mylang_sys_read_all_stdin"() -> str
+extern def exit as "mylang_os_exit"(code: int) -> void
+extern def panic as "mylang_sys_panic"(msg: str) -> void
+
+const VERSION: str = "0.18.0"
+
+def version() -> str
+  return VERSION
+end
+
+def is_windows() -> bool
+  return os() == "windows"
+end
+
+def is_linux() -> bool
+  return os() == "linux"
+end
+
+def is_macos() -> bool
+  return os() == "macos"
+end
+
+def executable() -> str
+  let p = raw_executable()
+  if is_null(p)
+    return ""
+  end
+  return ptr_to_str(p)
+end
+
+def args() -> [str]
+  let out: [str] = []
+  let n = raw_argc()
+  for i in 0..n
+    out.push(raw_argv(i))
+  end
+  return out
+end

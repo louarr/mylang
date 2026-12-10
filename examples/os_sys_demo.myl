@@ -1,0 +1,53 @@
+import lib.os
+import lib.sys
+import lib.str
+
+def main() -> int
+    # 1. Environment set / has / get / unset
+    let key = "MYLANG_OS_TEST_VAR"
+    print(os.set_env(key, "hello_env"))
+    print(os.has_env(key))
+    print(os.env_or(key, "fallback"))
+    print(os.unset_env(key))
+    print(os.has_env(key))
+    print(os.env_or(key, "fallback"))
+
+    # 2. Process & timing info
+    print(os.pid() > 0)
+    print(os.cpu_count() >= 1)
+    let t0 = os.clock_ms()
+    os.sleep_ms(10)
+    let t1 = os.clock_ms()
+    print(t1 >= t0)
+    print(os.time_ms() > 1700000000000)
+
+    # 3. temp_dir / cwd / chdir round-trip
+    let orig = os.cwd()
+    let tmp = os.temp_dir()
+    print(len(orig) > 0)
+    print(len(tmp) > 0)
+    print(os.chdir(tmp))
+    print(os.chdir(orig))
+    print(os.cwd() == orig)
+
+    # 4. Subprocess exec_capture
+    let res = os.exec_capture("echo hello_subproc")
+    print(res.ok)
+    print(res.exit_code)
+    print(str.trim(res.output))
+
+    # 5. lib.sys introspection & streams
+    print(sys.version())
+    print(sys.pointer_size() == 8)
+    print(sys.endian() == "little" or sys.endian() == "big")
+    print(len(sys.os()) > 0)
+    print(len(sys.arch()) > 0)
+    print(sys.is_windows() or sys.is_linux() or sys.is_macos())
+    print(len(sys.executable()) > 0)
+    print(sys.args().len() >= 1)
+
+    sys.write("stream:")
+    sys.writeln("ok")
+    sys.flush()
+    return 0
+end

@@ -1,14 +1,25 @@
-# Portable OS & CLI utilities (backed by mylang_stdlib.c).
-# Import qualified: import lib.os -> os.args(), os.env(...), os.cwd(), etc.
+# Portable OS, environment, timing, and subprocess utilities (backed by mylang_stdlib.c).
+# Import qualified: import lib.os -> os.args(), os.env(...), os.cwd(), os.exec_capture(...), etc.
 
 extern def argc as "mylang_os_argc"() -> int
 extern def argv as "mylang_os_argv"(i: int) -> str
 extern def raw_env as "mylang_os_env"(name: str) -> ptr
+extern def set_env as "mylang_os_set_env"(name: str, val: str) -> bool
+extern def unset_env as "mylang_os_unset_env"(name: str) -> bool
 extern def raw_cwd as "mylang_os_cwd"() -> ptr
+extern def chdir as "mylang_os_chdir"(dir: str) -> bool
 extern def exit as "mylang_os_exit"(code: int) -> void
+extern def pid as "mylang_os_pid"() -> int
+extern def sleep_ms as "mylang_os_sleep_ms"(ms: int) -> void
 extern def clock_ms as "mylang_os_clock_ms"() -> i64
+extern def time_ms as "mylang_os_time_ms"() -> i64
+extern def cpu_count as "mylang_os_cpu_count"() -> int
 extern def platform as "mylang_os_platform"() -> str
+extern def raw_temp_dir as "mylang_os_temp_dir"() -> ptr
+extern def raw_home_dir as "mylang_os_home_dir"() -> ptr
 extern def raw_read_line as "mylang_os_read_line"() -> ptr
+extern def exec as "mylang_os_exec"(cmd: str) -> int
+extern def raw_exec_capture as "mylang_os_exec_capture"(cmd: str, out_code: ptr) -> ptr
 
 enum EnvResult
   Ok(str)
@@ -20,13 +31,23 @@ enum LineResult
   Eof
 end
 
+struct ExecResult
+  exit_code: int
+  output: str
+  ok: bool
+end
+
 def args() -> [str]
   let out: [str] = []
   let n = argc()
   for i in 0..n
-    push(out, argv(i))
+    out.push(argv(i))
   end
   return out
+end
+
+def has_env(name: str) -> bool
+  return not is_null(raw_env(name))
 end
 
 def env(name: str) -> EnvResult
@@ -53,10 +74,35 @@ def cwd() -> str
   return ptr_to_str(p)
 end
 
+def temp_dir() -> str
+  let p = raw_temp_dir()
+  if is_null(p)
+    return "."
+  end
+  return ptr_to_str(p)
+end
+
+def home_dir() -> str
+  let p = raw_home_dir()
+  if is_null(p)
+    return ""
+  end
+  return ptr_to_str(p)
+end
+
 def read_line() -> LineResult
   let p = raw_read_line()
   if is_null(p)
     return LineResult.Eof
   end
   return LineResult.Ok(ptr_to_str(p))
+end
+
+def exec_capture(cmd: str) -> ExecResult
+  let code = -1
+  let p = raw_exec_capture(cmd, addr_of(code))
+  if is_null(p)
+    return ExecResult(code, "", false)
+  end
+  return ExecResult(code, ptr_to_str(p), code == 0)
 end

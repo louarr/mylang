@@ -1,0 +1,49 @@
+import lib.args
+
+def main() -> int
+    let cli = args.new_parser("mytool", "Build and inspect files")
+    cli = cli.flag("verbose", "v", "Enable verbose logs")
+    cli = cli.flag("force", "f", "Overwrite existing outputs")
+    cli = cli.option("output", "o", "a.out", "Output path")
+    cli = cli.option("jobs", "j", "4", "Parallel jobs")
+    cli = cli.option("scale", "", "1.5", "Scale factor")
+
+    # 1. Combined short flags, --opt=val, -o val, positional, and -- separator
+    let r1 = cli.parse(["-vf", "--output=app.exe", "-j", "8", "src/main.myl", "--", "--literal-file"])
+    print(r1.ok)
+    print(r1.flag("verbose"))
+    print(r1.flag("force"))
+    print(r1.get("output"))
+    print(r1.get_int("jobs", 1))
+    print(r1.get_float("scale", 1.0))
+    print(r1.is_set("jobs"))
+    print(r1.is_set("scale"))
+    print(r1.pos_count())
+    print(r1.pos(0))
+    print(r1.pos(1))
+
+    # 2. Negated boolean flag (--no-verbose) and defaults
+    let r2 = cli.parse(["--verbose", "--no-verbose", "-o=custom.bin"])
+    print(r2.ok)
+    print(r2.flag("verbose"))
+    print(r2.get("output"))
+    print(r2.get_int("jobs", 1))
+
+    # 3. Help flag
+    let r3 = cli.parse(["--help"])
+    print(r3.ok)
+    print(r3.help_requested)
+
+    # 4. Error handling: unknown flag & missing option value
+    let r4 = cli.parse(["--bogus"])
+    print(r4.ok)
+    print(r4.error)
+
+    let r5 = cli.parse(["--output"])
+    print(r5.ok)
+    print(r5.error)
+
+    # 5. Generated usage string
+    print(cli.usage())
+    return 0
+end

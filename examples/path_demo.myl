@@ -1,0 +1,87 @@
+import lib.path
+import lib.fs
+import lib.os
+
+def main() -> int
+    # 1. Lexical normalization (clean)
+    print(path.clean("a/b/../c/./d//e"))
+    print(path.clean("/a/b/../../.."))
+    print(path.clean("../a/./b/.."))
+    print(path.clean("C:\\Users\\dev\\..\\docs\\file.myl"))
+    print(path.clean(""))
+
+    # 2. join / join_all / is_abs
+    print(path.join("src", "runtime/mylang_rt.c"))
+    print(path.join("src", "/etc/hosts"))
+    print(path.join_all(["a", "b/c", "../d", "main.myl"]))
+    print(path.is_abs("/usr/bin"))
+    print(path.is_abs("C:\\Windows"))
+    print(path.is_abs("rel/path.txt"))
+
+    # 3. dirname / basename / ext / stem / has_ext / with_ext
+    print(path.dirname("a/b/c.tar.gz"))
+    print(path.dirname("/solo"))
+    print(path.dirname("plain.txt"))
+    print(path.basename("a/b/c.tar.gz"))
+    print(path.ext("a/b/c.tar.gz"))
+    print(path.ext("a/.bashrc"))
+    print(path.stem("a/b/c.tar.gz"))
+    print(path.stem("a/.bashrc"))
+    print(path.has_ext("main.myl", "myl"))
+    print(path.has_ext("main.myl", ".myl"))
+    print(path.with_ext("src/app.c", "o"))
+    print(path.with_ext("src/app.c", ""))
+
+    # 4. split / relative
+    let comps = path.split("/usr/local/bin")
+    print(comps.len())
+    print(comps[0])
+    print(comps[3])
+    print(path.relative("/a/b/c", "/a/d/e.txt"))
+    print(path.relative("src/lib", "src/lib/path.myl"))
+    print(path.relative("same/dir", "same/dir"))
+
+    # 5. abs
+    let a = path.abs("examples/lib/path.myl")
+    print(path.is_abs(a))
+    print(path.basename(a))
+
+    # 6. Filesystem mkdir_all / exists / is_dir / is_file / list_dir / walk / rmdir
+    let root = f"tmp_path_demo_{os.clock_ms()}"
+    let sub = path.join(root, "nested/dir")
+    print(path.mkdir_all(sub))
+    print(path.exists(sub))
+    print(path.is_dir(sub))
+    print(path.is_file(sub))
+
+    let f1 = path.join(root, "a.txt")
+    let f2 = path.join(sub, "b.txt")
+    let _w1 = fs.write_text(f1, "hello")
+    let _w2 = fs.write_text(f2, "world")
+    print(path.is_file(f1))
+
+    let top = path.list_dir(root)
+    print(top.len())
+    print(top[0])
+    print(top[1])
+
+    let stats = {"dirs": 0, "files": 0}
+    path.walk(root, fn(entry: str, is_d: bool)
+        if is_d
+            stats["dirs"] = stats["dirs"] + 1
+        else
+            stats["files"] = stats["files"] + 1
+        end
+    end)
+    print(stats["dirs"])
+    print(stats["files"])
+
+    # Clean up temp tree
+    let _r1 = fs.remove(f2)
+    let _r2 = fs.remove(f1)
+    let _r3 = path.rmdir(sub)
+    let _r4 = path.rmdir(path.join(root, "nested"))
+    let _r5 = path.rmdir(root)
+    print(path.exists(root))
+    return 0
+end
