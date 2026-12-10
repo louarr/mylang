@@ -90,6 +90,7 @@ mylang_golden(u8_and_io_result examples/u8_and_io_result.myl tests/golden/u8_and
 mylang_golden(enum_match examples/enum_match.myl tests/golden/enum_match.out)
 mylang_golden(slice_splice examples/slice_splice.myl tests/golden/slice_splice.out)
 mylang_golden(dict_demo examples/dict_demo.myl tests/golden/dict_demo.out)
+mylang_golden(json_demo examples/json_demo.myl tests/golden/json_demo.out)
 if(WIN32)
   mylang_golden(ffi_kernel32 examples/ffi_kernel32.myl tests/golden/ffi_kernel32.out)
   mylang_golden(ffi_win32_window examples/ffi_win32_window.myl tests/golden/ffi_win32_window.out)

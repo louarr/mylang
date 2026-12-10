@@ -772,3 +772,5 @@ void mylang_map_values(void* mp, MylangArray* out) {
   out->cap = n;
   out->data = buf;
 }
+
+#include "mylang_json.c"

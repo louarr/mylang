@@ -1,0 +1,18 @@
+mylang
+1
+3.14
+1
+fast
+A
+{"lang":"mylang","count":3,"nums":[10,20]}
+lang
+20
+{
+  "lang": "mylang",
+  "count": 3,
+  "nums": [
+    10,
+    20
+  ]
+}
+parse-error-ok

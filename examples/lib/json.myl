@@ -1,0 +1,71 @@
+# RFC 8259 JSON parser, DOM, and serializer (backed by mylang_json.c).
+# Import qualified: import lib.json -> json.parse(...), json.stringify(...), etc.
+
+extern def raw_parse as "mylang_json_parse"(text: str) -> ptr
+extern def last_error as "mylang_json_last_error"() -> str
+extern def free as "mylang_json_free"(v: ptr) -> void
+extern def stringify as "mylang_json_stringify"(v: ptr) -> str
+extern def stringify_pretty as "mylang_json_stringify_pretty"(v: ptr, indent: int) -> str
+
+extern def raw_kind as "mylang_json_kind"(v: ptr) -> int
+extern def as_bool as "mylang_json_as_bool"(v: ptr) -> bool
+extern def as_int as "mylang_json_as_int"(v: ptr) -> int
+extern def as_float as "mylang_json_as_float"(v: ptr) -> float
+extern def as_str as "mylang_json_as_str"(v: ptr) -> str
+
+extern def len as "mylang_json_len"(v: ptr) -> int
+extern def at as "mylang_json_at"(v: ptr, idx: int) -> ptr
+extern def get as "mylang_json_get"(v: ptr, key: str) -> ptr
+extern def has as "mylang_json_has"(v: ptr, key: str) -> bool
+extern def key_at as "mylang_json_key_at"(v: ptr, idx: int) -> str
+
+extern def null_val as "mylang_json_null"() -> ptr
+extern def bool_val as "mylang_json_bool"(b: bool) -> ptr
+extern def int_val as "mylang_json_int"(n: int) -> ptr
+extern def float_val as "mylang_json_float"(f: float) -> ptr
+extern def str_val as "mylang_json_str"(s: str) -> ptr
+extern def array as "mylang_json_array"() -> ptr
+extern def object as "mylang_json_object"() -> ptr
+extern def push as "mylang_json_array_push"(arr: ptr, val: ptr) -> void
+extern def set as "mylang_json_object_set"(obj: ptr, key: str, val: ptr) -> void
+
+enum JsonKind
+  Null
+  Bool
+  Number
+  String
+  Array
+  Object
+end
+
+enum JsonResult
+  Ok(ptr)
+  Err(str)
+end
+
+def parse(text: str) -> JsonResult
+  let v = raw_parse(text)
+  if is_null(v)
+    return JsonResult.Err(last_error())
+  end
+  return JsonResult.Ok(v)
+end
+
+def kind(v: ptr) -> JsonKind
+  match raw_kind(v)
+    case 0:
+      return JsonKind.Null
+    case 1:
+      return JsonKind.Bool
+    case 2:
+      return JsonKind.Number
+    case 3:
+      return JsonKind.String
+    case 4:
+      return JsonKind.Array
+    case 5:
+      return JsonKind.Object
+    case _:
+      return JsonKind.Null
+  end
+end

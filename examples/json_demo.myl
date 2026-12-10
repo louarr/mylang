@@ -1,0 +1,84 @@
+import lib.c_rt
+import lib.fs
+import lib.json
+
+def main() -> int
+  # 1. Parse nested JSON with escapes, floats, arrays, booleans, null
+  let raw = "{\"name\":\"mylang\",\"ver\":1,\"pi\":3.14,\"ok\":true,\"empty\":null,\"tags\":[\"fast\",\"ffi\",\"\\u0041\"]}"
+  match json.parse(raw)
+    case json.JsonResult.Ok(doc):
+      assert(json.kind(doc) == json.JsonKind.Object)
+      assert(json.has(doc, "name"))
+      assert(not json.has(doc, "missing"))
+      print(json.as_str(json.get(doc, "name")))
+      print(json.as_int(json.get(doc, "ver")))
+      print(json.as_float(json.get(doc, "pi")))
+      print(json.as_bool(json.get(doc, "ok")))
+      assert(json.kind(json.get(doc, "empty")) == json.JsonKind.Null)
+
+      let tags = json.get(doc, "tags")
+      assert(json.kind(tags) == json.JsonKind.Array)
+      assert(json.len(tags) == 3)
+      print(json.as_str(json.at(tags, 0)))
+      print(json.as_str(json.at(tags, -1)))
+      json.free(doc)
+    case json.JsonResult.Err(msg):
+      print(msg)
+      assert(false)
+  end
+
+  # 2. Construct JSON DOM, serialize compact + pretty, round-trip via lib.fs
+  let root = json.object()
+  defer json.free(root)
+  json.set(root, "lang", json.str_val("mylang"))
+  json.set(root, "count", json.int_val(3))
+  let nums = json.array()
+  json.push(nums, json.int_val(10))
+  json.push(nums, json.int_val(20))
+  json.set(root, "nums", nums)
+
+  let compact = json.stringify(root)
+  defer c_rt.free(str_to_ptr(compact))
+  print(compact)
+
+  let path = "mylang_json_test.json"
+  defer fs.remove(path)
+  match fs.try_write_text(path, compact)
+    case fs.IoResult.Ok:
+      pass
+    case fs.IoResult.Err(_):
+      assert(false)
+  end
+
+  match fs.try_read_text(path)
+    case fs.TextResult.Ok(text):
+      match json.parse(text)
+        case json.JsonResult.Ok(rt):
+          assert(json.len(rt) == 3)
+          print(json.key_at(rt, 0))
+          print(json.as_int(json.at(json.get(rt, "nums"), -1)))
+          json.free(rt)
+        case json.JsonResult.Err(_):
+          assert(false)
+      end
+      c_rt.free(str_to_ptr(text))
+    case fs.TextResult.Err(_):
+      assert(false)
+  end
+
+  # 3. Pretty-print formatting
+  let pretty = json.stringify_pretty(root, 2)
+  defer c_rt.free(str_to_ptr(pretty))
+  print(pretty)
+
+  # 4. Parse error handling via JsonResult.Err
+  match json.parse("{\"bad\": [1, 2, }")
+    case json.JsonResult.Ok(_):
+      assert(false)
+    case json.JsonResult.Err(err):
+      assert(err != "")
+      print("parse-error-ok")
+  end
+
+  return 0
+end
