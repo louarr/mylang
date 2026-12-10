@@ -1,0 +1,4 @@
+def main() -> int
+  let x: int = "oops"
+  return x
+end

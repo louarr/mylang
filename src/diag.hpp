@@ -2,26 +2,40 @@
 #include <filesystem>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace diag {
 
 inline std::filesystem::path g_file;
 inline std::vector<std::string> g_lines;
+inline std::unordered_map<std::string, std::vector<std::string>> g_sources;
 
 inline void set_source(const std::filesystem::path& file,
                        const std::string& text) {
   g_file = file;
-  g_lines.clear();
+  std::vector<std::string> lines;
   std::string line;
   for (char c : text) {
     if (c == '\n') {
-      g_lines.push_back(line);
+      lines.push_back(line);
       line.clear();
     } else if (c != '\r')
       line.push_back(c);
   }
-  g_lines.push_back(line);
+  lines.push_back(line);
+  g_sources[file.string()] = lines;
+  g_lines = std::move(lines);
+}
+
+inline void switch_source(const std::filesystem::path& file) {
+  if (file.empty()) return;
+  g_file = file;
+  auto it = g_sources.find(file.string());
+  if (it != g_sources.end())
+    g_lines = it->second;
+  else
+    g_lines.clear();
 }
 
 class Error : public std::runtime_error {

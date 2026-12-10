@@ -1,0 +1,32 @@
+extern def mem_alloc as "malloc"(n: usize) -> ptr
+end
+
+extern def mem_free as "free"(p: ptr) -> void
+end
+
+def main() -> int
+  let a = mem_alloc(16)
+  let b = mem_alloc(16)
+  assert(not is_null(a))
+  assert(not is_null(b))
+
+  store_i32(a, 123456)
+  store_i32(ptr_add(a, 4), 789)
+  store_u8(ptr_add(a, 8), 255)
+  store_ptr(ptr_add(a, 8), a)
+  assert(load_i32(load_ptr(ptr_add(a, 8))) == 123456)
+
+  store_u8(ptr_add(a, 8), 200)
+  let mc = dlsym(dlopen(""), "memcpy")
+  assert(not is_null(mc))
+  let res = raw_call3ppi(mc, b, a, 12)
+  assert(not is_null(res))
+
+  print(load_i32(b))
+  print(load_i32(ptr_add(b, 4)))
+  print(load_u8(ptr_add(b, 8)))
+
+  mem_free(b)
+  mem_free(a)
+  return 0
+end

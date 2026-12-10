@@ -1,0 +1,6 @@
+extern def bad_malloc as "malloc"(n: int) -> int
+end
+
+def main() -> int
+  return 0
+end

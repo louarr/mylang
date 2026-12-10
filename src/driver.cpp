@@ -111,6 +111,7 @@ static void append_program(Program& dst, Program src, const fs::path& from,
   for (auto& lib : src.links) dst.links.push_back(lib);
   for (auto& s : src.structs) {
     StructDef copy = std::move(s);
+    if (copy.source_file.empty()) copy.source_file = from.string();
     if (!prefix.empty()) copy.name = prefix + "." + copy.name;
     for (auto& existing : dst.structs) {
       if (existing.name == copy.name)
@@ -121,6 +122,7 @@ static void append_program(Program& dst, Program src, const fs::path& from,
   }
   for (auto& f : src.funcs) {
     FunctionDef copy = std::move(f);
+    if (copy.source_file.empty()) copy.source_file = from.string();
     if (!prefix.empty()) {
       if (copy.is_extern && copy.abi_name.empty()) copy.abi_name = copy.name;
       copy.name = prefix + "." + copy.name;

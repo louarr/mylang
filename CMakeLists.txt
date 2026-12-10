@@ -63,6 +63,7 @@ mylang_golden(factorial examples/factorial.myl tests/golden/factorial.out)
 mylang_golden(array_for examples/array_for.myl tests/golden/array_for.out)
 mylang_golden(structs examples/structs.myl tests/golden/structs.out)
 mylang_golden(struct_array examples/struct_array.myl tests/golden/struct_array.out)
+mylang_golden(struct_lvalue examples/struct_lvalue.myl tests/golden/struct_lvalue.out)
 mylang_golden(annotations examples/annotations.myl tests/golden/annotations.out)
 mylang_golden(import_demo examples/import_demo.myl tests/golden/import_demo.out)
 mylang_golden(ffi_puts examples/ffi_puts.myl tests/golden/ffi_puts.out)
@@ -75,6 +76,9 @@ mylang_golden(ffi_heap examples/ffi_heap.myl tests/golden/ffi_heap.out)
 mylang_golden(ffi_malloc_dyn examples/ffi_malloc_dyn.myl tests/golden/ffi_malloc_dyn.out)
 mylang_golden(ffi_ptr_cast examples/ffi_ptr_cast.myl tests/golden/ffi_ptr_cast.out)
 mylang_golden(ffi_strcmp_dyn examples/ffi_strcmp_dyn.myl tests/golden/ffi_strcmp_dyn.out)
+mylang_golden(ffi_mem_rw examples/ffi_mem_rw.myl tests/golden/ffi_mem_rw.out)
+mylang_golden(ffi_bool_ret examples/ffi_bool_ret.myl tests/golden/ffi_bool_ret.out)
+mylang_golden(usize_ops examples/usize_ops.myl tests/golden/usize_ops.out)
 if(WIN32)
   mylang_golden(ffi_kernel32 examples/ffi_kernel32.myl tests/golden/ffi_kernel32.out)
 endif()
@@ -90,6 +94,30 @@ add_test(
   COMMAND ${MYLANG_EXPECT_FAIL_CARET}
           $<TARGET_FILE:mylangc>
           ${CMAKE_SOURCE_DIR}/examples/bad_extern_reserved.myl
+)
+add_test(
+  NAME compile_fail_type_mismatch_caret
+  COMMAND ${MYLANG_EXPECT_FAIL_CARET}
+          $<TARGET_FILE:mylangc>
+          ${CMAKE_SOURCE_DIR}/examples/bad_type_mismatch.myl
+)
+add_test(
+  NAME compile_fail_extern_malloc_sig_caret
+  COMMAND ${MYLANG_EXPECT_FAIL_CARET}
+          $<TARGET_FILE:mylangc>
+          ${CMAKE_SOURCE_DIR}/examples/bad_extern_malloc_sig.myl
+)
+add_test(
+  NAME compile_fail_extern_empty_as_caret
+  COMMAND ${MYLANG_EXPECT_FAIL_CARET}
+          $<TARGET_FILE:mylangc>
+          ${CMAKE_SOURCE_DIR}/examples/bad_extern_empty_as.myl
+)
+add_test(
+  NAME compile_fail_import_err_caret
+  COMMAND ${MYLANG_EXPECT_FAIL_CARET}
+          $<TARGET_FILE:mylangc>
+          ${CMAKE_SOURCE_DIR}/examples/bad_import_err.myl
 )
 
 add_test(

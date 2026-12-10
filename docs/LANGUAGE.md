@@ -153,6 +153,10 @@ Every linked executable includes a tiny C runtime (`mylang_rt.c`). Builtins:
 | `int_to_ptr(n)` | `(int) -> ptr` | `inttoptr` via `i64` (Win32-style null/small handles) |
 | `ptr_to_usize(p)` | `(ptr) -> usize` | full pointer width as `usize` |
 | `usize_to_ptr(n)` | `(usize) -> ptr` | `inttoptr` from `i64` (`int` args zero-extend) |
+| `ptr_add(p, off)` | `(ptr, int\|usize) -> ptr` | byte-offset pointer arithmetic (`getelementptr i8`) |
+| `load_u8(p)` / `store_u8(p, v)` | `(ptr) -> int` / `(ptr, int) -> void` | read/write unsigned byte (`0..255`) at `p` |
+| `load_i32(p)` / `store_i32(p, v)` | `(ptr) -> int` / `(ptr, int) -> void` | read/write 32-bit `int` at `p` |
+| `load_ptr(p)` / `store_ptr(p, v)` | `(ptr) -> ptr` / `(ptr, ptr) -> void` | read/write pointer at `p` |
 
 `raw_call*` are low-level: the signature must match the real function or behavior is undefined. A **null** function pointer aborts with an FFI error message. Prefer `extern def` when the symbol is available at link time.
 
@@ -370,10 +374,9 @@ end
 
 - Fields are named; types are inferred from construction and use
 - Construct with `Point(args…)` — one argument per field, in declaration order
-- Read with `p.x`; assign with `p.x = value` (base must be a variable)
-- Arrays of struct values work: `[Point(1, 2), Point(3, 4)]` and indexed field access `ps[0].x` (see `examples/struct_array.myl`)
+- Read with `p.x`; assign with `p.x = value`, nested `p.inner.x = value`, or indexed `ps[i].x = value` (see `examples/struct_lvalue.myl`)
+- Arrays of struct values work: `[Point(1, 2), Point(3, 4)]`, indexed reads `ps[0].x`, and indexed writes `ps[0].x = …` (see `examples/struct_array.myl`, `examples/struct_lvalue.myl`)
 - If a parameter’s type is still unknown, a field access may pin it to the unique struct that declares that field (error if ambiguous)
-- Nested field assignment (`p.inner.x = …`) is **not** supported yet
 - Struct names must not collide with function names
 
 ---
@@ -398,7 +401,7 @@ end
 
 | Builtin | Signature (conceptual) | Behavior |
 |---------|------------------------|----------|
-| `print(x)` | `(int\|float\|bool\|str) -> void` | print value and a newline |
+| `print(x)` | `(int\|usize\|float\|bool\|str) -> void` | print value and a newline |
 | `len(a)` | `([T]) -> int` | array length |
 | `assert(cond)` | `(bool) -> void` | if `cond` is false, print a message and exit with code `1` |
 | `str(x)` | `(int \| float \| bool) -> str` | decimal string (heap allocated; `%g` for float) |
@@ -448,7 +451,6 @@ Not implemented (document when added):
 
 - Selective imports (import only some symbols from a module)
 - Classes / enums / inheritance
-- Nested field assignment
 - Generics / polymorphism beyond monomorphic inference
 - Closures / nested `def`
 - Dictionaries / sets
@@ -459,6 +461,16 @@ Not implemented (document when added):
 ---
 
 ## 13. Changelog
+
+### 0.16.0
+
+- Table-driven `raw_call*` registry (`src/ffi_builtins.hpp`) shared across typechecker, codegen, and reserved-symbol checks
+- Source-line/caret propagation through `unify()` and `resolve_ann()` for type, struct, arity, and unknown-type errors
+- Pointer memory builtins: `ptr_add`, `load_u8`/`store_u8`, `load_i32`/`store_i32`, `load_ptr`/`store_ptr`
+- Generalized struct field assignment (`p.inner.x = v`, `ps[i].x = v`) via GEP lvalue lowering (`examples/struct_lvalue.myl`)
+- First-class `usize` arithmetic (`+`, `-`, `*`, `/`, `%`), unsigned comparisons, `let x: usize = …` widening, and `print(u)` (`examples/usize_ops.myl`)
+- Cross-file diagnostic source tracking so type errors in imported `.myl` modules display the imported file's path, line, and caret (`compile_fail_import_err_caret`)
+- Golden tests `ffi_mem_rw.myl` (heap read/write + dynamic `memcpy`) and `ffi_bool_ret.myl` (non-`1` C `BOOL` coercion), plus caret compile-fail tests for type mismatch, `malloc` signature validation, and empty `as ""` symbols
 
 ### 0.15.0
 

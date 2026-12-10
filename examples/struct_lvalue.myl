@@ -1,0 +1,27 @@
+struct Point
+  x
+  y
+end
+
+struct Rect
+  origin
+  w
+  h
+end
+
+def main() -> int
+  let r = Rect(Point(1, 2), 10, 20)
+  r.origin.x = 99
+  r.origin.y = 88
+  print(r.origin.x)
+  print(r.origin.y)
+
+  let ps = [Point(1, 2), Point(3, 4)]
+  ps[0].x = 42
+  ps[1].y = 77
+  print(ps[0].x)
+  print(ps[0].y)
+  print(ps[1].x)
+  print(ps[1].y)
+  return 0
+end

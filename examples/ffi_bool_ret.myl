@@ -1,0 +1,10 @@
+extern def is_alpha as "isalpha"(c: int) -> bool
+end
+
+def main() -> int
+  # 'a' (97) returns 2 on UCRT (non-1 truthy BOOL); 'A' (65) returns 1; '0' (48) returns 0
+  print(is_alpha(97))
+  print(is_alpha(65))
+  print(is_alpha(48))
+  return 0
+end

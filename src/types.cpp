@@ -1,5 +1,6 @@
 #include "types.hpp"
 #include "diag.hpp"
+#include "ffi_builtins.hpp"
 #include <stdexcept>
 #include <unordered_set>
 
@@ -20,17 +21,19 @@ bool ffi_extern_ret_type(const TypePtr& t) {
 }
 
 const std::unordered_set<std::string>& compiler_reserved_syms() {
-  static const std::unordered_set<std::string> k = {
-      "printf",   "strlen",    "strcmp",    "exit",     "snprintf", "atoi",
-      "mylang_dlopen", "mylang_dlsym",
-      "mylang_dlclose", "mylang_ffie_null_abort", "print", "len", "assert",
-      "str",      "int",      "dlopen",      "dlsym",     "dlclose",
-      "is_null",  "raw_call0", "raw_call0v", "raw_call1", "raw_call1s",
-      "raw_call1f", "raw_call2", "raw_call3", "raw_call4", "raw_call4isss",
-      "raw_call0p", "raw_call1p", "raw_call1pp", "raw_call1v", "raw_call2pp",
-      "raw_call2pi", "raw_call2ip", "raw_call2ss", "raw_call2sp", "raw_call2ff",
-      "raw_call3ppi", "raw_call3ipi", "ptr_to_int", "int_to_ptr", "ptr_to_usize",
-      "usize_to_ptr", "main"};
+  static const std::unordered_set<std::string> k = []() {
+    std::unordered_set<std::string> s = {
+        "printf",     "strlen",      "strcmp",       "exit",
+        "snprintf",   "atoi",        "mylang_dlopen", "mylang_dlsym",
+        "mylang_dlclose", "mylang_ffie_null_abort", "print", "len",
+        "assert",     "str",         "int",          "dlopen",
+        "dlsym",      "dlclose",     "is_null",      "ptr_to_int",
+        "int_to_ptr", "ptr_to_usize", "usize_to_ptr", "ptr_add",
+        "load_u8",    "store_u8",    "load_i32",     "store_i32",
+        "load_ptr",   "store_ptr",   "main"};
+    for (const auto& rc : raw_call_specs()) s.insert(rc.name);
+    return s;
+  }();
   return k;
 }
 
@@ -96,43 +99,43 @@ class Infer {
     return false;
   }
 
-  void unify(TypePtr a, TypePtr b) {
+  void unify(TypePtr a, TypePtr b, int line = 0) {
     a = resolve(a);
     b = resolve(b);
     if (a->kind == TypeKind::Var) {
-      bind(a->var_id, b);
+      bind(a->var_id, b, line);
       return;
     }
     if (b->kind == TypeKind::Var) {
-      bind(b->var_id, a);
+      bind(b->var_id, a, line);
       return;
     }
     if (a->kind != b->kind)
-      type_error(0, "type mismatch: " + type_str(a) + " vs " +
-                               type_str(b));
-    if (a->kind == TypeKind::Array) unify(a->elem, b->elem);
+      type_error(line, "type mismatch: " + type_str(a) + " vs " +
+                           type_str(b));
+    if (a->kind == TypeKind::Array) unify(a->elem, b->elem, line);
     if (a->kind == TypeKind::Struct) {
       if (a->struct_name != b->struct_name)
-        type_error(0, "struct type mismatch: " + a->struct_name +
-                                 " vs " + b->struct_name);
+        type_error(line, "struct type mismatch: " + a->struct_name +
+                             " vs " + b->struct_name);
       if (a->fields.size() != b->fields.size())
-        type_error(0, "struct field count mismatch");
+        type_error(line, "struct field count mismatch");
       for (size_t i = 0; i < a->fields.size(); ++i)
-        unify(a->fields[i], b->fields[i]);
+        unify(a->fields[i], b->fields[i], line);
     }
     if (a->kind == TypeKind::Func) {
       if (a->params.size() != b->params.size())
-        type_error(0, "function arity mismatch");
+        type_error(line, "function arity mismatch");
       for (size_t i = 0; i < a->params.size(); ++i)
-        unify(a->params[i], b->params[i]);
-      unify(a->ret, b->ret);
+        unify(a->params[i], b->params[i], line);
+      unify(a->ret, b->ret, line);
     }
   }
 
   void check_usize_arg(TypePtr actual, int line) {
     auto r = resolve(actual);
     if (r->kind == TypeKind::Var) {
-      unify(actual, Type::make(TypeKind::Usize));
+      unify(actual, Type::make(TypeKind::Usize), line);
       return;
     }
     if (r->kind == TypeKind::Usize || r->kind == TypeKind::Int) return;
@@ -141,11 +144,11 @@ class Infer {
 
   std::unordered_map<std::string, TypePtr> struct_types;
 
-  TypePtr resolve_ann(const TypeAnn* a) {
+  TypePtr resolve_ann(const TypeAnn* a, int line = 0) {
     if (!a) return fresh();
     if (a->elem) {
       auto arr = Type::make(TypeKind::Array);
-      arr->elem = resolve_ann(a->elem.get());
+      arr->elem = resolve_ann(a->elem.get(), line);
       return arr;
     }
     if (a->name == "int") return Type::make(TypeKind::Int);
@@ -157,7 +160,7 @@ class Infer {
     if (a->name == "void") return Type::make(TypeKind::Void);
     auto it = struct_types.find(a->name);
     if (it != struct_types.end()) return resolve(it->second);
-    type_error(0, "unknown type '" + a->name + "'");
+    type_error(line, "unknown type '" + a->name + "'");
   }
 
   TypePtr infer_expr(std::unordered_map<std::string, TypePtr>& env, Expr* e) {
@@ -185,25 +188,29 @@ class Infer {
     }
     if (auto* u = dynamic_cast<UnaryOp*>(e)) {
       if (u->op == "not") {
-        unify(infer_expr(env, u->operand.get()), Type::make(TypeKind::Bool));
+        unify(infer_expr(env, u->operand.get()), Type::make(TypeKind::Bool),
+              u->line);
         return Type::make(TypeKind::Bool);
       }
       if (u->op == "-") {
         auto t = infer_expr(env, u->operand.get());
         auto r = resolve(t);
         if (r->kind == TypeKind::Float || r->kind == TypeKind::Var) {
-          if (r->kind == TypeKind::Var) unify(t, Type::make(TypeKind::Int));
+          if (r->kind == TypeKind::Var)
+            unify(t, Type::make(TypeKind::Int), u->line);
           r = resolve(t);
         }
         if (r->kind == TypeKind::Float) return Type::make(TypeKind::Float);
-        unify(t, Type::make(TypeKind::Int));
+        unify(t, Type::make(TypeKind::Int), u->line);
         return Type::make(TypeKind::Int);
       }
     }
     if (auto* b = dynamic_cast<BinOp*>(e)) {
       if (b->op == "and" || b->op == "or") {
-        unify(infer_expr(env, b->left.get()), Type::make(TypeKind::Bool));
-        unify(infer_expr(env, b->right.get()), Type::make(TypeKind::Bool));
+        unify(infer_expr(env, b->left.get()), Type::make(TypeKind::Bool),
+              b->line);
+        unify(infer_expr(env, b->right.get()), Type::make(TypeKind::Bool),
+              b->line);
         return Type::make(TypeKind::Bool);
       }
       auto lt = infer_expr(env, b->left.get());
@@ -213,37 +220,46 @@ class Infer {
       // string concat
       if (b->op == "+") {
         if (la0->kind == TypeKind::String || ra0->kind == TypeKind::String) {
-          unify(lt, Type::make(TypeKind::String));
-          unify(rt, Type::make(TypeKind::String));
+          unify(lt, Type::make(TypeKind::String), b->line);
+          unify(rt, Type::make(TypeKind::String), b->line);
           return Type::make(TypeKind::String);
         }
       }
       // string equality
       if ((b->op == "==" || b->op == "!=") &&
           (la0->kind == TypeKind::String || ra0->kind == TypeKind::String)) {
-        unify(lt, Type::make(TypeKind::String));
-        unify(rt, Type::make(TypeKind::String));
+        unify(lt, Type::make(TypeKind::String), b->line);
+        unify(rt, Type::make(TypeKind::String), b->line);
         return Type::make(TypeKind::Bool);
       }
-      auto num = fresh();
-      unify(lt, num);
-      unify(rt, num);
-      auto shared = resolve(num);
-      if (shared->kind == TypeKind::Var) {
-        unify(num, Type::make(TypeKind::Int));
+      TypePtr shared;
+      if ((la0->kind == TypeKind::Usize && ra0->kind == TypeKind::Int) ||
+          (la0->kind == TypeKind::Int && ra0->kind == TypeKind::Usize)) {
+        shared = Type::make(TypeKind::Usize);
+      } else {
+        auto num = fresh();
+        unify(lt, num, b->line);
+        unify(rt, num, b->line);
         shared = resolve(num);
+        if (shared->kind == TypeKind::Var) {
+          unify(num, Type::make(TypeKind::Int), b->line);
+          shared = resolve(num);
+        }
       }
-      if (shared->kind != TypeKind::Int && shared->kind != TypeKind::Float)
+      if (shared->kind != TypeKind::Int && shared->kind != TypeKind::Float &&
+          shared->kind != TypeKind::Usize)
         type_error(b->line, "invalid operands for " + b->op);
       if (b->op == "==" || b->op == "!=" || b->op == "<" || b->op == ">" ||
           b->op == "<=" || b->op == ">=")
         return Type::make(TypeKind::Bool);
       if (b->op == "+" || b->op == "-" || b->op == "*" || b->op == "/" ||
           b->op == "%") {
-        if (b->op == "%" && shared->kind != TypeKind::Int)
-          type_error(b->line, "% requires int");
-        return shared->kind == TypeKind::Float ? Type::make(TypeKind::Float)
-                                               : Type::make(TypeKind::Int);
+        if (b->op == "%" && shared->kind != TypeKind::Int &&
+            shared->kind != TypeKind::Usize)
+          type_error(b->line, "% requires int or usize");
+        if (shared->kind == TypeKind::Float) return Type::make(TypeKind::Float);
+        if (shared->kind == TypeKind::Usize) return Type::make(TypeKind::Usize);
+        return Type::make(TypeKind::Int);
       }
       type_error(b->line, "unknown operator " + b->op);
     }
@@ -254,25 +270,29 @@ class Infer {
       if (qname == "is_null") {
         if (c->args.size() != 1)
           type_error(c->line, "is_null expects one argument");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr),
+              c->line);
         return Type::make(TypeKind::Bool);
       }
       if (qname == "ptr_to_int") {
         if (c->args.size() != 1)
           type_error(c->line, "ptr_to_int expects one argument");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr),
+              c->line);
         return Type::make(TypeKind::Int);
       }
       if (qname == "int_to_ptr") {
         if (c->args.size() != 1)
           type_error(c->line, "int_to_ptr expects one argument");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Int));
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Int),
+              c->line);
         return Type::make(TypeKind::Ptr);
       }
       if (qname == "ptr_to_usize") {
         if (c->args.size() != 1)
           type_error(c->line, "ptr_to_usize expects one argument");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr),
+              c->line);
         return Type::make(TypeKind::Usize);
       }
       if (qname == "usize_to_ptr") {
@@ -281,184 +301,84 @@ class Infer {
         check_usize_arg(infer_expr(env, c->args[0].get()), c->line);
         return Type::make(TypeKind::Ptr);
       }
+      if (qname == "ptr_add") {
+        if (c->args.size() != 2)
+          type_error(c->line, "ptr_add expects two arguments");
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr),
+              c->line);
+        check_usize_arg(infer_expr(env, c->args[1].get()), c->line);
+        return Type::make(TypeKind::Ptr);
+      }
+      if (qname == "load_u8" || qname == "load_i32") {
+        if (c->args.size() != 1)
+          type_error(c->line, qname + " expects one argument");
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr),
+              c->line);
+        return Type::make(TypeKind::Int);
+      }
+      if (qname == "store_u8" || qname == "store_i32") {
+        if (c->args.size() != 2)
+          type_error(c->line, qname + " expects two arguments");
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr),
+              c->line);
+        unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Int),
+              c->line);
+        return Type::make(TypeKind::Void);
+      }
+      if (qname == "load_ptr") {
+        if (c->args.size() != 1)
+          type_error(c->line, "load_ptr expects one argument");
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr),
+              c->line);
+        return Type::make(TypeKind::Ptr);
+      }
+      if (qname == "store_ptr") {
+        if (c->args.size() != 2)
+          type_error(c->line, "store_ptr expects two arguments");
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr),
+              c->line);
+        unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Ptr),
+              c->line);
+        return Type::make(TypeKind::Void);
+      }
       if (qname == "dlopen") {
         if (c->args.size() != 1)
           type_error(c->line, "dlopen expects one argument");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::String));
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::String),
+              c->line);
         return Type::make(TypeKind::Ptr);
       }
       if (qname == "dlsym") {
         if (c->args.size() != 2)
           type_error(c->line, "dlsym expects two arguments");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
-        unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::String));
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr),
+              c->line);
+        unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::String),
+              c->line);
         return Type::make(TypeKind::Ptr);
       }
       if (qname == "dlclose") {
         if (c->args.size() != 1)
           type_error(c->line, "dlclose expects one argument");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr),
+              c->line);
         return Type::make(TypeKind::Int);
       }
-      if (qname == "raw_call0") {
-        if (c->args.size() != 1)
-          type_error(c->line, "raw_call0 expects one argument");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
-        return Type::make(TypeKind::Int);
-      }
-      if (qname == "raw_call1") {
-        if (c->args.size() != 2)
-          type_error(c->line, "raw_call1 expects two arguments");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
-        unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Int));
-        return Type::make(TypeKind::Int);
-      }
-      if (qname == "raw_call1f") {
-        if (c->args.size() != 2)
-          type_error(c->line, "raw_call1f expects two arguments");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
-        unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Float));
-        return Type::make(TypeKind::Float);
-      }
-      if (qname == "raw_call1s") {
-        if (c->args.size() != 2)
-          type_error(c->line, "raw_call1s expects two arguments");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
-        unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::String));
-        return Type::make(TypeKind::Int);
-      }
-      if (qname == "raw_call2") {
-        if (c->args.size() != 3)
-          type_error(c->line, "raw_call2 expects three arguments");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
-        unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Int));
-        unify(infer_expr(env, c->args[2].get()), Type::make(TypeKind::Int));
-        return Type::make(TypeKind::Int);
-      }
-      if (qname == "raw_call3") {
-        if (c->args.size() != 4)
-          type_error(c->line, "raw_call3 expects four arguments");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
-        for (size_t i = 1; i < 4; ++i)
-          unify(infer_expr(env, c->args[i].get()), Type::make(TypeKind::Int));
-        return Type::make(TypeKind::Int);
-      }
-      if (qname == "raw_call4") {
-        if (c->args.size() != 5)
-          type_error(c->line, "raw_call4 expects five arguments");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
-        for (size_t i = 1; i < 5; ++i)
-          unify(infer_expr(env, c->args[i].get()), Type::make(TypeKind::Int));
-        return Type::make(TypeKind::Int);
-      }
-      if (qname == "raw_call4isss") {
-        if (c->args.size() != 5)
-          type_error(c->line, "raw_call4isss expects five arguments");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
-        unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Int));
-        unify(infer_expr(env, c->args[2].get()), Type::make(TypeKind::String));
-        unify(infer_expr(env, c->args[3].get()), Type::make(TypeKind::String));
-        unify(infer_expr(env, c->args[4].get()), Type::make(TypeKind::Int));
-        return Type::make(TypeKind::Int);
-      }
-      if (qname == "raw_call0v") {
-        if (c->args.size() != 1)
-          type_error(c->line, "raw_call0v expects one argument");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
-        return Type::make(TypeKind::Void);
-      }
-      if (qname == "raw_call0p") {
-        if (c->args.size() != 1)
-          type_error(c->line, "raw_call0p expects one argument");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
-        return Type::make(TypeKind::Ptr);
-      }
-      if (qname == "raw_call1p") {
-        if (c->args.size() != 2)
-          type_error(c->line, "raw_call1p expects two arguments");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
-        check_usize_arg(infer_expr(env, c->args[1].get()), c->line);
-        return Type::make(TypeKind::Ptr);
-      }
-      if (qname == "raw_call1pp") {
-        if (c->args.size() != 2)
-          type_error(c->line, "raw_call1pp expects two arguments");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
-        unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Ptr));
-        return Type::make(TypeKind::Ptr);
-      }
-      if (qname == "raw_call2pp") {
-        if (c->args.size() != 3)
-          type_error(c->line, "raw_call2pp expects three arguments");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
-        unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Ptr));
-        unify(infer_expr(env, c->args[2].get()), Type::make(TypeKind::Ptr));
-        return Type::make(TypeKind::Int);
-      }
-      if (qname == "raw_call1v") {
-        if (c->args.size() != 2)
-          type_error(c->line, "raw_call1v expects two arguments");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
-        unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Ptr));
-        return Type::make(TypeKind::Void);
-      }
-      if (qname == "raw_call2pi") {
-        if (c->args.size() != 3)
-          type_error(c->line, "raw_call2pi expects three arguments");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
-        unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Ptr));
-        unify(infer_expr(env, c->args[2].get()), Type::make(TypeKind::Int));
-        return Type::make(TypeKind::Int);
-      }
-      if (qname == "raw_call2ip") {
-        if (c->args.size() != 3)
-          type_error(c->line, "raw_call2ip expects three arguments");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
-        unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Int));
-        unify(infer_expr(env, c->args[2].get()), Type::make(TypeKind::Ptr));
-        return Type::make(TypeKind::Int);
-      }
-      if (qname == "raw_call2ss") {
-        if (c->args.size() != 3)
-          type_error(c->line, "raw_call2ss expects three arguments");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
-        unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::String));
-        unify(infer_expr(env, c->args[2].get()), Type::make(TypeKind::String));
-        return Type::make(TypeKind::Int);
-      }
-      if (qname == "raw_call2sp") {
-        if (c->args.size() != 3)
-          type_error(c->line, "raw_call2sp expects three arguments");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
-        unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::String));
-        unify(infer_expr(env, c->args[2].get()), Type::make(TypeKind::Ptr));
-        return Type::make(TypeKind::Int);
-      }
-      if (qname == "raw_call2ff") {
-        if (c->args.size() != 3)
-          type_error(c->line, "raw_call2ff expects three arguments");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
-        unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Float));
-        unify(infer_expr(env, c->args[2].get()), Type::make(TypeKind::Float));
-        return Type::make(TypeKind::Float);
-      }
-      if (qname == "raw_call3ppi") {
-        if (c->args.size() != 4)
-          type_error(c->line, "raw_call3ppi expects four arguments");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
-        unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Ptr));
-        unify(infer_expr(env, c->args[2].get()), Type::make(TypeKind::Ptr));
-        check_usize_arg(infer_expr(env, c->args[3].get()), c->line);
-        return Type::make(TypeKind::Ptr);
-      }
-      if (qname == "raw_call3ipi") {
-        if (c->args.size() != 4)
-          type_error(c->line, "raw_call3ipi expects four arguments");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr));
-        unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Int));
-        unify(infer_expr(env, c->args[2].get()), Type::make(TypeKind::Ptr));
-        unify(infer_expr(env, c->args[3].get()), Type::make(TypeKind::Int));
-        return Type::make(TypeKind::Int);
+      if (const RawCallSpec* rc = find_raw_call_spec(qname)) {
+        const size_t expected = 1 + rc->params.size();
+        if (c->args.size() != expected)
+          type_error(c->line, qname + " expects " + std::to_string(expected) +
+                                  " arguments");
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr),
+              c->line);
+        for (size_t i = 0; i < rc->params.size(); ++i) {
+          auto at = infer_expr(env, c->args[i + 1].get());
+          if (rc->params[i] == TypeKind::Usize)
+            check_usize_arg(at, c->line);
+          else
+            unify(at, Type::make(rc->params[i]), c->line);
+        }
+        return Type::make(rc->ret);
       }
       if (qname == "print") {
         if (c->args.size() != 1)
@@ -468,8 +388,9 @@ class Infer {
           unify(at, Type::make(TypeKind::Int));
           at = resolve(at);
         }
-        if (at->kind != TypeKind::Int && at->kind != TypeKind::Float &&
-            at->kind != TypeKind::Bool && at->kind != TypeKind::String)
+        if (at->kind != TypeKind::Int && at->kind != TypeKind::Usize &&
+            at->kind != TypeKind::Float && at->kind != TypeKind::Bool &&
+            at->kind != TypeKind::String)
           type_error(c->line, "print unsupported type");
         return Type::make(TypeKind::Void);
       }
@@ -479,13 +400,14 @@ class Infer {
         auto t = infer_expr(env, c->args[0].get());
         auto arr = Type::make(TypeKind::Array);
         arr->elem = fresh();
-        unify(t, arr);
+        unify(t, arr, c->line);
         return Type::make(TypeKind::Int);
       }
       if (qname == "assert") {
         if (c->args.size() != 1)
           type_error(c->line, "assert expects one argument");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Bool));
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Bool),
+              c->line);
         return Type::make(TypeKind::Void);
       }
       if (qname == "str") {
@@ -500,7 +422,8 @@ class Infer {
       if (qname == "int") {
         if (c->args.size() != 1)
           type_error(c->line, "int expects one argument");
-        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::String));
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::String),
+              c->line);
         return Type::make(TypeKind::Int);
       }
       auto sit = struct_types.find(qname);
@@ -509,7 +432,7 @@ class Infer {
         if (c->args.size() != st->fields.size())
           type_error(c->line, "wrong arity constructing '" + qname + "'");
         for (size_t i = 0; i < c->args.size(); ++i)
-          unify(infer_expr(env, c->args[i].get()), st->fields[i]);
+          unify(infer_expr(env, c->args[i].get()), st->fields[i], c->line);
         return resolve(st);
       }
       auto it = env.find(qname);
@@ -526,7 +449,7 @@ class Infer {
         if (pt->kind == TypeKind::Usize)
           check_usize_arg(at, c->line);
         else
-          unify(at, ft->params[i]);
+          unify(at, ft->params[i], c->line);
       }
       return resolve(ft->ret);
     }
@@ -548,7 +471,7 @@ class Infer {
         }
         if (!match)
           type_error(fg->line, "unknown field '" + fg->field + "'");
-        unify(base_t, match);
+        unify(base_t, match, fg->line);
         bt = resolve(base_t);
       }
       if (bt->kind != TypeKind::Struct)
@@ -562,23 +485,26 @@ class Infer {
     if (auto* ix = dynamic_cast<Index*>(e)) {
       auto bt = infer_expr(env, ix->base.get());
       auto it = infer_expr(env, ix->index.get());
-      unify(it, Type::make(TypeKind::Int));
+      unify(it, Type::make(TypeKind::Int), ix->line);
       auto arr = Type::make(TypeKind::Array);
       arr->elem = fresh();
-      unify(bt, arr);
+      unify(bt, arr, ix->line);
       return resolve(arr->elem);
     }
     if (auto* a = dynamic_cast<ArrayLit*>(e)) {
       auto elem = fresh();
-      for (auto& el : a->elems) unify(infer_expr(env, el.get()), elem);
-      if (a->elems.empty()) unify(elem, Type::make(TypeKind::Int));
+      for (auto& el : a->elems)
+        unify(infer_expr(env, el.get()), elem, a->line);
+      if (a->elems.empty()) unify(elem, Type::make(TypeKind::Int), a->line);
       auto arr = Type::make(TypeKind::Array);
       arr->elem = resolve(elem);
       return arr;
     }
     if (auto* r = dynamic_cast<Range*>(e)) {
-      unify(infer_expr(env, r->start.get()), Type::make(TypeKind::Int));
-      unify(infer_expr(env, r->end_excl.get()), Type::make(TypeKind::Int));
+      unify(infer_expr(env, r->start.get()), Type::make(TypeKind::Int),
+            r->line);
+      unify(infer_expr(env, r->end_excl.get()), Type::make(TypeKind::Int),
+            r->line);
       return Type::make(TypeKind::Int);  // not used as value
     }
     type_error(e->line, "unknown expression");
@@ -598,8 +524,12 @@ class Infer {
     }
     if (auto* l = dynamic_cast<Let*>(s)) {
       if (l->ann) {
-        auto want = resolve_ann(l->ann.get());
-        unify(want, infer_expr(env, l->value.get()));
+        auto want = resolve_ann(l->ann.get(), sl);
+        auto got = infer_expr(env, l->value.get());
+        if (resolve(want)->kind == TypeKind::Usize)
+          check_usize_arg(got, sl);
+        else
+          unify(want, got, sl);
         env[l->name] = resolve(want);
       } else {
         env[l->name] = resolve(infer_expr(env, l->value.get()));
@@ -609,14 +539,14 @@ class Infer {
     if (auto* a = dynamic_cast<Assign*>(s)) {
       if (!env.count(a->name))
         type_error(sl, "assignment to undefined '" + a->name + "'");
-      unify(env[a->name], infer_expr(env, a->value.get()));
+      unify(env[a->name], infer_expr(env, a->value.get()), sl);
       return;
     }
     if (auto* a = dynamic_cast<AugAssign*>(s)) {
       if (!env.count(a->name))
         type_error(sl, "aug-assign to undefined '" + a->name + "'");
       auto t = env[a->name];
-      unify(t, infer_expr(env, a->value.get()));
+      unify(t, infer_expr(env, a->value.get()), sl);
       auto r = resolve(t);
       if (r->kind != TypeKind::Int && r->kind != TypeKind::Float)
         type_error(sl, "aug-assign requires numeric type");
@@ -624,17 +554,25 @@ class Infer {
     }
     if (auto* a = dynamic_cast<IndexAssign*>(s)) {
       auto bt = infer_expr(env, a->base.get());
-      unify(infer_expr(env, a->index.get()), Type::make(TypeKind::Int));
+      unify(infer_expr(env, a->index.get()), Type::make(TypeKind::Int), sl);
       auto arr = Type::make(TypeKind::Array);
       arr->elem = fresh();
-      unify(bt, arr);
-      unify(arr->elem, infer_expr(env, a->value.get()));
+      unify(bt, arr, sl);
+      unify(arr->elem, infer_expr(env, a->value.get()), sl);
       return;
     }
     if (auto* a = dynamic_cast<FieldAssign*>(s)) {
-      auto* base_name = dynamic_cast<Name*>(a->base.get());
-      if (!base_name)
-        type_error(a->line, "field assignment requires a variable");
+      auto check_lvalue = [&](auto&& self, Expr* target) -> void {
+        if (dynamic_cast<Name*>(target)) return;
+        if (auto* fg = dynamic_cast<FieldGet*>(target)) {
+          self(self, fg->base.get());
+          return;
+        }
+        if (dynamic_cast<Index*>(target)) return;
+        type_error(a->line,
+                   "field assignment requires a variable, field, or array element");
+      };
+      check_lvalue(check_lvalue, a->base.get());
       auto bt = resolve(infer_expr(env, a->base.get()));
       if (bt->kind != TypeKind::Struct)
         type_error(a->line, "field assignment on non-struct");
@@ -647,22 +585,23 @@ class Infer {
       }
       if (idx == bt->field_names.size())
         type_error(a->line, "unknown field '" + a->field + "'");
-      unify(bt->fields[idx], infer_expr(env, a->value.get()));
-      env[base_name->id] = resolve(bt);
+      unify(bt->fields[idx], infer_expr(env, a->value.get()), a->line);
+      if (auto* base_name = dynamic_cast<Name*>(a->base.get()))
+        env[base_name->id] = resolve(bt);
       return;
     }
     if (auto* r = dynamic_cast<Return*>(s)) {
       if (!r->value)
-        unify(ret, Type::make(TypeKind::Void));
+        unify(ret, Type::make(TypeKind::Void), sl);
       else
-        unify(ret, infer_expr(env, r->value.get()));
+        unify(ret, infer_expr(env, r->value.get()), sl);
       return;
     }
     if (auto* i = dynamic_cast<If*>(s)) {
-      unify(infer_expr(env, i->cond.get()), Type::make(TypeKind::Bool));
+      unify(infer_expr(env, i->cond.get()), Type::make(TypeKind::Bool), sl);
       for (auto& st : i->then_body) check_stmt(env, st.get(), ret, in_loop);
       for (auto& [c, body] : i->elifs) {
-        unify(infer_expr(env, c.get()), Type::make(TypeKind::Bool));
+        unify(infer_expr(env, c.get()), Type::make(TypeKind::Bool), c->line);
         for (auto& st : body) check_stmt(env, st.get(), ret, in_loop);
       }
       if (i->has_else)
@@ -670,7 +609,7 @@ class Infer {
       return;
     }
     if (auto* w = dynamic_cast<While*>(s)) {
-      unify(infer_expr(env, w->cond.get()), Type::make(TypeKind::Bool));
+      unify(infer_expr(env, w->cond.get()), Type::make(TypeKind::Bool), sl);
       for (auto& st : w->body) check_stmt(env, st.get(), ret, true);
       return;
     }
@@ -682,7 +621,7 @@ class Infer {
         auto it = infer_expr(env, f->iterable.get());
         auto arr = Type::make(TypeKind::Array);
         arr->elem = fresh();
-        unify(it, arr);
+        unify(it, arr, sl);
         env[f->var] = resolve(arr->elem);
       }
       for (auto& st : f->body) check_stmt(env, st.get(), ret, true);
@@ -695,10 +634,10 @@ class Infer {
   int next_ = 0;
   std::unordered_map<int, TypePtr> subst_;
 
-  void bind(int id, TypePtr t) {
+  void bind(int id, TypePtr t, int line = 0) {
     t = resolve(t);
     if (t->kind == TypeKind::Var && t->var_id == id) return;
-    if (occurs(id, t)) type_error(0, "occurs check failed");
+    if (occurs(id, t)) type_error(line, "occurs check failed");
     subst_[id] = t;
   }
 };
@@ -747,6 +686,7 @@ TypedProgram typecheck(Program& program) {
   std::unordered_map<std::string, TypePtr> globals;
 
   for (auto& sd : program.structs) {
+    diag::switch_source(sd.source_file);
     if (infer.struct_types.count(sd.name))
       type_error(sd.line, "duplicate struct '" + sd.name + "'");
     auto st = Type::make(TypeKind::Struct);
@@ -754,7 +694,7 @@ TypedProgram typecheck(Program& program) {
     for (auto& fd : sd.fields) {
       st->field_names.push_back(fd.name);
       if (fd.ann)
-        st->fields.push_back(infer.resolve_ann(fd.ann.get()));
+        st->fields.push_back(infer.resolve_ann(fd.ann.get(), sd.line));
       else
         st->fields.push_back(infer.fresh());
     }
@@ -763,6 +703,7 @@ TypedProgram typecheck(Program& program) {
 
   std::unordered_map<std::string, TypePtr> extern_sym_sigs;
   for (auto& fn : program.funcs) {
+    diag::switch_source(fn.source_file);
     if (infer.struct_types.count(fn.name))
       type_error(fn.line, "name '" + fn.name + "' conflicts with a struct");
     if (fn.is_extern) {
@@ -776,7 +717,7 @@ TypedProgram typecheck(Program& program) {
         type_error(fn.line, "extern def '" + fn.name +
                                     "' requires a return type annotation");
       auto ft = Type::make(TypeKind::Func);
-      ft->ret = infer.resolve_ann(fn.ret_ann.get());
+      ft->ret = infer.resolve_ann(fn.ret_ann.get(), fn.line);
       auto ret_t = infer.resolve(ft->ret);
       if (ret_t->kind == TypeKind::Usize)
         type_error(fn.line, "extern def '" + fn.name +
@@ -788,7 +729,7 @@ TypedProgram typecheck(Program& program) {
         if (!pd.ann)
           type_error(fn.line, "extern def '" + fn.name +
                                       "' requires types on all parameters");
-        auto pt = infer.resolve_ann(pd.ann.get());
+        auto pt = infer.resolve_ann(pd.ann.get(), fn.line);
         auto pr = infer.resolve(pt);
         if (!ffi_scalar_type(pr) && pr->kind != TypeKind::Usize)
           type_error(fn.line, "extern def '" + fn.name +
@@ -832,18 +773,19 @@ TypedProgram typecheck(Program& program) {
     auto ft = Type::make(TypeKind::Func);
     for (auto& pd : fn.params) {
       if (pd.ann)
-        ft->params.push_back(infer.resolve_ann(pd.ann.get()));
+        ft->params.push_back(infer.resolve_ann(pd.ann.get(), fn.line));
       else
         ft->params.push_back(infer.fresh());
     }
     if (fn.ret_ann)
-      ft->ret = infer.resolve_ann(fn.ret_ann.get());
+      ft->ret = infer.resolve_ann(fn.ret_ann.get(), fn.line);
     else
       ft->ret = infer.fresh();
     globals[fn.name] = ft;
   }
 
   for (auto& fn : program.funcs) {
+    diag::switch_source(fn.source_file);
     auto ft = globals[fn.name];
     if (fn.is_extern) {
       TypedFunc tf;

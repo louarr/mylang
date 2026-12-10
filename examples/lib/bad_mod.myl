@@ -1,0 +1,4 @@
+def broken() -> int
+  let x: int = "bad_in_module"
+  return x
+end

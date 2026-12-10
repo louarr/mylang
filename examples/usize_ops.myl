@@ -1,0 +1,13 @@
+def main() -> int
+  let a: usize = 10
+  let b: usize = a + 5
+  print(b)
+  print(b * 2)
+  print(b / 4)
+  print(b % 4)
+  print(a < b)
+  print(b == 15)
+  let p = int_to_ptr(42)
+  print(ptr_to_usize(p) + 8)
+  return 0
+end

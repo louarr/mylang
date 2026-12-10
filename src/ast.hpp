@@ -128,6 +128,7 @@ struct StructDef {
   std::string name;
   std::vector<FieldDef> fields;
   int line = 0;
+  std::string source_file;
 };
 
 struct ParamDef {
@@ -143,6 +144,7 @@ struct FunctionDef {
   int line = 0;
   bool is_extern = false;
   std::string abi_name;  // C/LLVM symbol; if empty, use name
+  std::string source_file;
 };
 
 enum class ImportMode { Flat, Qualified };
