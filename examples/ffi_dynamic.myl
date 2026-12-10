@@ -1,0 +1,6 @@
+def main() -> int
+  let h = dlopen("")
+  let puts = dlsym(h, "puts")
+  raw_call1s(puts, "hello dynamic ffi")
+  return 0
+end

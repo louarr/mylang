@@ -35,6 +35,8 @@ std::string llvm_type(const TypePtr& t) {
       return "i1";
     case TypeKind::String:
       return "ptr";
+    case TypeKind::Ptr:
+      return "ptr";
     case TypeKind::Array:
       return "%Array";  // {i32, ptr}
     case TypeKind::Struct:
@@ -75,12 +77,20 @@ struct FnGen {
 class ModuleGen {
  public:
   explicit ModuleGen(const TypedProgram& typed) : typed_(typed) {
-    for (auto& tf : typed_.funcs) sigs_[tf.def->name] = tf.type;
+    for (auto& tf : typed_.funcs) {
+      sigs_[tf.def->name] = tf.type;
+      if (tf.def->is_extern) {
+        abi_syms_[tf.def->name] = tf.def->abi_name.empty() ? tf.def->name
+                                                             : tf.def->abi_name;
+      }
+    }
     for (auto& ts : typed_.structs) structs_[ts.def->name] = ts.type;
   }
 
   std::string emit() {
-    for (auto& tf : typed_.funcs) emit_function(*tf.def, tf.type);
+    for (auto& tf : typed_.funcs) {
+      if (!tf.def->is_extern) emit_function(*tf.def, tf.type);
+    }
 
     std::ostringstream out;
     out << "%Array = type { i32, ptr }\n";
@@ -100,6 +110,13 @@ class ModuleGen {
     out << "declare void @exit(i32)\n";
     out << "declare i32 @snprintf(ptr, i64, ptr, ...)\n";
     out << "declare i32 @atoi(ptr)\n";
+    out << "declare ptr @mylang_dlopen(ptr)\n";
+    out << "declare ptr @mylang_dlsym(ptr, ptr)\n";
+    out << "declare i32 @mylang_dlclose(ptr)\n";
+    for (auto& tf : typed_.funcs) {
+      if (tf.def->is_extern)
+        out << emit_extern_decl(*tf.def, tf.type) << "\n";
+    }
     out << "@.fmt.int = private unnamed_addr constant [4 x i8] c\"%d\\0A\\00\"\n";
     out << "@.fmt.float = private unnamed_addr constant [4 x i8] c\"%g\\0A\\00\"\n";
     out << "@.fmt.bool = private unnamed_addr constant [4 x i8] c\"%d\\0A\\00\"\n";
@@ -118,6 +135,7 @@ class ModuleGen {
  private:
   const TypedProgram& typed_;
   std::unordered_map<std::string, TypePtr> sigs_;
+  std::unordered_map<std::string, std::string> abi_syms_;
   std::unordered_map<std::string, TypePtr> structs_;
   std::vector<std::string> globals_;
   std::vector<std::string> functions_;
@@ -141,6 +159,24 @@ class ModuleGen {
     auto p = std::make_pair(name, (int)s.size());
     strings_[s] = p;
     return p;
+  }
+
+  std::string llvm_link_name(const std::string& mylang_name) {
+    auto it = abi_syms_.find(mylang_name);
+    if (it != abi_syms_.end()) return llvm_fn_name(it->second);
+    return llvm_fn_name(mylang_name);
+  }
+
+  std::string emit_extern_decl(const FunctionDef& fn, const TypePtr& ft) {
+    std::ostringstream d;
+    d << "declare " << llvm_type(ft->ret) << " "
+      << llvm_link_name(fn.name) << "(";
+    for (size_t i = 0; i < ft->params.size(); ++i) {
+      if (i) d << ", ";
+      d << llvm_type(ft->params[i]);
+    }
+    d << ")";
+    return d.str();
   }
 
   void emit_function(FunctionDef& fn, TypePtr ft) {
@@ -848,6 +884,69 @@ class ModuleGen {
       if (c->args.empty()) cur = "undef";
       return {sty, cur};
     }
+    if (qname == "dlopen") {
+      auto [aty, aval] = emit_expr(cg, c->args[0].get());
+      (void)aty;
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = call ptr @mylang_dlopen(ptr " + aval +
+                         ")");
+      return {"ptr", r};
+    }
+    if (qname == "dlsym") {
+      auto [hty, h] = emit_expr(cg, c->args[0].get());
+      auto [nty, n] = emit_expr(cg, c->args[1].get());
+      (void)hty;
+      (void)nty;
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = call ptr @mylang_dlsym(ptr " + h +
+                         ", ptr " + n + ")");
+      return {"ptr", r};
+    }
+    if (qname == "dlclose") {
+      auto [hty, h] = emit_expr(cg, c->args[0].get());
+      (void)hty;
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = call i32 @mylang_dlclose(ptr " + h +
+                         ")");
+      return {"i32", r};
+    }
+    if (qname == "raw_call0") {
+      auto [fty, fp] = emit_expr(cg, c->args[0].get());
+      (void)fty;
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = call i32 " + fp + "()");
+      return {"i32", r};
+    }
+    if (qname == "raw_call1") {
+      auto [fty, fp] = emit_expr(cg, c->args[0].get());
+      auto [aty, a] = emit_expr(cg, c->args[1].get());
+      (void)fty;
+      (void)aty;
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = call i32 " + fp + "(i32 " + a + ")");
+      return {"i32", r};
+    }
+    if (qname == "raw_call1s") {
+      auto [fty, fp] = emit_expr(cg, c->args[0].get());
+      auto [sty, s] = emit_expr(cg, c->args[1].get());
+      (void)fty;
+      (void)sty;
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = call i32 " + fp + "(ptr " + s + ")");
+      return {"i32", r};
+    }
+    if (qname == "raw_call2") {
+      auto [fty, fp] = emit_expr(cg, c->args[0].get());
+      auto [a1t, a1] = emit_expr(cg, c->args[1].get());
+      auto [a2t, a2] = emit_expr(cg, c->args[2].get());
+      (void)fty;
+      (void)a1t;
+      (void)a2t;
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = call i32 " + fp + "(i32 " + a1 + ", i32 " +
+                         a2 + ")");
+      return {"i32", r};
+    }
     if (qname == "print") {
       auto [aty, aval] = emit_expr(cg, c->args[0].get());
       std::string fmt = cg.fresh();
@@ -974,12 +1073,12 @@ class ModuleGen {
     }
     std::string ret = llvm_type(it->second->ret);
     if (ret == "void") {
-      cg.lines.push_back("  call void " + llvm_fn_name(qname) + "(" +
+      cg.lines.push_back("  call void " + llvm_link_name(qname) + "(" +
                          args.str() + ")");
       return {"void", "0"};
     }
     std::string r = cg.fresh();
-    cg.lines.push_back("  " + r + " = call " + ret + " " + llvm_fn_name(qname) +
+    cg.lines.push_back("  " + r + " = call " + ret + " " + llvm_link_name(qname) +
                        "(" + args.str() + ")");
     return {ret, r};
   }

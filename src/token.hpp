@@ -28,6 +28,8 @@ enum class TokKind {
   Pass,
   Struct,
   Import,
+  Extern,
+  Link,
   LParen,
   RParen,
   LBracket,
@@ -90,6 +92,8 @@ inline const char* tok_name(TokKind k) {
     case TokKind::Pass: return "pass";
     case TokKind::Struct: return "struct";
     case TokKind::Import: return "import";
+    case TokKind::Extern: return "extern";
+    case TokKind::Link: return "link";
     default: return "?";
   }
 }

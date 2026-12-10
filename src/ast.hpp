@@ -141,6 +141,8 @@ struct FunctionDef {
   TypeAnnPtr ret_ann;
   std::vector<StmtPtr> body;
   int line = 0;
+  bool is_extern = false;
+  std::string abi_name;  // C/LLVM symbol; if empty, use name
 };
 
 enum class ImportMode { Flat, Qualified };
@@ -153,6 +155,7 @@ struct ImportDecl {
 
 struct Program {
   std::vector<ImportDecl> imports;
+  std::vector<std::string> links;  // linker inputs from link "..."
   std::vector<StructDef> structs;
   std::vector<FunctionDef> funcs;
 };

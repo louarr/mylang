@@ -24,6 +24,8 @@ static const std::unordered_map<std::string, TokKind> kKeywords = {
     {"pass", TokKind::Pass},
     {"struct", TokKind::Struct},
     {"import", TokKind::Import},
+    {"extern", TokKind::Extern},
+    {"link", TokKind::Link},
 };
 
 std::vector<Token> lex(const std::string& source) {

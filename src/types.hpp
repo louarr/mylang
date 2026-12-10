@@ -11,6 +11,7 @@ enum class TypeKind {
   Bool,
   Void,
   String,
+  Ptr,
   Array,
   Struct,
   Func,

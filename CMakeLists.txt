@@ -16,6 +16,9 @@ add_executable(mylangc
 
 target_include_directories(mylangc PRIVATE src)
 
+target_compile_definitions(mylangc PRIVATE
+  MYLANG_RT_C="${CMAKE_SOURCE_DIR}/src/runtime/mylang_rt.c")
+
 if(MSVC)
   target_compile_options(mylangc PRIVATE /W4)
 else()
@@ -41,6 +44,8 @@ mylang_golden(array_for examples/array_for.myl tests/golden/array_for.out)
 mylang_golden(structs examples/structs.myl tests/golden/structs.out)
 mylang_golden(annotations examples/annotations.myl tests/golden/annotations.out)
 mylang_golden(import_demo examples/import_demo.myl tests/golden/import_demo.out)
+mylang_golden(ffi_puts examples/ffi_puts.myl tests/golden/ffi_puts.out)
+mylang_golden(ffi_dynamic examples/ffi_dynamic.myl tests/golden/ffi_dynamic.out)
 add_test(
   NAME check_hello
   COMMAND $<TARGET_FILE:mylangc> check ${CMAKE_SOURCE_DIR}/examples/hello.myl

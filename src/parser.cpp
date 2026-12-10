@@ -20,13 +20,20 @@ class Parser {
         skip_nl();
         continue;
       }
+      if (check(TokKind::Link)) {
+        p.links.push_back(parse_link());
+        skip_nl();
+        continue;
+      }
       if (check(TokKind::Struct))
         p.structs.push_back(parse_struct());
+      else if (check(TokKind::Extern))
+        p.funcs.push_back(parse_extern_func());
       else if (check(TokKind::Def))
         p.funcs.push_back(parse_func());
       else
         throw std::runtime_error(
-            "expected 'import', 'def', or 'struct' at " +
+            "expected 'import', 'link', 'extern', 'def', or 'struct' at " +
             std::to_string(cur().line) + ":" + std::to_string(cur().col));
       skip_nl();
     }
@@ -75,9 +82,14 @@ class Parser {
            check(TokKind::Eof);
   }
 
+  std::string parse_link() {
+    expect(TokKind::Link, "expected 'link'");
+    return expect(TokKind::String, "expected linker argument string").value;
+  }
+
   ImportDecl parse_import_decl() {
     expect(TokKind::Import, "expected 'import'");
-  ImportDecl imp;
+    ImportDecl imp;
     if (match(TokKind::String)) {
       imp.spec = tokens_[pos_ - 1].value;
       imp.mode = ImportMode::Flat;
@@ -120,7 +132,9 @@ class Parser {
     return sd;
   }
 
-  FunctionDef parse_func() {
+  FunctionDef parse_func_sig(bool extern_fn) {
+    if (extern_fn)
+      expect(TokKind::Extern, "expected 'extern'");
     Token start = expect(TokKind::Def, "expected 'def'");
     Token name = expect(TokKind::Ident, "expected function name");
     expect(TokKind::LParen, "expected '('");
@@ -138,15 +152,27 @@ class Parser {
     expect(TokKind::RParen, "expected ')'");
     TypeAnnPtr ret_ann;
     if (match(TokKind::Arrow)) ret_ann = parse_type_ann();
-    skip_nl();
-    auto body = parse_block({TokKind::End});
-    expect(TokKind::End, "expected 'end' to close function");
     FunctionDef fn;
     fn.name = name.value;
     fn.params = std::move(params);
     fn.ret_ann = std::move(ret_ann);
-    fn.body = std::move(body);
     fn.line = start.line;
+    fn.is_extern = extern_fn;
+    return fn;
+  }
+
+  FunctionDef parse_extern_func() {
+    FunctionDef fn = parse_func_sig(true);
+    skip_nl();
+    expect(TokKind::End, "expected 'end' after extern def signature");
+    return fn;
+  }
+
+  FunctionDef parse_func() {
+    FunctionDef fn = parse_func_sig(false);
+    skip_nl();
+    fn.body = parse_block({TokKind::End});
+    expect(TokKind::End, "expected 'end' to close function");
     return fn;
   }
 

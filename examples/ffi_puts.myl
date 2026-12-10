@@ -1,0 +1,7 @@
+extern def puts(s: str) -> int
+end
+
+def main() -> int
+  puts("hello from ffi")
+  return 0
+end

@@ -75,7 +75,7 @@ Spaces and tabs separate tokens. Newlines are significant as statement separator
 
 ## 3. Program structure
 
-A program is a sequence of **top-level** `import`, `struct`, and `def` declarations (any order). There is no top-level executable code outside functions.
+A program is a sequence of **top-level** `import`, `link`, `extern`, `struct`, and `def` declarations (any order). There is no top-level executable code outside functions.
 
 ### 3.1 Imports
 
@@ -92,6 +92,46 @@ import lib.math
 - Imported files are processed first (depth-first)
 - Duplicate `struct` / `def` names across files are an error
 - Import cycles are rejected
+
+### 3.2 Native libraries (FFI)
+
+Declare C ABI symbols from shared libraries / import libraries and pass extra inputs to the linker:
+
+```text
+link "user32.lib"
+link "-lm"
+
+extern def puts(s: str) -> int
+end
+
+extern def MessageBoxA(hwnd: int, text: str, caption: str, flags: int) -> int
+end
+```
+
+- `link "…"` adds a string argument to the `clang` link line (for example `user32.lib` on Windows, `-lm` on Linux). `link` lines from imported `.myl` files are merged.
+- `extern def` has **no body** — only a signature terminated with `end`.
+- Every `extern def` parameter and the return type **must** be annotated.
+- Allowed FFI types: `int`, `float`, `bool`, `str`, `ptr`.
+- Calls use the host **C calling convention** (same as LLVM’s default C ABI).
+- The LLVM symbol is the function name unless a qualified import renames the mylang binding (the C symbol stays the short name).
+
+### 3.3 Dynamic libraries
+
+Every linked executable includes a tiny C runtime (`mylang_rt.c`). Builtins:
+
+| Builtin | Signature | Behavior |
+|---------|-----------|----------|
+| `dlopen(path)` | `(str) -> ptr` | `LoadLibrary` / `dlopen`; `dlopen("")` loads the host C library (`ucrtbase.dll` / `libc.so.6`) |
+| `dlsym(lib, name)` | `(ptr, str) -> ptr` | `GetProcAddress` / `dlsym` |
+| `dlclose(lib)` | `(ptr) -> int` | `FreeLibrary` / `dlclose` (0 = success) |
+| `raw_call0(f)` | `(ptr) -> int` | C cdecl call `int f()` |
+| `raw_call1(f, a)` | `(ptr, int) -> int` | C cdecl `int f(int)` |
+| `raw_call1s(f, s)` | `(ptr, str) -> int` | C cdecl `int f(char*)` |
+| `raw_call2(f, a, b)` | `(ptr, int, int) -> int` | C cdecl `int f(int, int)` |
+
+`raw_call*` are low-level: the signature must match the real function or behavior is undefined. Prefer `extern def` when the symbol is available at link time.
+
+On Unix, the driver passes `-ldl` when linking. On Windows, `kernel32` is used via the system linker.
 
 Every program must define:
 
@@ -117,6 +157,7 @@ Types are **mostly inferred**. Optional annotations constrain types at `let`, on
 | `float` | IEEE-754 double | `double` |
 | `bool` | boolean | `i1` |
 | `str` | null-terminated UTF-8 C string | `ptr` |
+| `ptr` | opaque native pointer (FFI handles, `dlsym` results) | `ptr` |
 | `[T]` | homogeneous array | `%Array = { i32 len, ptr data }` |
 | `StructName` | user-defined record | `%StructName = { …fields… }` |
 | `(T1, …) -> R` | function | LLVM function |
@@ -332,6 +373,8 @@ end
 | `assert(cond)` | `(bool) -> void` | if `cond` is false, print a message and exit with code `1` |
 | `str(x)` | `(int \| float \| bool) -> str` | decimal string (heap allocated; `%g` for float) |
 | `int(s)` | `(str) -> int` | parse integer prefix via libc `atoi` |
+| `dlopen` / `dlsym` / `dlclose` | see **3.3** | dynamic library lookup |
+| `raw_call0` / `raw_call1` / `raw_call1s` / `raw_call2` | see **3.3** | indirect C cdecl calls through `ptr` |
 
 ---
 
@@ -341,6 +384,7 @@ end
 - Uses libc: `printf`, `malloc`, `memcpy`, `strlen`, `strcmp`, `snprintf`, `atoi`, `exit`
 - Target triple is left unset so `clang` selects the host triple
 - No garbage collector; arrays/strings from `+` / literals that allocate are not freed (acceptable for current scope)
+- `extern def` calls are unchecked FFI: wrong signatures or calling conventions can crash
 
 ---
 
@@ -361,6 +405,11 @@ Pipeline: lex → parse → (resolve imports) → typecheck/infer → emit LLVM 
 
 Compiler errors use `file:line:col` with a source line and caret when source is available.
 
+Environment:
+
+- `MYLANG_CLANG` — path to `clang` used for IR verify and linking
+- `MYLANG_LDFLAGS` — extra whitespace-separated linker flags appended after `link "…"` entries
+
 ---
 
 ## 12. Explicit non-goals (current)
@@ -376,10 +425,21 @@ Not implemented (document when added):
 - Exceptions
 - Parallelism
 - Package manager
-
 ---
 
 ## 13. Changelog
+
+### 0.9.0
+
+- `ptr` type; runtime `dlopen` / `dlsym` / `dlclose` and `raw_call*` indirect cdecl helpers
+- `src/runtime/mylang_rt.c` linked into every executable
+- Example `examples/ffi_dynamic.myl` + golden test
+
+### 0.8.0
+
+- Link-time FFI: top-level `link "…"` and `extern def … end` (C ABI, scalar + `str` types)
+- `MYLANG_LDFLAGS` for extra linker arguments
+- Example `examples/ffi_puts.myl` + golden test
 
 ### 0.7.0
 

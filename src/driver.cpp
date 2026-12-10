@@ -20,6 +20,16 @@
 
 namespace fs = std::filesystem;
 
+#ifndef MYLANG_RT_C
+#define MYLANG_RT_C ""
+#endif
+
+static fs::path runtime_c_file() {
+  fs::path p(MYLANG_RT_C);
+  if (!p.empty() && fs::exists(p)) return fs::weakly_canonical(p);
+  diag::fail(0, 0, "mylang runtime source not found; rebuild mylangc with CMake");
+}
+
 static std::string read_file(const fs::path& p) {
   std::ifstream in(p, std::ios::binary);
   if (!in) diag::fail(0, 0, "cannot open " + p.string());
@@ -98,6 +108,7 @@ static fs::path resolve_import(const fs::path& base_dir,
 
 static void append_program(Program& dst, Program src, const fs::path& from,
                            const std::string& prefix = "") {
+  for (auto& lib : src.links) dst.links.push_back(lib);
   for (auto& s : src.structs) {
     StructDef copy = std::move(s);
     if (!prefix.empty()) copy.name = prefix + "." + copy.name;
@@ -110,7 +121,10 @@ static void append_program(Program& dst, Program src, const fs::path& from,
   }
   for (auto& f : src.funcs) {
     FunctionDef copy = std::move(f);
-    if (!prefix.empty()) copy.name = prefix + "." + copy.name;
+    if (!prefix.empty()) {
+      if (copy.is_extern && copy.abi_name.empty()) copy.abi_name = copy.name;
+      copy.name = prefix + "." + copy.name;
+    }
     for (auto& existing : dst.funcs) {
       if (existing.name == copy.name)
         diag::fail(0, 0, "duplicate function '" + copy.name + "' from " +
@@ -193,9 +207,21 @@ std::string compile_to_llir_file(const fs::path& entry) {
   return compile_program(p);
 }
 
+static std::vector<std::string> extra_link_args() {
+  std::vector<std::string> out;
+  if (const char* env = std::getenv("MYLANG_LDFLAGS")) {
+    std::string s(env);
+    std::istringstream in(s);
+    std::string tok;
+    while (in >> tok) out.push_back(tok);
+  }
+  return out;
+}
+
 void build_executable_from_file(const fs::path& entry, const fs::path& output,
                                 const fs::path* emit_ir) {
-  std::string llir = compile_to_llir_file(entry);
+  Program program = load_program(entry);
+  std::string llir = compile_program(program);
   if (emit_ir) {
     std::ofstream out(*emit_ir);
     out << llir;
@@ -210,9 +236,17 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
   }
 
   std::string clang = find_clang();
-  int rc = run_process(
-      clang, {ll_path.string(), "-O2", "-Wno-override-module", "-o",
-              output.string()});
+  std::vector<std::string> link_args = {ll_path.string(), "-O2",
+                                        "-Wno-override-module"};
+  for (const auto& lib : program.links) link_args.push_back(lib);
+  for (const auto& arg : extra_link_args()) link_args.push_back(arg);
+  link_args.push_back(runtime_c_file().string());
+#ifndef _WIN32
+  link_args.push_back("-ldl");
+#endif
+  link_args.push_back("-o");
+  link_args.push_back(output.string());
+  int rc = run_process(clang, link_args);
   if (rc != 0)
     diag::fail(0, 0, "clang failed while linking executable (exit " +
                          std::to_string(rc) + ")");
