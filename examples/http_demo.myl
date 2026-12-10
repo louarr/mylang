@@ -1,0 +1,130 @@
+import lib.http
+
+def main() -> int
+  # 1. URL parsing
+  match http.parse_url("http://api.example.com:8080/v1/users?active=true&role=admin#top")
+    case http.UrlResult.Ok(u):
+      print(f"url={u.scheme}://{u.host}:{u.port}{u.path}?{u.query}#{u.fragment}")
+    case http.UrlResult.Err(e):
+      print(f"url err: {e}")
+      return 1
+  end
+
+  match http.parse_url("https://[::1]/health")
+    case http.UrlResult.Ok(u):
+      print(f"ipv6={u.scheme}://{u.host}:{u.port}{u.path}")
+    case http.UrlResult.Err(e):
+      print(f"ipv6 err: {e}")
+      return 1
+  end
+
+  match http.parse_url("not-a-url")
+    case http.UrlResult.Ok(_):
+      return 1
+    case http.UrlResult.Err(e):
+      print(f"bad_url_err={len(e) > 0}")
+  end
+
+  # 2. Percent-encoding and query string helpers
+  let enc = http.url_encode("hello world & 100%!")
+  let dec = http.url_decode(enc)
+  print(f"enc={enc}")
+  print(f"dec={dec}")
+
+  let qm: {str: str} = {}
+  defer qm.free()
+  qm["lang"] = "mylang"
+  let qs = http.build_query(qm)
+  print(f"qs={qs}")
+
+  let parsed_q = http.parse_query("a=1&b=two+words&empty")
+  defer parsed_q.free()
+  let pa = parsed_q["a"]
+  let pb = parsed_q["b"]
+  let pe = parsed_q["empty"]
+  print(f"pq={pa}|{pb}|{pe}")
+
+  # 3. Real loopback HTTP/1.1 server + client GET and POST
+  match http.listen("127.0.0.1", 0)
+    case http.ServerResult.Err(e):
+      print(f"listen err: {e}")
+      return 1
+    case http.ServerResult.Ok(srv):
+      defer srv.close()
+      let port = srv.port()
+      assert(port > 0)
+
+      # 3a. GET /hello?name=mylang
+      let get_url = f"http://127.0.0.1:{port}/hello?name=mylang"
+      let req1 = http.new_request("GET", get_url)
+      req1 = req1.header("X-Token", "secret42")
+      match req1.send_async()
+        case http.PendingResult.Err(e):
+          print(f"send1 err: {e}")
+          return 1
+        case http.PendingResult.Ok(pending):
+          match srv.accept(2000)
+            case http.IncomingResult.Err(e):
+              print(f"accept1 err: {e}")
+              return 1
+            case http.IncomingResult.Ok(inc):
+              defer inc.free()
+              let tok = inc.header("x-token")
+              print(f"srv1={inc.method()} {inc.path()}?{inc.query()} tok={tok}")
+              let replied = inc.reply(200, "text/plain", "hi from server")
+              assert(replied)
+          end
+          match pending.finish()
+            case http.HttpResult.Err(e):
+              print(f"finish1 err: {e}")
+              return 1
+            case http.HttpResult.Ok(res):
+              defer res.free()
+              let ctype = res.header("content-type")
+              print(f"cli1={res.status()} {res.status_text()} ok={res.ok()} ct={ctype} body={res.body()}")
+          end
+      end
+
+      # 3b. POST /echo with JSON body
+      let post_url = f"http://127.0.0.1:{port}/echo"
+      let req2 = http.new_request("POST", post_url)
+      req2 = req2.header("Content-Type", "application/json")
+      req2 = req2.body_str("{\"ok\":true}")
+      match req2.send_async()
+        case http.PendingResult.Err(e):
+          print(f"send2 err: {e}")
+          return 1
+        case http.PendingResult.Ok(pending):
+          match srv.accept(2000)
+            case http.IncomingResult.Err(e):
+              print(f"accept2 err: {e}")
+              return 1
+            case http.IncomingResult.Ok(inc):
+              defer inc.free()
+              let ct2 = inc.header("Content-Type")
+              print(f"srv2={inc.method()} {inc.path()} ct={ct2} body={inc.body()}")
+              let replied = inc.reply(201, "application/json", inc.body())
+              assert(replied)
+          end
+          match pending.finish()
+            case http.HttpResult.Err(e):
+              print(f"finish2 err: {e}")
+              return 1
+            case http.HttpResult.Ok(res):
+              defer res.free()
+              print(f"cli2={res.status()} {res.status_text()} body={res.body()}")
+          end
+      end
+  end
+
+  # 4. HTTPS rejection error check
+  match http.get("https://example.com/")
+    case http.HttpResult.Ok(res):
+      res.free()
+      return 1
+    case http.HttpResult.Err(e):
+      print(f"https_err={len(e) > 0}")
+  end
+
+  return 0
+end

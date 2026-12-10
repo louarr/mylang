@@ -1,0 +1,327 @@
+# Portable HTTP/1.1 client, server, URL parser, and query helpers (backed by mylang_http.c).
+# Import qualified: import lib.http -> http.get(...), http.listen(...), http.parse_url(...), etc.
+
+extern def last_error as "mylang_http_last_error"() -> str
+
+extern def url_encode as "mylang_http_url_encode"(s: str) -> str
+extern def url_decode as "mylang_http_url_decode"(s: str) -> str
+
+extern def raw_parse_url as "mylang_http_parse_url"(raw: str) -> ptr
+extern def raw_url_scheme as "mylang_http_url_scheme"(u: ptr) -> str
+extern def raw_url_host as "mylang_http_url_host"(u: ptr) -> str
+extern def raw_url_port as "mylang_http_url_port"(u: ptr) -> int
+extern def raw_url_path as "mylang_http_url_path"(u: ptr) -> str
+extern def raw_url_query as "mylang_http_url_query"(u: ptr) -> str
+extern def raw_url_fragment as "mylang_http_url_fragment"(u: ptr) -> str
+extern def raw_url_free as "mylang_http_url_free"(u: ptr) -> void
+
+extern def raw_headers_new as "mylang_http_headers_new"() -> ptr
+extern def raw_headers_free as "mylang_http_headers_free"(h: ptr) -> void
+extern def raw_headers_set as "mylang_http_headers_set"(h: ptr, k: str, v: str) -> void
+extern def raw_headers_has as "mylang_http_headers_has"(h: ptr, k: str) -> bool
+extern def raw_headers_get as "mylang_http_headers_get"(h: ptr, k: str) -> str
+extern def raw_headers_len as "mylang_http_headers_len"(h: ptr) -> int
+extern def raw_headers_key_at as "mylang_http_headers_key_at"(h: ptr, i: int) -> str
+extern def raw_headers_val_at as "mylang_http_headers_val_at"(h: ptr, i: int) -> str
+
+extern def raw_send_start as "mylang_http_send_start"(method: str, url: str, hdrs: ptr, body: str, timeout_ms: int) -> ptr
+extern def raw_send_finish as "mylang_http_send_finish"(conn: ptr) -> ptr
+extern def raw_request as "mylang_http_request"(method: str, url: str, hdrs: ptr, body: str, timeout_ms: int) -> ptr
+
+extern def raw_res_status as "mylang_http_res_status"(r: ptr) -> int
+extern def raw_res_status_text as "mylang_http_res_status_text"(r: ptr) -> str
+extern def raw_res_body as "mylang_http_res_body"(r: ptr) -> str
+extern def raw_res_headers as "mylang_http_res_headers"(r: ptr) -> ptr
+extern def raw_res_free as "mylang_http_res_free"(r: ptr) -> void
+
+extern def raw_listen as "mylang_http_listen"(host: str, port: int) -> ptr
+extern def raw_server_port as "mylang_http_server_port"(srv: ptr) -> int
+extern def raw_server_close as "mylang_http_server_close"(srv: ptr) -> void
+extern def raw_accept as "mylang_http_accept"(srv: ptr, timeout_ms: int) -> ptr
+
+extern def raw_req_method as "mylang_http_req_method"(r: ptr) -> str
+extern def raw_req_path as "mylang_http_req_path"(r: ptr) -> str
+extern def raw_req_query as "mylang_http_req_query"(r: ptr) -> str
+extern def raw_req_body as "mylang_http_req_body"(r: ptr) -> str
+extern def raw_req_headers as "mylang_http_req_headers"(r: ptr) -> ptr
+extern def raw_req_reply as "mylang_http_req_reply"(r: ptr, status: int, content_type: str, body: str, extra_hdrs: ptr) -> bool
+extern def raw_req_free as "mylang_http_req_free"(r: ptr) -> void
+
+struct Url
+  scheme: str
+  host: str
+  port: int
+  path: str
+  query: str
+  fragment: str
+end
+
+enum UrlResult
+  Ok(Url)
+  Err(str)
+end
+
+def parse_url(raw: str) -> UrlResult
+  let u = raw_parse_url(raw)
+  if is_null(u)
+    return UrlResult.Err(last_error())
+  end
+  let out = Url(raw_url_scheme(u), raw_url_host(u), raw_url_port(u), raw_url_path(u), raw_url_query(u), raw_url_fragment(u))
+  raw_url_free(u)
+  return UrlResult.Ok(out)
+end
+
+def build_query(params: {str: str}) -> str
+  let out = ""
+  let first = true
+  for k in params
+    if not first
+      out = out + "&"
+    end
+    out = out + url_encode(k) + "=" + url_encode(params[k])
+    first = false
+  end
+  return out
+end
+
+def parse_query(q: str) -> {str: str}
+  let out: {str: str} = {}
+  let n = len(q)
+  if n == 0
+    return out
+  end
+  let start = 0
+  let i = 0
+  while i <= n
+    if i == n or int(q[i]) == 38
+      if i > start
+        let eq = -1
+        for j in start..i
+          if int(q[j]) == 61
+            eq = j
+            break
+          end
+        end
+        if eq < 0
+          out[url_decode(q[start..i])] = ""
+        else
+          let k = url_decode(q[start..eq])
+          let v = url_decode(q[eq + 1..i])
+          out[k] = v
+        end
+      end
+      start = i + 1
+    end
+    i += 1
+  end
+  return out
+end
+
+struct Response
+  handle: ptr
+end
+
+enum HttpResult
+  Ok(Response)
+  Err(str)
+end
+
+def Response.status(self) -> int
+  return raw_res_status(self.handle)
+end
+
+def Response.status_text(self) -> str
+  return raw_res_status_text(self.handle)
+end
+
+def Response.body(self) -> str
+  return raw_res_body(self.handle)
+end
+
+def Response.ok(self) -> bool
+  let s = raw_res_status(self.handle)
+  return s >= 200 and s < 300
+end
+
+def Response.has_header(self, name: str) -> bool
+  return raw_headers_has(raw_res_headers(self.handle), name)
+end
+
+def Response.header(self, name: str) -> str
+  return raw_headers_get(raw_res_headers(self.handle), name)
+end
+
+def Response.header_count(self) -> int
+  return raw_headers_len(raw_res_headers(self.handle))
+end
+
+def Response.header_name(self, i: int) -> str
+  return raw_headers_key_at(raw_res_headers(self.handle), i)
+end
+
+def Response.header_value(self, i: int) -> str
+  return raw_headers_val_at(raw_res_headers(self.handle), i)
+end
+
+def Response.free(self) -> void
+  raw_res_free(self.handle)
+end
+
+struct PendingResponse
+  conn: ptr
+end
+
+enum PendingResult
+  Ok(PendingResponse)
+  Err(str)
+end
+
+def PendingResponse.finish(self) -> HttpResult
+  let r = raw_send_finish(self.conn)
+  if is_null(r)
+    return HttpResult.Err(last_error())
+  end
+  return HttpResult.Ok(Response(r))
+end
+
+struct Request
+  method: str
+  url: str
+  headers_ptr: ptr
+  body: str
+  timeout_ms: int
+end
+
+def new_request(method: str, url: str) -> Request
+  return Request(method, url, raw_headers_new(), "", 10000)
+end
+
+def Request.header(self, key: str, val: str) -> Request
+  raw_headers_set(self.headers_ptr, key, val)
+  return self
+end
+
+def Request.body_str(self, body: str) -> Request
+  return Request(self.method, self.url, self.headers_ptr, body, self.timeout_ms)
+end
+
+def Request.timeout(self, ms: int) -> Request
+  return Request(self.method, self.url, self.headers_ptr, self.body, ms)
+end
+
+def Request.send(self) -> HttpResult
+  let r = raw_request(self.method, self.url, self.headers_ptr, self.body, self.timeout_ms)
+  raw_headers_free(self.headers_ptr)
+  if is_null(r)
+    return HttpResult.Err(last_error())
+  end
+  return HttpResult.Ok(Response(r))
+end
+
+def Request.send_async(self) -> PendingResult
+  let c = raw_send_start(self.method, self.url, self.headers_ptr, self.body, self.timeout_ms)
+  raw_headers_free(self.headers_ptr)
+  if is_null(c)
+    return PendingResult.Err(last_error())
+  end
+  return PendingResult.Ok(PendingResponse(c))
+end
+
+def get(url: str) -> HttpResult
+  return new_request("GET", url).send()
+end
+
+def del(url: str) -> HttpResult
+  return new_request("DELETE", url).send()
+end
+
+def post(url: str, body: str, content_type: str) -> HttpResult
+  let r = new_request("POST", url)
+  r = r.header("Content-Type", content_type)
+  r = r.body_str(body)
+  return r.send()
+end
+
+def put(url: str, body: str, content_type: str) -> HttpResult
+  let r = new_request("PUT", url)
+  r = r.header("Content-Type", content_type)
+  r = r.body_str(body)
+  return r.send()
+end
+
+struct IncomingRequest
+  handle: ptr
+end
+
+enum IncomingResult
+  Ok(IncomingRequest)
+  Err(str)
+end
+
+def IncomingRequest.method(self) -> str
+  return raw_req_method(self.handle)
+end
+
+def IncomingRequest.path(self) -> str
+  return raw_req_path(self.handle)
+end
+
+def IncomingRequest.query(self) -> str
+  return raw_req_query(self.handle)
+end
+
+def IncomingRequest.body(self) -> str
+  return raw_req_body(self.handle)
+end
+
+def IncomingRequest.has_header(self, name: str) -> bool
+  return raw_headers_has(raw_req_headers(self.handle), name)
+end
+
+def IncomingRequest.header(self, name: str) -> str
+  return raw_headers_get(raw_req_headers(self.handle), name)
+end
+
+def IncomingRequest.reply(self, status: int, content_type: str, body: str) -> bool
+  let null_hdrs = raw_headers_new()
+  let ok = raw_req_reply(self.handle, status, content_type, body, null_hdrs)
+  raw_headers_free(null_hdrs)
+  return ok
+end
+
+def IncomingRequest.free(self) -> void
+  raw_req_free(self.handle)
+end
+
+struct Server
+  handle: ptr
+end
+
+enum ServerResult
+  Ok(Server)
+  Err(str)
+end
+
+def listen(host: str, port: int) -> ServerResult
+  let s = raw_listen(host, port)
+  if is_null(s)
+    return ServerResult.Err(last_error())
+  end
+  return ServerResult.Ok(Server(s))
+end
+
+def Server.port(self) -> int
+  return raw_server_port(self.handle)
+end
+
+def Server.accept(self, timeout_ms: int) -> IncomingResult
+  let r = raw_accept(self.handle, timeout_ms)
+  if is_null(r)
+    return IncomingResult.Err(last_error())
+  end
+  return IncomingResult.Ok(IncomingRequest(r))
+end
+
+def Server.close(self) -> void
+  raw_server_close(self.handle)
+end

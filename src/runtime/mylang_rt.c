@@ -16,6 +16,8 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #else
 #include <dlfcn.h>
@@ -817,3 +819,4 @@ void mylang_map_free(void* mp) {
 #include "mylang_stdlib.c"
 #include "mylang_toml.c"
 #include "mylang_time.c"
+#include "mylang_http.c"

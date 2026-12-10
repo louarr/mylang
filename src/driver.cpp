@@ -312,6 +312,7 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
   link_args.push_back(runtime_c_file().string());
 #ifdef _WIN32
   link_args.push_back("-llegacy_stdio_definitions");
+  link_args.push_back("-lws2_32");
 #else
   link_args.push_back("-ldl");
   link_args.push_back("-lm");
