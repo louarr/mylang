@@ -26,6 +26,7 @@ static const std::unordered_map<std::string, TokKind> kKeywords = {
     {"struct", TokKind::Struct},
     {"import", TokKind::Import},
     {"extern", TokKind::Extern},
+    {"as", TokKind::As},
     {"link", TokKind::Link},
 };
 

@@ -1,0 +1,12 @@
+def main() -> int
+  let h = dlopen("")
+  let malloc_fn = dlsym(h, "malloc")
+  let free_fn = dlsym(h, "free")
+  assert(not is_null(malloc_fn))
+  assert(not is_null(free_fn))
+  let p = raw_call1p(malloc_fn, 16)
+  assert(not is_null(p))
+  raw_call1v(free_fn, p)
+  print(1)
+  return 0
+end

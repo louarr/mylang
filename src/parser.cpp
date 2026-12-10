@@ -136,6 +136,24 @@ class Parser {
       expect(TokKind::Extern, "expected 'extern'");
     Token start = expect(TokKind::Def, "expected 'def'");
     Token name = expect(TokKind::Ident, "expected function name");
+    std::string abi_sym;
+    if (extern_fn && match(TokKind::As)) {
+      Token sym_tok =
+          expect(TokKind::String, "expected quoted C symbol after 'as'");
+      abi_sym = sym_tok.value;
+      if (abi_sym.empty())
+        diag::fail(sym_tok.line, sym_tok.col,
+                   "extern 'as' symbol cannot be empty");
+      for (unsigned char ch : abi_sym) {
+        bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                  (ch >= '0' && ch <= '9') || ch == '_' || ch == '$' ||
+                  ch == '.';
+        if (!ok)
+          diag::fail(sym_tok.line, sym_tok.col,
+                     "invalid character in extern 'as' symbol '" + abi_sym +
+                         "'");
+      }
+    }
     expect(TokKind::LParen, "expected '('");
     std::vector<ParamDef> params;
     if (!check(TokKind::RParen)) {
@@ -153,6 +171,7 @@ class Parser {
     if (match(TokKind::Arrow)) ret_ann = parse_type_ann();
     FunctionDef fn;
     fn.name = name.value;
+    fn.abi_name = std::move(abi_sym);
     fn.params = std::move(params);
     fn.ret_ann = std::move(ret_ann);
     fn.line = start.line;

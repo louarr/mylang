@@ -104,17 +104,22 @@ link "-lm"
 extern def puts(s: str) -> int
 end
 
+extern def mem_alloc as "malloc"(n: usize) -> ptr
+end
+
 extern def MessageBoxA(hwnd: int, text: str, caption: str, flags: int) -> int
 end
 ```
 
 - `link "…"` adds a string argument to the `clang` link line (for example `-luser32` / `-lkernel32` with LLVM `clang` on Windows, `-lm` on Linux). `link` lines from imported `.myl` files are merged.
 - `extern def` has **no body** — only a signature terminated with `end`.
+- **`extern def name as "symbol"`** binds a mylang name to a different **linker symbol** (for example `mem_alloc` → `malloc`). The quoted name is the LLVM/C symbol; reserved-name checks apply to that symbol, not the mylang name.
 - Every `extern def` parameter and the return type **must** be annotated.
-- Allowed FFI types: `int`, `float`, `bool`, `str`, `ptr`, and `void` (return only).
-- Calls use the host **C calling convention** (same as LLVM’s default C ABI). At the native boundary, `extern` **`bool` parameters and returns use `i32`** (Win32 `BOOL`-friendly).
+- Allowed FFI types: `int`, **`usize`** (C `size_t`, lowered as `i64`), `float`, `bool`, `str`, `ptr`, and `void` (return only). `usize` is for **`extern` parameters only** (not as a return type).
+- `int` arguments unify with `usize` parameters; the compiler zero-extends to `i64` at the call.
+- Calls use the host **C calling convention** (same as LLVM’s default C ABI). At the native boundary, `extern` **`bool` parameters and returns use `i32`** (Win32 `BOOL`-friendly); mylang `bool` results are converted via `r != 0`.
 - `extern` symbols cannot reuse compiler/runtime names (`printf`, `atoi`, `dlopen`, `main`, …).
-- The LLVM symbol is the function name unless a qualified import renames the mylang binding (the C symbol stays the short name).
+- On **qualified import**, the mylang name is prefixed (`c_rt.puts`) but the C symbol stays the short name unless `as "…"` is used.
 
 ### 3.3 Dynamic libraries
 
@@ -134,6 +139,20 @@ Every linked executable includes a tiny C runtime (`mylang_rt.c`). Builtins:
 | `raw_call3` / `raw_call4` | `(ptr, int, …) -> int` | C cdecl `int f(int, …)` (3 or 4 int args) |
 | `raw_call4isss` | `(ptr, int, str, str, int) -> int` | e.g. `MessageBoxA` via `dlsym` |
 | `raw_call0v(f)` | `(ptr) -> void` | C cdecl `void f()` |
+| `raw_call0p(f)` | `(ptr) -> ptr` | C cdecl `void* f()` |
+| `raw_call1p(f, n)` | `(ptr, usize) -> ptr` | C cdecl `void* f(size_t)` (`int` args zero-extend to `i64`) |
+| `raw_call1pp(f, p)` | `(ptr, ptr) -> ptr` | C cdecl `void* f(void*)` |
+| `raw_call1v(f, p)` | `(ptr, ptr) -> void` | C cdecl `void f(void*)` (e.g. `free`) |
+| `raw_call2pp(f, a, b)` | `(ptr, ptr, ptr) -> int` | C cdecl `int f(void*, void*)` |
+| `raw_call2pi` / `raw_call2ip` | `(ptr, ptr, int)` / `(ptr, int, ptr)` | mixed `ptr` / `int` → `int` |
+| `raw_call2ss` / `raw_call2sp` | `(ptr, str, str)` / `(ptr, str, ptr)` | e.g. `strcmp`, `fputs`-style calls |
+| `raw_call2ff` | `(ptr, float, float) -> float` | two `double` args |
+| `raw_call3ppi` | `(ptr, ptr, ptr, usize) -> ptr` | e.g. `memcpy` via `dlsym` |
+| `raw_call3ipi` | `(ptr, int, ptr, int) -> int` | C cdecl `int f(int, void*, int)` |
+| `ptr_to_int(p)` | `(ptr) -> int` | `ptrtoint` (truncates to 32 bits — fine for null/small handles) |
+| `int_to_ptr(n)` | `(int) -> ptr` | `inttoptr` via `i64` (Win32-style null/small handles) |
+| `ptr_to_usize(p)` | `(ptr) -> usize` | full pointer width as `usize` |
+| `usize_to_ptr(n)` | `(usize) -> ptr` | `inttoptr` from `i64` (`int` args zero-extend) |
 
 `raw_call*` are low-level: the signature must match the real function or behavior is undefined. A **null** function pointer aborts with an FFI error message. Prefer `extern def` when the symbol is available at link time.
 
@@ -162,6 +181,7 @@ Types are **mostly inferred**. Optional annotations constrain types at `let`, on
 | Type | Description | LLVM lowering (current) |
 |------|-------------|-------------------------|
 | `int` | 32-bit signed integer | `i32` |
+| `usize` | unsigned size (`size_t`) / pointer width (`extern` params, `ptr_to_usize`/`usize_to_ptr`) | `i64` |
 | `float` | IEEE-754 double | `double` |
 | `bool` | boolean | `i1` |
 | `str` | null-terminated UTF-8 C string | `ptr` |
@@ -351,6 +371,7 @@ end
 - Fields are named; types are inferred from construction and use
 - Construct with `Point(args…)` — one argument per field, in declaration order
 - Read with `p.x`; assign with `p.x = value` (base must be a variable)
+- Arrays of struct values work: `[Point(1, 2), Point(3, 4)]` and indexed field access `ps[0].x` (see `examples/struct_array.myl`)
 - If a parameter’s type is still unknown, a field access may pin it to the unique struct that declares that field (error if ambiguous)
 - Nested field assignment (`p.inner.x = …`) is **not** supported yet
 - Struct names must not collide with function names
@@ -434,9 +455,29 @@ Not implemented (document when added):
 - Exceptions
 - Parallelism
 - Package manager
+
 ---
 
 ## 13. Changelog
+
+### 0.15.0
+
+- Pointer/handle casts: `ptr_to_int`, `int_to_ptr`, `ptr_to_usize`, `usize_to_ptr`
+- Mixed `raw_call*`: `raw_call2pi` / `2ip` / `2ss` / `2sp` / `2ff`, `raw_call3ppi` (`memcpy`), `raw_call3ipi`
+- Examples `ffi_ptr_cast.myl`, `ffi_strcmp_dyn.myl`
+
+### 0.14.0
+
+- `extern def name as "symbol"` for link-time FFI aliases; `usize` type for C `size_t` (`extern` parameters)
+- `raw_call0p` / `raw_call1p` / `raw_call1pp` / `raw_call1v` / `raw_call2pp` for pointer-heavy dynamic FFI
+- Link-time `extern` `bool` results coerced from native `i32`; `examples/ffi_heap.myl`, `examples/ffi_malloc_dyn.myl`
+- `examples/lib/c_rt.myl` adds `malloc` / `free` / `memcpy` stubs
+
+### 0.13.0
+
+- Typechecker reports source lines for calls, `extern def` validation, struct/name conflicts, and most statement errors (caret on `check` failures)
+- Golden `examples/struct_array.myl` (array of struct values; `ps[i].field`)
+- Test `compile_fail_reserved_extern_caret` ensures compile-fail diagnostics include a caret
 
 ### 0.12.0
 

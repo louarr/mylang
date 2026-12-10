@@ -4,6 +4,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace {
 
@@ -30,6 +31,8 @@ std::string llvm_type(const TypePtr& t) {
   switch (t->kind) {
     case TypeKind::Int:
       return "i32";
+    case TypeKind::Usize:
+      return "i64";
     case TypeKind::Float:
       return "double";
     case TypeKind::Bool:
@@ -51,6 +54,7 @@ std::string llvm_type(const TypePtr& t) {
 
 std::string llvm_ffi_type(const TypePtr& t) {
   if (t->kind == TypeKind::Bool) return "i32";
+  if (t->kind == TypeKind::Usize) return "i64";
   return llvm_type(t);
 }
 
@@ -86,8 +90,10 @@ class ModuleGen {
     for (auto& tf : typed_.funcs) {
       sigs_[tf.def->name] = tf.type;
       if (tf.def->is_extern) {
-        abi_syms_[tf.def->name] = tf.def->abi_name.empty() ? tf.def->name
-                                                             : tf.def->abi_name;
+        std::string sym = tf.def->abi_name.empty() ? tf.def->name
+                                                    : tf.def->abi_name;
+        abi_syms_[tf.def->name] = sym;
+        extern_c_syms_.insert(sym);
       }
     }
     for (auto& ts : typed_.structs) structs_[ts.def->name] = ts.type;
@@ -109,20 +115,35 @@ class ModuleGen {
       }
       out << " }\n";
     }
-    out << "declare i32 @printf(ptr, ...)\n";
-    out << "declare ptr @malloc(i64)\n";
-    out << "declare ptr @memcpy(ptr, ptr, i64)\n";
-    out << "declare i64 @strlen(ptr)\n";
-    out << "declare i32 @strcmp(ptr, ptr)\n";
-    out << "declare void @exit(i32)\n";
-    out << "declare i32 @snprintf(ptr, i64, ptr, ...)\n";
-    out << "declare i32 @atoi(ptr)\n";
+    auto need_c_sym = [&](const std::string& sym) {
+      return extern_c_syms_.count(sym) == 0;
+    };
+    if (need_c_sym("printf"))
+      out << "declare i32 @printf(ptr, ...)\n";
+    if (need_c_sym("malloc"))
+      out << "declare ptr @malloc(i64)\n";
+    if (need_c_sym("memcpy"))
+      out << "declare ptr @memcpy(ptr, ptr, i64)\n";
+    if (need_c_sym("strlen"))
+      out << "declare i64 @strlen(ptr)\n";
+    if (need_c_sym("strcmp"))
+      out << "declare i32 @strcmp(ptr, ptr)\n";
+    if (need_c_sym("exit"))
+      out << "declare void @exit(i32)\n";
+    if (need_c_sym("snprintf"))
+      out << "declare i32 @snprintf(ptr, i64, ptr, ...)\n";
+    if (need_c_sym("atoi"))
+      out << "declare i32 @atoi(ptr)\n";
     out << "declare ptr @mylang_dlopen(ptr)\n";
     out << "declare ptr @mylang_dlsym(ptr, ptr)\n";
     out << "declare i32 @mylang_dlclose(ptr)\n";
     out << "declare void @mylang_ffie_null_abort(ptr)\n";
+    std::unordered_set<std::string> emitted_extern_syms;
     for (auto& tf : typed_.funcs) {
-      if (tf.def->is_extern)
+      if (!tf.def->is_extern) continue;
+      std::string sym =
+          tf.def->abi_name.empty() ? tf.def->name : tf.def->abi_name;
+      if (emitted_extern_syms.insert(sym).second)
         out << emit_extern_decl(*tf.def, tf.type) << "\n";
     }
     out << "@.fmt.int = private unnamed_addr constant [4 x i8] c\"%d\\0A\\00\"\n";
@@ -144,6 +165,7 @@ class ModuleGen {
   const TypedProgram& typed_;
   std::unordered_map<std::string, TypePtr> sigs_;
   std::unordered_map<std::string, std::string> abi_syms_;
+  std::unordered_set<std::string> extern_c_syms_;
   std::unordered_map<std::string, TypePtr> structs_;
   std::unordered_map<std::string, int> struct_bytes_;
   std::vector<std::string> globals_;
@@ -187,6 +209,8 @@ class ModuleGen {
     switch (t->kind) {
       case TypeKind::Int:
         return 4;
+      case TypeKind::Usize:
+        return 8;
       case TypeKind::Float:
         return 8;
       case TypeKind::Bool:
@@ -992,6 +1016,42 @@ class ModuleGen {
       cg.lines.push_back("  " + r + " = icmp eq ptr " + p + ", null");
       return {"i1", r};
     }
+    if (qname == "ptr_to_int") {
+      auto [pty, p] = emit_expr(cg, c->args[0].get());
+      (void)pty;
+      std::string w = cg.fresh();
+      cg.lines.push_back("  " + w + " = ptrtoint ptr " + p + " to i64");
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = trunc i64 " + w + " to i32");
+      return {"i32", r};
+    }
+    if (qname == "int_to_ptr") {
+      auto [ity, i] = emit_expr(cg, c->args[0].get());
+      (void)ity;
+      std::string w = cg.fresh();
+      cg.lines.push_back("  " + w + " = zext i32 " + i + " to i64");
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = inttoptr i64 " + w + " to ptr");
+      return {"ptr", r};
+    }
+    if (qname == "ptr_to_usize") {
+      auto [pty, p] = emit_expr(cg, c->args[0].get());
+      (void)pty;
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = ptrtoint ptr " + p + " to i64");
+      return {"i64", r};
+    }
+    if (qname == "usize_to_ptr") {
+      auto [uty, u] = emit_expr(cg, c->args[0].get());
+      std::string w = u;
+      if (uty == "i32") {
+        w = cg.fresh();
+        cg.lines.push_back("  " + w + " = zext i32 " + u + " to i64");
+      }
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = inttoptr i64 " + w + " to ptr");
+      return {"ptr", r};
+    }
     if (qname == "dlopen") {
       auto [aty, aval] = emit_expr(cg, c->args[0].get());
       (void)aty;
@@ -1125,6 +1185,160 @@ class ModuleGen {
       cg.lines.push_back("  call void " + fp + "()");
       return {"void", "0"};
     }
+    if (qname == "raw_call0p") {
+      auto [fty, fp] = emit_expr(cg, c->args[0].get());
+      (void)fty;
+      emit_ffie_null_check(cg, fp, "raw_call0p");
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = call ptr " + fp + "()");
+      return {"ptr", r};
+    }
+    if (qname == "raw_call1p") {
+      auto [fty, fp] = emit_expr(cg, c->args[0].get());
+      auto [aty, a] = emit_expr(cg, c->args[1].get());
+      (void)fty;
+      (void)aty;
+      emit_ffie_null_check(cg, fp, "raw_call1p");
+      std::string az = a;
+      if (aty == "i32") {
+        az = cg.fresh();
+        cg.lines.push_back("  " + az + " = zext i32 " + a + " to i64");
+      }
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = call ptr " + fp + "(i64 " + az + ")");
+      return {"ptr", r};
+    }
+    if (qname == "raw_call1pp") {
+      auto [fty, fp] = emit_expr(cg, c->args[0].get());
+      auto [a1t, a1] = emit_expr(cg, c->args[1].get());
+      (void)fty;
+      (void)a1t;
+      emit_ffie_null_check(cg, fp, "raw_call1pp");
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = call ptr " + fp + "(ptr " + a1 + ")");
+      return {"ptr", r};
+    }
+    if (qname == "raw_call2pp") {
+      auto [fty, fp] = emit_expr(cg, c->args[0].get());
+      auto [a1t, a1] = emit_expr(cg, c->args[1].get());
+      auto [a2t, a2] = emit_expr(cg, c->args[2].get());
+      (void)fty;
+      (void)a1t;
+      (void)a2t;
+      emit_ffie_null_check(cg, fp, "raw_call2pp");
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = call i32 " + fp + "(ptr " + a1 +
+                         ", ptr " + a2 + ")");
+      return {"i32", r};
+    }
+    if (qname == "raw_call1v") {
+      auto [fty, fp] = emit_expr(cg, c->args[0].get());
+      auto [a1t, a1] = emit_expr(cg, c->args[1].get());
+      (void)fty;
+      (void)a1t;
+      emit_ffie_null_check(cg, fp, "raw_call1v");
+      cg.lines.push_back("  call void " + fp + "(ptr " + a1 + ")");
+      return {"void", "0"};
+    }
+    if (qname == "raw_call2pi") {
+      auto [fty, fp] = emit_expr(cg, c->args[0].get());
+      auto [a1t, a1] = emit_expr(cg, c->args[1].get());
+      auto [a2t, a2] = emit_expr(cg, c->args[2].get());
+      (void)fty;
+      (void)a1t;
+      (void)a2t;
+      emit_ffie_null_check(cg, fp, "raw_call2pi");
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = call i32 " + fp + "(ptr " + a1 + ", i32 " +
+                         a2 + ")");
+      return {"i32", r};
+    }
+    if (qname == "raw_call2ip") {
+      auto [fty, fp] = emit_expr(cg, c->args[0].get());
+      auto [a1t, a1] = emit_expr(cg, c->args[1].get());
+      auto [a2t, a2] = emit_expr(cg, c->args[2].get());
+      (void)fty;
+      (void)a1t;
+      (void)a2t;
+      emit_ffie_null_check(cg, fp, "raw_call2ip");
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = call i32 " + fp + "(i32 " + a1 + ", ptr " +
+                         a2 + ")");
+      return {"i32", r};
+    }
+    if (qname == "raw_call2ss") {
+      auto [fty, fp] = emit_expr(cg, c->args[0].get());
+      auto [s1t, s1] = emit_expr(cg, c->args[1].get());
+      auto [s2t, s2] = emit_expr(cg, c->args[2].get());
+      (void)fty;
+      (void)s1t;
+      (void)s2t;
+      emit_ffie_null_check(cg, fp, "raw_call2ss");
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = call i32 " + fp + "(ptr " + s1 + ", ptr " +
+                         s2 + ")");
+      return {"i32", r};
+    }
+    if (qname == "raw_call2sp") {
+      auto [fty, fp] = emit_expr(cg, c->args[0].get());
+      auto [s1t, s1] = emit_expr(cg, c->args[1].get());
+      auto [a2t, a2] = emit_expr(cg, c->args[2].get());
+      (void)fty;
+      (void)s1t;
+      (void)a2t;
+      emit_ffie_null_check(cg, fp, "raw_call2sp");
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = call i32 " + fp + "(ptr " + s1 + ", ptr " +
+                         a2 + ")");
+      return {"i32", r};
+    }
+    if (qname == "raw_call2ff") {
+      auto [fty, fp] = emit_expr(cg, c->args[0].get());
+      auto [f1t, f1] = emit_expr(cg, c->args[1].get());
+      auto [f2t, f2] = emit_expr(cg, c->args[2].get());
+      (void)fty;
+      (void)f1t;
+      (void)f2t;
+      emit_ffie_null_check(cg, fp, "raw_call2ff");
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = call double " + fp + "(double " + f1 +
+                         ", double " + f2 + ")");
+      return {"double", r};
+    }
+    if (qname == "raw_call3ppi") {
+      auto [fty, fp] = emit_expr(cg, c->args[0].get());
+      auto [d1t, d1] = emit_expr(cg, c->args[1].get());
+      auto [s1t, s1] = emit_expr(cg, c->args[2].get());
+      auto [nty, n] = emit_expr(cg, c->args[3].get());
+      (void)fty;
+      (void)d1t;
+      (void)s1t;
+      std::string nz = n;
+      if (nty == "i32") {
+        nz = cg.fresh();
+        cg.lines.push_back("  " + nz + " = zext i32 " + n + " to i64");
+      }
+      emit_ffie_null_check(cg, fp, "raw_call3ppi");
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = call ptr " + fp + "(ptr " + d1 + ", ptr " +
+                         s1 + ", i64 " + nz + ")");
+      return {"ptr", r};
+    }
+    if (qname == "raw_call3ipi") {
+      auto [fty, fp] = emit_expr(cg, c->args[0].get());
+      auto [i1t, i1] = emit_expr(cg, c->args[1].get());
+      auto [p1t, p1] = emit_expr(cg, c->args[2].get());
+      auto [i2t, i2] = emit_expr(cg, c->args[3].get());
+      (void)fty;
+      (void)i1t;
+      (void)p1t;
+      (void)i2t;
+      emit_ffie_null_check(cg, fp, "raw_call3ipi");
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = call i32 " + fp + "(i32 " + i1 + ", ptr " +
+                         p1 + ", i32 " + i2 + ")");
+      return {"i32", r};
+    }
     if (qname == "print") {
       auto [aty, aval] = emit_expr(cg, c->args[0].get());
       std::string fmt = cg.fresh();
@@ -1257,25 +1471,43 @@ class ModuleGen {
           std::string f = cg.fresh();
           cg.lines.push_back("  " + f + " = sitofp i32 " + v + " to double");
           v = f;
+        } else if (pt->kind == TypeKind::Usize && ty == "i32") {
+          std::string z = cg.fresh();
+          cg.lines.push_back("  " + z + " = zext i32 " + v + " to i64");
+          v = z;
         }
         args << aty << " " << v;
       } else {
+        const TypePtr& pt = fty->params[i];
+        if (pt->kind == TypeKind::Usize && ty == "i32") {
+          std::string z = cg.fresh();
+          cg.lines.push_back("  " + z + " = zext i32 " + v + " to i64");
+          ty = "i64";
+          v = z;
+        }
         args << ty << " " << v;
       }
       if (ty == "%Array") {
         // propagate elem type if known
       }
     }
-    std::string ret = is_extern ? llvm_ffi_type(fty->ret) : llvm_type(fty->ret);
-    if (ret == "void") {
+    std::string llvm_ret =
+        is_extern ? llvm_ffi_type(fty->ret) : llvm_type(fty->ret);
+    std::string my_ret = llvm_type(fty->ret);
+    if (llvm_ret == "void") {
       cg.lines.push_back("  call void " + llvm_link_name(qname) + "(" +
                          args.str() + ")");
       return {"void", "0"};
     }
     std::string r = cg.fresh();
-    cg.lines.push_back("  " + r + " = call " + ret + " " + llvm_link_name(qname) +
-                       "(" + args.str() + ")");
-    return {ret, r};
+    cg.lines.push_back("  " + r + " = call " + llvm_ret + " " +
+                       llvm_link_name(qname) + "(" + args.str() + ")");
+    if (is_extern && fty->ret->kind == TypeKind::Bool && llvm_ret == "i32") {
+      std::string b = cg.fresh();
+      cg.lines.push_back("  " + b + " = icmp ne i32 " + r + ", 0");
+      return {"i1", b};
+    }
+    return {my_ret, r};
   }
 };
 

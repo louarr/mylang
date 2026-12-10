@@ -29,6 +29,7 @@ enum class TokKind {
   Struct,
   Import,
   Extern,
+  As,
   Link,
   LParen,
   RParen,
@@ -93,6 +94,7 @@ inline const char* tok_name(TokKind k) {
     case TokKind::Struct: return "struct";
     case TokKind::Import: return "import";
     case TokKind::Extern: return "extern";
+    case TokKind::As: return "as";
     case TokKind::Link: return "link";
     default: return "?";
   }

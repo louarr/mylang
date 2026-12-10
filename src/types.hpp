@@ -7,6 +7,7 @@
 
 enum class TypeKind {
   Int,
+  Usize,
   Float,
   Bool,
   Void,

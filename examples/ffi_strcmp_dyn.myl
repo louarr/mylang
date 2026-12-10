@@ -1,0 +1,7 @@
+def main() -> int
+  let cmp = dlsym(dlopen(""), "strcmp")
+  assert(not is_null(cmp))
+  print(raw_call2ss(cmp, "ok", "ok"))
+  print(raw_call2ss(cmp, "a", "z") < 0)
+  return 0
+end

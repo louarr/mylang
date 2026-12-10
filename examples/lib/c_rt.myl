@@ -1,3 +1,12 @@
 # Qualified FFI stubs for the host C runtime (import as c.puts, etc.).
 extern def puts(s: str) -> int
 end
+
+extern def malloc(n: usize) -> ptr
+end
+
+extern def free(p: ptr) -> void
+end
+
+extern def memcpy(dst: ptr, src: ptr, n: usize) -> ptr
+end

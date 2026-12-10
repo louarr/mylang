@@ -1,0 +1,13 @@
+extern def mem_alloc as "malloc"(n: usize) -> ptr
+end
+
+extern def mem_free as "free"(p: ptr) -> void
+end
+
+def main() -> int
+  let p = mem_alloc(32)
+  assert(not is_null(p))
+  mem_free(p)
+  print(99)
+  return 0
+end

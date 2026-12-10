@@ -1,0 +1,11 @@
+struct Point
+  x
+  y
+end
+
+def main()
+  let ps = [Point(1, 2), Point(3, 4)]
+  print(ps[0].x)
+  print(ps[1].y)
+  return 0
+end
