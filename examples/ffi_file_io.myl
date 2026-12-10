@@ -1,0 +1,60 @@
+import lib.c_rt
+import lib.fs
+
+struct Record
+  id: int
+  score: float
+end
+
+def main() -> int
+  let txt_path = "mylang_test_io.txt"
+  let bin_path = "mylang_test_io.bin"
+  defer fs.remove(txt_path)
+  defer fs.remove(bin_path)
+
+  # 1. Text I/O: write, append, read
+  assert(fs.write_text(txt_path, "hello "))
+  assert(fs.append_text(txt_path, "file io"))
+  assert(fs.exists(txt_path))
+  let txt_buf = fs.read_text(txt_path)
+  assert(not is_null(txt_buf))
+  defer c_rt.free(txt_buf)
+  print(ptr_to_str(txt_buf))
+
+  # 2. Binary struct I/O: write_bytes / read_bytes
+  let rec = Record(7, 98.5)
+  assert(fs.write_bytes(bin_path, addr_of(rec), sizeof(Record)))
+  print(fs.file_size(bin_path))
+
+  let n: usize = 0
+  let raw = fs.read_bytes(bin_path, addr_of(n))
+  assert(not is_null(raw))
+  defer c_rt.free(raw)
+  assert(n == sizeof(Record))
+
+  let out = Record(0, 0.0)
+  let _ = c_rt.memcpy(addr_of(out), raw, n)
+  print(out.id)
+  print(out.score)
+
+  # 3. Streaming binary I/O: open, write array, seek, tell, read
+  let arr = [10, 20, 30, 40]
+  let fw = fs.open(bin_path, "wb")
+  assert(not is_null(fw))
+  let wrote = fs.write(fw, array_ptr(arr), sizeof(int) * len(arr))
+  assert(wrote == sizeof(int) * len(arr))
+  fs.flush(fw)
+  fs.close(fw)
+
+  let fr = fs.open(bin_path, "rb")
+  assert(not is_null(fr))
+  defer fs.close(fr)
+  # Seek to element index 2 (SEEK_SET = 0)
+  assert(fs.seek(fr, sizeof(int) * 2, 0) == 0)
+  print(fs.tell(fr))
+  let elem = 0
+  assert(fs.read(fr, addr_of(elem), sizeof(int)) == sizeof(int))
+  print(elem)
+
+  return 0
+end

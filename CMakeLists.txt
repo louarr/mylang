@@ -85,6 +85,7 @@ mylang_golden(ffi_qsort_cb examples/ffi_qsort_cb.myl tests/golden/ffi_qsort_cb.o
 mylang_golden(ffi_variadic examples/ffi_variadic.myl tests/golden/ffi_variadic.out)
 mylang_golden(ffi_defer examples/ffi_defer.myl tests/golden/ffi_defer.out)
 mylang_golden(ffi_dyn_typed examples/ffi_dyn_typed.myl tests/golden/ffi_dyn_typed.out)
+mylang_golden(ffi_file_io examples/ffi_file_io.myl tests/golden/ffi_file_io.out)
 if(WIN32)
   mylang_golden(ffi_kernel32 examples/ffi_kernel32.myl tests/golden/ffi_kernel32.out)
   mylang_golden(ffi_win32_window examples/ffi_win32_window.myl tests/golden/ffi_win32_window.out)

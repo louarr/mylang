@@ -167,7 +167,7 @@ Every linked executable includes a tiny C runtime (`mylang_rt.c`). Builtins:
 
 On Unix, the driver passes `-ldl` and `-lm` when linking. On Windows, `kernel32` is used via the system linker.
 
-Group FFI stubs in a `.myl` file and import them qualified (`import lib.c_rt` → `c_rt.puts(…)`); see `examples/lib/c_rt.myl`. Link-time Win32 imports: `examples/ffi_kernel32.myl`, `examples/win32_messagebox.myl` (interactive GUI).
+Group FFI stubs in a `.myl` file and import them qualified (`import lib.c_rt` → `c_rt.puts(…)`, `import lib.fs` → `fs.read_text(…)` / `fs.write_bytes(…)` / `fs.open(…)`); see `examples/lib/c_rt.myl`, `examples/lib/fs.myl`, and `examples/ffi_file_io.myl`. Link-time Win32 imports: `examples/ffi_kernel32.myl`, `examples/win32_messagebox.myl`, `examples/win32_hello_window.myl` (interactive GUI).
 
 Every program must define:
 

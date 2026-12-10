@@ -1,0 +1,21 @@
+# Portable text, binary, and streaming file I/O (backed by mylang_rt.c).
+# Import qualified: import lib.fs -> fs.write_text(...), fs.read_text(...), etc.
+
+extern def write_text as "mylang_fs_write_text"(path: str, content: str) -> bool
+extern def append_text as "mylang_fs_append_text"(path: str, content: str) -> bool
+extern def read_text as "mylang_fs_read_text"(path: str) -> ptr
+
+extern def write_bytes as "mylang_fs_write_bytes"(path: str, data: ptr, len: usize) -> bool
+extern def read_bytes as "mylang_fs_read_bytes"(path: str, out_len: ptr) -> ptr
+
+extern def exists as "mylang_fs_exists"(path: str) -> bool
+extern def remove as "mylang_fs_remove"(path: str) -> bool
+extern def file_size as "mylang_fs_file_size"(path: str) -> usize
+
+extern def open as "mylang_fs_open"(path: str, mode: str) -> ptr
+extern def close as "mylang_fs_close"(f: ptr) -> int
+extern def read as "mylang_fs_read"(f: ptr, buf: ptr, n: usize) -> usize
+extern def write as "mylang_fs_write"(f: ptr, buf: ptr, n: usize) -> usize
+extern def seek as "mylang_fs_seek"(f: ptr, off: usize, whence: int) -> int
+extern def tell as "mylang_fs_tell"(f: ptr) -> usize
+extern def flush as "mylang_fs_flush"(f: ptr) -> int
