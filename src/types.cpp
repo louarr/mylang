@@ -1113,6 +1113,11 @@ class Infer {
                 type_error(c->line, ".pop() expects no arguments");
               return resolve(bt->elem);
             }
+            if (m == "free") {
+              if (!c->args.empty())
+                type_error(c->line, ".free() expects no arguments");
+              return Type::make(TypeKind::Void);
+            }
           }
           if (bt->kind == TypeKind::Map) {
             if (m == "len") {
@@ -1173,6 +1178,11 @@ class Infer {
               auto arr = Type::make(TypeKind::Array);
               arr->elem = resolve(bt->val);
               return arr;
+            }
+            if (m == "free") {
+              if (!c->args.empty())
+                type_error(c->line, ".free() expects no arguments");
+              return Type::make(TypeKind::Void);
             }
           }
           if (bt->kind == TypeKind::String && m == "len") {

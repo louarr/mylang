@@ -1,0 +1,105 @@
+import lib.mem
+import lib.str
+
+enum StrRes
+  Ok(str)
+  Err(str)
+end
+
+def format_scoped(name: str, count: int) -> str
+  mem.arena_push()
+  defer mem.arena_pop()
+  assert(mem.arena_depth() == 2)
+
+  # Heavy temporary allocations inside the arena
+  let xs: [int] = []
+  for i in 0..count
+    xs.push(i * i)
+  end
+  let m = {"user": str.to_upper(str.trim(name))}
+  let u = m["user"]
+  let msg = f"{u}:{xs.len()}:{xs[count - 1]}"
+  assert(mem.arena_used() > 0)
+
+  # Promote only the final result to the parent allocator
+  return mem.persist_str(msg)
+end
+
+def try_parse_in_arena(raw: str) -> StrRes
+  mem.arena_push()
+  defer mem.arena_pop()
+  let n = str.parse_i64(raw)?
+  let out = f"parsed={n * i64(2)}"
+  return StrRes.Ok(mem.persist_str(out))
+end
+
+def main() -> int
+  # 1. Explicit .free() on heap array and dict returns live_allocs to 0
+  let base_allocs = mem.live_allocs()
+  assert(base_allocs == 0)
+
+  let xs: [int] = [1, 2, 3]
+  for i in 4..20
+    xs.push(i)
+  end
+  assert(mem.live_allocs() > 0)
+  xs.free()
+  assert(xs.len() == 0)
+  assert(mem.live_allocs() == 0)
+
+  let m = {"alpha": 10, "beta": 20, "gamma": 30}
+  assert(mem.live_allocs() > 0)
+  m.free()
+  assert(mem.live_allocs() == 0)
+  print("explicit_free_ok")
+
+  # 2. Nested arenas: outer arena catches persisted result from inner arena
+  mem.arena_push()
+  assert(mem.arena_depth() == 1)
+  let summary = format_scoped("  mylang  ", 10)
+  assert(mem.arena_depth() == 1)
+  assert(mem.live_allocs() == 0)
+  print(summary)
+  mem.arena_pop()
+  assert(mem.arena_depth() == 0)
+  assert(mem.live_allocs() == 0)
+
+  # 3. Hot loop with arena_reset() — zero heap allocations across 200 iterations
+  mem.arena_push()
+  let last_len = 0
+  for i in 0..200
+    let tmp = f"iter-{i}-" + str.replace("a,b,c", ",", "|")
+    let parts = str.split(tmp, "|")
+    last_len = parts.len()
+    mem.arena_reset()
+    assert(mem.arena_used() == 0)
+  end
+  print(f"reset_loop_ok:{last_len}")
+  mem.arena_pop()
+  assert(mem.live_allocs() == 0)
+
+  # 4. Arena + '?' early Err return still pops arena via defer
+  mem.arena_push()
+  match try_parse_in_arena("21")
+    case StrRes.Ok(s):
+      print(s)
+    case StrRes.Err(e):
+      print(f"err:{e}")
+  end
+  assert(mem.arena_depth() == 1)
+
+  match try_parse_in_arena("nope")
+    case StrRes.Ok(s):
+      print(s)
+    case StrRes.Err(e):
+      print(f"err:{e}")
+  end
+  assert(mem.arena_depth() == 1)
+  mem.arena_pop()
+  assert(mem.arena_depth() == 0)
+  assert(mem.live_allocs() == 0)
+  assert(mem.live_bytes() == 0)
+  print("zero_leaks")
+
+  return 0
+end

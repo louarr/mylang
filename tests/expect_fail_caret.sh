@@ -7,9 +7,9 @@ if [ "$status" -eq 0 ]; then
   echo "expected check to fail for $source"
   exit 1
 fi
-echo "$out" | grep -q '^[[:space:]]*^' || {
+printf '%s\n' "$out" | grep -q '^[[:space:]]*\^' || {
   echo "expected caret line in diagnostic for $source"
-  echo "$out"
+  printf '%s\n' "$out"
   exit 1
 }
 exit 0

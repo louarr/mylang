@@ -1,0 +1,13 @@
+# Scoped bump-arena allocator and heap tracking helpers (backed by mylang_mem.c).
+# Import qualified: import lib.mem -> mem.arena_push(), defer mem.arena_pop(), etc.
+
+extern def arena_push as "mylang_arena_push"() -> void
+extern def arena_pop as "mylang_arena_pop"() -> void
+extern def arena_reset as "mylang_arena_reset"() -> void
+extern def persist_str as "mylang_persist_str"(s: str) -> str
+
+extern def live_allocs as "mylang_mem_live_allocs"() -> i64
+extern def live_bytes as "mylang_mem_live_bytes"() -> i64
+extern def total_allocs as "mylang_mem_total_allocs"() -> i64
+extern def arena_used as "mylang_mem_arena_used"() -> i64
+extern def arena_depth as "mylang_mem_arena_depth"() -> int

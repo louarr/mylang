@@ -187,6 +187,9 @@ class ModuleGen {
     if (need_c_sym("strtoll"))
       out << "declare i64 @strtoll(ptr, ptr, i32)\n";
     out << "declare void @mylang_init_args(i32, ptr)\n";
+    out << "declare ptr @mylang_alloc(i64)\n";
+    out << "declare void @mylang_arr_free(ptr)\n";
+    out << "declare void @mylang_map_free(ptr)\n";
     out << "declare ptr @mylang_dlopen(ptr)\n";
     out << "declare ptr @mylang_dlsym(ptr, ptr)\n";
     out << "declare i32 @mylang_dlclose(ptr)\n";
@@ -1904,7 +1907,7 @@ class ModuleGen {
       cg.lines.push_back("  " + bytes + " = mul i64 " + std::to_string(n) +
                          ", " + std::to_string(esz));
       mem = cg.fresh();
-      cg.lines.push_back("  " + mem + " = call ptr @malloc(i64 " + bytes + ")");
+      cg.lines.push_back("  " + mem + " = call ptr @mylang_alloc(i64 " + bytes + ")");
       for (int i = 0; i < n; ++i) {
         std::string p = cg.fresh();
         cg.lines.push_back("  " + p + " = getelementptr inbounds " + elem_ty +
@@ -2033,7 +2036,7 @@ class ModuleGen {
       std::string total1 = cg.fresh();
       cg.lines.push_back("  " + total1 + " = add i64 " + total + ", 1");
       std::string dst = cg.fresh();
-      cg.lines.push_back("  " + dst + " = call ptr @malloc(i64 " + total1 + ")");
+      cg.lines.push_back("  " + dst + " = call ptr @mylang_alloc(i64 " + total1 + ")");
       cg.lines.push_back("  call ptr @memcpy(ptr " + dst + ", ptr " + lv +
                          ", i64 " + ln + ")");
       std::string mid = cg.fresh();
@@ -2399,7 +2402,7 @@ class ModuleGen {
   std::pair<std::string, std::string> emit_method_call(
       FnGen& cg, FieldGet* fg, const std::vector<ExprPtr>& call_args) {
     const std::string& m = fg->field;
-    if (m == "push" || m == "pop") {
+    if (m == "push" || m == "pop" || m == "free") {
       bool is_arr_lval = false;
       if (auto* nm = dynamic_cast<Name*>(fg->base.get())) {
         auto it = cg.locals.find(nm->id);
@@ -2419,6 +2422,13 @@ class ModuleGen {
         }
       }
       if (is_arr_lval) {
+        if (m == "free") {
+          auto [aty, arr_ptr] = emit_lvalue_ptr(cg, fg->base.get());
+          (void)aty;
+          cg.lines.push_back("  call void @mylang_arr_free(ptr " + arr_ptr +
+                             ")");
+          return {"void", "0"};
+        }
         if (m == "push") {
           auto [aty, arr_ptr] = emit_lvalue_ptr(cg, fg->base.get());
           (void)aty;
@@ -2565,6 +2575,10 @@ class ModuleGen {
           cg.lines.push_back("  " + n + " = call i32 @mylang_map_len(ptr " +
                              bval + ")");
           return {"i32", n};
+        }
+        if (m == "free") {
+          cg.lines.push_back("  call void @mylang_map_free(ptr " + bval + ")");
+          return {"void", "0"};
         }
         if (m == "has" || m == "del") {
           auto [kty, kval] = emit_expr(cg, call_args[0].get());
@@ -3282,7 +3296,7 @@ class ModuleGen {
       if (aty == "ptr") return {"ptr", aval};
       if (aty == "double") {
         std::string buf = cg.fresh();
-        cg.lines.push_back("  " + buf + " = call ptr @malloc(i64 64)");
+        cg.lines.push_back("  " + buf + " = call ptr @mylang_alloc(i64 64)");
         std::string fmt = cg.fresh();
         cg.lines.push_back(
             "  " + fmt +
@@ -3296,7 +3310,7 @@ class ModuleGen {
       }
       if (aty == "i64") {
         std::string buf = cg.fresh();
-        cg.lines.push_back("  " + buf + " = call ptr @malloc(i64 32)");
+        cg.lines.push_back("  " + buf + " = call ptr @mylang_alloc(i64 32)");
         std::string fmt = cg.fresh();
         const char* fmt_sym =
             is_signed_i64(aval) ? "@.fmt.i64.d" : "@.fmt.usize.d";
@@ -3318,7 +3332,7 @@ class ModuleGen {
       }
       (void)aty;
       std::string buf = cg.fresh();
-      cg.lines.push_back("  " + buf + " = call ptr @malloc(i64 32)");
+      cg.lines.push_back("  " + buf + " = call ptr @mylang_alloc(i64 32)");
       std::string fmt = cg.fresh();
       cg.lines.push_back(
           "  " + fmt +

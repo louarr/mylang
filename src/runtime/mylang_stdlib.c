@@ -33,14 +33,14 @@ const char* mylang_os_env(const char* name) {
 char* mylang_os_cwd(void) {
   size_t cap = 256;
   for (;;) {
-    char* buf = (char*)malloc(cap);
+    char* buf = (char*)mylang_alloc(cap);
     if (!buf) return NULL;
 #ifdef _WIN32
     if (_getcwd(buf, (int)cap) != NULL) return buf;
 #else
     if (getcwd(buf, cap) != NULL) return buf;
 #endif
-    free(buf);
+    mylang_free(buf);
     if (errno != ERANGE || cap > (size_t)65536) return NULL;
     cap = (cap * 1618 + 999) / 1000;
   }
@@ -73,7 +73,7 @@ const char* mylang_os_platform(void) {
 char* mylang_os_read_line(void) {
   size_t cap = 64;
   size_t len = 0;
-  char* buf = (char*)malloc(cap);
+  char* buf = (char*)mylang_alloc(cap);
   if (!buf) return NULL;
   int ch = 0;
   int got_any = 0;
@@ -83,9 +83,9 @@ char* mylang_os_read_line(void) {
     if (len + 2 > cap) {
       size_t ncap = (cap * 1618 + 999) / 1000;
       if (ncap <= cap) ncap = cap + 16;
-      char* nb = (char*)realloc(buf, ncap);
+      char* nb = (char*)mylang_realloc(buf, ncap);
       if (!nb) {
-        free(buf);
+        mylang_free(buf);
         return NULL;
       }
       buf = nb;
@@ -94,7 +94,7 @@ char* mylang_os_read_line(void) {
     buf[len++] = (char)ch;
   }
   if (!got_any) {
-    free(buf);
+    mylang_free(buf);
     return NULL;
   }
   if (len > 0 && buf[len - 1] == '\r') --len;
@@ -110,7 +110,7 @@ char* mylang_str_trim(const char* s) {
   while (*a && isspace((unsigned char)*a)) ++a;
   size_t n = strlen(a);
   while (n > 0 && isspace((unsigned char)a[n - 1])) --n;
-  char* out = (char*)malloc(n + 1);
+  char* out = (char*)mylang_alloc(n + 1);
   if (!out) exit(1);
   if (n > 0) memcpy(out, a, n);
   out[n] = '\0';
@@ -151,14 +151,14 @@ char* mylang_str_replace(const char* s, const char* old_s, const char* new_s) {
   size_t olen = strlen(old_s);
   size_t nlen = strlen(new_s);
   if (olen == 0) {
-    char* cp = (char*)malloc(slen + 1);
+    char* cp = (char*)mylang_alloc(slen + 1);
     if (!cp) exit(1);
     memcpy(cp, s, slen + 1);
     return cp;
   }
   size_t cap = slen + 16;
   size_t len = 0;
-  char* out = (char*)malloc(cap);
+  char* out = (char*)mylang_alloc(cap);
   if (!out) exit(1);
   const char* cur = s;
   while (*cur) {
@@ -167,7 +167,7 @@ char* mylang_str_replace(const char* s, const char* old_s, const char* new_s) {
       size_t rem = strlen(cur);
       if (len + rem + 1 > cap) {
         while (len + rem + 1 > cap) cap = (cap * 1618 + 999) / 1000;
-        out = (char*)realloc(out, cap);
+        out = (char*)mylang_realloc(out, cap);
         if (!out) exit(1);
       }
       memcpy(out + len, cur, rem);
@@ -197,7 +197,7 @@ char* mylang_str_replace(const char* s, const char* old_s, const char* new_s) {
 char* mylang_str_to_upper(const char* s) {
   if (!s) s = "";
   size_t n = strlen(s);
-  char* out = (char*)malloc(n + 1);
+  char* out = (char*)mylang_alloc(n + 1);
   if (!out) exit(1);
   for (size_t i = 0; i < n; ++i)
     out[i] = (char)toupper((unsigned char)s[i]);
@@ -208,7 +208,7 @@ char* mylang_str_to_upper(const char* s) {
 char* mylang_str_to_lower(const char* s) {
   if (!s) s = "";
   size_t n = strlen(s);
-  char* out = (char*)malloc(n + 1);
+  char* out = (char*)mylang_alloc(n + 1);
   if (!out) exit(1);
   for (size_t i = 0; i < n; ++i)
     out[i] = (char)tolower((unsigned char)s[i]);

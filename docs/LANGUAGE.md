@@ -514,7 +514,7 @@ end
 - Entry point is LLVM `@main` returning `i32`
 - Uses libc: `printf`, `malloc`, `memcpy`, `strlen`, `strcmp`, `snprintf`, `atoi`, `exit`
 - Target triple is left unset so `clang` selects the host triple
-- No garbage collector; arrays/strings from `+` / literals that allocate are not freed (acceptable for current scope)
+- No garbage collector; all managed allocations (arrays, dicts, string ops, f-strings, `lib.str`/`lib.os`) route through the runtime allocator (`mylang_mem.c`). Use explicit `.free()` on `[T]` / `{K: V}` (e.g. `defer xs.free()`), or scoped bump arenas via `import lib.mem` (`mem.arena_push()`, `defer mem.arena_pop()`, `mem.arena_reset()`, `mem.persist_str(s)`) with `mem.live_allocs()` / `mem.live_bytes()` tracking for zero-leak deterministic memory management
 - `extern def` calls are unchecked FFI: wrong signatures or calling conventions can crash
 
 ---
@@ -570,6 +570,7 @@ Not implemented (document when added):
 - Top-level `const` declarations (flat and qualified imports), hex (`0x`) / binary (`0b`) / `_` numeric literals, `\r`/`\0` string escapes, bitwise operators (`&`, `|`, `^`, `~`, `<<`, `>>`, `&=`, `|=`, `^=`, `<<=`, `>>=`), lexical `defer` snapshots inside `match` arms, and unique per-process temp paths for parallel `ctest -j`
 - Native signed `i64` type, `i64(x)` / `float(x)` / `int(float)` / `str(x)` conversions, `f"..."` string interpolation, and portable `lib.os` (`args`, `env`, `env_or`, `cwd`, `exit`, `clock_ms`, `platform`, `read_line`) and `lib.str` (`trim`, `starts_with`, `ends_with`, `contains`, `find`, `replace`, `split`, `join`, `to_upper`, `to_lower`, `parse_i64`, `parse_float`) modules
 - Methods on structs and enums (`def Type.method(self, ...)` with chained calls), builtin method syntax on arrays/dicts/strings (`xs.push`, `xs.pop`, `xs.len`, `xs.cap`, `m.has`, `m.get`, `m.del`, `m.keys`, `m.values`, `m.len`, `s.len`), `in` / `not in` membership operator on dicts and strings, and postfix `?` error propagation across matching or distinct Result-like enums (`Ok`/`Err`, running `defer` on early `Err` return)
+- Deterministic memory management (`src/runtime/mylang_mem.c`, `lib.mem`): unified tracked allocator (`mylang_alloc`/`mylang_calloc`/`mylang_realloc`/`mylang_free`), explicit `.free()` on arrays `[T]` and dicts `{K: V}`, nested scoped bump arenas (`mem.arena_push`, `mem.arena_pop`, `mem.arena_reset`, `mem.persist_str`) with golden-ratio block growth, and runtime allocation stats (`mem.live_allocs`, `mem.live_bytes`, `mem.total_allocs`, `mem.arena_used`, `mem.arena_depth`)
 
 ### 0.17.0
 

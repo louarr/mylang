@@ -1,3 +1,8 @@
+#ifndef _WIN32
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#endif
 #ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
 #endif
@@ -15,6 +20,8 @@
 #else
 #include <dlfcn.h>
 #endif
+
+#include "mylang_mem.c"
 
 void mylang_ffie_null_abort(const char* ctx) {
   fprintf(stderr, "FFI error: null pointer (%s)\n", ctx ? ctx : "unknown");
@@ -310,7 +317,7 @@ void mylang_arr_slice(const MylangArray* src, int32_t lo, int32_t has_lo,
   int32_t a = 0, b = 0;
   mylang_norm_range(src->len, lo, has_lo, hi, has_hi, &a, &b);
   int32_t n = b - a;
-  void* buf = n > 0 ? malloc((size_t)n * (size_t)elem_sz) : NULL;
+  void* buf = n > 0 ? mylang_alloc((size_t)n * (size_t)elem_sz) : NULL;
   if (n > 0 && buf && src->data) {
     memcpy(buf, (const char*)src->data + (size_t)a * (size_t)elem_sz,
            (size_t)n * (size_t)elem_sz);
@@ -327,7 +334,7 @@ void mylang_arr_splice(const MylangArray* src, int32_t lo, int32_t hi,
   mylang_norm_range(src->len, lo, 1, hi, 1, &a, &b);
   int32_t tail = src->len - b;
   int32_t n = a + repl->len + tail;
-  void* buf = n > 0 ? malloc((size_t)n * (size_t)elem_sz) : NULL;
+  void* buf = n > 0 ? mylang_alloc((size_t)n * (size_t)elem_sz) : NULL;
   if (buf) {
     char* dst = (char*)buf;
     if (a > 0 && src->data) {
@@ -351,7 +358,7 @@ void mylang_arr_splice(const MylangArray* src, int32_t lo, int32_t hi,
 void mylang_arr_concat(const MylangArray* lhs, const MylangArray* rhs,
                        int32_t elem_sz, MylangArray* out) {
   int32_t n = lhs->len + rhs->len;
-  void* buf = n > 0 ? malloc((size_t)n * (size_t)elem_sz) : NULL;
+  void* buf = n > 0 ? mylang_alloc((size_t)n * (size_t)elem_sz) : NULL;
   if (buf) {
     char* dst = (char*)buf;
     if (lhs->len > 0 && lhs->data) {
@@ -371,7 +378,7 @@ void* mylang_arr_push_slot(MylangArray* arr, int32_t elem_sz) {
   int32_t needed = arr->len + 1;
   if (needed > arr->cap) {
     int32_t new_cap = mylang_grow_cap(arr->cap, needed);
-    void* next = realloc(arr->data, (size_t)new_cap * (size_t)elem_sz);
+    void* next = mylang_realloc(arr->data, (size_t)new_cap * (size_t)elem_sz);
     if (!next) {
       fprintf(stderr, "out of memory\n");
       exit(1);
@@ -401,7 +408,7 @@ void mylang_arr_splice_mut(MylangArray* arr, int32_t lo, int32_t hi,
   void* rcopy = NULL;
   const void* rdata = repl->data;
   if (rlen > 0 && repl->data && repl->data == arr->data) {
-    rcopy = malloc((size_t)rlen * (size_t)elem_sz);
+    rcopy = mylang_alloc((size_t)rlen * (size_t)elem_sz);
     if (!rcopy) {
       fprintf(stderr, "out of memory\n");
       exit(1);
@@ -413,9 +420,9 @@ void mylang_arr_splice_mut(MylangArray* arr, int32_t lo, int32_t hi,
   int32_t new_len = a + rlen + tail;
   if (new_len > arr->cap) {
     int32_t new_cap = mylang_grow_cap(arr->cap, new_len);
-    void* next = realloc(arr->data, (size_t)new_cap * (size_t)elem_sz);
+    void* next = mylang_realloc(arr->data, (size_t)new_cap * (size_t)elem_sz);
     if (!next) {
-      free(rcopy);
+      mylang_free(rcopy);
       fprintf(stderr, "out of memory\n");
       exit(1);
     }
@@ -432,7 +439,15 @@ void mylang_arr_splice_mut(MylangArray* arr, int32_t lo, int32_t hi,
            (size_t)rlen * (size_t)elem_sz);
   }
   arr->len = new_len;
-  free(rcopy);
+  mylang_free(rcopy);
+}
+
+void mylang_arr_free(MylangArray* arr) {
+  if (!arr) return;
+  mylang_free(arr->data);
+  arr->data = NULL;
+  arr->len = 0;
+  arr->cap = 0;
 }
 
 char* mylang_str_slice(const char* s, int32_t lo, int32_t has_lo,
@@ -441,7 +456,7 @@ char* mylang_str_slice(const char* s, int32_t lo, int32_t has_lo,
   int32_t a = 0, b = 0;
   mylang_norm_range(len, lo, has_lo, hi, has_hi, &a, &b);
   int32_t n = b - a;
-  char* out = (char*)malloc((size_t)n + 1);
+  char* out = (char*)mylang_alloc((size_t)n + 1);
   if (!out) {
     fprintf(stderr, "out of memory\n");
     exit(1);
@@ -459,7 +474,7 @@ char* mylang_str_splice(const char* s, int32_t lo, int32_t hi,
   mylang_norm_range(len, lo, 1, hi, 1, &a, &b);
   int32_t tail = len - b;
   int32_t n = a + rlen + tail;
-  char* out = (char*)malloc((size_t)n + 1);
+  char* out = (char*)mylang_alloc((size_t)n + 1);
   if (!out) {
     fprintf(stderr, "out of memory\n");
     exit(1);
@@ -489,7 +504,7 @@ uint8_t mylang_str_byte_at(const char* s, int32_t idx) {
 
 void mylang_str_bytes(const char* s, MylangArray* out) {
   int32_t len = s ? (int32_t)strlen(s) : 0;
-  void* buf = len > 0 ? malloc((size_t)len) : NULL;
+  void* buf = len > 0 ? mylang_alloc((size_t)len) : NULL;
   if (len > 0 && buf && s) memcpy(buf, s, (size_t)len);
   out->len = len;
   out->cap = len;
@@ -498,7 +513,7 @@ void mylang_str_bytes(const char* s, MylangArray* out) {
 
 char* mylang_bytes_to_str(const MylangArray* bs) {
   int32_t len = bs ? bs->len : 0;
-  char* out = (char*)malloc((size_t)len + 1);
+  char* out = (char*)mylang_alloc((size_t)len + 1);
   if (!out) {
     fprintf(stderr, "out of memory\n");
     exit(1);
@@ -581,9 +596,9 @@ static int32_t mylang_map_grow_cap(int32_t cap) {
 }
 
 static void mylang_map_rehash(MylangMap* m, int32_t new_cap) {
-  uint8_t* nstates = (uint8_t*)calloc((size_t)new_cap, 1);
-  void* nkeys = malloc((size_t)new_cap * (size_t)m->key_sz);
-  void* nvals = malloc((size_t)new_cap * (size_t)m->val_sz);
+  uint8_t* nstates = (uint8_t*)mylang_calloc((size_t)new_cap, 1);
+  void* nkeys = mylang_alloc((size_t)new_cap * (size_t)m->key_sz);
+  void* nvals = mylang_alloc((size_t)new_cap * (size_t)m->val_sz);
   if (!nstates || !nkeys || !nvals) {
     fprintf(stderr, "out of memory\n");
     exit(1);
@@ -603,9 +618,9 @@ static void mylang_map_rehash(MylangMap* m, int32_t new_cap) {
     memcpy((char*)nvals + (size_t)idx * (size_t)m->val_sz, ov,
            (size_t)m->val_sz);
   }
-  free(m->states);
-  free(m->keys);
-  free(m->vals);
+  mylang_free(m->states);
+  mylang_free(m->keys);
+  mylang_free(m->vals);
   m->states = nstates;
   m->keys = nkeys;
   m->vals = nvals;
@@ -614,7 +629,7 @@ static void mylang_map_rehash(MylangMap* m, int32_t new_cap) {
 }
 
 void* mylang_map_new(int32_t key_kind, int32_t key_sz, int32_t val_sz) {
-  MylangMap* m = (MylangMap*)calloc(1, sizeof(MylangMap));
+  MylangMap* m = (MylangMap*)mylang_calloc(1, sizeof(MylangMap));
   if (!m) {
     fprintf(stderr, "out of memory\n");
     exit(1);
@@ -660,7 +675,7 @@ void* mylang_map_set_slot(void* mp, const void* key, int32_t key_kind,
   if (m->key_kind == MYLANG_KEY_STR) {
     const char* s = *(const char* const*)key;
     size_t slen = s ? strlen(s) : 0;
-    char* dup = (char*)malloc(slen + 1);
+    char* dup = (char*)mylang_alloc(slen + 1);
     if (!dup) {
       fprintf(stderr, "out of memory\n");
       exit(1);
@@ -719,7 +734,7 @@ int32_t mylang_map_del(void* mp, const void* key) {
     char* dup = NULL;
     memcpy(&dup, (char*)m->keys + (size_t)idx * (size_t)m->key_sz,
            sizeof(char*));
-    free(dup);
+    mylang_free(dup);
   }
   m->states[idx] = 2; /* tombstone */
   m->len -= 1;
@@ -735,7 +750,7 @@ void mylang_map_keys(void* mp, MylangArray* out) {
   const MylangMap* m = (const MylangMap*)mp;
   int32_t n = m ? m->len : 0;
   void* buf = (n > 0 && m->key_sz > 0)
-                  ? malloc((size_t)n * (size_t)m->key_sz)
+                  ? mylang_alloc((size_t)n * (size_t)m->key_sz)
                   : NULL;
   int32_t k = 0;
   if (buf) {
@@ -756,7 +771,7 @@ void mylang_map_values(void* mp, MylangArray* out) {
   const MylangMap* m = (const MylangMap*)mp;
   int32_t n = m ? m->len : 0;
   void* buf = (n > 0 && m->val_sz > 0)
-                  ? malloc((size_t)n * (size_t)m->val_sz)
+                  ? mylang_alloc((size_t)n * (size_t)m->val_sz)
                   : NULL;
   int32_t k = 0;
   if (buf) {
@@ -771,6 +786,31 @@ void mylang_map_values(void* mp, MylangArray* out) {
   out->len = n;
   out->cap = n;
   out->data = buf;
+}
+
+void mylang_map_free(void* mp) {
+  MylangMap* m = (MylangMap*)mp;
+  if (!m) return;
+  if (m->key_kind == MYLANG_KEY_STR && m->states && m->keys) {
+    for (int32_t i = 0; i < m->cap; ++i) {
+      if (m->states[i] == 1) {
+        char* dup = NULL;
+        memcpy(&dup, (char*)m->keys + (size_t)i * (size_t)m->key_sz,
+               sizeof(char*));
+        mylang_free(dup);
+      }
+    }
+  }
+  mylang_free(m->states);
+  mylang_free(m->keys);
+  mylang_free(m->vals);
+  m->states = NULL;
+  m->keys = NULL;
+  m->vals = NULL;
+  m->len = 0;
+  m->cap = 0;
+  m->used = 0;
+  mylang_free(m);
 }
 
 #include "mylang_json.c"

@@ -1,0 +1,6 @@
+explicit_free_ok
+MYLANG:10:81
+reset_loop_ok:3
+parsed=42
+err:invalid integer
+zero_leaks
