@@ -816,3 +816,4 @@ void mylang_map_free(void* mp) {
 #include "mylang_json.c"
 #include "mylang_stdlib.c"
 #include "mylang_toml.c"
+#include "mylang_time.c"

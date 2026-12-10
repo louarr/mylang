@@ -1,0 +1,200 @@
+# Portable clocks, Duration, Instant, and calendar DateTime utilities (backed by mylang_time.c).
+# Import qualified: import lib.time -> time.now_ms(), time.utc_now(), time.parse_iso(...), etc.
+
+extern def now_ms as "mylang_time_now_ms"() -> i64
+extern def now_ns as "mylang_time_now_ns"() -> i64
+extern def monotonic_ms as "mylang_time_monotonic_ms"() -> i64
+extern def monotonic_ns as "mylang_time_monotonic_ns"() -> i64
+extern def sleep_ms as "mylang_time_sleep_ms"(ms: i64) -> void
+
+extern def is_leap_year as "mylang_time_is_leap_year"(year: int) -> bool
+extern def days_in_month as "mylang_time_days_in_month"(year: int, month: int) -> int
+extern def local_offset_at as "mylang_time_local_offset_min"(unix_ms: i64) -> int
+
+extern def raw_decompose as "mylang_time_decompose"(unix_ms: i64, tz_offset_min: int, out9: ptr) -> void
+extern def raw_compose as "mylang_time_compose"(year: int, month: int, day: int, hour: int, minute: int, second: int, ms: int, tz_offset_min: int) -> i64
+extern def raw_format_iso as "mylang_time_format_iso"(year: int, month: int, day: int, hour: int, minute: int, second: int, ms: int, tz_offset_min: int) -> str
+extern def raw_format_date as "mylang_time_format_date"(year: int, month: int, day: int) -> str
+extern def raw_format_time as "mylang_time_format_time"(hour: int, minute: int, second: int) -> str
+extern def raw_parse_iso as "mylang_time_parse_iso"(s: str, out10: ptr) -> bool
+extern def last_error as "mylang_time_last_error"() -> str
+extern def raw_weekday_name as "mylang_time_weekday_name"(wday: int) -> str
+extern def raw_month_name as "mylang_time_month_name"(month: int) -> str
+extern def raw_slot as "mylang_time_slot"(buf: ptr, idx: int) -> int
+extern def raw_alloc_buf as "mylang_time_alloc_buf"() -> ptr
+extern def raw_free as "mylang_free"(p: ptr) -> void
+
+struct Duration
+  ms: i64
+end
+
+def from_ms(ms: i64) -> Duration
+  return Duration(ms)
+end
+
+def from_secs(secs: i64) -> Duration
+  return Duration(secs * i64(1000))
+end
+
+def from_mins(mins: i64) -> Duration
+  return Duration(mins * i64(60000))
+end
+
+def from_hours(hours: i64) -> Duration
+  return Duration(hours * i64(3600000))
+end
+
+def Duration.as_ms(self) -> i64
+  return self.ms
+end
+
+def Duration.as_secs(self) -> i64
+  return self.ms / i64(1000)
+end
+
+def Duration.as_secs_f(self) -> float
+  return float(self.ms) / 1000.0
+end
+
+def Duration.add(self, other: Duration) -> Duration
+  return Duration(self.ms + other.ms)
+end
+
+def Duration.sub(self, other: Duration) -> Duration
+  return Duration(self.ms - other.ms)
+end
+
+struct Instant
+  ns: i64
+end
+
+def instant() -> Instant
+  return Instant(monotonic_ns())
+end
+
+def Instant.elapsed_ns(self) -> i64
+  return monotonic_ns() - self.ns
+end
+
+def Instant.elapsed_ms(self) -> i64
+  return (monotonic_ns() - self.ns) / i64(1000000)
+end
+
+def Instant.elapsed(self) -> Duration
+  return Duration(self.elapsed_ms())
+end
+
+struct DateTime
+  year: int
+  month: int
+  day: int
+  hour: int
+  minute: int
+  second: int
+  ms: int
+  weekday: int
+  yearday: int
+  tz_offset_min: int
+end
+
+enum TimeResult
+  Ok(DateTime)
+  Err(str)
+end
+
+def local_offset_min() -> int
+  return local_offset_at(now_ms())
+end
+
+def from_unix_ms_tz(unix_ms: i64, tz_offset_min: int) -> DateTime
+  let buf = raw_alloc_buf()
+  raw_decompose(unix_ms, tz_offset_min, buf)
+  let dt = DateTime(raw_slot(buf, 0), raw_slot(buf, 1), raw_slot(buf, 2), raw_slot(buf, 3), raw_slot(buf, 4), raw_slot(buf, 5), raw_slot(buf, 6), raw_slot(buf, 7), raw_slot(buf, 8), tz_offset_min)
+  raw_free(buf)
+  return dt
+end
+
+def from_unix_ms(unix_ms: i64) -> DateTime
+  return from_unix_ms_tz(unix_ms, 0)
+end
+
+def local_from_unix_ms(unix_ms: i64) -> DateTime
+  return from_unix_ms_tz(unix_ms, local_offset_at(unix_ms))
+end
+
+def utc_now() -> DateTime
+  return from_unix_ms(now_ms())
+end
+
+def local_now() -> DateTime
+  return local_from_unix_ms(now_ms())
+end
+
+def make_tz(year: int, month: int, day: int, hour: int, minute: int, second: int, ms: int, tz_offset_min: int) -> DateTime
+  let u = raw_compose(year, month, day, hour, minute, second, ms, tz_offset_min)
+  return from_unix_ms_tz(u, tz_offset_min)
+end
+
+def make(year: int, month: int, day: int, hour: int, minute: int, second: int) -> DateTime
+  return make_tz(year, month, day, hour, minute, second, 0, 0)
+end
+
+def parse_iso(s: str) -> TimeResult
+  let buf = raw_alloc_buf()
+  let ok = raw_parse_iso(s, buf)
+  if not ok
+    raw_free(buf)
+    return TimeResult.Err(last_error())
+  end
+  let dt = DateTime(raw_slot(buf, 0), raw_slot(buf, 1), raw_slot(buf, 2), raw_slot(buf, 3), raw_slot(buf, 4), raw_slot(buf, 5), raw_slot(buf, 6), raw_slot(buf, 7), raw_slot(buf, 8), raw_slot(buf, 9))
+  raw_free(buf)
+  return TimeResult.Ok(dt)
+end
+
+def DateTime.to_unix_ms(self) -> i64
+  return raw_compose(self.year, self.month, self.day, self.hour, self.minute, self.second, self.ms, self.tz_offset_min)
+end
+
+def DateTime.to_utc(self) -> DateTime
+  return from_unix_ms(self.to_unix_ms())
+end
+
+def DateTime.to_offset(self, tz_offset_min: int) -> DateTime
+  return from_unix_ms_tz(self.to_unix_ms(), tz_offset_min)
+end
+
+def DateTime.add_ms(self, delta_ms: i64) -> DateTime
+  return from_unix_ms_tz(self.to_unix_ms() + delta_ms, self.tz_offset_min)
+end
+
+def DateTime.add_seconds(self, secs: i64) -> DateTime
+  return self.add_ms(secs * i64(1000))
+end
+
+def DateTime.add_days(self, days: int) -> DateTime
+  return self.add_ms(i64(days) * i64(86400000))
+end
+
+def DateTime.diff_ms(self, other: DateTime) -> i64
+  return self.to_unix_ms() - other.to_unix_ms()
+end
+
+def DateTime.format_iso(self) -> str
+  return raw_format_iso(self.year, self.month, self.day, self.hour, self.minute, self.second, self.ms, self.tz_offset_min)
+end
+
+def DateTime.format_date(self) -> str
+  return raw_format_date(self.year, self.month, self.day)
+end
+
+def DateTime.format_time(self) -> str
+  return raw_format_time(self.hour, self.minute, self.second)
+end
+
+def DateTime.weekday_name(self) -> str
+  return raw_weekday_name(self.weekday)
+end
+
+def DateTime.month_name(self) -> str
+  return raw_month_name(self.month)
+end

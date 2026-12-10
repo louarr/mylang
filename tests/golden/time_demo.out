@@ -1,0 +1,17 @@
+dur_ms=210000 dur_s=210 dur_f=210
+dur_sub=119500
+leap=1,0,1
+feb=29,28,30
+epoch=1970-01-01T00:00:00Z wday=Thursday yday=1
+dt=2026-12-10T08:51:30Z date=2026-12-10 time=08:51:30
+names=Thursday,December
+jst=2026-12-10T17:51:30+09:00 utc_back=2026-12-10T08:51:30Z
+add_25d=2027-01-04T08:51:30Z
+diff_ms=2160000000
+add_90s=2026-12-10T08:53:00Z
+parsed1=2026-02-28T23:59:59.250Z ms=250
+rolled=2026-03-01T00:00:00Z
+parsed2=2026-07-04T14:30:00+02:00 utc=2026-07-04T12:30:00Z
+parsed3=2024-02-29 wday=Thursday
+err_leap=1
+live_ok=1

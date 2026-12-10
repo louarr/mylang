@@ -1,0 +1,92 @@
+import lib.time
+
+def main() -> int
+  # 1. Monotonic clock, Instant, Duration, sleep_ms
+  let t0 = time.instant()
+  time.sleep_ms(i64(15))
+  let elapsed_ns = t0.elapsed_ns()
+  let elapsed_ms = t0.elapsed_ms()
+  let dur = t0.elapsed()
+  assert(elapsed_ns > i64(0))
+  assert(elapsed_ms >= i64(0))
+  assert(dur.as_ms() == elapsed_ms)
+
+  let d1 = time.from_secs(90)
+  let d2 = time.from_mins(2)
+  let d3 = d1.add(d2)
+  print(f"dur_ms={d3.as_ms()} dur_s={d3.as_secs()} dur_f={d3.as_secs_f()}")
+  let d4 = d2.sub(time.from_ms(i64(500)))
+  print(f"dur_sub={d4.as_ms()}")
+
+  # 2. Leap year and days in month
+  print(f"leap={time.is_leap_year(2024)},{time.is_leap_year(1900)},{time.is_leap_year(2000)}")
+  print(f"feb={time.days_in_month(2024, 2)},{time.days_in_month(2025, 2)},{time.days_in_month(2026, 4)}")
+
+  # 3. Unix epoch decomposition, composition, formatting
+  let epoch = time.from_unix_ms(i64(0))
+  print(f"epoch={epoch.format_iso()} wday={epoch.weekday_name()} yday={epoch.yearday}")
+
+  let dt = time.make(2026, 12, 10, 8, 51, 30)
+  print(f"dt={dt.format_iso()} date={dt.format_date()} time={dt.format_time()}")
+  print(f"names={dt.weekday_name()},{dt.month_name()}")
+
+  # 4. Timezone offset conversion (+09:00 JST)
+  let jst = dt.to_offset(540)
+  print(f"jst={jst.format_iso()} utc_back={jst.to_utc().format_iso()}")
+  assert(dt.to_unix_ms() == jst.to_unix_ms())
+
+  # 5. DateTime arithmetic (add_days, add_seconds, diff_ms)
+  let next_year = dt.add_days(25)
+  print(f"add_25d={next_year.format_iso()}")
+  let diff = next_year.diff_ms(dt)
+  print(f"diff_ms={diff}")
+
+  let plus_90s = dt.add_seconds(i64(90))
+  print(f"add_90s={plus_90s.format_iso()}")
+
+  # 6. ISO-8601 parsing (UTC, fractional ms, timezone offset, date-only, error)
+  match time.parse_iso("2026-02-28T23:59:59.250Z")
+    case time.TimeResult.Ok(p):
+      print(f"parsed1={p.format_iso()} ms={p.ms}")
+      let rolled = p.add_ms(i64(750))
+      print(f"rolled={rolled.format_iso()}")
+    case time.TimeResult.Err(e):
+      print(f"unexpected err1: {e}")
+      return 1
+  end
+
+  match time.parse_iso("2026-07-04 14:30:00+02:00")
+    case time.TimeResult.Ok(p):
+      print(f"parsed2={p.format_iso()} utc={p.to_utc().format_iso()}")
+    case time.TimeResult.Err(e):
+      print(f"unexpected err2: {e}")
+      return 1
+  end
+
+  match time.parse_iso("2024-02-29")
+    case time.TimeResult.Ok(p):
+      print(f"parsed3={p.format_date()} wday={p.weekday_name()}")
+    case time.TimeResult.Err(e):
+      print(f"unexpected err3: {e}")
+      return 1
+  end
+
+  match time.parse_iso("2025-02-29T10:00:00Z")
+    case time.TimeResult.Ok(_):
+      print("unexpected ok")
+      return 1
+    case time.TimeResult.Err(e):
+      print(f"err_leap={len(e) > 0}")
+  end
+
+  # 7. Live wall clocks sanity check
+  let now = time.now_ms()
+  let utc = time.utc_now()
+  let loc = time.local_now()
+  assert(now > i64(1700000000000))
+  assert(utc.year >= 2024)
+  assert(loc.year >= 2024)
+  print("live_ok=1")
+
+  return 0
+end
