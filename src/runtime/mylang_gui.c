@@ -21,6 +21,9 @@
 #ifndef WM_DPICHANGED
 #define WM_DPICHANGED 0x02E0
 #endif
+#ifndef LVS_EX_DOUBLEBUFFER
+#define LVS_EX_DOUBLEBUFFER 0x00010000
+#endif
 #endif
 
 #define GUI_EV_CLOSE 1
@@ -44,7 +47,9 @@ typedef enum {
   GUI_W_SLIDER = 8,
   GUI_W_PROGRESS = 9,
   GUI_W_SEPARATOR = 10,
-  GUI_W_RADIO = 11
+  GUI_W_RADIO = 11,
+  GUI_W_TREEVIEW = 12,
+  GUI_W_GRID = 13
 } GuiWidgetKind;
 
 typedef struct {
@@ -68,6 +73,25 @@ typedef struct {
 
 typedef struct {
   int32_t id;
+  int32_t parent_id;
+  char* text;
+  int32_t expanded;
+#ifdef _WIN32
+  HTREEITEM hitem;
+#endif
+} GuiTreeNode;
+
+typedef struct {
+  char* title;
+  int32_t width;
+} GuiGridCol;
+
+typedef struct {
+  char** cells;
+} GuiGridRow;
+
+typedef struct {
+  int32_t id;
   GuiWidgetKind kind;
   char* text;
   int32_t checked;
@@ -83,6 +107,18 @@ typedef struct {
   char** items;
   int32_t item_len;
   int32_t item_cap;
+  GuiTreeNode* tree_nodes;
+  int32_t tree_len;
+  int32_t tree_cap;
+  int32_t tree_next_id;
+  GuiGridCol* grid_cols;
+  int32_t grid_col_len;
+  int32_t grid_col_cap;
+  GuiGridRow* grid_rows;
+  int32_t grid_row_len;
+  int32_t grid_row_cap;
+  int32_t grid_sort_col;
+  int32_t grid_sort_asc;
   int32_t x, y, w, h;
 #ifdef _WIN32
   HWND hwnd;
@@ -204,6 +240,16 @@ static GuiTimer* gui_find_timer(MylangGuiWindow* win, int32_t tid) {
   }
   return NULL;
 }
+
+static GuiTreeNode* gui_tree_find_node(GuiWidget* w, int32_t node_id) {
+  if (!w || w->kind != GUI_W_TREEVIEW || node_id <= 0) return NULL;
+  for (int32_t i = 0; i < w->tree_len; ++i) {
+    if (w->tree_nodes[i].id == node_id) return &w->tree_nodes[i];
+  }
+  return NULL;
+}
+
+void mylang_gui_grid_sort(void* wp, int32_t id, int32_t col, int32_t ascending);
 
 static void gui_uncheck_radio_siblings(MylangGuiWindow* win, int32_t group,
                                        int32_t except_id) {
@@ -429,6 +475,65 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
     }
     return 0;
   }
+  if (msg == WM_NOTIFY && win) {
+    if (win->suppress_events) return 0;
+    NMHDR* hdr = (NMHDR*)lp;
+    if (!hdr) return 0;
+    GuiWidget* w = gui_find_by_hwnd(win, hdr->hwndFrom);
+    if (!w) return 0;
+    if (w->kind == GUI_W_TREEVIEW) {
+      if (hdr->code == TVN_SELCHANGEDW) {
+        NMTREEVIEWW* nmtv = (NMTREEVIEWW*)lp;
+        int32_t nid = (int32_t)nmtv->itemNew.lParam;
+        w->selected = nid > 0 ? nid : -1;
+        gui_ev_push(win, w->id);
+      } else if (hdr->code == TVN_ITEMEXPANDEDW) {
+        NMTREEVIEWW* nmtv = (NMTREEVIEWW*)lp;
+        int32_t nid = (int32_t)nmtv->itemNew.lParam;
+        GuiTreeNode* tn = gui_tree_find_node(w, nid);
+        if (tn) {
+          tn->expanded = (nmtv->action == TVE_EXPAND) ? 1 : 0;
+        }
+      } else if (hdr->code == NM_DBLCLK) {
+        HTREEITEM hi =
+            (HTREEITEM)SendMessageW(w->hwnd, TVM_GETNEXTITEM, TVGN_CARET, 0);
+        if (hi) {
+          TVITEMW tvi;
+          memset(&tvi, 0, sizeof(tvi));
+          tvi.mask = TVIF_PARAM;
+          tvi.hItem = hi;
+          if (SendMessageW(w->hwnd, TVM_GETITEMW, 0, (LPARAM)&tvi)) {
+            int32_t nid = (int32_t)tvi.lParam;
+            w->selected = nid > 0 ? nid : -1;
+          }
+        }
+        gui_ev_push_ex(win, w->id, GUI_EVK_DBLCLICK);
+      }
+    } else if (w->kind == GUI_W_GRID) {
+      if (hdr->code == LVN_ITEMCHANGED) {
+        NMLISTVIEW* nmlv = (NMLISTVIEW*)lp;
+        if ((nmlv->uChanged & LVIF_STATE) &&
+            ((nmlv->uNewState ^ nmlv->uOldState) & LVIS_SELECTED)) {
+          int32_t sel = (int32_t)SendMessageW(w->hwnd, LVM_GETNEXTITEM,
+                                              (WPARAM)-1, LVNI_SELECTED);
+          w->selected = sel;
+          if (nmlv->uNewState & LVIS_SELECTED) {
+            gui_ev_push(win, w->id);
+          }
+        }
+      } else if (hdr->code == NM_DBLCLK) {
+        NMITEMACTIVATE* nmia = (NMITEMACTIVATE*)lp;
+        if (nmia->iItem >= 0) w->selected = nmia->iItem;
+        gui_ev_push_ex(win, w->id, GUI_EVK_DBLCLICK);
+      } else if (hdr->code == LVN_COLUMNCLICK) {
+        NMLISTVIEW* nmlv = (NMLISTVIEW*)lp;
+        int32_t col = nmlv->iSubItem;
+        int32_t asc = (w->grid_sort_col == col) ? !w->grid_sort_asc : 1;
+        mylang_gui_grid_sort(win, w->id, col, asc);
+      }
+    }
+    return 0;
+  }
   if (msg == WM_TIMER && win) {
     int32_t tid = (int32_t)wp;
     GuiTimer* tm = gui_find_timer(win, tid);
@@ -478,6 +583,13 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
         if (win->widgets[i].hwnd && win->font) {
           SendMessageW(win->widgets[i].hwnd, WM_SETFONT, (WPARAM)win->font,
                        TRUE);
+          if (win->widgets[i].kind == GUI_W_GRID) {
+            for (int32_t c = 0; c < win->widgets[i].grid_col_len; ++c) {
+              SendMessageW(
+                  win->widgets[i].hwnd, LVM_SETCOLUMNWIDTH, (WPARAM)c,
+                  (LPARAM)gui_scale(win, win->widgets[i].grid_cols[c].width));
+            }
+          }
         }
       }
       if (win->status_hwnd && win->font) {
@@ -549,7 +661,8 @@ void* mylang_gui_window_new(const char* title, int32_t width, int32_t height,
     if (!g_gui_comctl_init) {
       INITCOMMONCONTROLSEX icc;
       icc.dwSize = sizeof(icc);
-      icc.dwICC = ICC_STANDARD_CLASSES | ICC_BAR_CLASSES | ICC_PROGRESS_CLASS;
+      icc.dwICC = ICC_STANDARD_CLASSES | ICC_BAR_CLASSES | ICC_PROGRESS_CLASS |
+                  ICC_TREEVIEW_CLASSES | ICC_LISTVIEW_CLASSES;
       InitCommonControlsEx(&icc);
       g_gui_comctl_init = 1;
     }
@@ -1130,6 +1243,432 @@ int32_t mylang_gui_add_separator(void* wp, int32_t x, int32_t y, int32_t w) {
   return gw->id;
 }
 
+int32_t mylang_gui_add_treeview(void* wp, int32_t x, int32_t y, int32_t w,
+                                int32_t h) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_alloc_widget(win, GUI_W_TREEVIEW, "", x, y, w, h);
+  if (!gw) return 0;
+  gw->tree_next_id = 1;
+#ifdef _WIN32
+  gui_create_win32_ctrl(
+      win, gw, WC_TREEVIEWW,
+      WS_CHILD | WS_VISIBLE | WS_TABSTOP | TVS_HASBUTTONS | TVS_HASLINES |
+          TVS_LINESATROOT | TVS_SHOWSELALWAYS,
+      WS_EX_CLIENTEDGE, gw->h);
+#endif
+  return gw->id;
+}
+
+int32_t mylang_gui_tree_add_node(void* wp, int32_t id, int32_t parent_id,
+                                 const char* text) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* w = gui_find_widget(win, id);
+  if (!w || w->kind != GUI_W_TREEVIEW) return 0;
+  GuiTreeNode* parent = NULL;
+  if (parent_id > 0) {
+    parent = gui_tree_find_node(w, parent_id);
+    if (!parent) return 0;
+  }
+  if (w->tree_len >= w->tree_cap) {
+    int32_t ncap = w->tree_cap == 0 ? 8 : (w->tree_cap * 1618 + 999) / 1000;
+    if (ncap <= w->tree_cap) ncap = w->tree_cap + 4;
+    GuiTreeNode* nn = (GuiTreeNode*)mylang_realloc(
+        w->tree_nodes, (size_t)ncap * sizeof(GuiTreeNode));
+    if (!nn) exit(1);
+    w->tree_nodes = nn;
+    w->tree_cap = ncap;
+    if (parent_id > 0) parent = gui_tree_find_node(w, parent_id);
+  }
+  int32_t nid = w->tree_next_id++;
+  GuiTreeNode* tn = &w->tree_nodes[w->tree_len++];
+  memset(tn, 0, sizeof(*tn));
+  tn->id = nid;
+  tn->parent_id = parent ? parent->id : 0;
+  tn->text = gui_strdup(text ? text : "");
+  tn->expanded = 0;
+#ifdef _WIN32
+  if (w->hwnd) {
+    wchar_t* wt = gui_utf8_to_wide(tn->text);
+    TVINSERTSTRUCTW tvis;
+    memset(&tvis, 0, sizeof(tvis));
+    tvis.hParent = (parent && parent->hitem) ? parent->hitem : TVI_ROOT;
+    tvis.hInsertAfter = TVI_LAST;
+    tvis.item.mask = TVIF_TEXT | TVIF_PARAM;
+    tvis.item.pszText = wt;
+    tvis.item.lParam = (LPARAM)nid;
+    win->suppress_events++;
+    tn->hitem = (HTREEITEM)SendMessageW(w->hwnd, TVM_INSERTITEMW, 0,
+                                        (LPARAM)&tvis);
+    win->suppress_events--;
+    mylang_free(wt);
+  }
+#endif
+  return nid;
+}
+
+static int32_t gui_tree_is_descendant_or_self(GuiWidget* w, int32_t node_id,
+                                              int32_t target_id) {
+  int32_t cur = node_id;
+  int32_t guard = w->tree_len + 2;
+  while (cur > 0 && guard-- > 0) {
+    if (cur == target_id) return 1;
+    GuiTreeNode* tn = gui_tree_find_node(w, cur);
+    if (!tn) break;
+    cur = tn->parent_id;
+  }
+  return 0;
+}
+
+void mylang_gui_tree_remove_node(void* wp, int32_t id, int32_t node_id) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* w = gui_find_widget(win, id);
+  if (!w || w->kind != GUI_W_TREEVIEW || node_id <= 0) return;
+  GuiTreeNode* target = gui_tree_find_node(w, node_id);
+  if (!target) return;
+#ifdef _WIN32
+  if (w->hwnd && target->hitem) {
+    win->suppress_events++;
+    SendMessageW(w->hwnd, TVM_DELETEITEM, 0, (LPARAM)target->hitem);
+    win->suppress_events--;
+  }
+#endif
+  if (w->selected > 0 &&
+      gui_tree_is_descendant_or_self(w, w->selected, node_id)) {
+    w->selected = -1;
+  }
+  /* Compact out node_id and all descendants. */
+  uint8_t* remove_mask = (uint8_t*)mylang_calloc((size_t)w->tree_len, 1);
+  if (!remove_mask) exit(1);
+  for (int32_t i = 0; i < w->tree_len; ++i) {
+    if (gui_tree_is_descendant_or_self(w, w->tree_nodes[i].id, node_id)) {
+      remove_mask[i] = 1;
+    }
+  }
+  int32_t dst = 0;
+  for (int32_t i = 0; i < w->tree_len; ++i) {
+    if (remove_mask[i]) {
+      mylang_free(w->tree_nodes[i].text);
+    } else {
+      if (dst != i) w->tree_nodes[dst] = w->tree_nodes[i];
+      dst++;
+    }
+  }
+  w->tree_len = dst;
+  mylang_free(remove_mask);
+}
+
+char* mylang_gui_tree_node_text(void* wp, int32_t id, int32_t node_id) {
+  GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
+  GuiTreeNode* tn = gui_tree_find_node(w, node_id);
+  if (!tn) return gui_strdup("");
+  return gui_strdup(tn->text ? tn->text : "");
+}
+
+void mylang_gui_tree_set_node_text(void* wp, int32_t id, int32_t node_id,
+                                   const char* text) {
+  GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
+  GuiTreeNode* tn = gui_tree_find_node(w, node_id);
+  if (!tn) return;
+  mylang_free(tn->text);
+  tn->text = gui_strdup(text ? text : "");
+#ifdef _WIN32
+  if (w->hwnd && tn->hitem) {
+    wchar_t* wt = gui_utf8_to_wide(tn->text);
+    TVITEMW tvi;
+    memset(&tvi, 0, sizeof(tvi));
+    tvi.mask = TVIF_TEXT;
+    tvi.hItem = tn->hitem;
+    tvi.pszText = wt;
+    SendMessageW(w->hwnd, TVM_SETITEMW, 0, (LPARAM)&tvi);
+    mylang_free(wt);
+  }
+#endif
+}
+
+int32_t mylang_gui_tree_node_parent(void* wp, int32_t id, int32_t node_id) {
+  GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
+  GuiTreeNode* tn = gui_tree_find_node(w, node_id);
+  return tn ? tn->parent_id : -1;
+}
+
+void mylang_gui_tree_expand(void* wp, int32_t id, int32_t node_id,
+                            int32_t expanded) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* w = gui_find_widget(win, id);
+  GuiTreeNode* tn = gui_tree_find_node(w, node_id);
+  if (!tn) return;
+  tn->expanded = expanded ? 1 : 0;
+#ifdef _WIN32
+  if (w->hwnd && tn->hitem) {
+    win->suppress_events++;
+    SendMessageW(w->hwnd, TVM_EXPAND,
+                 tn->expanded ? TVE_EXPAND : TVE_COLLAPSE, (LPARAM)tn->hitem);
+    win->suppress_events--;
+  }
+#endif
+}
+
+int32_t mylang_gui_tree_is_expanded(void* wp, int32_t id, int32_t node_id) {
+  GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
+  GuiTreeNode* tn = gui_tree_find_node(w, node_id);
+  if (!tn) return 0;
+#ifdef _WIN32
+  if (w->hwnd && tn->hitem) {
+    TVITEMW tvi;
+    memset(&tvi, 0, sizeof(tvi));
+    tvi.mask = TVIF_STATE;
+    tvi.hItem = tn->hitem;
+    tvi.stateMask = TVIS_EXPANDED;
+    if (SendMessageW(w->hwnd, TVM_GETITEMW, 0, (LPARAM)&tvi)) {
+      tn->expanded = (tvi.state & TVIS_EXPANDED) ? 1 : 0;
+    }
+  }
+#endif
+  return tn->expanded;
+}
+
+int32_t mylang_gui_add_grid(void* wp, int32_t x, int32_t y, int32_t w,
+                            int32_t h) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_alloc_widget(win, GUI_W_GRID, "", x, y, w, h);
+  if (!gw) return 0;
+  gw->grid_sort_col = -1;
+  gw->grid_sort_asc = 1;
+#ifdef _WIN32
+  gui_create_win32_ctrl(
+      win, gw, WC_LISTVIEWW,
+      WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL |
+          LVS_SHOWSELALWAYS,
+      WS_EX_CLIENTEDGE, gw->h);
+  if (gw->hwnd) {
+    DWORD ex = LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER;
+    SendMessageW(gw->hwnd, LVM_SETEXTENDEDLISTVIEWSTYLE, ex, ex);
+  }
+#endif
+  return gw->id;
+}
+
+int32_t mylang_gui_grid_add_column(void* wp, int32_t id, const char* title,
+                                   int32_t width) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* w = gui_find_widget(win, id);
+  if (!w || w->kind != GUI_W_GRID) return -1;
+  if (width <= 0) width = 120;
+  if (w->grid_col_len >= w->grid_col_cap) {
+    int32_t ncap =
+        w->grid_col_cap == 0 ? 4 : (w->grid_col_cap * 1618 + 999) / 1000;
+    if (ncap <= w->grid_col_cap) ncap = w->grid_col_cap + 2;
+    GuiGridCol* nc = (GuiGridCol*)mylang_realloc(
+        w->grid_cols, (size_t)ncap * sizeof(GuiGridCol));
+    if (!nc) exit(1);
+    w->grid_cols = nc;
+    w->grid_col_cap = ncap;
+  }
+  int32_t col_idx = w->grid_col_len++;
+  w->grid_cols[col_idx].title = gui_strdup(title ? title : "");
+  w->grid_cols[col_idx].width = width;
+  for (int32_t r = 0; r < w->grid_row_len; ++r) {
+    char** nc = (char**)mylang_realloc(w->grid_rows[r].cells,
+                                       (size_t)w->grid_col_len * sizeof(char*));
+    if (!nc) exit(1);
+    nc[col_idx] = gui_strdup("");
+    w->grid_rows[r].cells = nc;
+  }
+#ifdef _WIN32
+  if (w->hwnd) {
+    wchar_t* wt = gui_utf8_to_wide(w->grid_cols[col_idx].title);
+    LVCOLUMNW lvc;
+    memset(&lvc, 0, sizeof(lvc));
+    lvc.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
+    lvc.pszText = wt;
+    lvc.cx = gui_scale(win, width);
+    lvc.iSubItem = col_idx;
+    SendMessageW(w->hwnd, LVM_INSERTCOLUMNW, (WPARAM)col_idx, (LPARAM)&lvc);
+    mylang_free(wt);
+  }
+#endif
+  return col_idx;
+}
+
+int32_t mylang_gui_grid_column_count(void* wp, int32_t id) {
+  GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
+  return (w && w->kind == GUI_W_GRID) ? w->grid_col_len : 0;
+}
+
+void mylang_gui_grid_set_column_width(void* wp, int32_t id, int32_t col,
+                                      int32_t width) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* w = gui_find_widget(win, id);
+  if (!w || w->kind != GUI_W_GRID || col < 0 || col >= w->grid_col_len) return;
+  if (width < 20) width = 20;
+  w->grid_cols[col].width = width;
+#ifdef _WIN32
+  if (w->hwnd) {
+    SendMessageW(w->hwnd, LVM_SETCOLUMNWIDTH, (WPARAM)col,
+                 (LPARAM)gui_scale(win, width));
+  }
+#endif
+}
+
+int32_t mylang_gui_grid_add_row(void* wp, int32_t id) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* w = gui_find_widget(win, id);
+  if (!w || w->kind != GUI_W_GRID) return -1;
+  if (w->grid_row_len >= w->grid_row_cap) {
+    int32_t ncap =
+        w->grid_row_cap == 0 ? 8 : (w->grid_row_cap * 1618 + 999) / 1000;
+    if (ncap <= w->grid_row_cap) ncap = w->grid_row_cap + 4;
+    GuiGridRow* nr = (GuiGridRow*)mylang_realloc(
+        w->grid_rows, (size_t)ncap * sizeof(GuiGridRow));
+    if (!nr) exit(1);
+    w->grid_rows = nr;
+    w->grid_row_cap = ncap;
+  }
+  int32_t row_idx = w->grid_row_len++;
+  int32_t ncols = w->grid_col_len;
+  char** cells = NULL;
+  if (ncols > 0) {
+    cells = (char**)mylang_alloc((size_t)ncols * sizeof(char*));
+    if (!cells) exit(1);
+    for (int32_t c = 0; c < ncols; ++c) cells[c] = gui_strdup("");
+  }
+  w->grid_rows[row_idx].cells = cells;
+#ifdef _WIN32
+  if (w->hwnd) {
+    LVITEMW lvi;
+    memset(&lvi, 0, sizeof(lvi));
+    lvi.mask = LVIF_TEXT;
+    lvi.iItem = row_idx;
+    lvi.iSubItem = 0;
+    lvi.pszText = (LPWSTR)L"";
+    win->suppress_events++;
+    SendMessageW(w->hwnd, LVM_INSERTITEMW, 0, (LPARAM)&lvi);
+    win->suppress_events--;
+  }
+#endif
+  return row_idx;
+}
+
+void mylang_gui_grid_remove_row(void* wp, int32_t id, int32_t row) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* w = gui_find_widget(win, id);
+  if (!w || w->kind != GUI_W_GRID || row < 0 || row >= w->grid_row_len) return;
+  for (int32_t c = 0; c < w->grid_col_len; ++c) {
+    mylang_free(w->grid_rows[row].cells[c]);
+  }
+  mylang_free(w->grid_rows[row].cells);
+  for (int32_t r = row + 1; r < w->grid_row_len; ++r) {
+    w->grid_rows[r - 1] = w->grid_rows[r];
+  }
+  w->grid_row_len--;
+  if (w->selected == row)
+    w->selected = -1;
+  else if (w->selected > row)
+    w->selected--;
+#ifdef _WIN32
+  if (w->hwnd) {
+    win->suppress_events++;
+    SendMessageW(w->hwnd, LVM_DELETEITEM, (WPARAM)row, 0);
+    win->suppress_events--;
+  }
+#endif
+}
+
+int32_t mylang_gui_grid_row_count(void* wp, int32_t id) {
+  GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
+  return (w && w->kind == GUI_W_GRID) ? w->grid_row_len : 0;
+}
+
+char* mylang_gui_grid_get_cell(void* wp, int32_t id, int32_t row, int32_t col) {
+  GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
+  if (!w || w->kind != GUI_W_GRID || row < 0 || row >= w->grid_row_len ||
+      col < 0 || col >= w->grid_col_len) {
+    return gui_strdup("");
+  }
+  const char* s = w->grid_rows[row].cells[col];
+  return gui_strdup(s ? s : "");
+}
+
+void mylang_gui_grid_set_cell(void* wp, int32_t id, int32_t row, int32_t col,
+                              const char* text) {
+  GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
+  if (!w || w->kind != GUI_W_GRID || row < 0 || row >= w->grid_row_len ||
+      col < 0 || col >= w->grid_col_len) {
+    return;
+  }
+  mylang_free(w->grid_rows[row].cells[col]);
+  w->grid_rows[row].cells[col] = gui_strdup(text ? text : "");
+#ifdef _WIN32
+  if (w->hwnd) {
+    wchar_t* wt = gui_utf8_to_wide(w->grid_rows[row].cells[col]);
+    LVITEMW lvi;
+    memset(&lvi, 0, sizeof(lvi));
+    lvi.iSubItem = col;
+    lvi.pszText = wt;
+    SendMessageW(w->hwnd, LVM_SETITEMTEXTW, (WPARAM)row, (LPARAM)&lvi);
+    mylang_free(wt);
+  }
+#endif
+}
+
+static int32_t g_grid_sort_col = 0;
+static int32_t g_grid_sort_asc = 1;
+
+static int gui_grid_row_cmp(const void* a, const void* b) {
+  const GuiGridRow* ra = (const GuiGridRow*)a;
+  const GuiGridRow* rb = (const GuiGridRow*)b;
+  const char* sa = ra->cells[g_grid_sort_col] ? ra->cells[g_grid_sort_col] : "";
+  const char* sb = rb->cells[g_grid_sort_col] ? rb->cells[g_grid_sort_col] : "";
+  int d = strcmp(sa, sb);
+  return g_grid_sort_asc ? d : -d;
+}
+
+void mylang_gui_grid_sort(void* wp, int32_t id, int32_t col,
+                          int32_t ascending) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* w = gui_find_widget(win, id);
+  if (!w || w->kind != GUI_W_GRID || col < 0 || col >= w->grid_col_len) return;
+  w->grid_sort_col = col;
+  w->grid_sort_asc = ascending ? 1 : 0;
+  if (w->grid_row_len <= 1) return;
+  g_grid_sort_col = col;
+  g_grid_sort_asc = w->grid_sort_asc;
+  qsort(w->grid_rows, (size_t)w->grid_row_len, sizeof(GuiGridRow),
+        gui_grid_row_cmp);
+  w->selected = -1;
+#ifdef _WIN32
+  if (w->hwnd) {
+    win->suppress_events++;
+    SendMessageW(w->hwnd, WM_SETREDRAW, FALSE, 0);
+    SendMessageW(w->hwnd, LVM_DELETEALLITEMS, 0, 0);
+    for (int32_t r = 0; r < w->grid_row_len; ++r) {
+      wchar_t* wt0 =
+          gui_utf8_to_wide(w->grid_col_len > 0 ? w->grid_rows[r].cells[0] : "");
+      LVITEMW lvi;
+      memset(&lvi, 0, sizeof(lvi));
+      lvi.mask = LVIF_TEXT;
+      lvi.iItem = r;
+      lvi.iSubItem = 0;
+      lvi.pszText = wt0;
+      SendMessageW(w->hwnd, LVM_INSERTITEMW, 0, (LPARAM)&lvi);
+      mylang_free(wt0);
+      for (int32_t c = 1; c < w->grid_col_len; ++c) {
+        wchar_t* wtc = gui_utf8_to_wide(w->grid_rows[r].cells[c]);
+        LVITEMW sub;
+        memset(&sub, 0, sizeof(sub));
+        sub.iSubItem = c;
+        sub.pszText = wtc;
+        SendMessageW(w->hwnd, LVM_SETITEMTEXTW, (WPARAM)r, (LPARAM)&sub);
+        mylang_free(wtc);
+      }
+    }
+    SendMessageW(w->hwnd, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(w->hwnd, NULL, TRUE);
+    win->suppress_events--;
+  }
+#endif
+}
+
 void mylang_gui_widget_set_stretch(void* wp, int32_t id, int32_t stretch) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   GuiWidget* w = gui_find_widget(win, id);
@@ -1177,8 +1716,41 @@ void mylang_gui_widget_add_item(void* wp, int32_t id, const char* item) {
 }
 
 void mylang_gui_widget_clear_items(void* wp, int32_t id) {
-  GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
-  if (!w || (w->kind != GUI_W_SELECT && w->kind != GUI_W_LISTBOX)) return;
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* w = gui_find_widget(win, id);
+  if (!w) return;
+  if (w->kind == GUI_W_TREEVIEW) {
+    for (int32_t i = 0; i < w->tree_len; ++i) mylang_free(w->tree_nodes[i].text);
+    w->tree_len = 0;
+    w->selected = -1;
+#ifdef _WIN32
+    if (w->hwnd) {
+      win->suppress_events++;
+      SendMessageW(w->hwnd, TVM_DELETEITEM, 0, (LPARAM)TVI_ROOT);
+      win->suppress_events--;
+    }
+#endif
+    return;
+  }
+  if (w->kind == GUI_W_GRID) {
+    for (int32_t r = 0; r < w->grid_row_len; ++r) {
+      for (int32_t c = 0; c < w->grid_col_len; ++c) {
+        mylang_free(w->grid_rows[r].cells[c]);
+      }
+      mylang_free(w->grid_rows[r].cells);
+    }
+    w->grid_row_len = 0;
+    w->selected = -1;
+#ifdef _WIN32
+    if (w->hwnd) {
+      win->suppress_events++;
+      SendMessageW(w->hwnd, LVM_DELETEALLITEMS, 0, 0);
+      win->suppress_events--;
+    }
+#endif
+    return;
+  }
+  if (w->kind != GUI_W_SELECT && w->kind != GUI_W_LISTBOX) return;
   for (int32_t i = 0; i < w->item_len; ++i) mylang_free(w->items[i]);
   w->item_len = 0;
   w->selected = -1;
@@ -1194,7 +1766,10 @@ void mylang_gui_widget_clear_items(void* wp, int32_t id) {
 
 int32_t mylang_gui_widget_item_count(void* wp, int32_t id) {
   GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
-  return w ? w->item_len : 0;
+  if (!w) return 0;
+  if (w->kind == GUI_W_TREEVIEW) return w->tree_len;
+  if (w->kind == GUI_W_GRID) return w->grid_row_len;
+  return w->item_len;
 }
 
 int32_t mylang_gui_widget_get_selected(void* wp, int32_t id) {
@@ -1202,10 +1777,29 @@ int32_t mylang_gui_widget_get_selected(void* wp, int32_t id) {
   if (!w) return -1;
 #ifdef _WIN32
   if (w->hwnd) {
-    if (w->kind == GUI_W_SELECT)
+    if (w->kind == GUI_W_SELECT) {
       w->selected = (int32_t)SendMessageW(w->hwnd, CB_GETCURSEL, 0, 0);
-    else if (w->kind == GUI_W_LISTBOX)
+    } else if (w->kind == GUI_W_LISTBOX) {
       w->selected = (int32_t)SendMessageW(w->hwnd, LB_GETCURSEL, 0, 0);
+    } else if (w->kind == GUI_W_TREEVIEW) {
+      HTREEITEM hi =
+          (HTREEITEM)SendMessageW(w->hwnd, TVM_GETNEXTITEM, TVGN_CARET, 0);
+      if (hi) {
+        TVITEMW tvi;
+        memset(&tvi, 0, sizeof(tvi));
+        tvi.mask = TVIF_PARAM;
+        tvi.hItem = hi;
+        if (SendMessageW(w->hwnd, TVM_GETITEMW, 0, (LPARAM)&tvi)) {
+          int32_t nid = (int32_t)tvi.lParam;
+          w->selected = nid > 0 ? nid : -1;
+        }
+      } else {
+        w->selected = -1;
+      }
+    } else if (w->kind == GUI_W_GRID) {
+      w->selected = (int32_t)SendMessageW(w->hwnd, LVM_GETNEXTITEM, (WPARAM)-1,
+                                          LVNI_SELECTED);
+    }
   }
 #endif
   return w->selected;
@@ -1215,7 +1809,59 @@ void mylang_gui_widget_set_selected(void* wp, int32_t id, int32_t idx,
                                     int32_t fire_event) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   GuiWidget* w = gui_find_widget(win, id);
-  if (!w || (w->kind != GUI_W_SELECT && w->kind != GUI_W_LISTBOX)) return;
+  if (!w) return;
+  if (w->kind == GUI_W_TREEVIEW) {
+    if (idx <= 0) {
+      w->selected = -1;
+#ifdef _WIN32
+      if (w->hwnd) {
+        win->suppress_events++;
+        SendMessageW(w->hwnd, TVM_SELECTITEM, TVGN_CARET, 0);
+        win->suppress_events--;
+      }
+#endif
+      if (fire_event) gui_ev_push(win, id);
+      return;
+    }
+    GuiTreeNode* tn = gui_tree_find_node(w, idx);
+    if (!tn) return;
+    w->selected = tn->id;
+#ifdef _WIN32
+    if (w->hwnd && tn->hitem) {
+      win->suppress_events++;
+      SendMessageW(w->hwnd, TVM_SELECTITEM, TVGN_CARET, (LPARAM)tn->hitem);
+      win->suppress_events--;
+    }
+#endif
+    if (fire_event) gui_ev_push(win, id);
+    return;
+  }
+  if (w->kind == GUI_W_GRID) {
+    if (idx < -1 || idx >= w->grid_row_len) return;
+    w->selected = idx;
+#ifdef _WIN32
+    if (w->hwnd) {
+      win->suppress_events++;
+      LVITEMW clear_lvi;
+      memset(&clear_lvi, 0, sizeof(clear_lvi));
+      clear_lvi.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+      clear_lvi.state = 0;
+      SendMessageW(w->hwnd, LVM_SETITEMSTATE, (WPARAM)-1, (LPARAM)&clear_lvi);
+      if (idx >= 0) {
+        LVITEMW sel_lvi;
+        memset(&sel_lvi, 0, sizeof(sel_lvi));
+        sel_lvi.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+        sel_lvi.state = LVIS_SELECTED | LVIS_FOCUSED;
+        SendMessageW(w->hwnd, LVM_SETITEMSTATE, (WPARAM)idx, (LPARAM)&sel_lvi);
+        SendMessageW(w->hwnd, LVM_ENSUREVISIBLE, (WPARAM)idx, FALSE);
+      }
+      win->suppress_events--;
+    }
+#endif
+    if (fire_event) gui_ev_push(win, id);
+    return;
+  }
+  if (w->kind != GUI_W_SELECT && w->kind != GUI_W_LISTBOX) return;
   if (idx < -1 || idx >= w->item_len) return;
   w->selected = idx;
 #ifdef _WIN32
@@ -1235,6 +1881,17 @@ char* mylang_gui_widget_selected_text(void* wp, int32_t id) {
   GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
   if (!w) return gui_strdup("");
   int32_t idx = mylang_gui_widget_get_selected(wp, id);
+  if (w->kind == GUI_W_TREEVIEW) {
+    GuiTreeNode* tn = gui_tree_find_node(w, idx);
+    return gui_strdup((tn && tn->text) ? tn->text : "");
+  }
+  if (w->kind == GUI_W_GRID) {
+    if (idx < 0 || idx >= w->grid_row_len || w->grid_col_len <= 0) {
+      return gui_strdup("");
+    }
+    const char* s = w->grid_rows[idx].cells[0];
+    return gui_strdup(s ? s : "");
+  }
   if (idx < 0 || idx >= w->item_len) return gui_strdup("");
   return gui_strdup(w->items[idx] ? w->items[idx] : "");
 }
@@ -1396,7 +2053,11 @@ void mylang_gui_widget_submit(void* wp, int32_t id) {
 void mylang_gui_widget_double_click(void* wp, int32_t id) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   GuiWidget* w = gui_find_widget(win, id);
-  if (!w || !w->enabled || w->kind != GUI_W_LISTBOX) return;
+  if (!w || !w->enabled ||
+      (w->kind != GUI_W_LISTBOX && w->kind != GUI_W_TREEVIEW &&
+       w->kind != GUI_W_GRID)) {
+    return;
+  }
   gui_ev_push_ex(win, id, GUI_EVK_DBLCLICK);
 }
 
@@ -1512,11 +2173,27 @@ void mylang_gui_window_free(void* wp) {
   }
 #endif
   for (int32_t i = 0; i < win->w_len; ++i) {
-    mylang_free(win->widgets[i].text);
-    for (int32_t j = 0; j < win->widgets[i].item_len; ++j) {
-      mylang_free(win->widgets[i].items[j]);
+    GuiWidget* gw = &win->widgets[i];
+    mylang_free(gw->text);
+    for (int32_t j = 0; j < gw->item_len; ++j) {
+      mylang_free(gw->items[j]);
     }
-    mylang_free(win->widgets[i].items);
+    mylang_free(gw->items);
+    for (int32_t j = 0; j < gw->tree_len; ++j) {
+      mylang_free(gw->tree_nodes[j].text);
+    }
+    mylang_free(gw->tree_nodes);
+    for (int32_t c = 0; c < gw->grid_col_len; ++c) {
+      mylang_free(gw->grid_cols[c].title);
+    }
+    mylang_free(gw->grid_cols);
+    for (int32_t r = 0; r < gw->grid_row_len; ++r) {
+      for (int32_t c = 0; c < gw->grid_col_len; ++c) {
+        mylang_free(gw->grid_rows[r].cells[c]);
+      }
+      mylang_free(gw->grid_rows[r].cells);
+    }
+    mylang_free(gw->grid_rows);
   }
   for (int32_t i = 0; i < win->m_len; ++i) {
     mylang_free(win->menus[i].title);

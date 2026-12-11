@@ -1,7 +1,7 @@
 # Native GUI toolkit with Common Controls v6 + PerMonitorV2 DPI scaling,
 # UTF-16 Win32 controls, named arguments, default parameters, row/stack/stretch
-# layout, menu bar, status bar, timers, radio buttons, owned modal dialogs,
-# on_submit, on_double_click, on_resize, and on_close hooks.
+# layout, menu bar, status bar, timers, radio buttons, treeview, grid, owned
+# modal dialogs, on_submit, on_double_click, on_resize, and on_close hooks.
 # Import qualified: import lib.gui -> let win = gui.window(title: "App", width: 420, height: 320)
 
 extern def raw_win_new as "mylang_gui_window_new"(title: str, width: int, height: int, visible: bool, resizable: bool) -> ptr
@@ -45,6 +45,24 @@ extern def raw_add_listbox as "mylang_gui_add_listbox"(win: ptr, x: int, y: int,
 extern def raw_add_slider as "mylang_gui_add_slider"(win: ptr, min_v: int, max_v: int, val: int, x: int, y: int, w: int, h: int) -> int
 extern def raw_add_progress as "mylang_gui_add_progress"(win: ptr, min_v: int, max_v: int, val: int, x: int, y: int, w: int, h: int) -> int
 extern def raw_add_separator as "mylang_gui_add_separator"(win: ptr, x: int, y: int, w: int) -> int
+extern def raw_add_treeview as "mylang_gui_add_treeview"(win: ptr, x: int, y: int, w: int, h: int) -> int
+extern def raw_tree_add_node as "mylang_gui_tree_add_node"(win: ptr, id: int, parent_id: int, text: str) -> int
+extern def raw_tree_remove_node as "mylang_gui_tree_remove_node"(win: ptr, id: int, node_id: int) -> void
+extern def raw_tree_node_text as "mylang_gui_tree_node_text"(win: ptr, id: int, node_id: int) -> str
+extern def raw_tree_set_node_text as "mylang_gui_tree_set_node_text"(win: ptr, id: int, node_id: int, text: str) -> void
+extern def raw_tree_node_parent as "mylang_gui_tree_node_parent"(win: ptr, id: int, node_id: int) -> int
+extern def raw_tree_expand as "mylang_gui_tree_expand"(win: ptr, id: int, node_id: int, expanded: bool) -> void
+extern def raw_tree_is_expanded as "mylang_gui_tree_is_expanded"(win: ptr, id: int, node_id: int) -> bool
+extern def raw_add_grid as "mylang_gui_add_grid"(win: ptr, x: int, y: int, w: int, h: int) -> int
+extern def raw_grid_add_column as "mylang_gui_grid_add_column"(win: ptr, id: int, title: str, width: int) -> int
+extern def raw_grid_column_count as "mylang_gui_grid_column_count"(win: ptr, id: int) -> int
+extern def raw_grid_set_column_width as "mylang_gui_grid_set_column_width"(win: ptr, id: int, col: int, width: int) -> void
+extern def raw_grid_add_row as "mylang_gui_grid_add_row"(win: ptr, id: int) -> int
+extern def raw_grid_remove_row as "mylang_gui_grid_remove_row"(win: ptr, id: int, row: int) -> void
+extern def raw_grid_row_count as "mylang_gui_grid_row_count"(win: ptr, id: int) -> int
+extern def raw_grid_get_cell as "mylang_gui_grid_get_cell"(win: ptr, id: int, row: int, col: int) -> str
+extern def raw_grid_set_cell as "mylang_gui_grid_set_cell"(win: ptr, id: int, row: int, col: int, text: str) -> void
+extern def raw_grid_sort as "mylang_gui_grid_sort"(win: ptr, id: int, col: int, ascending: bool) -> void
 extern def raw_set_stretch as "mylang_gui_widget_set_stretch"(win: ptr, id: int, stretch: bool) -> void
 extern def raw_set_stretch_h as "mylang_gui_widget_set_stretch_h"(win: ptr, id: int, stretch_h: bool) -> void
 
@@ -355,6 +373,63 @@ def Window.separator(self, x: int = -1, y: int = -1, width: int = 280, stretch: 
   return Widget(self.handle, id)
 end
 
+def Window.treeview(
+  self,
+  x: int = -1,
+  y: int = -1,
+  width: int = 240,
+  height: int = 180,
+  stretch: bool = false,
+  stretch_h: bool = false,
+) -> Widget
+  let id = raw_add_treeview(self.handle, x, y, width, height)
+  if stretch
+    raw_set_stretch(self.handle, id, true)
+  end
+  if stretch_h
+    raw_set_stretch_h(self.handle, id, true)
+  end
+  return Widget(self.handle, id)
+end
+
+def Window.grid(
+  self,
+  columns: [str],
+  col_widths: [int] = [],
+  x: int = -1,
+  y: int = -1,
+  width: int = 420,
+  height: int = 180,
+  stretch: bool = false,
+  stretch_h: bool = false,
+) -> Widget
+  let id = raw_add_grid(self.handle, x, y, width, height)
+  if stretch
+    raw_set_stretch(self.handle, id, true)
+  end
+  if stretch_h
+    raw_set_stretch_h(self.handle, id, true)
+  end
+  let n = columns.len()
+  let def_w = 120
+  if n > 0
+    def_w = (width - 24) / n
+    if def_w < 60
+      def_w = 60
+    end
+  end
+  let i = 0
+  while i < n
+    let cw = def_w
+    if i < col_widths.len()
+      cw = col_widths[i]
+    end
+    raw_grid_add_column(self.handle, id, columns[i], cw)
+    i = i + 1
+  end
+  return Widget(self.handle, id)
+end
+
 def Window.on_click(self, w: Widget, cb: fn() -> void) -> void
   self.handlers[w.id] = cb
 end
@@ -553,4 +628,77 @@ end
 
 def Widget.double_click(self) -> void
   raw_double_click(self.win, self.id)
+end
+
+def Widget.add_node(self, text: str, parent: int = 0) -> int
+  return raw_tree_add_node(self.win, self.id, parent, text)
+end
+
+def Widget.remove_node(self, node_id: int) -> void
+  raw_tree_remove_node(self.win, self.id, node_id)
+end
+
+def Widget.node_text(self, node_id: int) -> str
+  return raw_tree_node_text(self.win, self.id, node_id)
+end
+
+def Widget.set_node_text(self, node_id: int, text: str) -> void
+  raw_tree_set_node_text(self.win, self.id, node_id, text)
+end
+
+def Widget.node_parent(self, node_id: int) -> int
+  return raw_tree_node_parent(self.win, self.id, node_id)
+end
+
+def Widget.expand(self, node_id: int, expanded: bool = true) -> void
+  raw_tree_expand(self.win, self.id, node_id, expanded)
+end
+
+def Widget.is_expanded(self, node_id: int) -> bool
+  return raw_tree_is_expanded(self.win, self.id, node_id)
+end
+
+def Widget.add_column(self, title: str, width: int = 120) -> int
+  return raw_grid_add_column(self.win, self.id, title, width)
+end
+
+def Widget.column_count(self) -> int
+  return raw_grid_column_count(self.win, self.id)
+end
+
+def Widget.set_column_width(self, col: int, width: int) -> void
+  raw_grid_set_column_width(self.win, self.id, col, width)
+end
+
+def Widget.add_row(self, cells: [str]) -> int
+  let row = raw_grid_add_row(self.win, self.id)
+  if row < 0
+    return -1
+  end
+  let i = 0
+  while i < cells.len()
+    raw_grid_set_cell(self.win, self.id, row, i, cells[i])
+    i = i + 1
+  end
+  return row
+end
+
+def Widget.remove_row(self, row: int) -> void
+  raw_grid_remove_row(self.win, self.id, row)
+end
+
+def Widget.row_count(self) -> int
+  return raw_grid_row_count(self.win, self.id)
+end
+
+def Widget.cell(self, row: int, col: int) -> str
+  return raw_grid_get_cell(self.win, self.id, row, col)
+end
+
+def Widget.set_cell(self, row: int, col: int, text: str) -> void
+  raw_grid_set_cell(self.win, self.id, row, col, text)
+end
+
+def Widget.sort_by(self, col: int, ascending: bool = true) -> void
+  raw_grid_sort(self.win, self.id, col, ascending)
 end

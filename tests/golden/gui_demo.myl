@@ -26,6 +26,8 @@ def main() -> int
   let vol = win.slider(min: 0, max: 100, value: 25)
   let prog = win.progress(min: 0, max: 100, value: 25)
   let _sep = win.separator(width: 260)
+  let tree = win.treeview(width: 200, height: 120)
+  let grid = win.grid(columns: ["Name", "Role", "Score"], col_widths: [100, 90, 60], width: 260, height: 120)
 
   win.begin_row(gap: 10)
   let inc_btn = win.button(text: "Increment", width: 110)
@@ -83,6 +85,41 @@ def main() -> int
     extra[3] = extra[3] + 1
   end)
 
+  # TreeView & Grid interactions
+  let tree_ev = [0, 0]
+  let grid_ev = [0, 0]
+  win.on_change(tree, fn() -> void
+    tree_ev[0] = tree_ev[0] + 1
+  end)
+  win.on_double_click(tree, fn() -> void
+    tree_ev[1] = tree_ev[1] + 1
+  end)
+  win.on_change(grid, fn() -> void
+    grid_ev[0] = grid_ev[0] + 1
+  end)
+  win.on_double_click(grid, fn() -> void
+    grid_ev[1] = grid_ev[1] + 1
+  end)
+
+  let n_root = tree.add_node("src")
+  let n_rt = tree.add_node("runtime", parent: n_root)
+  let n_gui = tree.add_node("mylang_gui.c", parent: n_rt)
+  let n_tmp = tree.add_node("temp", parent: n_root)
+  let _n_tmp_child = tree.add_node("scratch.c", parent: n_tmp)
+  tree.expand(n_root, true)
+  tree.set_node_text(n_gui, "gui.c")
+  tree.set_selected(n_gui, fire: true)
+  tree.double_click()
+  tree.remove_node(n_tmp)
+
+  let _r0 = grid.add_row(["Zoe", "Compiler", "95"])
+  let _r1 = grid.add_row(["Ada", "Runtime", "99"])
+  let _r2 = grid.add_row(["Ben", "Stdlib", "88"])
+  grid.set_cell(2, 2, "91")
+  grid.sort_by(0, ascending: true)
+  grid.set_selected(1, fire: true)
+  grid.double_click()
+
   let ticks = [0]
   let tid = win.set_interval(250, fn() -> void
     ticks[0] = ticks[0] + 1
@@ -120,6 +157,13 @@ def main() -> int
   print(f"checked={loud_cb.checked()} radio={r_opt1.checked()}/{r_opt2.checked()} theme={theme_sel.selected_text()} task={tasks.selected_text()}/{tasks.item_count()}")
   print(f"vol={vol.value()} prog={prog.value()} changes={changes[0]}")
   print(f"status={win.status()} size={win.width()}x{win.height()} ticks={ticks[0]} extra={extra[0]},{extra[1]},{extra[2]},{extra[3]}")
+  print(f"tree=nodes:{tree.item_count()} sel:{tree.selected_text()} parent:{tree.node_parent(n_gui)} exp:{tree.is_expanded(n_root)} ev:{tree_ev[0]},{tree_ev[1]}")
+  print(f"grid=cols:{grid.column_count()} rows:{grid.row_count()} sel:{grid.selected()}/{grid.selected_text()} cell:{grid.cell(1, 2)} ev:{grid_ev[0]},{grid_ev[1]}")
+  grid.remove_row(0)
+  let after_rm = grid.row_count()
+  grid.clear_items()
+  tree.clear_items()
+  print(f"cleared=tree:{tree.item_count()} grid_rm:{after_rm} grid:{grid.row_count()}")
 
   # Disable button: click should be ignored
   inc_btn.set_enabled(false)

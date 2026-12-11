@@ -1,0 +1,309 @@
+# Master-detail Project Explorer showcasing lib.gui TreeView & Grid controls (v0.30.0).
+# Exercises: TreeView (hierarchy, expand/collapse, add/rename/remove nodes, select,
+# double-click), Grid (columns, widths, add/remove rows, cell get/set, header click
+# sorting, programmatic sort_by, select, double-click), stretch/stretch_h split layout,
+# menu bar, and live status bar.
+#
+# Run:       mylangc run examples/gui_explorer.myl
+# Build app: mylangc build --gui examples/gui_explorer.myl -o out/gui_explorer.exe
+
+import lib.gui
+import lib.str
+
+def main() -> int
+  let win = gui.window(
+    title: "mylang Explorer — TreeView & Grid Demo",
+    width: 780,
+    height: 540,
+    resizable: true,
+  )
+  defer win.free()
+  win.set_padding(pad: 14, gap: 8)
+  win.set_min_size(680, 440)
+
+  let last_msg = ["Ready — click a tree node or grid column header"]
+
+  # --- Toolbar ---
+  win.begin_row(gap: 8)
+  let name_in = win.input(
+    text: "",
+    placeholder: "Enter node or row name...",
+    width: 250,
+    height: 26,
+  )
+  let add_node_btn = win.button(text: "Add Node", width: 88, height: 26)
+  let add_row_btn = win.button(text: "Add Row", width: 84, height: 26)
+  let status_btn = win.button(text: "Toggle Status", width: 104, height: 26)
+  let del_btn = win.button(text: "Delete Selected", width: 112, height: 26)
+  win.end_row()
+
+  let _sep = win.separator(width: 752, stretch: true)
+
+  # --- Split headers ---
+  win.begin_row(gap: 12)
+  let _tree_lbl = win.label("Project Hierarchy (TreeView):", width: 230, height: 22)
+  let grid_lbl = win.label("Files & Artifacts (Grid — click headers to sort):", width: 510, height: 22, stretch: true)
+  win.end_row()
+
+  # --- Main split pane: TreeView (left) + Grid (right) ---
+  win.begin_row(gap: 12)
+  let tree = win.treeview(width: 230, height: 400, stretch_h: true)
+  let grid = win.grid(
+    columns: ["Name", "Kind", "Lines", "Status"],
+    col_widths: [180, 95, 75, 130],
+    width: 510,
+    height: 400,
+    stretch: true,
+    stretch_h: true,
+  )
+  win.end_row()
+
+  # Track root folder node IDs for expand/collapse helpers & filtering
+  let n_root = tree.add_node("mylang")
+  let n_src = tree.add_node("src", parent: n_root)
+  let n_rt = tree.add_node("runtime", parent: n_src)
+  let n_lib = tree.add_node("lib", parent: n_root)
+  let n_ex = tree.add_node("examples", parent: n_root)
+  let n_docs = tree.add_node("docs", parent: n_root)
+
+  let _n_c1 = tree.add_node("codegen.cpp", parent: n_src)
+  let _n_c2 = tree.add_node("driver.cpp", parent: n_src)
+  let _n_r1 = tree.add_node("mylang_gui.c", parent: n_rt)
+  let _n_r2 = tree.add_node("mylang_rt.c", parent: n_rt)
+  let _n_l1 = tree.add_node("gui.myl", parent: n_lib)
+  let _n_l2 = tree.add_node("fs.myl", parent: n_lib)
+  let _n_e1 = tree.add_node("gui_showcase.myl", parent: n_ex)
+  let _n_e2 = tree.add_node("gui_explorer.myl", parent: n_ex)
+  let _n_d1 = tree.add_node("LANGUAGE.md", parent: n_docs)
+
+  tree.expand(n_root, true)
+  tree.expand(n_src, true)
+  tree.expand(n_rt, true)
+  tree.expand(n_lib, true)
+  tree.expand(n_ex, true)
+  tree.set_selected(n_root)
+
+  let refresh_status = fn() -> void
+    win.set_status(f"{last_msg[0]}  |  Nodes: {tree.item_count()}  |  Rows: {grid.row_count()}  |  {win.width()}x{win.height()}")
+  end
+
+  let populate_for_node = fn(nid: int) -> void
+    grid.clear_items()
+    if nid == n_src
+      let _r = grid.add_row(["codegen.cpp", "C++20", "3240", "Verified"])
+      let _r2 = grid.add_row(["driver.cpp", "C++20", "1180", "Verified"])
+      let _r3 = grid.add_row(["sema.cpp", "C++20", "2410", "Verified"])
+      let _r4 = grid.add_row(["parser.cpp", "C++20", "1890", "Verified"])
+      grid_lbl.set_text("src/ — Compiler Frontend & Codegen:")
+    elif nid == n_rt
+      let _r = grid.add_row(["mylang_gui.c", "C11", "2050", "Updated v0.30.0"])
+      let _r2 = grid.add_row(["mylang_rt.c", "C11", "1640", "Verified"])
+      let _r3 = grid.add_row(["mylang_net.c", "C11", "520", "Verified"])
+      grid_lbl.set_text("src/runtime/ — Native C Runtime:")
+    elif nid == n_lib
+      let _r = grid.add_row(["gui.myl", "Stdlib", "690", "Updated v0.30.0"])
+      let _r2 = grid.add_row(["fs.myl", "Stdlib", "210", "Verified"])
+      let _r3 = grid.add_row(["str.myl", "Stdlib", "380", "Verified"])
+      let _r4 = grid.add_row(["sys.myl", "Stdlib", "55", "v0.30.0"])
+      grid_lbl.set_text("lib/ — Standard Library Modules:")
+    elif nid == n_ex
+      let _r = grid.add_row(["gui_explorer.myl", "Example", "230", "New v0.30.0"])
+      let _r2 = grid.add_row(["gui_showcase.myl", "Example", "348", "Verified"])
+      let _r3 = grid.add_row(["gui_counter.myl", "Example", "95", "Verified"])
+      grid_lbl.set_text("examples/ — Native GUI Demos:")
+    elif nid == n_docs
+      let _r = grid.add_row(["LANGUAGE.md", "Docs", "580", "v0.30.0"])
+      grid_lbl.set_text("docs/ — Language Reference:")
+    else
+      let _r = grid.add_row(["mylang_gui.c", "C11", "2050", "Updated v0.30.0"])
+      let _r2 = grid.add_row(["gui.myl", "Stdlib", "690", "Updated v0.30.0"])
+      let _r3 = grid.add_row(["gui_explorer.myl", "Example", "230", "New v0.30.0"])
+      let _r4 = grid.add_row(["gui_showcase.myl", "Example", "348", "Verified"])
+      let _r5 = grid.add_row(["codegen.cpp", "C++20", "3240", "Verified"])
+      let _r6 = grid.add_row(["driver.cpp", "C++20", "1180", "Verified"])
+      grid_lbl.set_text(f"All Project Highlights ({tree.node_text(nid)}):")
+    end
+    if grid.row_count() > 0
+      grid.set_selected(0)
+    end
+  end
+
+  populate_for_node(n_root)
+
+  # --- Menus ---
+  let file_menu = win.add_menu("File")
+  let _m_reset = win.add_menu_item(file_menu, "Show All Highlights", fn() -> void
+    tree.set_selected(n_root)
+    populate_for_node(n_root)
+    last_msg[0] = "Showing all project highlights"
+    refresh_status()
+  end)
+  win.add_menu_separator(file_menu)
+  let _m_exit = win.add_menu_item(file_menu, "Exit", fn() -> void
+    win.close()
+  end)
+
+  let tree_menu = win.add_menu("Tree")
+  let _m_exp = win.add_menu_item(tree_menu, "Expand All Folders", fn() -> void
+    tree.expand(n_root, true)
+    tree.expand(n_src, true)
+    tree.expand(n_rt, true)
+    tree.expand(n_lib, true)
+    tree.expand(n_ex, true)
+    tree.expand(n_docs, true)
+    last_msg[0] = "Expanded all folders"
+    refresh_status()
+  end)
+  let _m_col = win.add_menu_item(tree_menu, "Collapse Subfolders", fn() -> void
+    tree.expand(n_src, false)
+    tree.expand(n_rt, false)
+    tree.expand(n_lib, false)
+    tree.expand(n_ex, false)
+    tree.expand(n_docs, false)
+    last_msg[0] = "Collapsed subfolders"
+    refresh_status()
+  end)
+
+  let grid_menu = win.add_menu("Grid")
+  let _m_s1 = win.add_menu_item(grid_menu, "Sort by Name (A-Z)", fn() -> void
+    grid.sort_by(0, ascending: true)
+    last_msg[0] = "Sorted grid by Name (ascending)"
+    refresh_status()
+  end)
+  let _m_s2 = win.add_menu_item(grid_menu, "Sort by Kind (A-Z)", fn() -> void
+    grid.sort_by(1, ascending: true)
+    last_msg[0] = "Sorted grid by Kind (ascending)"
+    refresh_status()
+  end)
+  win.add_menu_separator(grid_menu)
+  let _m_clr = win.add_menu_item(grid_menu, "Clear Grid Rows", fn() -> void
+    grid.clear_items()
+    last_msg[0] = "Cleared grid rows"
+    refresh_status()
+  end)
+
+  # --- Event wiring ---
+  win.on_change(tree, fn() -> void
+    let nid = tree.selected()
+    if nid > 0
+      populate_for_node(nid)
+      last_msg[0] = f"Tree selected: {tree.node_text(nid)}"
+      refresh_status()
+    end
+  end)
+
+  win.on_double_click(tree, fn() -> void
+    let nid = tree.selected()
+    if nid > 0
+      let pid = tree.node_parent(nid)
+      let pname = "(root)"
+      if pid > 0
+        pname = tree.node_text(pid)
+      end
+      win.alert("TreeView Node", f"Node: {tree.node_text(nid)}\nID: {nid}\nParent: {pname}")
+    end
+  end)
+
+  win.on_change(grid, fn() -> void
+    let r = grid.selected()
+    if r >= 0
+      last_msg[0] = f"Row {r + 1}: {grid.cell(r, 0)} ({grid.cell(r, 1)}, {grid.cell(r, 3)})"
+      refresh_status()
+    end
+  end)
+
+  win.on_double_click(grid, fn() -> void
+    let r = grid.selected()
+    if r >= 0
+      win.alert(
+        "Grid Row Details",
+        f"Name: {grid.cell(r, 0)}\nKind: {grid.cell(r, 1)}\nLines: {grid.cell(r, 2)}\nStatus: {grid.cell(r, 3)}",
+      )
+    end
+  end)
+
+  let do_add_node = fn() -> void
+    let label = str.trim(name_in.text())
+    if len(label) == 0
+      last_msg[0] = "Type a name in the input box first"
+      refresh_status()
+      name_in.focus()
+      return
+    end
+    let parent = tree.selected()
+    if parent <= 0
+      parent = n_root
+    end
+    let nid = tree.add_node(label, parent: parent)
+    tree.expand(parent, true)
+    tree.set_selected(nid)
+    name_in.set_text("")
+    last_msg[0] = f"Added node '{label}' under '{tree.node_text(parent)}'"
+    refresh_status()
+  end
+
+  let do_add_row = fn() -> void
+    let label = str.trim(name_in.text())
+    if len(label) == 0
+      last_msg[0] = "Type a name in the input box first"
+      refresh_status()
+      name_in.focus()
+      return
+    end
+    let r = grid.add_row([label, "Custom", "0", "Pending"])
+    grid.set_selected(r)
+    name_in.set_text("")
+    last_msg[0] = f"Added row '{label}'"
+    refresh_status()
+  end
+
+  win.on_click(add_node_btn, do_add_node)
+  win.on_click(add_row_btn, do_add_row)
+  win.on_submit(name_in, do_add_row)
+
+  win.on_click(status_btn, fn() -> void
+    let r = grid.selected()
+    if r < 0
+      last_msg[0] = "Select a grid row to toggle its status"
+      refresh_status()
+      return
+    end
+    let cur = grid.cell(r, 3)
+    if cur == "Done"
+      grid.set_cell(r, 3, "In Progress")
+    else
+      grid.set_cell(r, 3, "Done")
+    end
+    last_msg[0] = f"Updated '{grid.cell(r, 0)}' -> {grid.cell(r, 3)}"
+    refresh_status()
+  end)
+
+  win.on_click(del_btn, fn() -> void
+    let r = grid.selected()
+    if r >= 0
+      let rname = grid.cell(r, 0)
+      grid.remove_row(r)
+      last_msg[0] = f"Removed row '{rname}'"
+      refresh_status()
+      return
+    end
+    let nid = tree.selected()
+    if nid > 0 and nid != n_root
+      let nname = tree.node_text(nid)
+      tree.remove_node(nid)
+      last_msg[0] = f"Removed node '{nname}'"
+      refresh_status()
+    else
+      last_msg[0] = "Select a row or non-root tree node to delete"
+      refresh_status()
+    end
+  end)
+
+  win.on_resize(fn() -> void
+    refresh_status()
+  end)
+
+  refresh_status()
+  win.run()
+  return 0
+end

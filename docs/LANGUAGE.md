@@ -559,6 +559,13 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.30.0
+
+- Added native **TreeView** (`SysTreeView32`) and **Grid** (`SysListView32` report mode with full-row selection, gridlines, double buffering, and clickable column-header sorting) controls to `lib.gui` (`src/runtime/mylang_gui.c`, `lib/gui.myl`):
+  - `Window.treeview(...)` with `add_node`, `remove_node`, `node_text`, `set_node_text`, `node_parent`, `expand`, `is_expanded`, `selected`, `set_selected`, `selected_text`, `item_count`, `clear_items`, `on_change`, and `on_double_click`
+  - `Window.grid(columns, col_widths)` with `add_column`, `column_count`, `set_column_width`, `add_row`, `remove_row`, `row_count`, `cell`, `set_cell`, `sort_by`, `selected`, `set_selected`, `selected_text`, `item_count`, `clear_items`, `on_change`, `on_double_click`, and DPI-aware column width rescaling
+- Added master-detail demo `examples/gui_explorer.myl` (`build_gui_explorer` CTest) and expanded `tests/golden/gui_demo.myl` for full headless TreeView & Grid verification
+
 ### 0.29.1
 
 - Fixed `lib.gui` edge cases (`src/runtime/mylang_gui.c`, `lib/gui.myl`): `Window.close()` now destroys the Win32 HWND synchronously instead of lingering until `Window.free()`, `Window.add_menu` re-adjusts the initial window outer height with `bMenu = TRUE` so the menu bar never clips client widgets, radio groups now automatically set `WS_GROUP` on the first radio and on the following non-radio control, `gui_relayout_widgets` preserves original widget dimensions when toggling `set_stretch`/`set_stretch_h`, and added `Window.set_min_size(width, height)` (`WM_GETMINMAXINFO`)
