@@ -23,6 +23,8 @@ extern def raw_last_event_kind as "mylang_gui_last_event_kind"(win: ptr) -> int
 extern def raw_set_padding as "mylang_gui_set_padding"(win: ptr, pad: int, gap: int) -> void
 extern def raw_begin_row as "mylang_gui_begin_row"(win: ptr, gap: int) -> void
 extern def raw_end_row as "mylang_gui_end_row"(win: ptr) -> void
+extern def raw_begin_tab as "mylang_gui_begin_tab"(win: ptr, tab_id: int, page: int) -> void
+extern def raw_end_tab as "mylang_gui_end_tab"(win: ptr) -> void
 
 extern def raw_add_menu as "mylang_gui_add_menu"(win: ptr, title: str) -> int
 extern def raw_add_menu_item as "mylang_gui_add_menu_item"(win: ptr, menu_id: int, label: str) -> int
@@ -51,18 +53,23 @@ extern def raw_tree_remove_node as "mylang_gui_tree_remove_node"(win: ptr, id: i
 extern def raw_tree_node_text as "mylang_gui_tree_node_text"(win: ptr, id: int, node_id: int) -> str
 extern def raw_tree_set_node_text as "mylang_gui_tree_set_node_text"(win: ptr, id: int, node_id: int, text: str) -> void
 extern def raw_tree_node_parent as "mylang_gui_tree_node_parent"(win: ptr, id: int, node_id: int) -> int
+extern def raw_tree_node_child_count as "mylang_gui_tree_node_child_count"(win: ptr, id: int, node_id: int) -> int
 extern def raw_tree_expand as "mylang_gui_tree_expand"(win: ptr, id: int, node_id: int, expanded: bool) -> void
 extern def raw_tree_is_expanded as "mylang_gui_tree_is_expanded"(win: ptr, id: int, node_id: int) -> bool
 extern def raw_add_grid as "mylang_gui_add_grid"(win: ptr, x: int, y: int, w: int, h: int) -> int
 extern def raw_grid_add_column as "mylang_gui_grid_add_column"(win: ptr, id: int, title: str, width: int) -> int
 extern def raw_grid_column_count as "mylang_gui_grid_column_count"(win: ptr, id: int) -> int
 extern def raw_grid_set_column_width as "mylang_gui_grid_set_column_width"(win: ptr, id: int, col: int, width: int) -> void
+extern def raw_grid_set_column_title as "mylang_gui_grid_set_column_title"(win: ptr, id: int, col: int, title: str) -> void
 extern def raw_grid_add_row as "mylang_gui_grid_add_row"(win: ptr, id: int) -> int
 extern def raw_grid_remove_row as "mylang_gui_grid_remove_row"(win: ptr, id: int, row: int) -> void
 extern def raw_grid_row_count as "mylang_gui_grid_row_count"(win: ptr, id: int) -> int
 extern def raw_grid_get_cell as "mylang_gui_grid_get_cell"(win: ptr, id: int, row: int, col: int) -> str
 extern def raw_grid_set_cell as "mylang_gui_grid_set_cell"(win: ptr, id: int, row: int, col: int, text: str) -> void
 extern def raw_grid_sort as "mylang_gui_grid_sort"(win: ptr, id: int, col: int, ascending: bool) -> void
+extern def raw_add_groupbox as "mylang_gui_add_groupbox"(win: ptr, title: str, x: int, y: int, w: int, h: int) -> int
+extern def raw_add_tabs as "mylang_gui_add_tabs"(win: ptr, x: int, y: int, w: int, h: int) -> int
+extern def raw_tab_attach as "mylang_gui_tab_attach"(win: ptr, tab_id: int, page: int, child_id: int) -> void
 extern def raw_set_stretch as "mylang_gui_widget_set_stretch"(win: ptr, id: int, stretch: bool) -> void
 extern def raw_set_stretch_h as "mylang_gui_widget_set_stretch_h"(win: ptr, id: int, stretch_h: bool) -> void
 
@@ -80,6 +87,7 @@ extern def raw_set_selected as "mylang_gui_widget_set_selected"(win: ptr, id: in
 extern def raw_selected_text as "mylang_gui_widget_selected_text"(win: ptr, id: int) -> str
 extern def raw_set_enabled as "mylang_gui_widget_set_enabled"(win: ptr, id: int, enabled: bool) -> void
 extern def raw_set_visible as "mylang_gui_widget_set_visible"(win: ptr, id: int, visible: bool) -> void
+extern def raw_is_visible as "mylang_gui_widget_is_visible"(win: ptr, id: int) -> bool
 extern def raw_focus as "mylang_gui_widget_focus"(win: ptr, id: int) -> void
 extern def raw_click as "mylang_gui_widget_click"(win: ptr, id: int) -> void
 extern def raw_submit as "mylang_gui_widget_submit"(win: ptr, id: int) -> void
@@ -164,6 +172,14 @@ end
 
 def Window.end_row(self) -> void
   raw_end_row(self.handle)
+end
+
+def Window.begin_tab(self, tabs: Widget, page: int) -> void
+  raw_begin_tab(self.handle, tabs.id, page)
+end
+
+def Window.end_tab(self) -> void
+  raw_end_tab(self.handle)
 end
 
 def Window.add_menu(self, title: str) -> int
@@ -430,6 +446,53 @@ def Window.grid(
   return Widget(self.handle, id)
 end
 
+def Window.groupbox(
+  self,
+  title: str,
+  x: int = -1,
+  y: int = -1,
+  width: int = 320,
+  height: int = 120,
+  stretch: bool = false,
+  stretch_h: bool = false,
+) -> Widget
+  let id = raw_add_groupbox(self.handle, title, x, y, width, height)
+  if stretch
+    raw_set_stretch(self.handle, id, true)
+  end
+  if stretch_h
+    raw_set_stretch_h(self.handle, id, true)
+  end
+  return Widget(self.handle, id)
+end
+
+def Window.tabs(
+  self,
+  items: [str],
+  selected: int = 0,
+  x: int = -1,
+  y: int = -1,
+  width: int = 440,
+  height: int = 240,
+  stretch: bool = false,
+  stretch_h: bool = false,
+) -> Widget
+  let id = raw_add_tabs(self.handle, x, y, width, height)
+  if stretch
+    raw_set_stretch(self.handle, id, true)
+  end
+  if stretch_h
+    raw_set_stretch_h(self.handle, id, true)
+  end
+  for item in items
+    raw_add_item(self.handle, id, item)
+  end
+  if selected >= 0 and selected < items.len()
+    raw_set_selected(self.handle, id, selected, false)
+  end
+  return Widget(self.handle, id)
+end
+
 def Window.on_click(self, w: Widget, cb: fn() -> void) -> void
   self.handlers[w.id] = cb
 end
@@ -606,6 +669,10 @@ def Widget.set_visible(self, v: bool) -> void
   raw_set_visible(self.win, self.id, v)
 end
 
+def Widget.is_visible(self) -> bool
+  return raw_is_visible(self.win, self.id)
+end
+
 def Widget.set_stretch(self, v: bool) -> void
   raw_set_stretch(self.win, self.id, v)
 end
@@ -650,6 +717,10 @@ def Widget.node_parent(self, node_id: int) -> int
   return raw_tree_node_parent(self.win, self.id, node_id)
 end
 
+def Widget.node_child_count(self, node_id: int = 0) -> int
+  return raw_tree_node_child_count(self.win, self.id, node_id)
+end
+
 def Widget.expand(self, node_id: int, expanded: bool = true) -> void
   raw_tree_expand(self.win, self.id, node_id, expanded)
 end
@@ -668,6 +739,10 @@ end
 
 def Widget.set_column_width(self, col: int, width: int) -> void
   raw_grid_set_column_width(self.win, self.id, col, width)
+end
+
+def Widget.set_column_title(self, col: int, title: str) -> void
+  raw_grid_set_column_title(self.win, self.id, col, title)
 end
 
 def Widget.add_row(self, cells: [str]) -> int
@@ -701,4 +776,12 @@ end
 
 def Widget.sort_by(self, col: int, ascending: bool = true) -> void
   raw_grid_sort(self.win, self.id, col, ascending)
+end
+
+def Widget.add_tab(self, title: str) -> void
+  raw_add_item(self.win, self.id, title)
+end
+
+def Widget.attach(self, page: int, child: Widget) -> void
+  raw_tab_attach(self.win, self.id, page, child.id)
 end

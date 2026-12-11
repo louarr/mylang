@@ -28,6 +28,14 @@ def main() -> int
   let _sep = win.separator(width: 260)
   let tree = win.treeview(width: 200, height: 120)
   let grid = win.grid(columns: ["Name", "Role", "Score"], col_widths: [100, 90, 60], width: 260, height: 120)
+  let _grp = win.groupbox("Details", width: 260, height: 60)
+  let tabs = win.tabs(items: ["General", "Advanced"], selected: 0, width: 260, height: 100, stretch: true)
+  win.begin_tab(tabs, 0)
+  let tab0_lbl = win.label("Tab 0 body")
+  win.end_tab()
+  win.begin_tab(tabs, 1)
+  let tab1_lbl = win.label("Tab 1 body")
+  win.end_tab()
 
   win.begin_row(gap: 10)
   let inc_btn = win.button(text: "Increment", width: 110)
@@ -116,11 +124,20 @@ def main() -> int
   let _r1 = grid.add_row(["Ada", "Runtime", "100"])
   let _r2 = grid.add_row(["Ben", "Stdlib", "88"])
   grid.set_cell(2, 2, "91")
+  grid.set_column_title(2, "Points")
   grid.sort_by(2, ascending: true)
   let num_order = f"{grid.cell(0, 2)}<{grid.cell(1, 2)}<{grid.cell(2, 2)}"
   grid.sort_by(0, ascending: true)
   grid.set_selected(1, fire: true)
   grid.double_click()
+
+  let tab_vis_before = f"{tab0_lbl.is_visible()}/{tab1_lbl.is_visible()}"
+  let tab_changes = [0]
+  win.on_change(tabs, fn() -> void
+    tab_changes[0] = tab_changes[0] + 1
+  end)
+  tabs.set_selected(1, fire: true)
+  let tab_vis_after = f"{tab0_lbl.is_visible()}/{tab1_lbl.is_visible()}"
 
   let ticks = [0]
   let tid = win.set_interval(250, fn() -> void
@@ -159,8 +176,9 @@ def main() -> int
   print(f"checked={loud_cb.checked()} radio={r_opt1.checked()}/{r_opt2.checked()} theme={theme_sel.selected_text()} task={tasks.selected_text()}/{tasks.item_count()}")
   print(f"vol={vol.value()} prog={prog.value()} changes={changes[0]}")
   print(f"status={win.status()} size={win.width()}x{win.height()} ticks={ticks[0]} extra={extra[0]},{extra[1]},{extra[2]},{extra[3]}")
-  print(f"tree=nodes:{tree.item_count()} sel:{tree.selected_text()} parent:{tree.node_parent(n_gui)} exp:{tree.is_expanded(n_root)} ev:{tree_ev[0]},{tree_ev[1]}")
+  print(f"tree=nodes:{tree.item_count()} sel:{tree.selected_text()} parent:{tree.node_parent(n_gui)} children:{tree.node_child_count(n_root)} exp:{tree.is_expanded(n_root)} ev:{tree_ev[0]},{tree_ev[1]}")
   print(f"grid=cols:{grid.column_count()} rows:{grid.row_count()} sel:{grid.selected()}/{grid.selected_text()} cell:{grid.cell(1, 2)} num:{num_order} ev:{grid_ev[0]},{grid_ev[1]}")
+  print(f"tabs=sel:{tabs.selected()}/{tabs.selected_text()} vis:{tab_vis_before}->{tab_vis_after} ev:{tab_changes[0]}")
   grid.remove_row(0)
   let after_rm = grid.row_count()
   grid.clear_items()

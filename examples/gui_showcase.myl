@@ -39,6 +39,7 @@ def main() -> int
     placeholder: "Type a new task and press Enter or click Add...",
     width: 356,
     height: 26,
+    stretch: true,
   )
   let add_btn = win.button(text: "Add Task", width: 92, height: 26)
   let clear_btn = win.button(text: "Clear All", width: 84, height: 26)

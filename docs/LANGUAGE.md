@@ -559,6 +559,15 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.31.0
+
+- Upgraded `lib.gui` layout & containers (`src/runtime/mylang_gui.c`, `lib/gui.myl`):
+  - **Flex Row Layout**: `begin_row` / `end_row` now tracks row membership (`row_id`) and distributes remaining horizontal space evenly across any `stretch: true` widgets in the row while keeping sibling fixed-width controls pinned cleanly without overlap
+  - **Native `TabControl`** (`WC_TABCONTROLW` + `ICC_TAB_CLASSES`): `Window.tabs(items, selected, ...)`, `Window.begin_tab(tabs, page)` / `Window.end_tab()`, `Widget.attach(page, child)`, `Widget.add_tab(title)`, `TCN_SELCHANGE` notifications, automatic page visibility toggling, and inner-margin relayout for stretching tab children
+  - **Native `GroupBox`** (`BS_GROUPBOX` with `WS_CLIPSIBLINGS`): `Window.groupbox(title, ...)`
+  - Added `Widget.is_visible()`, `Widget.node_child_count(node_id)` for TreeView, and `Widget.set_column_title(col, title)` for Grid
+  - Enabled flex-stretching toolbar inputs in `examples/gui_showcase.myl` and `examples/gui_explorer.myl`, and expanded `tests/golden/gui_demo.myl`
+
 ### 0.30.1
 
 - Hardened & polished `lib.gui` (`src/runtime/mylang_gui.c`):

@@ -30,6 +30,7 @@ def main() -> int
     placeholder: "Enter node or row name...",
     width: 250,
     height: 26,
+    stretch: true,
   )
   let add_node_btn = win.button(text: "Add Node", width: 88, height: 26)
   let add_row_btn = win.button(text: "Add Row", width: 84, height: 26)

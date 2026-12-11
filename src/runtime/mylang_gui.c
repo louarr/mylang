@@ -55,7 +55,9 @@ typedef enum {
   GUI_W_SEPARATOR = 10,
   GUI_W_RADIO = 11,
   GUI_W_TREEVIEW = 12,
-  GUI_W_GRID = 13
+  GUI_W_GRID = 13,
+  GUI_W_GROUPBOX = 14,
+  GUI_W_TABS = 15
 } GuiWidgetKind;
 
 typedef struct {
@@ -125,6 +127,10 @@ typedef struct {
   int32_t grid_row_cap;
   int32_t grid_sort_col;
   int32_t grid_sort_asc;
+  int32_t row_id;
+  int32_t row_gap;
+  int32_t tab_owner_id;
+  int32_t tab_page;
   int32_t x, y, w, h;
 #ifdef _WIN32
   HWND hwnd;
@@ -157,6 +163,12 @@ typedef struct {
   int32_t row_x;
   int32_t row_gap;
   int32_t row_max_h;
+  int32_t next_row_id;
+  int32_t current_row_id;
+  int32_t active_tab_id;
+  int32_t active_tab_page;
+  int32_t saved_pad;
+  int32_t saved_cursor_y;
   GuiWidget* widgets;
   int32_t w_len;
   int32_t w_cap;
@@ -253,6 +265,20 @@ static GuiTreeNode* gui_tree_find_node(GuiWidget* w, int32_t node_id) {
     if (w->tree_nodes[i].id == node_id) return &w->tree_nodes[i];
   }
   return NULL;
+}
+
+static void gui_sync_tab_visibility(MylangGuiWindow* win, GuiWidget* tw) {
+  if (!win || !tw || tw->kind != GUI_W_TABS) return;
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* gw = &win->widgets[i];
+    if (gw->tab_owner_id == tw->id) {
+      int32_t vis = (gw->tab_page == tw->selected) ? 1 : 0;
+      gw->visible = vis;
+#ifdef _WIN32
+      if (gw->hwnd) ShowWindow(gw->hwnd, vis ? SW_SHOW : SW_HIDE);
+#endif
+    }
+  }
 }
 
 void mylang_gui_grid_sort(void* wp, int32_t id, int32_t col, int32_t ascending);
@@ -417,23 +443,111 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
     }
   }
   int32_t avail_h = client_h - status_h;
+  if (win->w_len <= 0) return;
+
+  int32_t* rx = (int32_t*)mylang_alloc((size_t)win->w_len * sizeof(int32_t));
+  int32_t* ry = (int32_t*)mylang_alloc((size_t)win->w_len * sizeof(int32_t));
+  int32_t* rw = (int32_t*)mylang_alloc((size_t)win->w_len * sizeof(int32_t));
+  int32_t* rh = (int32_t*)mylang_alloc((size_t)win->w_len * sizeof(int32_t));
+  uint8_t* row_done = (uint8_t*)mylang_calloc((size_t)win->w_len, 1);
+  if (!rx || !ry || !rw || !rh || !row_done) exit(1);
+
+  /* Pass 1: base bounds (handles top-level widgets and TabControls first). */
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* gw = &win->widgets[i];
+    rx[i] = gw->x;
+    ry[i] = gw->y;
+    rw[i] = gw->w;
+    rh[i] = gw->h;
+    int32_t right_edge = client_w - win->pad;
+    int32_t bottom_edge = avail_h - win->pad;
+    if (gw->tab_owner_id > 0) {
+      for (int32_t t = 0; t < i; ++t) {
+        if (win->widgets[t].id == gw->tab_owner_id) {
+          right_edge = rx[t] + rw[t] - 12;
+          bottom_edge = ry[t] + rh[t] - 12;
+          break;
+        }
+      }
+    }
+    if (gw->stretch && gw->row_id == 0) {
+      rw[i] = right_edge - rx[i];
+      if (rw[i] < 40) rw[i] = 40;
+    }
+    if (gw->stretch_h) {
+      rh[i] = bottom_edge - ry[i];
+      if (rh[i] < 32) rh[i] = 32;
+    }
+  }
+
+  /* Pass 2: flex rows (rows with >= 1 stretch widget share remaining width). */
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* first = &win->widgets[i];
+    if (first->row_id <= 0 || row_done[i]) continue;
+    int32_t rid = first->row_id;
+    int32_t rgap = first->row_gap;
+    int32_t left_edge = win->pad;
+    int32_t right_edge = client_w - win->pad;
+    if (first->tab_owner_id > 0) {
+      for (int32_t t = 0; t < win->w_len; ++t) {
+        if (win->widgets[t].id == first->tab_owner_id) {
+          left_edge = rx[t] + 12;
+          right_edge = rx[t] + rw[t] - 12;
+          break;
+        }
+      }
+    }
+    int32_t count = 0;
+    int32_t stretch_count = 0;
+    int32_t fixed_w = 0;
+    for (int32_t j = i; j < win->w_len; ++j) {
+      if (win->widgets[j].row_id == rid) {
+        row_done[j] = 1;
+        count++;
+        if (win->widgets[j].stretch)
+          stretch_count++;
+        else
+          fixed_w += win->widgets[j].w;
+      }
+    }
+    if (stretch_count > 0 && count > 0) {
+      int32_t total_gaps = (count - 1) * rgap;
+      int32_t avail_w = (right_edge - left_edge) - fixed_w - total_gaps;
+      int32_t flex_w = avail_w / stretch_count;
+      int32_t rem = avail_w - flex_w * stretch_count;
+      if (flex_w < 40) {
+        flex_w = 40;
+        rem = 0;
+      }
+      int32_t cur_x = left_edge;
+      int32_t seen_stretch = 0;
+      for (int32_t j = i; j < win->w_len; ++j) {
+        if (win->widgets[j].row_id != rid) continue;
+        rx[j] = cur_x;
+        if (win->widgets[j].stretch) {
+          seen_stretch++;
+          rw[j] = flex_w + (seen_stretch == stretch_count ? rem : 0);
+        } else {
+          rw[j] = win->widgets[j].w;
+        }
+        cur_x += rw[j] + rgap;
+      }
+    }
+  }
+
   for (int32_t i = 0; i < win->w_len; ++i) {
     GuiWidget* gw = &win->widgets[i];
     if (!gw->hwnd) continue;
-    int32_t eff_w = gw->w;
-    int32_t eff_h = gw->h;
-    if (gw->stretch) {
-      eff_w = client_w - gw->x - win->pad;
-      if (eff_w < 40) eff_w = 40;
-    }
-    if (gw->stretch_h) {
-      eff_h = avail_h - gw->y - win->pad;
-      if (eff_h < 32) eff_h = 32;
-    }
-    int32_t win32_h = (gw->kind == GUI_W_SELECT) ? (eff_h + 180) : eff_h;
-    MoveWindow(gw->hwnd, gui_scale(win, gw->x), gui_scale(win, gw->y),
-               gui_scale(win, eff_w), gui_scale(win, win32_h), TRUE);
+    int32_t win32_h = (gw->kind == GUI_W_SELECT) ? (rh[i] + 180) : rh[i];
+    MoveWindow(gw->hwnd, gui_scale(win, rx[i]), gui_scale(win, ry[i]),
+               gui_scale(win, rw[i]), gui_scale(win, win32_h), TRUE);
   }
+
+  mylang_free(rx);
+  mylang_free(ry);
+  mylang_free(rw);
+  mylang_free(rh);
+  mylang_free(row_done);
 }
 
 static GuiWidget* gui_find_by_hwnd(MylangGuiWindow* win, HWND h) {
@@ -555,6 +669,13 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
         int32_t asc = (w->grid_sort_col == col) ? !w->grid_sort_asc : 1;
         mylang_gui_grid_sort(win, w->id, col, asc);
       }
+    } else if (w->kind == GUI_W_TABS) {
+      if (hdr->code == TCN_SELCHANGE) {
+        int32_t sel = (int32_t)SendMessageW(w->hwnd, TCM_GETCURSEL, 0, 0);
+        w->selected = sel;
+        gui_sync_tab_visibility(win, w);
+        gui_ev_push(win, w->id);
+      }
     }
     return 0;
   }
@@ -674,6 +795,7 @@ void* mylang_gui_window_new(const char* title, int32_t width, int32_t height,
   win->resizable = resizable ? 1 : 0;
   win->next_id = 100;
   win->next_timer_id = 1;
+  win->next_row_id = 1;
   win->pad = 16;
   win->gap = 10;
   win->cursor_y = 16;
@@ -686,7 +808,7 @@ void* mylang_gui_window_new(const char* title, int32_t width, int32_t height,
       INITCOMMONCONTROLSEX icc;
       icc.dwSize = sizeof(icc);
       icc.dwICC = ICC_STANDARD_CLASSES | ICC_BAR_CLASSES | ICC_PROGRESS_CLASS |
-                  ICC_TREEVIEW_CLASSES | ICC_LISTVIEW_CLASSES;
+                  ICC_TREEVIEW_CLASSES | ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES;
       InitCommonControlsEx(&icc);
       g_gui_comctl_init = 1;
     }
@@ -841,6 +963,7 @@ void mylang_gui_begin_row(void* wp, int32_t gap) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   if (!win) return;
   win->in_row = 1;
+  win->current_row_id = win->next_row_id++;
   win->row_x = win->pad;
   win->row_gap = gap >= 0 ? gap : win->gap;
   win->row_max_h = 0;
@@ -850,10 +973,36 @@ void mylang_gui_end_row(void* wp) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   if (!win || !win->in_row) return;
   win->in_row = 0;
+  win->current_row_id = 0;
   if (win->row_max_h > 0) {
     win->cursor_y += win->row_max_h + win->gap;
   }
   win->row_max_h = 0;
+}
+
+void mylang_gui_begin_tab(void* wp, int32_t tab_id, int32_t page_idx) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* tw = gui_find_widget(win, tab_id);
+  if (!win || !tw || tw->kind != GUI_W_TABS) return;
+  if (win->in_row) mylang_gui_end_row(wp);
+  if (win->active_tab_id == 0) {
+    win->saved_pad = win->pad;
+    win->saved_cursor_y = win->cursor_y;
+  }
+  win->active_tab_id = tw->id;
+  win->active_tab_page = page_idx;
+  win->pad = tw->x + 12;
+  win->cursor_y = tw->y + 32;
+}
+
+void mylang_gui_end_tab(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || win->active_tab_id == 0) return;
+  if (win->in_row) mylang_gui_end_row(wp);
+  win->pad = win->saved_pad;
+  win->cursor_y = win->saved_cursor_y;
+  win->active_tab_id = 0;
+  win->active_tab_page = 0;
 }
 
 /* Menu bar */
@@ -1054,6 +1203,16 @@ static GuiWidget* gui_alloc_widget(MylangGuiWindow* win, GuiWidgetKind kind,
   gw->enabled = 1;
   gw->visible = 1;
   gw->selected = -1;
+  gw->row_id = (x >= 0 && win->in_row) ? win->current_row_id : 0;
+  gw->row_gap = (gw->row_id > 0) ? win->row_gap : 0;
+  if (win->active_tab_id > 0 && kind != GUI_W_TABS) {
+    gw->tab_owner_id = win->active_tab_id;
+    gw->tab_page = win->active_tab_page;
+    GuiWidget* tw = gui_find_widget(win, win->active_tab_id);
+    if (tw && gw->tab_page != tw->selected) {
+      gw->visible = 0;
+    }
+  }
   gw->x = x;
   gw->y = y;
   gw->w = eff_w;
@@ -1066,6 +1225,7 @@ static void gui_create_win32_ctrl(MylangGuiWindow* win, GuiWidget* gw,
                                   const wchar_t* cls, DWORD style,
                                   DWORD ex_style, int32_t win32_h) {
   if (!win->hwnd) return;
+  if (!gw->visible) style &= ~(DWORD)WS_VISIBLE;
   if (gw->kind != GUI_W_RADIO && win->w_len >= 2 &&
       win->widgets[win->w_len - 2].kind == GUI_W_RADIO) {
     style |= WS_GROUP;
@@ -1429,6 +1589,17 @@ int32_t mylang_gui_tree_node_parent(void* wp, int32_t id, int32_t node_id) {
   return tn ? tn->parent_id : -1;
 }
 
+int32_t mylang_gui_tree_node_child_count(void* wp, int32_t id,
+                                         int32_t node_id) {
+  GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
+  if (!w || w->kind != GUI_W_TREEVIEW || node_id < 0) return 0;
+  int32_t count = 0;
+  for (int32_t i = 0; i < w->tree_len; ++i) {
+    if (w->tree_nodes[i].parent_id == node_id) count++;
+  }
+  return count;
+}
+
 void mylang_gui_tree_expand(void* wp, int32_t id, int32_t node_id,
                             int32_t expanded) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
@@ -1545,6 +1716,26 @@ void mylang_gui_grid_set_column_width(void* wp, int32_t id, int32_t col,
   if (w->hwnd) {
     SendMessageW(w->hwnd, LVM_SETCOLUMNWIDTH, (WPARAM)col,
                  (LPARAM)gui_scale(win, width));
+  }
+#endif
+}
+
+void mylang_gui_grid_set_column_title(void* wp, int32_t id, int32_t col,
+                                      const char* title) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* w = gui_find_widget(win, id);
+  if (!w || w->kind != GUI_W_GRID || col < 0 || col >= w->grid_col_len) return;
+  mylang_free(w->grid_cols[col].title);
+  w->grid_cols[col].title = gui_strdup(title ? title : "");
+#ifdef _WIN32
+  if (w->hwnd) {
+    wchar_t* wt = gui_utf8_to_wide(w->grid_cols[col].title);
+    LVCOLUMNW lvc;
+    memset(&lvc, 0, sizeof(lvc));
+    lvc.mask = LVCF_TEXT;
+    lvc.pszText = wt;
+    SendMessageW(w->hwnd, LVM_SETCOLUMNW, (WPARAM)col, (LPARAM)&lvc);
+    mylang_free(wt);
   }
 #endif
 }
@@ -1780,6 +1971,47 @@ void mylang_gui_widget_set_stretch(void* wp, int32_t id, int32_t stretch) {
 #endif
 }
 
+int32_t mylang_gui_add_groupbox(void* wp, const char* title, int32_t x,
+                                int32_t y, int32_t w, int32_t h) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_alloc_widget(win, GUI_W_GROUPBOX, title, x, y, w, h);
+  if (!gw) return 0;
+#ifdef _WIN32
+  gui_create_win32_ctrl(win, gw, L"BUTTON",
+                        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | BS_GROUPBOX,
+                        0, gw->h);
+#endif
+  return gw->id;
+}
+
+int32_t mylang_gui_add_tabs(void* wp, int32_t x, int32_t y, int32_t w,
+                            int32_t h) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_alloc_widget(win, GUI_W_TABS, "", x, y, w, h);
+  if (!gw) return 0;
+#ifdef _WIN32
+  gui_create_win32_ctrl(
+      win, gw, WC_TABCONTROLW,
+      WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS, 0, gw->h);
+#endif
+  return gw->id;
+}
+
+void mylang_gui_tab_attach(void* wp, int32_t tab_id, int32_t page_idx,
+                           int32_t child_id) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* tw = gui_find_widget(win, tab_id);
+  GuiWidget* cw = gui_find_widget(win, child_id);
+  if (!tw || !cw || tw->kind != GUI_W_TABS || cw->id == tw->id) return;
+  cw->tab_owner_id = tw->id;
+  cw->tab_page = page_idx;
+  int32_t vis = (page_idx == tw->selected) ? 1 : 0;
+  cw->visible = vis;
+#ifdef _WIN32
+  if (cw->hwnd) ShowWindow(cw->hwnd, vis ? SW_SHOW : SW_HIDE);
+#endif
+}
+
 void mylang_gui_widget_set_stretch_h(void* wp, int32_t id, int32_t stretch_h) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   GuiWidget* w = gui_find_widget(win, id);
@@ -1792,7 +2024,10 @@ void mylang_gui_widget_set_stretch_h(void* wp, int32_t id, int32_t stretch_h) {
 
 void mylang_gui_widget_add_item(void* wp, int32_t id, const char* item) {
   GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
-  if (!w || (w->kind != GUI_W_SELECT && w->kind != GUI_W_LISTBOX)) return;
+  if (!w || (w->kind != GUI_W_SELECT && w->kind != GUI_W_LISTBOX &&
+             w->kind != GUI_W_TABS)) {
+    return;
+  }
   if (w->item_len >= w->item_cap) {
     int32_t ncap = w->item_cap == 0 ? 8 : (w->item_cap * 1618 + 999) / 1000;
     if (ncap <= w->item_cap) ncap = w->item_cap + 4;
@@ -1802,17 +2037,28 @@ void mylang_gui_widget_add_item(void* wp, int32_t id, const char* item) {
     w->items = ni;
     w->item_cap = ncap;
   }
+  int32_t idx = w->item_len;
   char* cp = gui_strdup(item ? item : "");
   w->items[w->item_len++] = cp;
+  if (w->kind == GUI_W_TABS && w->selected < 0) w->selected = 0;
 #ifdef _WIN32
   if (w->hwnd) {
     wchar_t* witem = gui_utf8_to_wide(cp);
-    if (w->kind == GUI_W_SELECT)
+    if (w->kind == GUI_W_SELECT) {
       SendMessageW(w->hwnd, CB_ADDSTRING, 0, (LPARAM)witem);
-    else
+    } else if (w->kind == GUI_W_LISTBOX) {
       SendMessageW(w->hwnd, LB_ADDSTRING, 0, (LPARAM)witem);
+    } else if (w->kind == GUI_W_TABS) {
+      TCITEMW tci;
+      memset(&tci, 0, sizeof(tci));
+      tci.mask = TCIF_TEXT;
+      tci.pszText = witem;
+      SendMessageW(w->hwnd, TCM_INSERTITEMW, (WPARAM)idx, (LPARAM)&tci);
+    }
     mylang_free(witem);
   }
+#else
+  (void)idx;
 #endif
 }
 
@@ -1853,7 +2099,10 @@ void mylang_gui_widget_clear_items(void* wp, int32_t id) {
 #endif
     return;
   }
-  if (w->kind != GUI_W_SELECT && w->kind != GUI_W_LISTBOX) return;
+  if (w->kind != GUI_W_SELECT && w->kind != GUI_W_LISTBOX &&
+      w->kind != GUI_W_TABS) {
+    return;
+  }
   for (int32_t i = 0; i < w->item_len; ++i) mylang_free(w->items[i]);
   w->item_len = 0;
   w->selected = -1;
@@ -1861,10 +2110,13 @@ void mylang_gui_widget_clear_items(void* wp, int32_t id) {
   if (w->hwnd) {
     if (w->kind == GUI_W_SELECT)
       SendMessageW(w->hwnd, CB_RESETCONTENT, 0, 0);
-    else
+    else if (w->kind == GUI_W_LISTBOX)
       SendMessageW(w->hwnd, LB_RESETCONTENT, 0, 0);
+    else if (w->kind == GUI_W_TABS)
+      SendMessageW(w->hwnd, TCM_DELETEALLITEMS, 0, 0);
   }
 #endif
+  if (w->kind == GUI_W_TABS) gui_sync_tab_visibility(win, w);
 }
 
 int32_t mylang_gui_widget_item_count(void* wp, int32_t id) {
@@ -1902,6 +2154,8 @@ int32_t mylang_gui_widget_get_selected(void* wp, int32_t id) {
     } else if (w->kind == GUI_W_GRID) {
       w->selected = (int32_t)SendMessageW(w->hwnd, LVM_GETNEXTITEM, (WPARAM)-1,
                                           LVNI_SELECTED);
+    } else if (w->kind == GUI_W_TABS) {
+      w->selected = (int32_t)SendMessageW(w->hwnd, TCM_GETCURSEL, 0, 0);
     }
   }
 #endif
@@ -1964,7 +2218,10 @@ void mylang_gui_widget_set_selected(void* wp, int32_t id, int32_t idx,
     if (fire_event) gui_ev_push(win, id);
     return;
   }
-  if (w->kind != GUI_W_SELECT && w->kind != GUI_W_LISTBOX) return;
+  if (w->kind != GUI_W_SELECT && w->kind != GUI_W_LISTBOX &&
+      w->kind != GUI_W_TABS) {
+    return;
+  }
   if (idx < -1 || idx >= w->item_len) return;
   w->selected = idx;
 #ifdef _WIN32
@@ -1972,11 +2229,14 @@ void mylang_gui_widget_set_selected(void* wp, int32_t id, int32_t idx,
     win->suppress_events++;
     if (w->kind == GUI_W_SELECT)
       SendMessageW(w->hwnd, CB_SETCURSEL, (WPARAM)idx, 0);
-    else
+    else if (w->kind == GUI_W_LISTBOX)
       SendMessageW(w->hwnd, LB_SETCURSEL, (WPARAM)idx, 0);
+    else if (w->kind == GUI_W_TABS)
+      SendMessageW(w->hwnd, TCM_SETCURSEL, (WPARAM)idx, 0);
     win->suppress_events--;
   }
 #endif
+  if (w->kind == GUI_W_TABS) gui_sync_tab_visibility(win, w);
   if (fire_event) gui_ev_push(win, id);
 }
 
@@ -2121,6 +2381,11 @@ void mylang_gui_widget_set_visible(void* wp, int32_t id, int32_t visible) {
 #ifdef _WIN32
   if (w->hwnd) ShowWindow(w->hwnd, w->visible ? SW_SHOW : SW_HIDE);
 #endif
+}
+
+int32_t mylang_gui_widget_is_visible(void* wp, int32_t id) {
+  GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
+  return w ? w->visible : 0;
 }
 
 void mylang_gui_widget_focus(void* wp, int32_t id) {
