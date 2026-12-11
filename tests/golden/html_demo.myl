@@ -4,7 +4,7 @@ def main() -> int
   let win = gui.window(title: "HTML Lite Test", width: 520, height: 380, visible: false)
   defer win.free()
 
-  let doc = "<h1 style=\"color: #0067C0;\">Title &amp; Intro</h1><p>Hello <b>bold</b>, <i>italic</i>, <span style=\"color: crimson; background-color: lightyellow; font-size: 16px;\">styled</span>, and <a href=\"https://example.org/docs\">Docs Link</a>.</p><blockquote>Quoted <code>code</code> block</blockquote><hr><table border=\"1\" cellpadding=\"6\" width=\"100%\"><tr><th>Name</th><th style=\"text-align: right;\">Score</th></tr><tr><td>Alpha</td><td style=\"text-align: right;\">98</td></tr><tr><td colspan=\"2\" style=\"text-align: center;\">Total</td></tr></table><ul><li>First</li><li>Second</li></ul>"
+  let doc = "<h1 style=\"color: #0067C0;\">Title &amp; Intro</h1><p>Hello <b>bold</b>, <i>italic</i>, <span style=\"color: crimson; background-color: lightyellow; font-size: 16px;\">styled</span>, and <a href=\"https://example.org/docs\">Docs Link</a>.</p><div style=\"background-color: #F8FAFC; border: 1px solid #CBD5E1; padding: 10px;\"><h3>Nested Card</h3><p>Card body text</p></div><blockquote>Quoted <code>code</code> block</blockquote><img src=\"nonexistent_preview.png\" width=\"180\" height=\"60\" alt=\"Preview Banner\" style=\"border: 1px solid #94A3B8;\"><hr><table border=\"1\" cellpadding=\"6\" width=\"100%\"><tr><th>Group</th><th>Name</th><th style=\"text-align: right;\">Score</th></tr><tr><td rowspan=\"2\" style=\"background-color: #F1F5F9;\"><b>Core</b></td><td>https://example.org/very/long/unbroken/path/segment/for/wrapping</td><td style=\"text-align: right;\">98</td></tr><tr><td>Second Row</td><td style=\"text-align: right;\">95</td></tr><tr><td colspan=\"3\" style=\"text-align: center;\">Total</td></tr></table><pre>let wide_line = \"0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789\"</pre><ul><li>First</li><li>Second</li></ul>"
 
   let hv = win.html_view(html: doc, width: 460, height: 280, bg: "#FFFFFF")
   let clicked = [""]
@@ -16,17 +16,22 @@ def main() -> int
   let t1 = hv.table_count()
   let l1 = hv.link_count()
   let h1 = hv.content_height()
+  let w1 = hv.content_width()
 
   let sim_ok = hv.sim_link(0)
   win.run()
   let link1 = clicked[0]
+
+  hv.sim_select(10, 10, 400, 45)
+  let sel = hv.selected_text()
 
   hv.scroll_to(40)
   hv.set_html("<p>Short <a href=\"#home\">Home</a></p>")
   let b2 = hv.block_count()
   let t2 = hv.table_count()
   let h2 = hv.content_height()
+  let w2 = hv.content_width()
 
-  print(f"b1={b1 >= 5} t1={t1 == 1} l1={l1 == 1} h1={h1 > 120} sim={sim_ok} link={link1} b2={b2 == 1} t2={t2 == 0} h2={h2 < h1}")
+  print(f"b1={b1 >= 6} t1={t1 == 1} l1={l1 == 1} h1={h1 > 120} w1={w1 > 460} sim={sim_ok} link={link1} sel={len(sel) > 0} b2={b2 == 1} t2={t2 == 0} h2={h2 < h1} w2={w2 <= 460}")
   return 0
 end

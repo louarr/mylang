@@ -558,6 +558,20 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.54.0
+
+- Upgraded **HTML Lite Control** (`HtmlView` in `src/runtime/gui/gui_html.c`, `lib/gui.myl`):
+  - **Horizontal Scrollbar (`WS_HSCROLL`)**: Added `content_w` / `scroll_x` tracking, `SB_HORZ`, `WM_HSCROLL`, `Shift+MouseWheel`, `VK_LEFT`/`VK_RIGHT`, and `HtmlView.content_width() -> int` for wide `<pre>` blocks and fixed-width tables
+  - **Table `rowspan` & Multi-Column `colspan`**: Full `rowspan` grid occupancy and proportional `colspan > 1` column width distribution
+  - **Image Rendering (`<img>`)**: Added `<img src="..." width="..." height="..." alt="...">` rendering via Win32 GDI+ (`GdipLoadImageFromFile` + `GdipDrawImagePoints`) with aspect-ratio sizing and clean placeholder fallback
+
+### 0.53.1
+
+- Enhanced **HTML Lite Control** (`HtmlView` in `src/runtime/gui/gui_html.c`, `lib/gui.myl`):
+  - **Nested Container Boxes**: `<div>`, `<section>`, `<article>`, and `<blockquote>` with `background-color`, `border*`, `padding*`, or `margin*` now wrap child headings, paragraphs, lists, and tables inside a single outer container box
+  - **Mid-Word Token Wrapping**: Long unbroken tokens (e.g. URLs in narrow table cells) now wrap cleanly at UTF-8 character boundaries instead of overflowing
+  - **Text Selection & Copy**: Added mouse drag text selection highlight, `Ctrl+C` UTF-16 Win32 clipboard copy, and `HtmlView.selected_text() -> str`
+
 ### 0.53.0
 
 - Added **HTML Lite Control** (`HtmlView` in `lib/gui.myl`, `src/runtime/gui/gui_html.c`):

@@ -204,8 +204,11 @@ extern def raw_html_get as "mylang_gui_html_get"(win: ptr, id: int) -> str
 extern def raw_html_last_link as "mylang_gui_html_last_link"(win: ptr, id: int) -> str
 extern def raw_html_scroll_to as "mylang_gui_html_scroll_to"(win: ptr, id: int, y: int) -> void
 extern def raw_html_content_height as "mylang_gui_html_content_height"(win: ptr, id: int) -> int
+extern def raw_html_content_width as "mylang_gui_html_content_width"(win: ptr, id: int) -> int
 extern def raw_html_stats as "mylang_gui_html_stats"(win: ptr, id: int, which: int) -> int
 extern def raw_html_sim_link as "mylang_gui_html_sim_link"(win: ptr, id: int, idx: int) -> bool
+extern def raw_html_selected_text as "mylang_gui_html_selected_text"(win: ptr, id: int) -> str
+extern def raw_html_sim_select as "mylang_gui_html_sim_select"(win: ptr, id: int, x1: int, y1: int, x2: int, y2: int) -> void
 
 struct FontChoice
   family: str
@@ -1912,6 +1915,10 @@ def HtmlView.content_height(self) -> int
   return raw_html_content_height(self.win, self.id)
 end
 
+def HtmlView.content_width(self) -> int
+  return raw_html_content_width(self.win, self.id)
+end
+
 def HtmlView.block_count(self) -> int
   return raw_html_stats(self.win, self.id, 0)
 end
@@ -1926,4 +1933,12 @@ end
 
 def HtmlView.sim_link(self, idx: int = 0) -> bool
   return raw_html_sim_link(self.win, self.id, idx)
+end
+
+def HtmlView.selected_text(self) -> str
+  return raw_html_selected_text(self.win, self.id)
+end
+
+def HtmlView.sim_select(self, x1: int, y1: int, x2: int, y2: int) -> void
+  raw_html_sim_select(self.win, self.id, x1, y1, x2, y2)
 end
