@@ -559,6 +559,15 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.35.0
+
+- Added **Keyboard Shortcuts / Accelerators** to `lib.gui` (`src/runtime/mylang_gui.c`, `lib/gui.myl`):
+  - `Window.add_shortcut(combo, cb) -> int`, `Window.remove_shortcut(id)`, and `Window.trigger_shortcut(combo)` (for headless tests)
+  - Optional `shortcut: str = ""` parameter on `Window.add_menu_item(...)` that right-aligns the shortcut hint (`label\tshortcut`) in the Win32 menu and binds the accelerator automatically to the menu item's handler
+  - Case-insensitive parser supporting `Ctrl` / `Shift` / `Alt` + `A`–`Z`, `0`–`9`, `F1`–`F12`, `Enter`, `Esc`, `Tab`, `Space`, `Backspace`, `Delete`, `Insert`, `Home`, `End`, `PageUp`/`PageDown`, arrow keys, and `Plus`/`Minus`
+  - Focus-aware Win32 interception (`WM_KEYDOWN` / `WM_SYSKEYDOWN`): bare editing keys aren't hijacked while typing inside `input` or `textarea` controls, while `Ctrl`/`Alt` combos, `F1`–`F12`, and `Esc` fire globally
+- Wired shortcuts (`Ctrl+1/2/3`, `Ctrl+R`, `Ctrl+E`, `Ctrl+Shift+E`, `F5`, `F6`, `Ctrl+Q`) into `examples/gui_explorer.myl` and added headless coverage in `tests/golden/gui_demo.myl`
+
 ### 0.34.0
 
 - Added DPI-aware **Label & Widget Typography** to `lib.gui` (`src/runtime/mylang_gui.c`, `lib/gui.myl`):

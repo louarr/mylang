@@ -77,6 +77,17 @@ typedef struct {
 
 typedef struct {
   int32_t id;
+  int32_t mods;
+  int32_t vk;
+  int32_t active;
+} GuiShortcut;
+
+#define GUI_MOD_CTRL 1
+#define GUI_MOD_SHIFT 2
+#define GUI_MOD_ALT 4
+
+typedef struct {
+  int32_t id;
   char* title;
 #ifdef _WIN32
   HMENU hpopup;
@@ -205,6 +216,9 @@ typedef struct {
   GuiMenu* menus;
   int32_t m_len;
   int32_t m_cap;
+  GuiShortcut* shortcuts;
+  int32_t sc_len;
+  int32_t sc_cap;
   GuiEvent* ev_queue;
   int32_t ev_head;
   int32_t ev_tail;
@@ -266,6 +280,114 @@ static void gui_ev_push_coalesced(MylangGuiWindow* win, int32_t id) {
     if (last->id == id && last->kind == GUI_EVK_PRIMARY) return;
   }
   gui_ev_push(win, id);
+}
+
+static int gui_ci_eq(const char* a, size_t n, const char* b) {
+  if (strlen(b) != n) return 0;
+  for (size_t i = 0; i < n; ++i) {
+    unsigned char ca = (unsigned char)a[i];
+    unsigned char cb = (unsigned char)b[i];
+    if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
+    if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
+    if (ca != cb) return 0;
+  }
+  return 1;
+}
+
+static int gui_parse_shortcut(const char* combo, int32_t* mods_out,
+                              int32_t* vk_out) {
+  if (!combo || !combo[0]) return 0;
+  int32_t mods = 0;
+  int32_t vk = 0;
+  const char* p = combo;
+  while (*p) {
+    while (*p == ' ' || *p == '\t' || *p == '+') p++;
+    if (!*p) break;
+    const char* start = p;
+    while (*p && *p != '+') p++;
+    const char* end = p;
+    while (end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
+    size_t len = (size_t)(end - start);
+    if (len == 0) continue;
+    if (gui_ci_eq(start, len, "ctrl") || gui_ci_eq(start, len, "control")) {
+      mods |= GUI_MOD_CTRL;
+    } else if (gui_ci_eq(start, len, "shift")) {
+      mods |= GUI_MOD_SHIFT;
+    } else if (gui_ci_eq(start, len, "alt")) {
+      mods |= GUI_MOD_ALT;
+    } else if (len == 1) {
+      unsigned char ch = (unsigned char)start[0];
+      if (ch >= 'a' && ch <= 'z') ch = (unsigned char)(ch - 'a' + 'A');
+      if ((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) {
+        vk = (int32_t)ch;
+      } else if (ch == '=') {
+        vk = 0xBB;
+      } else if (ch == '-') {
+        vk = 0xBD;
+      } else {
+        return 0;
+      }
+    } else if ((start[0] == 'F' || start[0] == 'f') && len >= 2 && len <= 3) {
+      int fnum = 0;
+      int ok = 1;
+      for (size_t i = 1; i < len; ++i) {
+        if (start[i] < '0' || start[i] > '9') {
+          ok = 0;
+          break;
+        }
+        fnum = fnum * 10 + (start[i] - '0');
+      }
+      if (!ok || fnum < 1 || fnum > 12) return 0;
+      vk = 0x70 + (fnum - 1);
+    } else if (gui_ci_eq(start, len, "enter") ||
+               gui_ci_eq(start, len, "return")) {
+      vk = 0x0D;
+    } else if (gui_ci_eq(start, len, "esc") ||
+               gui_ci_eq(start, len, "escape")) {
+      vk = 0x1B;
+    } else if (gui_ci_eq(start, len, "tab")) {
+      vk = 0x09;
+    } else if (gui_ci_eq(start, len, "space")) {
+      vk = 0x20;
+    } else if (gui_ci_eq(start, len, "backspace") ||
+               gui_ci_eq(start, len, "back")) {
+      vk = 0x08;
+    } else if (gui_ci_eq(start, len, "delete") ||
+               gui_ci_eq(start, len, "del")) {
+      vk = 0x2E;
+    } else if (gui_ci_eq(start, len, "insert") ||
+               gui_ci_eq(start, len, "ins")) {
+      vk = 0x2D;
+    } else if (gui_ci_eq(start, len, "home")) {
+      vk = 0x24;
+    } else if (gui_ci_eq(start, len, "end")) {
+      vk = 0x23;
+    } else if (gui_ci_eq(start, len, "pageup") ||
+               gui_ci_eq(start, len, "pgup")) {
+      vk = 0x21;
+    } else if (gui_ci_eq(start, len, "pagedown") ||
+               gui_ci_eq(start, len, "pgdn")) {
+      vk = 0x22;
+    } else if (gui_ci_eq(start, len, "up")) {
+      vk = 0x26;
+    } else if (gui_ci_eq(start, len, "down")) {
+      vk = 0x28;
+    } else if (gui_ci_eq(start, len, "left")) {
+      vk = 0x25;
+    } else if (gui_ci_eq(start, len, "right")) {
+      vk = 0x27;
+    } else if (gui_ci_eq(start, len, "plus")) {
+      vk = 0xBB;
+    } else if (gui_ci_eq(start, len, "minus")) {
+      vk = 0xBD;
+    } else {
+      return 0;
+    }
+  }
+  if (vk == 0) return 0;
+  *mods_out = mods;
+  *vk_out = vk;
+  return 1;
 }
 
 static int gui_parse_hex_nibble(char c) {
@@ -1741,6 +1863,61 @@ void mylang_gui_trigger_menu(void* wp, int32_t item_id) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   if (!win || item_id < 100) return;
   gui_ev_push(win, item_id);
+}
+
+/* Keyboard shortcuts / accelerators */
+int32_t mylang_gui_bind_shortcut_id(void* wp, int32_t target_id,
+                                    const char* combo) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || !combo) return 0;
+  int32_t mods = 0;
+  int32_t vk = 0;
+  if (!gui_parse_shortcut(combo, &mods, &vk)) return 0;
+  int32_t id = target_id > 0 ? target_id : win->next_id++;
+  if (win->sc_len >= win->sc_cap) {
+    int32_t ncap = win->sc_cap == 0 ? 8 : (win->sc_cap * 1618 + 999) / 1000;
+    if (ncap <= win->sc_cap) ncap = win->sc_cap + 4;
+    GuiShortcut* ns = (GuiShortcut*)mylang_realloc(
+        win->shortcuts, (size_t)ncap * sizeof(GuiShortcut));
+    if (!ns) exit(1);
+    win->shortcuts = ns;
+    win->sc_cap = ncap;
+  }
+  GuiShortcut* sc = &win->shortcuts[win->sc_len++];
+  sc->id = id;
+  sc->mods = mods;
+  sc->vk = vk;
+  sc->active = 1;
+  return id;
+}
+
+int32_t mylang_gui_add_shortcut(void* wp, const char* combo) {
+  return mylang_gui_bind_shortcut_id(wp, 0, combo);
+}
+
+void mylang_gui_remove_shortcut(void* wp, int32_t sc_id) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || sc_id <= 0) return;
+  for (int32_t i = 0; i < win->sc_len; ++i) {
+    if (win->shortcuts[i].id == sc_id) {
+      win->shortcuts[i].active = 0;
+    }
+  }
+}
+
+void mylang_gui_trigger_shortcut(void* wp, const char* combo) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || !combo) return;
+  int32_t mods = 0;
+  int32_t vk = 0;
+  if (!gui_parse_shortcut(combo, &mods, &vk)) return;
+  for (int32_t i = 0; i < win->sc_len; ++i) {
+    GuiShortcut* sc = &win->shortcuts[i];
+    if (sc->active && sc->mods == mods && sc->vk == vk) {
+      gui_ev_push(win, sc->id);
+      return;
+    }
+  }
 }
 
 /* Status bar */
@@ -3311,6 +3488,37 @@ int32_t mylang_gui_poll_event(void* wp) {
   if (win->visible && win->hwnd) {
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+      if ((msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) &&
+          win->sc_len > 0 &&
+          (msg.hwnd == win->hwnd || IsChild(win->hwnd, msg.hwnd))) {
+        int32_t cur_mods = 0;
+        if (GetKeyState(VK_CONTROL) & 0x8000) cur_mods |= GUI_MOD_CTRL;
+        if (GetKeyState(VK_SHIFT) & 0x8000) cur_mods |= GUI_MOD_SHIFT;
+        if (GetKeyState(VK_MENU) & 0x8000) cur_mods |= GUI_MOD_ALT;
+        int32_t cur_vk = (int32_t)msg.wParam;
+        GuiWidget* fw = gui_find_by_hwnd(win, msg.hwnd);
+        int in_text =
+            (fw && (fw->kind == GUI_W_INPUT || fw->kind == GUI_W_TEXTAREA));
+        int allow_in_text =
+            ((cur_mods & (GUI_MOD_CTRL | GUI_MOD_ALT)) != 0) ||
+            (cur_vk >= 0x70 && cur_vk <= 0x7B) || cur_vk == 0x1B;
+        if (!in_text || allow_in_text) {
+          int matched = 0;
+          for (int32_t i = 0; i < win->sc_len; ++i) {
+            GuiShortcut* sc = &win->shortcuts[i];
+            if (sc->active && sc->mods == cur_mods && sc->vk == cur_vk) {
+              gui_ev_push(win, sc->id);
+              matched = 1;
+              break;
+            }
+          }
+          if (matched) {
+            queued = gui_ev_pop(win);
+            if (queued > 0) return queued;
+            continue;
+          }
+        }
+      }
       if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) {
         GuiWidget* fw = gui_find_by_hwnd(win, msg.hwnd);
         if (fw && fw->kind == GUI_W_INPUT) {
@@ -3400,6 +3608,7 @@ void mylang_gui_window_free(void* wp) {
   mylang_free(win->widgets);
   mylang_free(win->timers);
   mylang_free(win->menus);
+  mylang_free(win->shortcuts);
   mylang_free(win->ev_queue);
   mylang_free(win->title);
   mylang_free(win->status_text);

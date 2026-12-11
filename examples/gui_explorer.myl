@@ -1,4 +1,4 @@
-# Master-detail Project Explorer showcasing lib.gui Splitter, TreeView, TabControl, GroupBox & Grid (v0.34.0).
+# Master-detail Project Explorer showcasing lib.gui Splitter, TreeView, TabControl, GroupBox & Grid (v0.35.0).
 # Exercises: TreeView (Explorer theme, hierarchy, expand/collapse, add/remove nodes),
 # TabControl (3 pages with automatic visibility + stretch relayout inside a flex row),
 # Grid (Explorer theme, numeric-aware sorting + native header arrows, cell get/set),
@@ -106,7 +106,7 @@ def main() -> int
   win.begin_tab(tabs, 2)
   let _notes_lbl = win.label("Workspace Notes (Ctrl+A to select all):", width: 480, height: 22, stretch: true, color: "muted", italic: true)
   let notes = win.textarea(
-    text: "mylang v0.34.0 Explorer Notes\r\n- Drag the vertical splitter bar between TreeView and Tabs to resize panes\r\n- Headers and metadata now use native DPI-aware label typography (size, bold, italic, color)\r\n- Click any Grid column header for numeric-aware sorting",
+    text: "mylang v0.35.0 Explorer Notes\r\n- Shortcuts: Ctrl+1/2/3 switch tabs, Ctrl+R resets, Ctrl+E / Ctrl+Shift+E expand/collapse, F5/F6 sort, Ctrl+Q exits\r\n- Drag the vertical splitter bar between TreeView and Tabs to resize panes\r\n- Click any Grid column header for numeric-aware sorting",
     width: 506,
     height: 340,
     stretch: true,
@@ -210,18 +210,18 @@ def main() -> int
 
   populate_for_node(n_root)
 
-  # --- Menus ---
+  # --- Menus & Keyboard Shortcuts ---
   let file_menu = win.add_menu("File")
   let _m_reset = win.add_menu_item(file_menu, "Show All Highlights", fn() -> void
     tree.set_selected(n_root)
     populate_for_node(n_root)
     last_msg[0] = "Showing all project highlights"
     refresh_status()
-  end)
+  end, shortcut: "Ctrl+R")
   win.add_menu_separator(file_menu)
   let _m_exit = win.add_menu_item(file_menu, "Exit", fn() -> void
     win.close()
-  end)
+  end, shortcut: "Ctrl+Q")
 
   let tree_menu = win.add_menu("Tree")
   let _m_exp = win.add_menu_item(tree_menu, "Expand All Folders", fn() -> void
@@ -233,7 +233,7 @@ def main() -> int
     tree.expand(n_docs, true)
     last_msg[0] = "Expanded all folders"
     refresh_status()
-  end)
+  end, shortcut: "Ctrl+E")
   let _m_col = win.add_menu_item(tree_menu, "Collapse Subfolders", fn() -> void
     tree.expand(n_src, false)
     tree.expand(n_rt, false)
@@ -242,25 +242,35 @@ def main() -> int
     tree.expand(n_docs, false)
     last_msg[0] = "Collapsed subfolders"
     refresh_status()
-  end)
+  end, shortcut: "Ctrl+Shift+E")
 
   let grid_menu = win.add_menu("Grid")
   let _m_s1 = win.add_menu_item(grid_menu, "Sort by Name (A-Z)", fn() -> void
     grid.sort_by(0, ascending: true)
     last_msg[0] = "Sorted grid by Name (ascending)"
     refresh_status()
-  end)
+  end, shortcut: "F5")
   let _m_s2 = win.add_menu_item(grid_menu, "Sort by Lines (Low-High)", fn() -> void
     grid.sort_by(2, ascending: true)
     last_msg[0] = "Sorted grid by Lines (numeric)"
     refresh_status()
-  end)
+  end, shortcut: "F6")
   win.add_menu_separator(grid_menu)
   let _m_clr = win.add_menu_item(grid_menu, "Clear Grid Rows", fn() -> void
     grid.clear_items()
     refresh_inspector()
     last_msg[0] = "Cleared grid rows"
     refresh_status()
+  end)
+
+  let _sc_t1 = win.add_shortcut("Ctrl+1", fn() -> void
+    tabs.set_selected(0, fire: true)
+  end)
+  let _sc_t2 = win.add_shortcut("Ctrl+2", fn() -> void
+    tabs.set_selected(1, fire: true)
+  end)
+  let _sc_t3 = win.add_shortcut("Ctrl+3", fn() -> void
+    tabs.set_selected(2, fire: true)
   end)
 
   # --- Event wiring ---

@@ -34,6 +34,10 @@ extern def raw_add_menu as "mylang_gui_add_menu"(win: ptr, title: str) -> int
 extern def raw_add_menu_item as "mylang_gui_add_menu_item"(win: ptr, menu_id: int, label: str) -> int
 extern def raw_add_menu_separator as "mylang_gui_add_menu_separator"(win: ptr, menu_id: int) -> void
 extern def raw_trigger_menu as "mylang_gui_trigger_menu"(win: ptr, item_id: int) -> void
+extern def raw_add_shortcut as "mylang_gui_add_shortcut"(win: ptr, combo: str) -> int
+extern def raw_bind_shortcut_id as "mylang_gui_bind_shortcut_id"(win: ptr, target_id: int, combo: str) -> int
+extern def raw_remove_shortcut as "mylang_gui_remove_shortcut"(win: ptr, sc_id: int) -> void
+extern def raw_trigger_shortcut as "mylang_gui_trigger_shortcut"(win: ptr, combo: str) -> void
 extern def raw_set_status as "mylang_gui_set_status"(win: ptr, text: str) -> void
 extern def raw_get_status as "mylang_gui_get_status"(win: ptr) -> str
 extern def raw_set_interval as "mylang_gui_set_interval"(win: ptr, ms: int) -> int
@@ -227,12 +231,35 @@ def Window.add_menu(self, title: str) -> int
   return raw_add_menu(self.handle, title)
 end
 
-def Window.add_menu_item(self, menu_id: int, label: str, cb: fn() -> void) -> int
-  let item_id = raw_add_menu_item(self.handle, menu_id, label)
+def Window.add_menu_item(self, menu_id: int, label: str, cb: fn() -> void, shortcut: str = "") -> int
+  let disp = label
+  if shortcut != ""
+    disp = f"{label}\t{shortcut}"
+  end
+  let item_id = raw_add_menu_item(self.handle, menu_id, disp)
   if item_id > 0
     self.handlers[item_id] = cb
+    if shortcut != ""
+      let _sc = raw_bind_shortcut_id(self.handle, item_id, shortcut)
+    end
   end
   return item_id
+end
+
+def Window.add_shortcut(self, combo: str, cb: fn() -> void) -> int
+  let sc_id = raw_add_shortcut(self.handle, combo)
+  if sc_id > 0
+    self.handlers[sc_id] = cb
+  end
+  return sc_id
+end
+
+def Window.remove_shortcut(self, sc_id: int) -> void
+  raw_remove_shortcut(self.handle, sc_id)
+end
+
+def Window.trigger_shortcut(self, combo: str) -> void
+  raw_trigger_shortcut(self.handle, combo)
 end
 
 def Window.add_menu_separator(self, menu_id: int) -> void
