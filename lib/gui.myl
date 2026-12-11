@@ -175,6 +175,7 @@ extern def raw_canvas_set_mouse_handlers as "mylang_gui_canvas_set_mouse_handler
 extern def raw_canvas_set_view_handler as "mylang_gui_canvas_set_view_handler"(win: ptr, id: int, has_vc: int) -> void
 extern def raw_canvas_set_grid as "mylang_gui_canvas_set_grid"(win: ptr, id: int, spacing: float, color: str, axes: bool) -> void
 extern def raw_canvas_save_bmp as "mylang_gui_canvas_save_bmp"(win: ptr, id: int, path: str) -> bool
+extern def raw_canvas_save_png as "mylang_gui_canvas_save_png"(win: ptr, id: int, path: str) -> bool
 extern def raw_canvas_sim_mouse as "mylang_gui_canvas_sim_mouse"(win: ptr, id: int, x: int, y: int, kind: int) -> void
 extern def raw_canvas_set_line_dash as "mylang_gui_canvas_set_line_dash"(win: ptr, id: int, style: str) -> void
 extern def raw_canvas_round_rect as "mylang_gui_canvas_round_rect"(win: ptr, id: int, x: float, y: float, w: float, h: float, radius: float, color: str, fill: str, width: float) -> void
@@ -196,6 +197,7 @@ extern def raw_canvas_polygon as "mylang_gui_canvas_polygon"(win: ptr, id: int, 
 extern def raw_canvas_quad as "mylang_gui_canvas_quad"(win: ptr, id: int, x0: float, y0: float, cx: float, cy: float, x1: float, y1: float, color: str, width: float) -> void
 extern def raw_canvas_bezier as "mylang_gui_canvas_bezier"(win: ptr, id: int, x0: float, y0: float, cx1: float, cy1: float, cx2: float, cy2: float, x1: float, y1: float, color: str, width: float) -> void
 extern def raw_canvas_text as "mylang_gui_canvas_text"(win: ptr, id: int, x: float, y: float, text: str, color: str, size: int, bold: bool, italic: bool) -> void
+extern def raw_canvas_image as "mylang_gui_canvas_image"(win: ptr, id: int, path: str, x: float, y: float, w: float, h: float) -> void
 
 struct FontChoice
   family: str
@@ -1720,6 +1722,10 @@ def Canvas.save_bmp(self, path: str) -> bool
   return raw_canvas_save_bmp(self.win, self.id, path)
 end
 
+def Canvas.save_png(self, path: str) -> bool
+  return raw_canvas_save_png(self.win, self.id, path)
+end
+
 def Canvas.simulate_mouse(self, x: int, y: int, kind: int = 0) -> void
   raw_canvas_sim_mouse(self.win, self.id, x, y, kind)
 end
@@ -1818,4 +1824,8 @@ end
 
 def Canvas.draw_text(self, x: float, y: float, text: str, color: str = "#000000", size: int = 12, bold: bool = false, italic: bool = false) -> void
   raw_canvas_text(self.win, self.id, x, y, text, color, size, bold, italic)
+end
+
+def Canvas.draw_image(self, path: str, x: float, y: float, w: float = 0.0, h: float = 0.0) -> void
+  raw_canvas_image(self.win, self.id, path, x, y, w, h)
 end

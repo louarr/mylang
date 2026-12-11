@@ -23,7 +23,8 @@ typedef enum {
   CANVAS_CMD_ROTATE = 15,
   CANVAS_CMD_ROUND_RECT = 16,
   CANVAS_CMD_ARC = 17,
-  CANVAS_CMD_LINE_STYLE = 18
+  CANVAS_CMD_LINE_STYLE = 18,
+  CANVAS_CMD_IMAGE = 19
 } CanvasCmdKind;
 
 typedef struct {
@@ -45,6 +46,7 @@ typedef struct {
   int32_t bold;
   int32_t italic;
   int32_t line_style;
+  void* img_cache;
 } CanvasCmd;
 
 typedef struct {
@@ -83,6 +85,91 @@ typedef struct {
 } GuiCanvasState;
 
 #ifdef _WIN32
+typedef int32_t GpStatus;
+typedef struct { float X, Y; } GpPointF;
+typedef struct {
+  uint32_t GdiplusVersion;
+  void* DebugEventCallback;
+  int32_t SuppressBackgroundThread;
+  int32_t SuppressExternalCodecs;
+} GdiplusStartupInput;
+
+typedef GpStatus(WINAPI* PfnGdiplusStartup)(ULONG_PTR*,
+                                            const GdiplusStartupInput*, void*);
+typedef GpStatus(WINAPI* PfnGdipCreateFromHDC)(HDC, void**);
+typedef GpStatus(WINAPI* PfnGdipDeleteGraphics)(void*);
+typedef GpStatus(WINAPI* PfnGdipSetInterpolationMode)(void*, int32_t);
+typedef GpStatus(WINAPI* PfnGdipLoadImageFromFile)(const WCHAR*, void**);
+typedef GpStatus(WINAPI* PfnGdipDisposeImage)(void*);
+typedef GpStatus(WINAPI* PfnGdipGetImageWidth)(void*, UINT*);
+typedef GpStatus(WINAPI* PfnGdipGetImageHeight)(void*, UINT*);
+typedef GpStatus(WINAPI* PfnGdipDrawImagePoints)(void*, void*, const GpPointF*,
+                                                 int32_t);
+typedef GpStatus(WINAPI* PfnGdipCreateBitmapFromHBITMAP)(HBITMAP, HPALETTE,
+                                                         void**);
+typedef GpStatus(WINAPI* PfnGdipSaveImageToFile)(void*, const WCHAR*,
+                                                 const CLSID*, const void*);
+
+typedef struct {
+  int attempted;
+  int ready;
+  HMODULE mod;
+  ULONG_PTR token;
+  PfnGdiplusStartup startup;
+  PfnGdipCreateFromHDC create_from_hdc;
+  PfnGdipDeleteGraphics delete_graphics;
+  PfnGdipSetInterpolationMode set_interp;
+  PfnGdipLoadImageFromFile load_image;
+  PfnGdipDisposeImage dispose_image;
+  PfnGdipGetImageWidth get_width;
+  PfnGdipGetImageHeight get_height;
+  PfnGdipDrawImagePoints draw_points;
+  PfnGdipCreateBitmapFromHBITMAP create_bmp_from_hbmp;
+  PfnGdipSaveImageToFile save_image;
+} GuiGdipApi;
+
+static GuiGdipApi g_gdip = {0};
+
+static int gui_gdip_ensure(void) {
+  if (g_gdip.attempted) return g_gdip.ready;
+  g_gdip.attempted = 1;
+  g_gdip.mod = LoadLibraryA("gdiplus.dll");
+  if (!g_gdip.mod) return 0;
+  g_gdip.startup = (PfnGdiplusStartup)(void*)GetProcAddress(g_gdip.mod, "GdiplusStartup");
+  g_gdip.create_from_hdc =
+      (PfnGdipCreateFromHDC)(void*)GetProcAddress(g_gdip.mod, "GdipCreateFromHDC");
+  g_gdip.delete_graphics =
+      (PfnGdipDeleteGraphics)(void*)GetProcAddress(g_gdip.mod, "GdipDeleteGraphics");
+  g_gdip.set_interp = (PfnGdipSetInterpolationMode)(void*)GetProcAddress(
+      g_gdip.mod, "GdipSetInterpolationMode");
+  g_gdip.load_image = (PfnGdipLoadImageFromFile)(void*)GetProcAddress(
+      g_gdip.mod, "GdipLoadImageFromFile");
+  g_gdip.dispose_image =
+      (PfnGdipDisposeImage)(void*)GetProcAddress(g_gdip.mod, "GdipDisposeImage");
+  g_gdip.get_width =
+      (PfnGdipGetImageWidth)(void*)GetProcAddress(g_gdip.mod, "GdipGetImageWidth");
+  g_gdip.get_height =
+      (PfnGdipGetImageHeight)(void*)GetProcAddress(g_gdip.mod, "GdipGetImageHeight");
+  g_gdip.draw_points =
+      (PfnGdipDrawImagePoints)(void*)GetProcAddress(g_gdip.mod, "GdipDrawImagePoints");
+  g_gdip.create_bmp_from_hbmp = (PfnGdipCreateBitmapFromHBITMAP)(void*)GetProcAddress(
+      g_gdip.mod, "GdipCreateBitmapFromHBITMAP");
+  g_gdip.save_image =
+      (PfnGdipSaveImageToFile)(void*)GetProcAddress(g_gdip.mod, "GdipSaveImageToFile");
+  if (!g_gdip.startup || !g_gdip.create_from_hdc || !g_gdip.delete_graphics ||
+      !g_gdip.load_image || !g_gdip.dispose_image || !g_gdip.get_width ||
+      !g_gdip.get_height || !g_gdip.draw_points ||
+      !g_gdip.create_bmp_from_hbmp || !g_gdip.save_image) {
+    return 0;
+  }
+  GdiplusStartupInput in;
+  memset(&in, 0, sizeof(in));
+  in.GdiplusVersion = 1;
+  if (g_gdip.startup(&g_gdip.token, &in, NULL) != 0) return 0;
+  g_gdip.ready = 1;
+  return 1;
+}
+
 static CanvasMat gui_mat_mul(CanvasMat m, CanvasMat r) {
   CanvasMat o;
   o.a = m.a * r.a + m.c * r.b;
@@ -98,6 +185,12 @@ static CanvasMat gui_mat_mul(CanvasMat m, CanvasMat r) {
 static void gui_canvas_clear_cmds(GuiCanvasState* cs) {
   if (!cs) return;
   for (int32_t i = 0; i < cs->cmd_len; ++i) {
+#ifdef _WIN32
+    if (cs->cmds[i].img_cache && gui_gdip_ensure()) {
+      g_gdip.dispose_image(cs->cmds[i].img_cache);
+      cs->cmds[i].img_cache = NULL;
+    }
+#endif
     mylang_free(cs->cmds[i].pts_x);
     mylang_free(cs->cmds[i].pts_y);
     mylang_free(cs->cmds[i].text);
@@ -267,7 +360,7 @@ static void gui_canvas_render(MylangGuiWindow* win, GuiWidget* gw,
   int32_t cur_style = 0;
 
   for (int32_t i = 0; i < cs->cmd_len; ++i) {
-    const CanvasCmd* c = &cs->cmds[i];
+    CanvasCmd* c = &cs->cmds[i];
     if (c->kind == CANVAS_CMD_SAVE) {
       if (sp < GUI_CANVAS_XFORM_STACK_MAX) {
         stack[sp] = cur;
@@ -591,6 +684,52 @@ static void gui_canvas_render(MylangGuiWindow* win, GuiWidget* gw,
       if (prev_gm != 0) SetGraphicsMode(hdc, prev_gm);
       if (of) SelectObject(hdc, of);
       if (hf) DeleteObject(hf);
+    } else if (c->kind == CANVAS_CMD_IMAGE && c->text && c->text[0]) {
+      if (gui_gdip_ensure()) {
+        if (!c->img_cache) {
+          wchar_t* wp_img = gui_utf8_to_wide(c->text);
+          if (wp_img) {
+            void* gp_img = NULL;
+            if (g_gdip.load_image(wp_img, &gp_img) == 0) {
+              c->img_cache = gp_img;
+            }
+            mylang_free(wp_img);
+          }
+        }
+        if (c->img_cache) {
+          UINT iw = 0, ih = 0;
+          g_gdip.get_width(c->img_cache, &iw);
+          g_gdip.get_height(c->img_cache, &ih);
+          double dw = c->p[2];
+          double dh = c->p[3];
+          if (dw <= 0.0 && dh <= 0.0) {
+            dw = (double)iw;
+            dh = (double)ih;
+          } else if (dw <= 0.0 && ih > 0) {
+            dw = dh * ((double)iw / (double)ih);
+          } else if (dh <= 0.0 && iw > 0) {
+            dh = dw * ((double)ih / (double)iw);
+          }
+          if (dw > 0.0 && dh > 0.0) {
+            double x0 = c->p[0], y0 = c->p[1];
+            double x1 = x0 + dw, y1 = y0;
+            double x2 = x0, y2 = y0 + dh;
+            GpPointF pts[3];
+            pts[0].X = (float)((cur.a * x0 + cur.c * y0 + cur.tx) * dpi_s);
+            pts[0].Y = (float)((cur.b * x0 + cur.d * y0 + cur.ty) * dpi_s);
+            pts[1].X = (float)((cur.a * x1 + cur.c * y1 + cur.tx) * dpi_s);
+            pts[1].Y = (float)((cur.b * x1 + cur.d * y1 + cur.ty) * dpi_s);
+            pts[2].X = (float)((cur.a * x2 + cur.c * y2 + cur.tx) * dpi_s);
+            pts[2].Y = (float)((cur.b * x2 + cur.d * y2 + cur.ty) * dpi_s);
+            void* gp_gfx = NULL;
+            if (g_gdip.create_from_hdc(hdc, &gp_gfx) == 0 && gp_gfx) {
+              if (g_gdip.set_interp) g_gdip.set_interp(gp_gfx, 7);
+              g_gdip.draw_points(gp_gfx, c->img_cache, pts, 3);
+              g_gdip.delete_graphics(gp_gfx);
+            }
+          }
+        }
+      }
     }
   }
   (void)gw;
@@ -1082,6 +1221,60 @@ int32_t mylang_gui_canvas_save_bmp(void* wp, int32_t id, const char* path) {
 #endif
 }
 
+int32_t mylang_gui_canvas_save_png(void* wp, int32_t id, const char* path) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = NULL;
+  GuiCanvasState* cs = gui_canvas_state(win, id, &gw);
+  if (!win || !gw || !cs || !path || !path[0]) return 0;
+#ifdef _WIN32
+  if (!gui_gdip_ensure()) return 0;
+  int w = gw->w > 0 ? gw->w : 360;
+  int h = gw->h > 0 ? gw->h : 240;
+  if (gw->hwnd) {
+    RECT rc;
+    if (GetClientRect(gw->hwnd, &rc)) {
+      int cw = rc.right - rc.left;
+      int ch = rc.bottom - rc.top;
+      if (cw > 0 && ch > 0) {
+        w = cw;
+        h = ch;
+      }
+    }
+  }
+  HDC scr = GetDC(NULL);
+  HDC mdc = CreateCompatibleDC(scr);
+  HBITMAP bmp = CreateCompatibleBitmap(scr, w, h);
+  int32_t ok = 0;
+  if (mdc && bmp) {
+    HGDIOBJ old = SelectObject(mdc, bmp);
+    gui_canvas_render(win, gw, cs, mdc, w, h, 1.0);
+    SelectObject(mdc, old);
+    void* gp_bmp = NULL;
+    if (g_gdip.create_bmp_from_hbmp(bmp, NULL, &gp_bmp) == 0 && gp_bmp) {
+      static const CLSID kPngClsid = {
+          0x557cf406u,
+          0x1a04u,
+          0x11d3u,
+          {0x9au, 0x73u, 0x00u, 0x00u, 0xf8u, 0x1eu, 0xf3u, 0x2eu}};
+      wchar_t* wp_path = gui_utf8_to_wide(path);
+      if (wp_path) {
+        if (g_gdip.save_image(gp_bmp, wp_path, &kPngClsid, NULL) == 0) {
+          ok = 1;
+        }
+        mylang_free(wp_path);
+      }
+      g_gdip.dispose_image(gp_bmp);
+    }
+  }
+  if (bmp) DeleteObject(bmp);
+  if (mdc) DeleteDC(mdc);
+  if (scr) ReleaseDC(NULL, scr);
+  return ok;
+#else
+  return 0;
+#endif
+}
+
 void mylang_gui_canvas_sim_mouse(void* wp, int32_t id, int32_t x, int32_t y,
                                  int32_t kind) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
@@ -1379,4 +1572,155 @@ void mylang_gui_canvas_text(void* wp, int32_t id, double x, double y,
   c->bold = bold ? 1 : 0;
   c->italic = italic ? 1 : 0;
   gui_canvas_invalidate(gw);
+}
+
+void mylang_gui_canvas_image(void* wp, int32_t id, const char* path, double x,
+                             double y, double w, double h) {
+  GuiWidget* gw = NULL;
+  GuiCanvasState* cs = gui_canvas_state((MylangGuiWindow*)wp, id, &gw);
+  if (!cs || !path || !path[0]) return;
+  CanvasCmd* c = gui_canvas_push(cs, CANVAS_CMD_IMAGE);
+  c->p[0] = x;
+  c->p[1] = y;
+  c->p[2] = w;
+  c->p[3] = h;
+  c->text = gui_strdup(path);
+  gui_canvas_invalidate(gw);
+}
+
+/* ---- Lightweight Chart series store for lib.plot ---- */
+typedef struct {
+  char* label;
+  char* color;
+  char* kind;
+  double width;
+  double* xs;
+  double* ys;
+  int32_t len;
+  int32_t cap;
+} MylangPlotSeries;
+
+typedef struct {
+  MylangPlotSeries* items;
+  int32_t len;
+  int32_t cap;
+} MylangPlotState;
+
+void* mylang_plot_new(void) {
+  MylangPlotState* st = (MylangPlotState*)mylang_alloc(sizeof(MylangPlotState));
+  if (st) memset(st, 0, sizeof(*st));
+  return st;
+}
+
+void mylang_plot_clear(void* p) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  if (!st) return;
+  for (int32_t i = 0; i < st->len; i++) {
+    mylang_free(st->items[i].label);
+    mylang_free(st->items[i].color);
+    mylang_free(st->items[i].kind);
+    mylang_free(st->items[i].xs);
+    mylang_free(st->items[i].ys);
+  }
+  st->len = 0;
+}
+
+void mylang_plot_free(void* p) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  if (!st) return;
+  mylang_plot_clear(st);
+  mylang_free(st->items);
+  mylang_free(st);
+}
+
+int32_t mylang_plot_add(void* p, const char* label, const char* color,
+                        const char* kind, double width) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  if (!st) return -1;
+  if (st->len >= st->cap) {
+    int32_t ncap = st->cap ? (st->cap + (st->cap >> 1) + 4) : 8;
+    MylangPlotSeries* ni = (MylangPlotSeries*)mylang_realloc(
+        st->items, (size_t)ncap * sizeof(MylangPlotSeries));
+    if (!ni) return -1;
+    st->items = ni;
+    st->cap = ncap;
+  }
+  int32_t idx = st->len++;
+  MylangPlotSeries* s = &st->items[idx];
+  memset(s, 0, sizeof(*s));
+  s->label = gui_strdup(label ? label : "");
+  s->color = gui_strdup(color ? color : "#0067C0");
+  s->kind = gui_strdup(kind ? kind : "line");
+  s->width = width;
+  return idx;
+}
+
+void mylang_plot_push_pt(void* p, int32_t idx, double x, double y) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  if (!st || idx < 0 || idx >= st->len) return;
+  MylangPlotSeries* s = &st->items[idx];
+  if (s->len >= s->cap) {
+    int32_t ncap = s->cap ? (s->cap + (s->cap >> 1) + 8) : 16;
+    double* nx = (double*)mylang_realloc(s->xs, (size_t)ncap * sizeof(double));
+    if (!nx) return;
+    s->xs = nx;
+    double* ny = (double*)mylang_realloc(s->ys, (size_t)ncap * sizeof(double));
+    if (!ny) return;
+    s->ys = ny;
+    s->cap = ncap;
+  }
+  s->xs[s->len] = x;
+  s->ys[s->len] = y;
+  s->len++;
+}
+
+int32_t mylang_plot_count(void* p) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  return st ? st->len : 0;
+}
+
+int32_t mylang_plot_series_len(void* p, int32_t idx) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  if (!st || idx < 0 || idx >= st->len) return 0;
+  return st->items[idx].len;
+}
+
+double mylang_plot_series_x(void* p, int32_t idx, int32_t i) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  if (!st || idx < 0 || idx >= st->len) return 0.0;
+  MylangPlotSeries* s = &st->items[idx];
+  if (i < 0 || i >= s->len) return 0.0;
+  return s->xs[i];
+}
+
+double mylang_plot_series_y(void* p, int32_t idx, int32_t i) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  if (!st || idx < 0 || idx >= st->len) return 0.0;
+  MylangPlotSeries* s = &st->items[idx];
+  if (i < 0 || i >= s->len) return 0.0;
+  return s->ys[i];
+}
+
+const char* mylang_plot_series_label(void* p, int32_t idx) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  if (!st || idx < 0 || idx >= st->len) return gui_strdup("");
+  return gui_strdup(st->items[idx].label ? st->items[idx].label : "");
+}
+
+const char* mylang_plot_series_color(void* p, int32_t idx) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  if (!st || idx < 0 || idx >= st->len) return gui_strdup("#0067C0");
+  return gui_strdup(st->items[idx].color ? st->items[idx].color : "#0067C0");
+}
+
+const char* mylang_plot_series_kind(void* p, int32_t idx) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  if (!st || idx < 0 || idx >= st->len) return gui_strdup("line");
+  return gui_strdup(st->items[idx].kind ? st->items[idx].kind : "line");
+}
+
+double mylang_plot_series_width(void* p, int32_t idx) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  if (!st || idx < 0 || idx >= st->len) return 2.0;
+  return st->items[idx].width;
 }

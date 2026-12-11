@@ -229,52 +229,65 @@ static Program parse_file(const fs::path& canon) {
 }
 
 static void process_imports(const Program& local, const fs::path& base,
-                            Program& out, std::set<fs::path>& vis);
+                            Program& out, std::set<fs::path>& visiting,
+                            std::set<fs::path>& loaded);
 
 static void load_qualified_module(const fs::path& file, const std::string& spec,
-                                  Program& out, std::set<fs::path>& vis) {
+                                  Program& out, std::set<fs::path>& visiting,
+                                  std::set<fs::path>& loaded) {
   fs::path canon = fs::weakly_canonical(file);
-  if (vis.count(canon))
+  if (visiting.count(canon))
     diag::fail(0, 0, "import cycle involving " + canon.string());
-  vis.insert(canon);
+  if (loaded.count(canon)) return;
+  visiting.insert(canon);
 
   Program local = parse_file(canon);
-  process_imports(local, canon.parent_path(), out, vis);
+  process_imports(local, canon.parent_path(), out, visiting, loaded);
+  visiting.erase(canon);
+  loaded.insert(canon);
   const std::string mod = module_name_from_spec(spec);
   append_program(out, std::move(local), canon, mod);
 }
 
-static void load_flat(const fs::path& file, Program& out, std::set<fs::path>& vis) {
+static void load_flat(const fs::path& file, Program& out,
+                      std::set<fs::path>& visiting,
+                      std::set<fs::path>& loaded) {
   fs::path canon = fs::weakly_canonical(file);
-  if (vis.count(canon))
+  if (visiting.count(canon))
     diag::fail(0, 0, "import cycle involving " + canon.string());
-  vis.insert(canon);
+  if (loaded.count(canon)) return;
+  visiting.insert(canon);
 
   Program local = parse_file(canon);
-  process_imports(local, canon.parent_path(), out, vis);
+  process_imports(local, canon.parent_path(), out, visiting, loaded);
+  visiting.erase(canon);
+  loaded.insert(canon);
   append_program(out, std::move(local), canon);
 }
 
 static void process_imports(const Program& local, const fs::path& base,
-                            Program& out, std::set<fs::path>& vis) {
+                            Program& out, std::set<fs::path>& visiting,
+                            std::set<fs::path>& loaded) {
   for (const auto& imp : local.imports) {
     fs::path child = resolve_import(base, imp);
     if (imp.mode == ImportMode::Qualified)
-      load_qualified_module(child, imp.spec, out, vis);
+      load_qualified_module(child, imp.spec, out, visiting, loaded);
     else
-      load_flat(child, out, vis);
+      load_flat(child, out, visiting, loaded);
   }
 }
 
 static void load_entry(const fs::path& file, Program& out,
-                       std::set<fs::path>& vis) {
-  load_flat(file, out, vis);
+                       std::set<fs::path>& visiting,
+                       std::set<fs::path>& loaded) {
+  load_flat(file, out, visiting, loaded);
 }
 
 Program load_program(const fs::path& entry) {
   Program out;
-  std::set<fs::path> visited;
-  load_entry(entry, out, visited);
+  std::set<fs::path> visiting;
+  std::set<fs::path> loaded;
+  load_entry(entry, out, visiting, loaded);
   return out;
 }
 

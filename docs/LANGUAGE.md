@@ -558,6 +558,16 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.52.0
+
+- Added **Canvas Image Drawing & PNG Export** via Win32 GDI+ (`src/runtime/gui/gui_canvas.c`, `lib/gui.myl`):
+  - `Canvas.draw_image(path, x, y, w: 0.0, h: 0.0)` with lazy `gdiplus.dll` loading, `GpImage*` command caching, aspect-preserving auto-sizing when `w`/`h` are `0.0`, and full affine transform (`translate`/`scale`/`rotate`/pan/zoom) support via `GdipDrawImagePoints`
+  - `Canvas.save_png(path) -> bool` exporting the rendered canvas to PNG via `GdipCreateBitmapFromHBITMAP` + `GdipSaveImageToFile`
+- Added **`lib.plot`** (`lib/plot.myl`) 2D charting module on top of `gui.Canvas`:
+  - `plot.chart(...)` builder with `add_line`, `add_scatter`, `add_bar`, `clear`, `free`, and `render(canvas, width, height)` featuring nice-number auto-scaled axes, grid lines, tick labels, rotated Y-axis label, and multi-series legend
+  - Quick one-shot helpers `plot.line`, `plot.scatter`, and `plot.bar`
+- Updated `examples/gui_explorer.myl` Canvas tab (`Ctrl+5`) with a **Plot** button and **Save PNG** export, and added `tests/golden/plot_demo.myl`
+
 ### 0.51.0
 
 - Split `lib.gui` specialized widget methods out of `Widget` into thin typed handles (`lib/gui.myl`):

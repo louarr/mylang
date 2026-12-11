@@ -1,0 +1,474 @@
+# Lightweight 2D charting (line, scatter, bar) rendered onto gui.Canvas.
+# Import qualified: import lib.plot -> let ch = plot.chart(title: "...")
+
+import lib.gui
+
+extern def raw_floor as "floor"(x: float) -> float
+extern def raw_ceil as "ceil"(x: float) -> float
+extern def raw_log10 as "log10"(x: float) -> float
+extern def raw_pow as "pow"(x: float, y: float) -> float
+extern def raw_fabs as "fabs"(x: float) -> float
+
+extern def raw_plot_new as "mylang_plot_new"() -> ptr
+extern def raw_plot_clear as "mylang_plot_clear"(p: ptr) -> void
+extern def raw_plot_free as "mylang_plot_free"(p: ptr) -> void
+extern def raw_plot_add as "mylang_plot_add"(p: ptr, label: str, color: str, kind: str, width: float) -> int
+extern def raw_plot_push_pt as "mylang_plot_push_pt"(p: ptr, idx: int, x: float, y: float) -> void
+extern def raw_plot_count as "mylang_plot_count"(p: ptr) -> int
+extern def raw_plot_series_len as "mylang_plot_series_len"(p: ptr, idx: int) -> int
+extern def raw_plot_series_x as "mylang_plot_series_x"(p: ptr, idx: int, i: int) -> float
+extern def raw_plot_series_y as "mylang_plot_series_y"(p: ptr, idx: int, i: int) -> float
+extern def raw_plot_series_label as "mylang_plot_series_label"(p: ptr, idx: int) -> str
+extern def raw_plot_series_color as "mylang_plot_series_color"(p: ptr, idx: int) -> str
+extern def raw_plot_series_kind as "mylang_plot_series_kind"(p: ptr, idx: int) -> str
+extern def raw_plot_series_width as "mylang_plot_series_width"(p: ptr, idx: int) -> float
+
+struct Chart
+  title: str
+  x_label: str
+  y_label: str
+  bg: str
+  grid: bool
+  legend: bool
+  handle: ptr
+end
+
+def chart(
+  title: str = "",
+  x_label: str = "",
+  y_label: str = "",
+  bg: str = "#FFFFFF",
+  grid: bool = true,
+  legend: bool = true,
+) -> Chart
+  return Chart(title, x_label, y_label, bg, grid, legend, raw_plot_new())
+end
+
+def default_color(idx: int) -> str
+  let k = idx % 6
+  if k == 0
+    return "#0067C0"
+  elif k == 1
+    return "#E11D48"
+  elif k == 2
+    return "#059669"
+  elif k == 3
+    return "#D97706"
+  elif k == 4
+    return "#7C3AED"
+  end
+  return "#0284C7"
+end
+
+def add_series_pts(handle: ptr, label: str, xs: [float], ys: [float], color: str, kind: str, width: float) -> void
+  let c = color
+  if c == ""
+    c = default_color(raw_plot_count(handle))
+  end
+  let idx = raw_plot_add(handle, label, c, kind, width)
+  if idx < 0
+    return
+  end
+  let n = xs.len()
+  if ys.len() < n
+    n = ys.len()
+  end
+  let i = 0
+  while i < n
+    raw_plot_push_pt(handle, idx, xs[i], ys[i])
+    i = i + 1
+  end
+end
+
+def Chart.add_line(self, label: str, xs: [float], ys: [float], color: str = "", width: float = 2.0) -> void
+  add_series_pts(self.handle, label, xs, ys, color, "line", width)
+end
+
+def Chart.add_scatter(self, label: str, xs: [float], ys: [float], color: str = "", radius: float = 4.0) -> void
+  add_series_pts(self.handle, label, xs, ys, color, "scatter", radius)
+end
+
+def Chart.add_bar(self, label: str, xs: [float], ys: [float], color: str = "") -> void
+  add_series_pts(self.handle, label, xs, ys, color, "bar", 1.0)
+end
+
+def Chart.clear(self) -> void
+  raw_plot_clear(self.handle)
+end
+
+def Chart.free(self) -> void
+  raw_plot_free(self.handle)
+end
+
+def nice_step(span: float, target_ticks: int) -> float
+  let s = span
+  if s <= 0.0
+    s = 1.0
+  end
+  let raw = s / float(target_ticks)
+  let exp = raw_floor(raw_log10(raw))
+  let base = raw_pow(10.0, exp)
+  let frac = raw / base
+  let nice = 1.0
+  if frac <= 1.5
+    nice = 1.0
+  elif frac <= 3.0
+    nice = 2.0
+  elif frac <= 7.0
+    nice = 5.0
+  else
+    nice = 10.0
+  end
+  return nice * base
+end
+
+def fmt_tick(v: float) -> str
+  let av = raw_fabs(v)
+  if av < 0.0000001
+    return "0"
+  end
+  let rounded = raw_floor(v + 0.5)
+  if raw_fabs(v - rounded) < 0.0001 and av < 1000000.0
+    return f"{int(rounded)}"
+  end
+  let tenths = raw_floor(v * 10.0 + 0.5) / 10.0
+  if raw_fabs(v - tenths) < 0.001 and av < 100000.0
+    return f"{tenths}"
+  end
+  let hundredths = raw_floor(v * 100.0 + 0.5) / 100.0
+  return f"{hundredths}"
+end
+
+def Chart.render(self, canvas: gui.Canvas, width: float = 520.0, height: float = 340.0) -> void
+  let w = width
+  let h = height
+  if w < 200.0
+    w = 200.0
+  end
+  if h < 140.0
+    h = 140.0
+  end
+  canvas.clear(bg: self.bg)
+
+  let has_data = false
+  let has_bar = false
+  let min_x = 0.0
+  let max_x = 1.0
+  let min_y = 0.0
+  let max_y = 1.0
+  let bar_series_count = 0
+
+  let scount = raw_plot_count(self.handle)
+  let si = 0
+  while si < scount
+    let skind = raw_plot_series_kind(self.handle, si)
+    if skind == "bar"
+      has_bar = true
+      bar_series_count = bar_series_count + 1
+    end
+    let n = raw_plot_series_len(self.handle, si)
+    let i = 0
+    while i < n
+      let x = raw_plot_series_x(self.handle, si, i)
+      let y = raw_plot_series_y(self.handle, si, i)
+      if not has_data
+        min_x = x
+        max_x = x
+        min_y = y
+        max_y = y
+        has_data = true
+      else
+        if x < min_x
+          min_x = x
+        end
+        if x > max_x
+          max_x = x
+        end
+        if y < min_y
+          min_y = y
+        end
+        if y > max_y
+          max_y = y
+        end
+      end
+      i = i + 1
+    end
+    si = si + 1
+  end
+
+  if has_bar
+    if min_y > 0.0
+      min_y = 0.0
+    end
+    if max_y < 0.0
+      max_y = 0.0
+    end
+  end
+
+  if not has_data
+    canvas.draw_text(18.0, 14.0, self.title, color: "#0F172A", size: 12, bold: true)
+    canvas.draw_text(w * 0.5 - 40.0, h * 0.5 - 8.0, "No data", color: "#64748B", size: 10)
+    return
+  end
+
+  if max_x <= min_x
+    min_x = min_x - 1.0
+    max_x = max_x + 1.0
+  end
+  if max_y <= min_y
+    min_y = min_y - 1.0
+    max_y = max_y + 1.0
+  end
+
+  if has_bar
+    let xspan = max_x - min_x
+    let pad_x = xspan * 0.12
+    if pad_x < 0.5
+      pad_x = 0.5
+    end
+    min_x = min_x - pad_x
+    max_x = max_x + pad_x
+  end
+
+  let x_step = nice_step(max_x - min_x, 6)
+  let y_step = nice_step(max_y - min_y, 5)
+  let ax_min_x = raw_floor(min_x / x_step) * x_step
+  let ax_max_x = raw_ceil(max_x / x_step) * x_step
+  let ax_min_y = raw_floor(min_y / y_step) * y_step
+  let ax_max_y = raw_ceil(max_y / y_step) * y_step
+  if ax_max_x <= ax_min_x
+    ax_max_x = ax_min_x + x_step
+  end
+  if ax_max_y <= ax_min_y
+    ax_max_y = ax_min_y + y_step
+  end
+
+  let pad_l = 58.0
+  let pad_r = 22.0
+  let pad_t = 34.0
+  if self.title != ""
+    pad_t = 44.0
+  end
+  let pad_b = 40.0
+  if self.x_label != ""
+    pad_b = 54.0
+  end
+  let pw = w - pad_l - pad_r
+  let ph = h - pad_t - pad_b
+  if pw < 40.0
+    pw = 40.0
+  end
+  if ph < 40.0
+    ph = 40.0
+  end
+
+  if self.title != ""
+    canvas.draw_text(pad_l, 12.0, self.title, color: "#0F172A", size: 12, bold: true)
+  end
+
+  # Grid lines & ticks
+  let gx = ax_min_x
+  let guard_x = 0
+  while gx <= ax_max_x + x_step * 0.25 and guard_x < 32
+    let sx = pad_l + ((gx - ax_min_x) / (ax_max_x - ax_min_x)) * pw
+    if self.grid
+      canvas.draw_line(sx, pad_t, sx, pad_t + ph, color: "#E2E8F0", width: 1.0)
+    end
+    canvas.draw_line(sx, pad_t + ph, sx, pad_t + ph + 4.0, color: "#64748B", width: 1.0)
+    canvas.draw_text(sx - 10.0, pad_t + ph + 7.0, fmt_tick(gx), color: "#475569", size: 8)
+    gx = gx + x_step
+    guard_x = guard_x + 1
+  end
+
+  let gy = ax_min_y
+  let guard_y = 0
+  while gy <= ax_max_y + y_step * 0.25 and guard_y < 32
+    let sy = pad_t + ph - ((gy - ax_min_y) / (ax_max_y - ax_min_y)) * ph
+    if self.grid
+      canvas.draw_line(pad_l, sy, pad_l + pw, sy, color: "#E2E8F0", width: 1.0)
+    end
+    canvas.draw_line(pad_l - 4.0, sy, pad_l, sy, color: "#64748B", width: 1.0)
+    canvas.draw_text(8.0, sy - 6.0, fmt_tick(gy), color: "#475569", size: 8)
+    gy = gy + y_step
+    guard_y = guard_y + 1
+  end
+
+  # Plot frame / axes
+  canvas.draw_rect(pad_l, pad_t, pw, ph, color: "#94A3B8", width: 1.0)
+
+  # Axis titles
+  if self.x_label != ""
+    canvas.draw_text(pad_l + pw * 0.5 - 28.0, h - 18.0, self.x_label, color: "#334155", size: 9, bold: true)
+  end
+  if self.y_label != ""
+    canvas.save()
+    canvas.translate(14.0, pad_t + ph * 0.5 + 24.0)
+    canvas.rotate(-90.0)
+    canvas.draw_text(0.0, 0.0, self.y_label, color: "#334155", size: 9, bold: true)
+    canvas.restore()
+  end
+
+  # Render series
+  let zero_y = pad_t + ph - ((0.0 - ax_min_y) / (ax_max_y - ax_min_y)) * ph
+  if zero_y < pad_t
+    zero_y = pad_t
+  end
+  if zero_y > pad_t + ph
+    zero_y = pad_t + ph
+  end
+
+  let bar_idx = 0
+  let sidx = 0
+  while sidx < scount
+    let n = raw_plot_series_len(self.handle, sidx)
+    let skind = raw_plot_series_kind(self.handle, sidx)
+    let scolor = raw_plot_series_color(self.handle, sidx)
+    let swidth = raw_plot_series_width(self.handle, sidx)
+    if skind == "bar"
+      let n_eff = n
+      if n_eff < 1
+        n_eff = 1
+      end
+      let group_w = pw / float(n_eff) * 0.62
+      if group_w > 48.0
+        group_w = 48.0
+      end
+      let bsc = bar_series_count
+      if bsc < 1
+        bsc = 1
+      end
+      let bw = group_w / float(bsc)
+      let offset = (float(bar_idx) - float(bar_series_count - 1) * 0.5) * bw
+      let i = 0
+      while i < n
+        let xv = raw_plot_series_x(self.handle, sidx, i)
+        let yv = raw_plot_series_y(self.handle, sidx, i)
+        let sx = pad_l + ((xv - ax_min_x) / (ax_max_x - ax_min_x)) * pw + offset
+        let sy = pad_t + ph - ((yv - ax_min_y) / (ax_max_y - ax_min_y)) * ph
+        let top = sy
+        let bh = zero_y - sy
+        if bh < 0.0
+          top = zero_y
+          bh = -bh
+        end
+        if bh < 1.0
+          bh = 1.0
+        end
+        canvas.draw_rect(sx - bw * 0.5, top, bw - 2.0, bh, color: scolor, fill: scolor, width: 1.0)
+        i = i + 1
+      end
+      bar_idx = bar_idx + 1
+    elif skind == "scatter"
+      let rad = swidth
+      if rad <= 0.0
+        rad = 4.0
+      end
+      let i = 0
+      while i < n
+        let xv = raw_plot_series_x(self.handle, sidx, i)
+        let yv = raw_plot_series_y(self.handle, sidx, i)
+        let sx = pad_l + ((xv - ax_min_x) / (ax_max_x - ax_min_x)) * pw
+        let sy = pad_t + ph - ((yv - ax_min_y) / (ax_max_y - ax_min_y)) * ph
+        canvas.draw_circle(sx, sy, rad, color: scolor, fill: scolor, width: 1.0)
+        i = i + 1
+      end
+    else
+      let px: [float] = []
+      let py: [float] = []
+      let i = 0
+      while i < n
+        let xv = raw_plot_series_x(self.handle, sidx, i)
+        let yv = raw_plot_series_y(self.handle, sidx, i)
+        let sx = pad_l + ((xv - ax_min_x) / (ax_max_x - ax_min_x)) * pw
+        let sy = pad_t + ph - ((yv - ax_min_y) / (ax_max_y - ax_min_y)) * ph
+        px.push(sx)
+        py.push(sy)
+        i = i + 1
+      end
+      if px.len() >= 2
+        canvas.draw_polyline(px, py, color: scolor, width: swidth)
+      end
+      px.free()
+      py.free()
+      let j = 0
+      while j < n
+        let xv = raw_plot_series_x(self.handle, sidx, j)
+        let yv = raw_plot_series_y(self.handle, sidx, j)
+        let sx = pad_l + ((xv - ax_min_x) / (ax_max_x - ax_min_x)) * pw
+        let sy = pad_t + ph - ((yv - ax_min_y) / (ax_max_y - ax_min_y)) * ph
+        canvas.draw_circle(sx, sy, 3.0, color: scolor, fill: "#FFFFFF", width: 1.5)
+        j = j + 1
+      end
+    end
+    sidx = sidx + 1
+  end
+
+  # Legend
+  if self.legend and scount > 0
+    let lx = pad_l + 8.0
+    let ly = pad_t + 8.0
+    let lidx = 0
+    while lidx < scount
+      let slabel = raw_plot_series_label(self.handle, lidx)
+      let scolor = raw_plot_series_color(self.handle, lidx)
+      if slabel != ""
+        canvas.draw_rect(lx, ly + 2.0, 10.0, 10.0, color: scolor, fill: scolor, width: 1.0)
+        canvas.draw_text(lx + 14.0, ly, slabel, color: "#1E293B", size: 8, bold: true)
+        lx = lx + 14.0 + float(len(slabel)) * 6.5 + 14.0
+        if lx > pad_l + pw - 60.0
+          lx = pad_l + 8.0
+          ly = ly + 16.0
+        end
+      end
+      lidx = lidx + 1
+    end
+  end
+end
+
+def line(
+  canvas: gui.Canvas,
+  xs: [float],
+  ys: [float],
+  title: str = "",
+  label: str = "Series 1",
+  color: str = "#0067C0",
+  width: float = 520.0,
+  height: float = 340.0,
+) -> void
+  let c = chart(title: title)
+  defer c.free()
+  c.add_line(label, xs, ys, color: color)
+  c.render(canvas, width: width, height: height)
+end
+
+def scatter(
+  canvas: gui.Canvas,
+  xs: [float],
+  ys: [float],
+  title: str = "",
+  label: str = "Points",
+  color: str = "#059669",
+  width: float = 520.0,
+  height: float = 340.0,
+) -> void
+  let c = chart(title: title)
+  defer c.free()
+  c.add_scatter(label, xs, ys, color: color)
+  c.render(canvas, width: width, height: height)
+end
+
+def bar(
+  canvas: gui.Canvas,
+  xs: [float],
+  ys: [float],
+  title: str = "",
+  label: str = "Values",
+  color: str = "#7C3AED",
+  width: float = 520.0,
+  height: float = 340.0,
+) -> void
+  let c = chart(title: title)
+  defer c.free()
+  c.add_bar(label, xs, ys, color: color)
+  c.render(canvas, width: width, height: height)
+end

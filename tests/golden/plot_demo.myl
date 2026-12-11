@@ -1,0 +1,33 @@
+import lib.gui
+import lib.plot
+
+def main() -> int
+  let win = gui.window(title: "Plot Test", width: 560, height: 380, visible: false)
+  defer win.free()
+  let cv = win.canvas(width: 520, height: 340, bg: "#FFFFFF")
+
+  # 1. Multi-series chart (bar + line + scatter)
+  let ch = plot.chart(title: "Quarterly Metrics", x_label: "Q", y_label: "Score")
+  defer ch.free()
+  ch.add_bar("Baseline", [1.0, 2.0, 3.0, 4.0], [10.0, 25.0, 40.0, 55.0])
+  ch.add_line("Actual", [1.0, 2.0, 3.0, 4.0], [12.0, 30.0, 48.0, 62.0])
+  ch.add_scatter("Outlier", [2.5, 3.5], [38.0, 52.0])
+  ch.render(cv, width: 520.0, height: 340.0)
+  let multi_cmds = cv.canvas_count()
+
+  # 2. One-shot helpers
+  plot.line(cv, [0.0, 1.0, 2.0], [1.0, 3.0, 2.0], title: "Line")
+  let line_cmds = cv.canvas_count()
+  plot.scatter(cv, [0.0, 1.0, 2.0], [5.0, 2.0, 4.0], title: "Scatter")
+  let scatter_cmds = cv.canvas_count()
+  plot.bar(cv, [1.0, 2.0, 3.0], [4.0, 8.0, 6.0], title: "Bar")
+  let bar_cmds = cv.canvas_count()
+
+  # 3. draw_image + save_png (headless returns false for save_png)
+  cv.draw_image("nonexistent.png", 10.0, 10.0, w: 64.0, h: 48.0)
+  let after_img = cv.canvas_count()
+  let png_headless = cv.save_png("")
+
+  print(f"multi={multi_cmds > 20} line={line_cmds > 10} scatter={scatter_cmds > 10} bar={bar_cmds > 10} img={after_img == bar_cmds + 1} png0={png_headless}")
+  return 0
+end
