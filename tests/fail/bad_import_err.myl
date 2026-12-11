@@ -1,0 +1,5 @@
+import bad_mod
+
+def main() -> int
+  return broken()
+end

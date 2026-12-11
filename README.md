@@ -18,6 +18,15 @@ cmake --build build-cpp
 
 > On Windows with a new MSVC STL, LLVM 18 `clang++` may fail the host STL version check; MinGW `g++` (or a newer clang) works for building `mylangc`.
 
+## Project layout
+
+- `src/` — C++20 compiler (`mylangc`) and C runtime (`src/runtime/`)
+- `lib/` — standard library modules (`import lib.*` / `import std.*`, resolved globally from any directory)
+- `examples/` — curated example programs (`hello`, `factorial`, `features`, `gui_counter`, Win32 demos)
+- `tests/golden/` — positive golden tests (`.myl` + `.out`)
+- `tests/fail/` — negative compile-fail tests (`bad_*.myl`)
+- `docs/` — language specification (`docs/LANGUAGE.md`)
+
 ## Compile a program
 
 ```bash
@@ -25,14 +34,9 @@ cmake --build build-cpp
 ./out/hello.exe
 
 ./build-cpp/mylangc run examples/factorial.myl
-./build-cpp/mylangc run examples/structs.myl
-./build-cpp/mylangc run examples/annotations.myl
-./build-cpp/mylangc check examples/import_demo.myl
-./build-cpp/mylangc run examples/import_demo.myl
-./build-cpp/mylangc run examples/ffi_puts.myl
-./build-cpp/mylangc run examples/ffi_dynamic.myl
-./build-cpp/mylangc run examples/ffi_libm.myl
-./build-cpp/mylangc ir examples/array_for.myl -o out/array_for.ll
+./build-cpp/mylangc check examples/features.myl
+./build-cpp/mylangc build examples/gui_counter.myl -o out/gui_counter.exe
+./build-cpp/mylangc ir examples/hello.myl -o out/hello.ll
 ```
 
 FFI overview: [`docs/LANGUAGE.md`](docs/LANGUAGE.md) sections 3.2–3.3 (`extern def`, `link`, `dlopen` / `raw_call*`).

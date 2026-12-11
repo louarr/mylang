@@ -42,7 +42,7 @@ def main() -> int
     print(path.relative("same/dir", "same/dir"))
 
     # 5. abs
-    let a = path.abs("examples/lib/path.myl")
+    let a = path.abs("lib/path.myl")
     print(path.is_abs(a))
     print(path.basename(a))
 

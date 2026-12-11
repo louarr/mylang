@@ -1,5 +1,0 @@
-import lib.bad_mod
-
-def main() -> int
-  return bad_mod.broken()
-end

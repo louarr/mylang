@@ -559,6 +559,10 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.28.0
+
+- Reorganized project layout: top-level `lib/` standard library (resolved globally by `mylangc` via `MYLANG_LIB_DIR` env var, built-in `MYLANG_LIB_DIR`, or `<exe_dir>/../lib` for `import lib.*` / `import std.*` from any directory), curated user demos in `examples/`, positive test sources alongside `.out` files in `tests/golden/`, and negative compile-fail tests in `tests/fail/`
+
 ### 0.27.0
 
 - Polished `lib.gui` (`examples/lib/gui.myl`, `src/runtime/mylang_gui.c`, `src/driver.cpp`): automatic Windows Common Controls v6 (`6.0.0.0`) + `PerMonitorV2` DPI-aware manifest embedding whenever `lib.gui` is used, native Segoe UI system UI font (`SPI_GETNONCLIENTMETRICS`), `InitCommonControlsEx`, `IsDialogMessageA` Tab navigation, horizontal row layout (`.begin_row`, `.end_row`, `.set_padding`), `resizable` window option, `input` placeholder (`EM_SETCUEBANNER`), `textarea`, `select` dropdown, `listbox`, `slider`, `progress`, `separator`, `.set_visible`, `.focus`, and native dialogs (`gui.confirm`, `gui.open_file`, `gui.save_file`)

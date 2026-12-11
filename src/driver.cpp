@@ -28,6 +28,10 @@ namespace fs = std::filesystem;
 #define MYLANG_RT_C ""
 #endif
 
+#ifndef MYLANG_LIB_DIR
+#define MYLANG_LIB_DIR ""
+#endif
+
 static fs::path runtime_c_file() {
   fs::path p(MYLANG_RT_C);
   if (!p.empty() && fs::exists(p)) return fs::weakly_canonical(p);
@@ -98,6 +102,19 @@ static int run_process(const std::string& exe,
 }
 #endif
 
+static fs::path executable_dir() {
+#ifdef _WIN32
+  char buf[4096];
+  DWORD n = GetModuleFileNameA(nullptr, buf, sizeof(buf));
+  if (n > 0 && n < sizeof(buf)) return fs::path(buf).parent_path();
+#else
+  std::error_code ec;
+  fs::path self = fs::read_symlink("/proc/self/exe", ec);
+  if (!ec && !self.empty()) return self.parent_path();
+#endif
+  return {};
+}
+
 static fs::path resolve_import(const fs::path& base_dir,
                                const ImportDecl& imp) {
   std::string rel =
@@ -106,8 +123,34 @@ static fs::path resolve_import(const fs::path& base_dir,
   if (p.extension() != ".myl") p = fs::path(rel + ".myl");
   if (p.is_relative()) p = base_dir / p;
   p = fs::weakly_canonical(p);
-  if (!fs::exists(p)) diag::fail(0, 0, "import not found: " + p.string());
-  return p;
+  if (fs::exists(p)) return p;
+
+  if (!imp.path_literal) {
+    std::string sub;
+    if (imp.spec.rfind("lib.", 0) == 0)
+      sub = spec_to_path(imp.spec.substr(4));
+    else if (imp.spec.rfind("std.", 0) == 0)
+      sub = spec_to_path(imp.spec.substr(4));
+    if (!sub.empty()) {
+      fs::path sub_p(sub);
+      if (sub_p.extension() != ".myl") sub_p = fs::path(sub + ".myl");
+      std::vector<fs::path> roots;
+      if (const char* env_lib = std::getenv("MYLANG_LIB_DIR");
+          env_lib && env_lib[0])
+        roots.emplace_back(env_lib);
+      if (MYLANG_LIB_DIR[0] != '\0') roots.emplace_back(MYLANG_LIB_DIR);
+      fs::path exe_d = executable_dir();
+      if (!exe_d.empty()) {
+        roots.push_back(exe_d / "lib");
+        roots.push_back(exe_d.parent_path() / "lib");
+      }
+      for (const auto& root : roots) {
+        fs::path cand = fs::weakly_canonical(root / sub_p);
+        if (fs::exists(cand)) return cand;
+      }
+    }
+  }
+  diag::fail(0, 0, "import not found: " + p.string());
 }
 
 static void append_program(Program& dst, Program src, const fs::path& from,
