@@ -34,6 +34,9 @@ extern def raw_add_menu as "mylang_gui_add_menu"(win: ptr, title: str) -> int
 extern def raw_add_menu_item as "mylang_gui_add_menu_item"(win: ptr, menu_id: int, label: str) -> int
 extern def raw_add_menu_separator as "mylang_gui_add_menu_separator"(win: ptr, menu_id: int) -> void
 extern def raw_trigger_menu as "mylang_gui_trigger_menu"(win: ptr, item_id: int) -> void
+extern def raw_add_context_item as "mylang_gui_add_context_item"(win: ptr, widget_id: int, label: str) -> int
+extern def raw_add_context_separator as "mylang_gui_add_context_separator"(win: ptr, widget_id: int) -> void
+extern def raw_clear_context_menu as "mylang_gui_clear_context_menu"(win: ptr, widget_id: int) -> void
 extern def raw_add_shortcut as "mylang_gui_add_shortcut"(win: ptr, combo: str) -> int
 extern def raw_bind_shortcut_id as "mylang_gui_bind_shortcut_id"(win: ptr, target_id: int, combo: str) -> int
 extern def raw_remove_shortcut as "mylang_gui_remove_shortcut"(win: ptr, sc_id: int) -> void
@@ -267,6 +270,26 @@ def Window.add_menu_separator(self, menu_id: int) -> void
 end
 
 def Window.trigger_menu(self, item_id: int) -> void
+  raw_trigger_menu(self.handle, item_id)
+end
+
+def Window.add_context_item(self, w: Widget, label: str, cb: fn() -> void) -> int
+  let item_id = raw_add_context_item(self.handle, w.id, label)
+  if item_id > 0
+    self.handlers[item_id] = cb
+  end
+  return item_id
+end
+
+def Window.add_context_separator(self, w: Widget) -> void
+  raw_add_context_separator(self.handle, w.id)
+end
+
+def Window.clear_context_menu(self, w: Widget) -> void
+  raw_clear_context_menu(self.handle, w.id)
+end
+
+def Window.trigger_context_item(self, item_id: int) -> void
   raw_trigger_menu(self.handle, item_id)
 end
 

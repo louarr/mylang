@@ -559,6 +559,13 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.36.0
+
+- Added native **Right-Click Context Menus** to `lib.gui` (`src/runtime/mylang_gui.c`, `lib/gui.myl`):
+  - `Window.add_context_item(widget, label, cb) -> int`, `Window.add_context_separator(widget)`, `Window.clear_context_menu(widget)`, and `Window.trigger_context_item(id)` (for headless tests)
+  - Handles Win32 `WM_CONTEXTMENU` (both mouse right-click and keyboard `Shift+F10` / Apps key) with `TrackPopupMenu(..., TPM_RETURNCMD | TPM_NONOTIFY)`, automatic `TVM_HITTEST` right-click node selection on `TreeView`, selection sync on `Grid` and `ListBox`, and `DestroyMenu` cleanup on `Window.free()`
+- Attached right-click context menus to both `TreeView` and `Grid` in `examples/gui_explorer.myl` and expanded `tests/golden/gui_demo.myl`
+
 ### 0.35.0
 
 - Added **Keyboard Shortcuts / Accelerators** to `lib.gui` (`src/runtime/mylang_gui.c`, `lib/gui.myl`):

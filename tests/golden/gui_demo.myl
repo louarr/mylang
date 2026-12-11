@@ -91,6 +91,10 @@ def main() -> int
   let sc_k = win.add_shortcut("Ctrl+Shift+K", fn() -> void
     sc_hits[0] = sc_hits[0] + 1
   end)
+  let ctx_item = win.add_context_item(tree, "Inspect Node", fn() -> void
+    sc_hits[0] = sc_hits[0] + 10
+  end)
+  win.add_context_separator(tree)
   win.add_menu_separator(file_menu)
   win.set_status("Ready")
 
@@ -189,6 +193,7 @@ def main() -> int
   win.trigger_shortcut("Ctrl+Shift+K")
   win.remove_shortcut(sc_k)
   win.trigger_shortcut("Ctrl+Shift+K")
+  win.trigger_context_item(ctx_item)
   win.tick(tid)
   win.tick(tid)
   win.clear_interval(tid)

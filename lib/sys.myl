@@ -19,7 +19,7 @@ extern def read_all_stdin as "mylang_sys_read_all_stdin"() -> str
 extern def exit as "mylang_os_exit"(code: int) -> void
 extern def panic as "mylang_sys_panic"(msg: str) -> void
 
-const VERSION: str = "0.35.0"
+const VERSION: str = "0.36.0"
 
 def version() -> str
   return VERSION

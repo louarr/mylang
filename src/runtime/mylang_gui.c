@@ -165,6 +165,7 @@ typedef struct {
 #ifdef _WIN32
   HWND hwnd;
   HFONT custom_font;
+  HMENU hctx_menu;
 #endif
 } GuiWidget;
 
@@ -1292,6 +1293,51 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
     gui_relayout_widgets(win);
     return 0;
   }
+  if (msg == WM_CONTEXTMENU && win) {
+    GuiWidget* cw = gui_find_by_hwnd(win, (HWND)wp);
+    if (cw && cw->hctx_menu) {
+      int sx = (int)(short)LOWORD(lp);
+      int sy = (int)(short)HIWORD(lp);
+      if (sx == -1 && sy == -1) {
+        RECT wr;
+        GetWindowRect(cw->hwnd, &wr);
+        sx = (wr.left + wr.right) / 2;
+        sy = (wr.top + wr.bottom) / 2;
+      } else if (cw->kind == GUI_W_TREEVIEW) {
+        POINT pt = {sx, sy};
+        ScreenToClient(cw->hwnd, &pt);
+        TVHITTESTINFO ht;
+        memset(&ht, 0, sizeof(ht));
+        ht.pt = pt;
+        HTREEITEM hhit =
+            (HTREEITEM)SendMessageW(cw->hwnd, TVM_HITTEST, 0, (LPARAM)&ht);
+        if (hhit) {
+          TreeView_SelectItem(cw->hwnd, hhit);
+          for (int32_t j = 0; j < cw->tree_len; ++j) {
+            if (cw->tree_nodes[j].hitem == hhit) {
+              cw->selected = cw->tree_nodes[j].id;
+              break;
+            }
+          }
+        }
+      } else if (cw->kind == GUI_W_GRID) {
+        int sel = (int)SendMessageW(cw->hwnd, LVM_GETNEXTITEM, (WPARAM)-1,
+                                    LVNI_SELECTED);
+        cw->selected = sel;
+      } else if (cw->kind == GUI_W_LISTBOX) {
+        int sel = (int)SendMessageW(cw->hwnd, LB_GETCURSEL, 0, 0);
+        cw->selected = (sel == LB_ERR) ? -1 : sel;
+      }
+      SetForegroundWindow(hwnd);
+      int cmd = TrackPopupMenu(
+          cw->hctx_menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, sx, sy,
+          0, hwnd, NULL);
+      if (cmd >= 100) {
+        gui_ev_push(win, (int32_t)cmd);
+      }
+      return 0;
+    }
+  }
   if (msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLORBTN) {
     HDC hdc = (HDC)wp;
     SetBkMode(hdc, TRANSPARENT);
@@ -1863,6 +1909,54 @@ void mylang_gui_trigger_menu(void* wp, int32_t item_id) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   if (!win || item_id < 100) return;
   gui_ev_push(win, item_id);
+}
+
+/* Context menus (right-click popups attached to widgets) */
+int32_t mylang_gui_add_context_item(void* wp, int32_t widget_id,
+                                    const char* label) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, widget_id);
+  if (!win || !gw) return 0;
+  int32_t item_id = win->next_id++;
+#ifdef _WIN32
+  if (win->hwnd) {
+    if (!gw->hctx_menu) gw->hctx_menu = CreatePopupMenu();
+    if (gw->hctx_menu) {
+      wchar_t* wl = gui_utf8_to_wide(label ? label : "");
+      AppendMenuW(gw->hctx_menu, MF_STRING, (UINT_PTR)item_id, wl);
+      mylang_free(wl);
+    }
+  }
+#else
+  (void)label;
+#endif
+  return item_id;
+}
+
+void mylang_gui_add_context_separator(void* wp, int32_t widget_id) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, widget_id);
+  if (!win || !gw) return;
+#ifdef _WIN32
+  if (win->hwnd) {
+    if (!gw->hctx_menu) gw->hctx_menu = CreatePopupMenu();
+    if (gw->hctx_menu) {
+      AppendMenuW(gw->hctx_menu, MF_SEPARATOR, 0, NULL);
+    }
+  }
+#endif
+}
+
+void mylang_gui_clear_context_menu(void* wp, int32_t widget_id) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, widget_id);
+  if (!win || !gw) return;
+#ifdef _WIN32
+  if (gw->hctx_menu) {
+    DestroyMenu(gw->hctx_menu);
+    gw->hctx_menu = NULL;
+  }
+#endif
 }
 
 /* Keyboard shortcuts / accelerators */
@@ -3579,6 +3673,10 @@ void mylang_gui_window_free(void* wp) {
     if (gw->custom_font) {
       DeleteObject(gw->custom_font);
       gw->custom_font = NULL;
+    }
+    if (gw->hctx_menu) {
+      DestroyMenu(gw->hctx_menu);
+      gw->hctx_menu = NULL;
     }
 #endif
     mylang_free(gw->text);

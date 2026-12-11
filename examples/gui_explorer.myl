@@ -1,4 +1,4 @@
-# Master-detail Project Explorer showcasing lib.gui Splitter, TreeView, TabControl, GroupBox & Grid (v0.35.0).
+# Master-detail Project Explorer showcasing lib.gui Splitter, TreeView, TabControl, GroupBox & Grid (v0.36.0).
 # Exercises: TreeView (Explorer theme, hierarchy, expand/collapse, add/remove nodes),
 # TabControl (3 pages with automatic visibility + stretch relayout inside a flex row),
 # Grid (Explorer theme, numeric-aware sorting + native header arrows, cell get/set),
@@ -106,7 +106,7 @@ def main() -> int
   win.begin_tab(tabs, 2)
   let _notes_lbl = win.label("Workspace Notes (Ctrl+A to select all):", width: 480, height: 22, stretch: true, color: "muted", italic: true)
   let notes = win.textarea(
-    text: "mylang v0.35.0 Explorer Notes\r\n- Shortcuts: Ctrl+1/2/3 switch tabs, Ctrl+R resets, Ctrl+E / Ctrl+Shift+E expand/collapse, F5/F6 sort, Ctrl+Q exits\r\n- Drag the vertical splitter bar between TreeView and Tabs to resize panes\r\n- Click any Grid column header for numeric-aware sorting",
+    text: "mylang v0.36.0 Explorer Notes\r\n- Right-click any TreeView node or Grid row for native context menus\r\n- Shortcuts: Ctrl+1/2/3 switch tabs, Ctrl+R resets, Ctrl+E / Ctrl+Shift+E expand/collapse, F5/F6 sort, Ctrl+Q exits\r\n- Drag the vertical splitter bar between TreeView and Tabs to resize panes",
     width: 506,
     height: 340,
     stretch: true,
@@ -271,6 +271,73 @@ def main() -> int
   end)
   let _sc_t3 = win.add_shortcut("Ctrl+3", fn() -> void
     tabs.set_selected(2, fire: true)
+  end)
+
+  # --- Right-Click Context Menus ---
+  let _ct_add = win.add_context_item(tree, "Add Child Node", fn() -> void
+    let parent_id = tree.selected()
+    let raw = str.trim(name_in.text())
+    let title = raw
+    if title == ""
+      title = "new_item.myl"
+    end
+    let nid = tree.add_node(title, parent: parent_id)
+    if parent_id > 0
+      tree.expand(parent_id, true)
+    end
+    tree.set_selected(nid)
+    refresh_inspector()
+    last_msg[0] = f"Added node '{title}' via context menu"
+    refresh_status()
+  end)
+  let _ct_exp = win.add_context_item(tree, "Toggle Expand", fn() -> void
+    let nid = tree.selected()
+    if nid > 0
+      tree.expand(nid, not tree.is_expanded(nid))
+      last_msg[0] = f"Toggled expand on '{tree.node_text(nid)}'"
+      refresh_status()
+    end
+  end)
+  win.add_context_separator(tree)
+  let _ct_del = win.add_context_item(tree, "Delete Node", fn() -> void
+    let nid = tree.selected()
+    if nid > 0 and nid != n_root
+      let name = tree.node_text(nid)
+      tree.remove_node(nid)
+      refresh_inspector()
+      last_msg[0] = f"Deleted node '{name}' via context menu"
+      refresh_status()
+    end
+  end)
+
+  let _cg_insp = win.add_context_item(grid, "Inspect Selected Row", fn() -> void
+    refresh_inspector()
+    tabs.set_selected(1, fire: true)
+  end)
+  let _cg_stat = win.add_context_item(grid, "Toggle Row Status", fn() -> void
+    let r = grid.selected()
+    if r >= 0
+      let cur = grid.cell(r, 3)
+      if cur == "Verified"
+        grid.set_cell(r, 3, "In Progress")
+      else
+        grid.set_cell(r, 3, "Verified")
+      end
+      refresh_inspector()
+      last_msg[0] = f"Updated '{grid.cell(r, 0)}' status via context menu"
+      refresh_status()
+    end
+  end)
+  win.add_context_separator(grid)
+  let _cg_del = win.add_context_item(grid, "Remove Row", fn() -> void
+    let r = grid.selected()
+    if r >= 0
+      let name = grid.cell(r, 0)
+      grid.remove_row(r)
+      refresh_inspector()
+      last_msg[0] = f"Removed row '{name}' via context menu"
+      refresh_status()
+    end
   end)
 
   # --- Event wiring ---
