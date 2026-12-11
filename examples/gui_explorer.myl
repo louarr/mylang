@@ -1,4 +1,4 @@
-# Master-detail Project Explorer showcasing lib.gui Splitter, TreeView, TabControl, GroupBox & Grid (v0.39.0).
+# Master-detail Project Explorer showcasing lib.gui Splitter, TreeView, TabControl, GroupBox & Grid (v0.40.0).
 # Exercises: TreeView (Explorer theme, hierarchy, expand/collapse, add/remove nodes),
 # TabControl (3 pages with automatic visibility + stretch relayout inside a flex row),
 # Grid (Explorer theme, numeric-aware sorting + native header arrows, cell get/set),
@@ -263,6 +263,38 @@ def main() -> int
     refresh_status()
   end, shortcut: "F6")
   win.add_menu_separator(grid_menu)
+  let _m_cpy = win.add_menu_item(grid_menu, "Copy Selected Name", fn() -> void
+    let r = grid.selected()
+    let txt = ""
+    if r >= 0
+      txt = grid.cell(r, 0)
+    else
+      let nid = tree.selected()
+      if nid > 0
+        txt = tree.node_text(nid)
+      end
+    end
+    if txt != ""
+      let _ok = win.clipboard_set(txt)
+      last_msg[0] = f"Copied '{txt}' to clipboard"
+    else
+      last_msg[0] = "Nothing selected to copy"
+    end
+    refresh_status()
+  end, shortcut: "Ctrl+Shift+C")
+  let _m_pst = win.add_menu_item(grid_menu, "Paste as Grid Row", fn() -> void
+    let clip = str.trim(win.clipboard_get())
+    if clip != ""
+      let r = grid.add_row([clip, "Pasted", "-", "Imported"])
+      grid.set_selected(r)
+      refresh_inspector()
+      last_msg[0] = f"Pasted '{clip}' from clipboard"
+    else
+      last_msg[0] = "Clipboard is empty"
+    end
+    refresh_status()
+  end, shortcut: "Ctrl+Shift+V")
+  win.add_menu_separator(grid_menu)
   let _m_clr = win.add_menu_item(grid_menu, "Clear Grid Rows", fn() -> void
     grid.clear_items()
     refresh_inspector()
@@ -305,6 +337,15 @@ def main() -> int
       refresh_status()
     end
   end)
+  let _ct_cpy = win.add_context_item(tree, "Copy Node Name", fn() -> void
+    let nid = tree.selected()
+    if nid > 0
+      let name = tree.node_text(nid)
+      let _ok = win.clipboard_set(name)
+      last_msg[0] = f"Copied node '{name}' to clipboard"
+      refresh_status()
+    end
+  end)
   win.add_context_separator(tree)
   let _ct_del = win.add_context_item(tree, "Delete Node", fn() -> void
     let nid = tree.selected()
@@ -332,6 +373,15 @@ def main() -> int
       end
       refresh_inspector()
       last_msg[0] = f"Updated '{grid.cell(r, 0)}' status via context menu"
+      refresh_status()
+    end
+  end)
+  let _cg_cpy = win.add_context_item(grid, "Copy Row Name", fn() -> void
+    let r = grid.selected()
+    if r >= 0
+      let name = grid.cell(r, 0)
+      let _ok = win.clipboard_set(name)
+      last_msg[0] = f"Copied row '{name}' to clipboard"
       refresh_status()
     end
   end)

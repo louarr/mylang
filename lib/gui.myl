@@ -128,6 +128,12 @@ extern def raw_win_alert as "mylang_gui_window_alert"(win: ptr, title: str, mess
 extern def raw_win_confirm as "mylang_gui_window_confirm"(win: ptr, title: str, message: str) -> bool
 extern def raw_win_open_file as "mylang_gui_window_open_file"(win: ptr, title: str, filter_desc: str, filter_pat: str) -> str
 extern def raw_win_save_file as "mylang_gui_window_save_file"(win: ptr, title: str, filter_desc: str, filter_pat: str) -> str
+extern def clipboard_set as "mylang_gui_clipboard_set"(text: str) -> bool
+extern def clipboard_get as "mylang_gui_clipboard_get"() -> str
+extern def clipboard_clear as "mylang_gui_clipboard_clear"() -> void
+extern def raw_win_clipboard_set as "mylang_gui_window_clipboard_set"(win: ptr, text: str) -> bool
+extern def raw_win_clipboard_get as "mylang_gui_window_clipboard_get"(win: ptr) -> str
+extern def raw_win_clipboard_clear as "mylang_gui_window_clipboard_clear"(win: ptr) -> void
 
 struct Widget
   win: ptr
@@ -702,6 +708,18 @@ end
 
 def Window.save_file(self, title: str = "Save File", filter_desc: str = "All Files", filter_pat: str = "*.*") -> str
   return raw_win_save_file(self.handle, title, filter_desc, filter_pat)
+end
+
+def Window.clipboard_set(self, text: str) -> bool
+  return raw_win_clipboard_set(self.handle, text)
+end
+
+def Window.clipboard_get(self) -> str
+  return raw_win_clipboard_get(self.handle)
+end
+
+def Window.clipboard_clear(self) -> void
+  raw_win_clipboard_clear(self.handle)
 end
 
 def Window.set_title(self, title: str) -> void

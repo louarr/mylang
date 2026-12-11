@@ -237,6 +237,7 @@ typedef struct {
   char** drop_files;
   int32_t drop_len;
   int32_t drop_cap;
+  char* headless_clip;
 #ifdef _WIN32
   HWND hwnd;
   HWND status_hwnd;
@@ -3849,6 +3850,7 @@ void mylang_gui_window_free(void* wp) {
   }
   gui_clear_drop_files(win);
   mylang_free(win->drop_files);
+  mylang_free(win->headless_clip);
   mylang_free(win->widgets);
   mylang_free(win->timers);
   mylang_free(win->menus);
@@ -3985,4 +3987,131 @@ char* mylang_gui_open_file(const char* title, const char* filter_desc,
 char* mylang_gui_save_file(const char* title, const char* filter_desc,
                            const char* filter_pat) {
   return mylang_gui_window_save_file(NULL, title, filter_desc, filter_pat);
+}
+
+#ifndef _WIN32
+static char* g_gui_fallback_clip = NULL;
+#else
+static int32_t gui_win32_clipboard_set(HWND owner, const char* text) {
+  wchar_t* wt = gui_utf8_to_wide(text ? text : "");
+  size_t wlen = wcslen(wt) + 1;
+  if (!OpenClipboard(owner)) {
+    mylang_free(wt);
+    return 0;
+  }
+  EmptyClipboard();
+  HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, wlen * sizeof(wchar_t));
+  if (!hmem) {
+    CloseClipboard();
+    mylang_free(wt);
+    return 0;
+  }
+  void* dst = GlobalLock(hmem);
+  if (!dst) {
+    GlobalFree(hmem);
+    CloseClipboard();
+    mylang_free(wt);
+    return 0;
+  }
+  memcpy(dst, wt, wlen * sizeof(wchar_t));
+  GlobalUnlock(hmem);
+  mylang_free(wt);
+  if (!SetClipboardData(CF_UNICODETEXT, hmem)) {
+    GlobalFree(hmem);
+    CloseClipboard();
+    return 0;
+  }
+  CloseClipboard();
+  return 1;
+}
+
+static char* gui_win32_clipboard_get(HWND owner) {
+  if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) return gui_strdup("");
+  if (!OpenClipboard(owner)) return gui_strdup("");
+  HANDLE hdata = GetClipboardData(CF_UNICODETEXT);
+  char* out = NULL;
+  if (hdata) {
+    const wchar_t* ws = (const wchar_t*)GlobalLock(hdata);
+    if (ws) {
+      out = gui_wide_to_utf8(ws);
+      GlobalUnlock(hdata);
+    }
+  }
+  CloseClipboard();
+  return out ? out : gui_strdup("");
+}
+
+static void gui_win32_clipboard_clear(HWND owner) {
+  if (OpenClipboard(owner)) {
+    EmptyClipboard();
+    CloseClipboard();
+  }
+}
+#endif
+
+int32_t mylang_gui_clipboard_set(const char* text) {
+#ifdef _WIN32
+  return gui_win32_clipboard_set(NULL, text);
+#else
+  mylang_free(g_gui_fallback_clip);
+  g_gui_fallback_clip = gui_strdup(text ? text : "");
+  return 1;
+#endif
+}
+
+char* mylang_gui_clipboard_get(void) {
+#ifdef _WIN32
+  return gui_win32_clipboard_get(NULL);
+#else
+  return gui_strdup(g_gui_fallback_clip ? g_gui_fallback_clip : "");
+#endif
+}
+
+void mylang_gui_clipboard_clear(void) {
+#ifdef _WIN32
+  gui_win32_clipboard_clear(NULL);
+#else
+  mylang_free(g_gui_fallback_clip);
+  g_gui_fallback_clip = NULL;
+#endif
+}
+
+int32_t mylang_gui_window_clipboard_set(void* wp, const char* text) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return mylang_gui_clipboard_set(text);
+#ifdef _WIN32
+  if (win->visible && win->hwnd) {
+    return gui_win32_clipboard_set(win->hwnd, text);
+  }
+#endif
+  mylang_free(win->headless_clip);
+  win->headless_clip = gui_strdup(text ? text : "");
+  return 1;
+}
+
+char* mylang_gui_window_clipboard_get(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return mylang_gui_clipboard_get();
+#ifdef _WIN32
+  if (win->visible && win->hwnd) {
+    return gui_win32_clipboard_get(win->hwnd);
+  }
+#endif
+  return gui_strdup(win->headless_clip ? win->headless_clip : "");
+}
+
+void mylang_gui_window_clipboard_clear(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) {
+    mylang_gui_clipboard_clear();
+    return;
+  }
+#ifdef _WIN32
+  if (win->visible && win->hwnd) {
+    gui_win32_clipboard_clear(win->hwnd);
+    return;
+  }
+#endif
+  mylang_free(win->headless_clip);
+  win->headless_clip = NULL;
 }

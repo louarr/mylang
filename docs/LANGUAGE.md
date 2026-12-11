@@ -559,6 +559,13 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.40.0
+
+- Added native **Clipboard** support to `lib.gui` (`src/runtime/mylang_gui.c`, `lib/gui.myl`):
+  - Module-level `gui.clipboard_set(text) -> bool`, `gui.clipboard_get() -> str`, and `gui.clipboard_clear()` plus window-scoped `Window.clipboard_set(text)`, `Window.clipboard_get()`, and `Window.clipboard_clear()`
+  - Uses native Win32 UTF-16 `CF_UNICODETEXT` (`OpenClipboard` / `EmptyClipboard` / `GlobalAlloc` / `SetClipboardData` / `GetClipboardData`) for visible windows and an isolated in-memory buffer in headless mode (`visible: false`) and on non-Windows so automated tests never clobber the user's clipboard
+- Added Copy / Paste clipboard actions (`Ctrl+Shift+C`, `Ctrl+Shift+V`, and `TreeView` / `Grid` context menu items) to `examples/gui_explorer.myl` and headless clipboard assertions to `tests/golden/gui_demo.myl`
+
 ### 0.39.0
 
 - Added native **File Drag-and-Drop** to `lib.gui` (`src/runtime/mylang_gui.c`, `lib/gui.myl`, `src/driver.cpp`):
