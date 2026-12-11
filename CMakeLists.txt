@@ -127,6 +127,12 @@ if(WIN32)
 endif()
 
 add_test(
+  NAME compile_fail_gui_widget_type
+  COMMAND ${MYLANG_EXPECT_FAIL}
+          $<TARGET_FILE:mylangc>
+          ${CMAKE_SOURCE_DIR}/tests/fail/bad_gui_widget_type.myl
+)
+add_test(
   NAME compile_fail_reserved_extern
   COMMAND ${MYLANG_EXPECT_FAIL}
           $<TARGET_FILE:mylangc>

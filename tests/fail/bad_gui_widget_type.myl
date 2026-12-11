@@ -1,0 +1,8 @@
+import lib.gui
+
+def main() -> int
+  let win = gui.window(title: "Bad", width: 200, height: 100, visible: false)
+  let btn = win.button("OK")
+  btn.draw_line(0.0, 0.0, 10.0, 10.0)
+  return 0
+end

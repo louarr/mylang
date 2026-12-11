@@ -210,6 +210,36 @@ struct Widget
   id: int
 end
 
+struct Canvas
+  win: ptr
+  id: int
+end
+
+struct TreeView
+  win: ptr
+  id: int
+end
+
+struct DataGrid
+  win: ptr
+  id: int
+end
+
+struct Tabs
+  win: ptr
+  id: int
+end
+
+struct ScrollPane
+  win: ptr
+  id: int
+end
+
+struct Splitter
+  win: ptr
+  id: int
+end
+
 struct Window
   handle: ptr
   handlers: {int: fn() -> void}
@@ -294,7 +324,7 @@ def Window.end_row(self) -> void
   raw_end_row(self.handle)
 end
 
-def Window.begin_tab(self, tabs: Widget, page: int) -> void
+def Window.begin_tab(self, tabs: Tabs, page: int) -> void
   raw_begin_tab(self.handle, tabs.id, page)
 end
 
@@ -326,7 +356,7 @@ def Window.end_group(self) -> void
   raw_end_group(self.handle)
 end
 
-def Window.begin_pane(self, split: Widget, pane: int) -> void
+def Window.begin_pane(self, split: Splitter, pane: int) -> void
   raw_begin_pane(self.handle, split.id, pane)
 end
 
@@ -342,7 +372,7 @@ def Window.begin_scroll(
   height: int = 200,
   stretch: bool = false,
   stretch_h: bool = false,
-) -> Widget
+) -> ScrollPane
   let id = raw_begin_scroll(self.handle, x, y, width, height)
   if stretch
     raw_set_stretch(self.handle, id, true)
@@ -350,7 +380,7 @@ def Window.begin_scroll(
   if stretch_h
     raw_set_stretch_h(self.handle, id, true)
   end
-  return Widget(self.handle, id)
+  return ScrollPane(self.handle, id)
 end
 
 def Window.end_scroll(self) -> void
@@ -690,7 +720,7 @@ def Window.treeview(
   height: int = 180,
   stretch: bool = false,
   stretch_h: bool = false,
-) -> Widget
+) -> TreeView
   let id = raw_add_treeview(self.handle, x, y, width, height)
   if stretch
     raw_set_stretch(self.handle, id, true)
@@ -698,7 +728,7 @@ def Window.treeview(
   if stretch_h
     raw_set_stretch_h(self.handle, id, true)
   end
-  return Widget(self.handle, id)
+  return TreeView(self.handle, id)
 end
 
 def Window.grid(
@@ -711,7 +741,7 @@ def Window.grid(
   height: int = 180,
   stretch: bool = false,
   stretch_h: bool = false,
-) -> Widget
+) -> DataGrid
   let id = raw_add_grid(self.handle, x, y, width, height)
   if stretch
     raw_set_stretch(self.handle, id, true)
@@ -736,7 +766,7 @@ def Window.grid(
     raw_grid_add_column(self.handle, id, columns[i], cw)
     i = i + 1
   end
-  return Widget(self.handle, id)
+  return DataGrid(self.handle, id)
 end
 
 def Window.groupbox(
@@ -771,7 +801,7 @@ def Window.splitter(
   height: int = 260,
   stretch: bool = false,
   stretch_h: bool = false,
-) -> Widget
+) -> Splitter
   let id = raw_add_splitter(self.handle, vertical, pos, min_first, min_second, x, y, width, height)
   if stretch
     raw_set_stretch(self.handle, id, true)
@@ -779,7 +809,7 @@ def Window.splitter(
   if stretch_h
     raw_set_stretch_h(self.handle, id, true)
   end
-  return Widget(self.handle, id)
+  return Splitter(self.handle, id)
 end
 
 def Window.date_picker(
@@ -808,7 +838,7 @@ def Window.canvas(
   stretch: bool = false,
   stretch_h: bool = false,
   interactive: bool = false,
-) -> Widget
+) -> Canvas
   let id = raw_add_canvas(self.handle, bg, x, y, width, height)
   if stretch
     raw_set_stretch(self.handle, id, true)
@@ -819,7 +849,7 @@ def Window.canvas(
   if interactive
     raw_canvas_set_interactive(self.handle, id, true)
   end
-  return Widget(self.handle, id)
+  return Canvas(self.handle, id)
 end
 
 def Window.tabs(
@@ -832,7 +862,7 @@ def Window.tabs(
   height: int = 240,
   stretch: bool = false,
   stretch_h: bool = false,
-) -> Widget
+) -> Tabs
   let id = raw_add_tabs(self.handle, x, y, width, height)
   if stretch
     raw_set_stretch(self.handle, id, true)
@@ -846,7 +876,7 @@ def Window.tabs(
   if selected >= 0 and selected < items.len()
     raw_set_selected(self.handle, id, selected, false)
   end
-  return Widget(self.handle, id)
+  return Tabs(self.handle, id)
 end
 
 def Window.on_click(self, w: Widget, cb: fn() -> void) -> void
@@ -865,19 +895,19 @@ def Window.on_double_click(self, w: Widget, cb: fn() -> void) -> void
   self.dblclick_handlers[w.id] = cb
 end
 
-def Window.on_mouse_move(self, w: Widget, cb: fn() -> void) -> void
-  self.mouse_move_handlers[w.id] = cb
-  raw_canvas_set_mouse_handlers(self.handle, w.id, 1, -1)
+def Window.on_mouse_move(self, canvas: Canvas, cb: fn() -> void) -> void
+  self.mouse_move_handlers[canvas.id] = cb
+  raw_canvas_set_mouse_handlers(self.handle, canvas.id, 1, -1)
 end
 
-def Window.on_mouse_up(self, w: Widget, cb: fn() -> void) -> void
-  self.mouse_up_handlers[w.id] = cb
-  raw_canvas_set_mouse_handlers(self.handle, w.id, -1, 1)
+def Window.on_mouse_up(self, canvas: Canvas, cb: fn() -> void) -> void
+  self.mouse_up_handlers[canvas.id] = cb
+  raw_canvas_set_mouse_handlers(self.handle, canvas.id, -1, 1)
 end
 
-def Window.on_view_change(self, w: Widget, cb: fn() -> void) -> void
-  self.view_change_handlers[w.id] = cb
-  raw_canvas_set_view_handler(self.handle, w.id, 1)
+def Window.on_view_change(self, canvas: Canvas, cb: fn() -> void) -> void
+  self.view_change_handlers[canvas.id] = cb
+  raw_canvas_set_view_handler(self.handle, canvas.id, 1)
 end
 
 def Window.on_resize(self, cb: fn() -> void) -> void
@@ -1145,95 +1175,6 @@ def Widget.double_click(self) -> void
   raw_double_click(self.win, self.id)
 end
 
-def Widget.add_node(self, text: str, parent: int = 0) -> int
-  return raw_tree_add_node(self.win, self.id, parent, text)
-end
-
-def Widget.remove_node(self, node_id: int) -> void
-  raw_tree_remove_node(self.win, self.id, node_id)
-end
-
-def Widget.node_text(self, node_id: int) -> str
-  return raw_tree_node_text(self.win, self.id, node_id)
-end
-
-def Widget.set_node_text(self, node_id: int, text: str) -> void
-  raw_tree_set_node_text(self.win, self.id, node_id, text)
-end
-
-def Widget.node_parent(self, node_id: int) -> int
-  return raw_tree_node_parent(self.win, self.id, node_id)
-end
-
-def Widget.node_child_count(self, node_id: int = 0) -> int
-  return raw_tree_node_child_count(self.win, self.id, node_id)
-end
-
-def Widget.expand(self, node_id: int, expanded: bool = true) -> void
-  raw_tree_expand(self.win, self.id, node_id, expanded)
-end
-
-def Widget.is_expanded(self, node_id: int) -> bool
-  return raw_tree_is_expanded(self.win, self.id, node_id)
-end
-
-def Widget.add_column(self, title: str, width: int = 120) -> int
-  return raw_grid_add_column(self.win, self.id, title, width)
-end
-
-def Widget.column_count(self) -> int
-  return raw_grid_column_count(self.win, self.id)
-end
-
-def Widget.set_column_width(self, col: int, width: int) -> void
-  raw_grid_set_column_width(self.win, self.id, col, width)
-end
-
-def Widget.set_column_title(self, col: int, title: str) -> void
-  raw_grid_set_column_title(self.win, self.id, col, title)
-end
-
-def Widget.add_row(self, cells: [str]) -> int
-  let row = raw_grid_add_row(self.win, self.id)
-  if row < 0
-    return -1
-  end
-  let i = 0
-  while i < cells.len()
-    raw_grid_set_cell(self.win, self.id, row, i, cells[i])
-    i = i + 1
-  end
-  return row
-end
-
-def Widget.remove_row(self, row: int) -> void
-  raw_grid_remove_row(self.win, self.id, row)
-end
-
-def Widget.row_count(self) -> int
-  return raw_grid_row_count(self.win, self.id)
-end
-
-def Widget.cell(self, row: int, col: int) -> str
-  return raw_grid_get_cell(self.win, self.id, row, col)
-end
-
-def Widget.set_cell(self, row: int, col: int, text: str) -> void
-  raw_grid_set_cell(self.win, self.id, row, col, text)
-end
-
-def Widget.sort_by(self, col: int, ascending: bool = true) -> void
-  raw_grid_sort(self.win, self.id, col, ascending)
-end
-
-def Widget.add_tab(self, title: str) -> void
-  raw_add_item(self.win, self.id, title)
-end
-
-def Widget.attach(self, page: int, child: Widget) -> void
-  raw_tab_attach(self.win, self.id, page, child.id)
-end
-
 def Widget.set_font(self, size: int = 0, bold: bool = false, italic: bool = false) -> void
   raw_set_font(self.win, self.id, size, bold, italic)
 end
@@ -1273,143 +1214,573 @@ def Widget.tooltip_bg(self) -> str
   return raw_get_tooltip_bg(self.win, self.id)
 end
 
-def Widget.scroll_y(self) -> int
+# ---- TreeView ----
+
+def TreeView.widget(self) -> Widget
+  return Widget(self.win, self.id)
+end
+
+def TreeView.set_enabled(self, v: bool) -> void
+  raw_set_enabled(self.win, self.id, v)
+end
+
+def TreeView.is_enabled(self) -> bool
+  return raw_is_enabled(self.win, self.id)
+end
+
+def TreeView.set_visible(self, v: bool) -> void
+  raw_set_visible(self.win, self.id, v)
+end
+
+def TreeView.is_visible(self) -> bool
+  return raw_is_visible(self.win, self.id)
+end
+
+def TreeView.set_stretch(self, v: bool) -> void
+  raw_set_stretch(self.win, self.id, v)
+end
+
+def TreeView.set_stretch_h(self, v: bool) -> void
+  raw_set_stretch_h(self.win, self.id, v)
+end
+
+def TreeView.focus(self) -> void
+  raw_focus(self.win, self.id)
+end
+
+def TreeView.double_click(self) -> void
+  raw_double_click(self.win, self.id)
+end
+
+def TreeView.set_tooltip(self, text: str, fg: str = "", bg: str = "") -> void
+  raw_set_tooltip(self.win, self.id, text)
+  if fg != "" or bg != ""
+    raw_set_tooltip_colors(self.win, self.id, fg, bg)
+  end
+end
+
+def TreeView.set_tooltip_colors(self, fg: str = "", bg: str = "") -> void
+  raw_set_tooltip_colors(self.win, self.id, fg, bg)
+end
+
+def TreeView.tooltip(self) -> str
+  return raw_get_tooltip(self.win, self.id)
+end
+
+def TreeView.tooltip_fg(self) -> str
+  return raw_get_tooltip_fg(self.win, self.id)
+end
+
+def TreeView.tooltip_bg(self) -> str
+  return raw_get_tooltip_bg(self.win, self.id)
+end
+
+def TreeView.clear_items(self) -> void
+  raw_clear_items(self.win, self.id)
+end
+
+def TreeView.item_count(self) -> int
+  return raw_item_count(self.win, self.id)
+end
+
+def TreeView.selected(self) -> int
+  return raw_get_selected(self.win, self.id)
+end
+
+def TreeView.set_selected(self, idx: int, fire: bool = false) -> void
+  raw_set_selected(self.win, self.id, idx, fire)
+end
+
+def TreeView.selected_text(self) -> str
+  return raw_selected_text(self.win, self.id)
+end
+
+def TreeView.add_node(self, text: str, parent: int = 0) -> int
+  return raw_tree_add_node(self.win, self.id, parent, text)
+end
+
+def TreeView.remove_node(self, node_id: int) -> void
+  raw_tree_remove_node(self.win, self.id, node_id)
+end
+
+def TreeView.node_text(self, node_id: int) -> str
+  return raw_tree_node_text(self.win, self.id, node_id)
+end
+
+def TreeView.set_node_text(self, node_id: int, text: str) -> void
+  raw_tree_set_node_text(self.win, self.id, node_id, text)
+end
+
+def TreeView.node_parent(self, node_id: int) -> int
+  return raw_tree_node_parent(self.win, self.id, node_id)
+end
+
+def TreeView.node_child_count(self, node_id: int = 0) -> int
+  return raw_tree_node_child_count(self.win, self.id, node_id)
+end
+
+def TreeView.expand(self, node_id: int, expanded: bool = true) -> void
+  raw_tree_expand(self.win, self.id, node_id, expanded)
+end
+
+def TreeView.is_expanded(self, node_id: int) -> bool
+  return raw_tree_is_expanded(self.win, self.id, node_id)
+end
+
+# ---- DataGrid ----
+
+def DataGrid.widget(self) -> Widget
+  return Widget(self.win, self.id)
+end
+
+def DataGrid.set_enabled(self, v: bool) -> void
+  raw_set_enabled(self.win, self.id, v)
+end
+
+def DataGrid.is_enabled(self) -> bool
+  return raw_is_enabled(self.win, self.id)
+end
+
+def DataGrid.set_visible(self, v: bool) -> void
+  raw_set_visible(self.win, self.id, v)
+end
+
+def DataGrid.is_visible(self) -> bool
+  return raw_is_visible(self.win, self.id)
+end
+
+def DataGrid.set_stretch(self, v: bool) -> void
+  raw_set_stretch(self.win, self.id, v)
+end
+
+def DataGrid.set_stretch_h(self, v: bool) -> void
+  raw_set_stretch_h(self.win, self.id, v)
+end
+
+def DataGrid.focus(self) -> void
+  raw_focus(self.win, self.id)
+end
+
+def DataGrid.double_click(self) -> void
+  raw_double_click(self.win, self.id)
+end
+
+def DataGrid.set_tooltip(self, text: str, fg: str = "", bg: str = "") -> void
+  raw_set_tooltip(self.win, self.id, text)
+  if fg != "" or bg != ""
+    raw_set_tooltip_colors(self.win, self.id, fg, bg)
+  end
+end
+
+def DataGrid.set_tooltip_colors(self, fg: str = "", bg: str = "") -> void
+  raw_set_tooltip_colors(self.win, self.id, fg, bg)
+end
+
+def DataGrid.tooltip(self) -> str
+  return raw_get_tooltip(self.win, self.id)
+end
+
+def DataGrid.tooltip_fg(self) -> str
+  return raw_get_tooltip_fg(self.win, self.id)
+end
+
+def DataGrid.tooltip_bg(self) -> str
+  return raw_get_tooltip_bg(self.win, self.id)
+end
+
+def DataGrid.clear_items(self) -> void
+  raw_clear_items(self.win, self.id)
+end
+
+def DataGrid.selected(self) -> int
+  return raw_get_selected(self.win, self.id)
+end
+
+def DataGrid.set_selected(self, idx: int, fire: bool = false) -> void
+  raw_set_selected(self.win, self.id, idx, fire)
+end
+
+def DataGrid.selected_text(self) -> str
+  return raw_selected_text(self.win, self.id)
+end
+
+def DataGrid.add_column(self, title: str, width: int = 120) -> int
+  return raw_grid_add_column(self.win, self.id, title, width)
+end
+
+def DataGrid.column_count(self) -> int
+  return raw_grid_column_count(self.win, self.id)
+end
+
+def DataGrid.set_column_width(self, col: int, width: int) -> void
+  raw_grid_set_column_width(self.win, self.id, col, width)
+end
+
+def DataGrid.set_column_title(self, col: int, title: str) -> void
+  raw_grid_set_column_title(self.win, self.id, col, title)
+end
+
+def DataGrid.add_row(self, cells: [str]) -> int
+  let row = raw_grid_add_row(self.win, self.id)
+  if row < 0
+    return -1
+  end
+  let i = 0
+  while i < cells.len()
+    raw_grid_set_cell(self.win, self.id, row, i, cells[i])
+    i = i + 1
+  end
+  return row
+end
+
+def DataGrid.remove_row(self, row: int) -> void
+  raw_grid_remove_row(self.win, self.id, row)
+end
+
+def DataGrid.row_count(self) -> int
+  return raw_grid_row_count(self.win, self.id)
+end
+
+def DataGrid.cell(self, row: int, col: int) -> str
+  return raw_grid_get_cell(self.win, self.id, row, col)
+end
+
+def DataGrid.set_cell(self, row: int, col: int, text: str) -> void
+  raw_grid_set_cell(self.win, self.id, row, col, text)
+end
+
+def DataGrid.sort_by(self, col: int, ascending: bool = true) -> void
+  raw_grid_sort(self.win, self.id, col, ascending)
+end
+
+# ---- Tabs ----
+
+def Tabs.widget(self) -> Widget
+  return Widget(self.win, self.id)
+end
+
+def Tabs.set_enabled(self, v: bool) -> void
+  raw_set_enabled(self.win, self.id, v)
+end
+
+def Tabs.is_enabled(self) -> bool
+  return raw_is_enabled(self.win, self.id)
+end
+
+def Tabs.set_visible(self, v: bool) -> void
+  raw_set_visible(self.win, self.id, v)
+end
+
+def Tabs.is_visible(self) -> bool
+  return raw_is_visible(self.win, self.id)
+end
+
+def Tabs.set_stretch(self, v: bool) -> void
+  raw_set_stretch(self.win, self.id, v)
+end
+
+def Tabs.set_stretch_h(self, v: bool) -> void
+  raw_set_stretch_h(self.win, self.id, v)
+end
+
+def Tabs.focus(self) -> void
+  raw_focus(self.win, self.id)
+end
+
+def Tabs.item_count(self) -> int
+  return raw_item_count(self.win, self.id)
+end
+
+def Tabs.selected(self) -> int
+  return raw_get_selected(self.win, self.id)
+end
+
+def Tabs.set_selected(self, idx: int, fire: bool = false) -> void
+  raw_set_selected(self.win, self.id, idx, fire)
+end
+
+def Tabs.selected_text(self) -> str
+  return raw_selected_text(self.win, self.id)
+end
+
+def Tabs.add_tab(self, title: str) -> void
+  raw_add_item(self.win, self.id, title)
+end
+
+def Tabs.attach(self, page: int, child: Widget) -> void
+  raw_tab_attach(self.win, self.id, page, child.id)
+end
+
+# ---- ScrollPane ----
+
+def ScrollPane.widget(self) -> Widget
+  return Widget(self.win, self.id)
+end
+
+def ScrollPane.set_enabled(self, v: bool) -> void
+  raw_set_enabled(self.win, self.id, v)
+end
+
+def ScrollPane.is_enabled(self) -> bool
+  return raw_is_enabled(self.win, self.id)
+end
+
+def ScrollPane.set_visible(self, v: bool) -> void
+  raw_set_visible(self.win, self.id, v)
+end
+
+def ScrollPane.is_visible(self) -> bool
+  return raw_is_visible(self.win, self.id)
+end
+
+def ScrollPane.set_stretch(self, v: bool) -> void
+  raw_set_stretch(self.win, self.id, v)
+end
+
+def ScrollPane.set_stretch_h(self, v: bool) -> void
+  raw_set_stretch_h(self.win, self.id, v)
+end
+
+def ScrollPane.focus(self) -> void
+  raw_focus(self.win, self.id)
+end
+
+def ScrollPane.scroll_y(self) -> int
   return raw_scroll_y(self.win, self.id)
 end
 
-def Widget.set_scroll_y(self, y: int, fire: bool = false) -> void
+def ScrollPane.set_scroll_y(self, y: int, fire: bool = false) -> void
   raw_set_scroll_y(self.win, self.id, y, fire)
 end
 
-def Widget.scroll_content_height(self) -> int
+def ScrollPane.scroll_content_height(self) -> int
   return raw_scroll_content_height(self.win, self.id)
 end
 
-def Widget.clear(self, bg: str = "") -> void
+# ---- Splitter ----
+
+def Splitter.widget(self) -> Widget
+  return Widget(self.win, self.id)
+end
+
+def Splitter.set_enabled(self, v: bool) -> void
+  raw_set_enabled(self.win, self.id, v)
+end
+
+def Splitter.is_enabled(self) -> bool
+  return raw_is_enabled(self.win, self.id)
+end
+
+def Splitter.set_visible(self, v: bool) -> void
+  raw_set_visible(self.win, self.id, v)
+end
+
+def Splitter.is_visible(self) -> bool
+  return raw_is_visible(self.win, self.id)
+end
+
+def Splitter.set_stretch(self, v: bool) -> void
+  raw_set_stretch(self.win, self.id, v)
+end
+
+def Splitter.set_stretch_h(self, v: bool) -> void
+  raw_set_stretch_h(self.win, self.id, v)
+end
+
+def Splitter.focus(self) -> void
+  raw_focus(self.win, self.id)
+end
+
+def Splitter.value(self) -> int
+  return raw_get_value(self.win, self.id)
+end
+
+def Splitter.set_value(self, v: int, fire: bool = false) -> void
+  raw_set_value(self.win, self.id, v, fire)
+end
+
+# ---- Canvas ----
+
+def Canvas.widget(self) -> Widget
+  return Widget(self.win, self.id)
+end
+
+def Canvas.set_enabled(self, v: bool) -> void
+  raw_set_enabled(self.win, self.id, v)
+end
+
+def Canvas.is_enabled(self) -> bool
+  return raw_is_enabled(self.win, self.id)
+end
+
+def Canvas.set_visible(self, v: bool) -> void
+  raw_set_visible(self.win, self.id, v)
+end
+
+def Canvas.is_visible(self) -> bool
+  return raw_is_visible(self.win, self.id)
+end
+
+def Canvas.set_stretch(self, v: bool) -> void
+  raw_set_stretch(self.win, self.id, v)
+end
+
+def Canvas.set_stretch_h(self, v: bool) -> void
+  raw_set_stretch_h(self.win, self.id, v)
+end
+
+def Canvas.focus(self) -> void
+  raw_focus(self.win, self.id)
+end
+
+def Canvas.set_tooltip(self, text: str, fg: str = "", bg: str = "") -> void
+  raw_set_tooltip(self.win, self.id, text)
+  if fg != "" or bg != ""
+    raw_set_tooltip_colors(self.win, self.id, fg, bg)
+  end
+end
+
+def Canvas.set_tooltip_colors(self, fg: str = "", bg: str = "") -> void
+  raw_set_tooltip_colors(self.win, self.id, fg, bg)
+end
+
+def Canvas.tooltip(self) -> str
+  return raw_get_tooltip(self.win, self.id)
+end
+
+def Canvas.tooltip_fg(self) -> str
+  return raw_get_tooltip_fg(self.win, self.id)
+end
+
+def Canvas.tooltip_bg(self) -> str
+  return raw_get_tooltip_bg(self.win, self.id)
+end
+
+def Canvas.clear(self, bg: str = "") -> void
   raw_canvas_clear(self.win, self.id, bg)
 end
 
-def Widget.canvas_count(self) -> int
+def Canvas.canvas_count(self) -> int
   return raw_canvas_count(self.win, self.id)
 end
 
-def Widget.mouse_x(self) -> int
+def Canvas.mouse_x(self) -> int
   return raw_canvas_mouse_x(self.win, self.id)
 end
 
-def Widget.mouse_y(self) -> int
+def Canvas.mouse_y(self) -> int
   return raw_canvas_mouse_y(self.win, self.id)
 end
 
-def Widget.mouse_down(self) -> bool
+def Canvas.mouse_down(self) -> bool
   return raw_canvas_mouse_down(self.win, self.id)
 end
 
-def Widget.set_interactive(self, enabled: bool = true) -> void
+def Canvas.set_interactive(self, enabled: bool = true) -> void
   raw_canvas_set_interactive(self.win, self.id, enabled)
 end
 
-def Widget.set_view(self, pan_x: float, pan_y: float, zoom: float = 1.0) -> void
+def Canvas.set_view(self, pan_x: float, pan_y: float, zoom: float = 1.0) -> void
   raw_canvas_set_view(self.win, self.id, pan_x, pan_y, zoom)
 end
 
-def Widget.reset_view(self) -> void
+def Canvas.reset_view(self) -> void
   raw_canvas_reset_view(self.win, self.id)
 end
 
-def Widget.pan_x(self) -> float
+def Canvas.pan_x(self) -> float
   return raw_canvas_pan_x(self.win, self.id)
 end
 
-def Widget.pan_y(self) -> float
+def Canvas.pan_y(self) -> float
   return raw_canvas_pan_y(self.win, self.id)
 end
 
-def Widget.zoom(self) -> float
+def Canvas.zoom(self) -> float
   return raw_canvas_zoom(self.win, self.id)
 end
 
-def Widget.world_x(self) -> float
+def Canvas.world_x(self) -> float
   return raw_canvas_world_x(self.win, self.id)
 end
 
-def Widget.world_y(self) -> float
+def Canvas.world_y(self) -> float
   return raw_canvas_world_y(self.win, self.id)
 end
 
-def Widget.simulate_wheel(self, x: int, y: int, delta: int = 120) -> void
+def Canvas.simulate_wheel(self, x: int, y: int, delta: int = 120) -> void
   raw_canvas_sim_wheel(self.win, self.id, x, y, delta)
 end
 
-def Widget.set_grid(self, spacing: float = 40.0, color: str = "#E5E7EB", axes: bool = false) -> void
+def Canvas.set_grid(self, spacing: float = 40.0, color: str = "#E5E7EB", axes: bool = false) -> void
   raw_canvas_set_grid(self.win, self.id, spacing, color, axes)
 end
 
-def Widget.save_bmp(self, path: str) -> bool
+def Canvas.save_bmp(self, path: str) -> bool
   return raw_canvas_save_bmp(self.win, self.id, path)
 end
 
-def Widget.simulate_mouse(self, x: int, y: int, kind: int = 0) -> void
+def Canvas.simulate_mouse(self, x: int, y: int, kind: int = 0) -> void
   raw_canvas_sim_mouse(self.win, self.id, x, y, kind)
 end
 
-def Widget.set_line_dash(self, style: str = "solid") -> void
+def Canvas.set_line_dash(self, style: str = "solid") -> void
   raw_canvas_set_line_dash(self.win, self.id, style)
 end
 
-def Widget.save(self) -> void
+def Canvas.save(self) -> void
   raw_canvas_save(self.win, self.id)
 end
 
-def Widget.restore(self) -> void
+def Canvas.restore(self) -> void
   raw_canvas_restore(self.win, self.id)
 end
 
-def Widget.reset_transform(self) -> void
+def Canvas.reset_transform(self) -> void
   raw_canvas_reset_transform(self.win, self.id)
 end
 
-def Widget.translate(self, dx: float, dy: float) -> void
+def Canvas.translate(self, dx: float, dy: float) -> void
   raw_canvas_translate(self.win, self.id, dx, dy)
 end
 
-def Widget.scale(self, sx: float, sy: float) -> void
+def Canvas.scale(self, sx: float, sy: float) -> void
   raw_canvas_scale(self.win, self.id, sx, sy)
 end
 
-def Widget.rotate(self, deg: float) -> void
+def Canvas.rotate(self, deg: float) -> void
   raw_canvas_rotate(self.win, self.id, deg)
 end
 
-def Widget.draw_point(self, x: float, y: float, color: str = "#000000", size: float = 3.0) -> void
+def Canvas.draw_point(self, x: float, y: float, color: str = "#000000", size: float = 3.0) -> void
   raw_canvas_point(self.win, self.id, x, y, color, size)
 end
 
-def Widget.draw_line(self, x1: float, y1: float, x2: float, y2: float, color: str = "#000000", width: float = 1.0) -> void
+def Canvas.draw_line(self, x1: float, y1: float, x2: float, y2: float, color: str = "#000000", width: float = 1.0) -> void
   raw_canvas_line(self.win, self.id, x1, y1, x2, y2, color, width)
 end
 
-def Widget.draw_rect(self, x: float, y: float, w: float, h: float, color: str = "#000000", fill: str = "", width: float = 1.0) -> void
+def Canvas.draw_rect(self, x: float, y: float, w: float, h: float, color: str = "#000000", fill: str = "", width: float = 1.0) -> void
   raw_canvas_rect(self.win, self.id, x, y, w, h, color, fill, width)
 end
 
-def Widget.draw_rounded_rect(self, x: float, y: float, w: float, h: float, radius: float = 8.0, color: str = "#000000", fill: str = "", width: float = 1.0) -> void
+def Canvas.draw_rounded_rect(self, x: float, y: float, w: float, h: float, radius: float = 8.0, color: str = "#000000", fill: str = "", width: float = 1.0) -> void
   raw_canvas_round_rect(self.win, self.id, x, y, w, h, radius, color, fill, width)
 end
 
-def Widget.draw_circle(self, cx: float, cy: float, r: float, color: str = "#000000", fill: str = "", width: float = 1.0) -> void
+def Canvas.draw_circle(self, cx: float, cy: float, r: float, color: str = "#000000", fill: str = "", width: float = 1.0) -> void
   raw_canvas_ellipse(self.win, self.id, cx, cy, r, r, color, fill, width)
 end
 
-def Widget.draw_ellipse(self, cx: float, cy: float, rx: float, ry: float, color: str = "#000000", fill: str = "", width: float = 1.0) -> void
+def Canvas.draw_ellipse(self, cx: float, cy: float, rx: float, ry: float, color: str = "#000000", fill: str = "", width: float = 1.0) -> void
   raw_canvas_ellipse(self.win, self.id, cx, cy, rx, ry, color, fill, width)
 end
 
-def Widget.draw_arc(self, cx: float, cy: float, rx: float, ry: float, start_deg: float, sweep_deg: float, color: str = "#000000", width: float = 1.0) -> void
+def Canvas.draw_arc(self, cx: float, cy: float, rx: float, ry: float, start_deg: float, sweep_deg: float, color: str = "#000000", width: float = 1.0) -> void
   raw_canvas_arc(self.win, self.id, cx, cy, rx, ry, start_deg, sweep_deg, color, width)
 end
 
-def Widget.draw_polyline(self, xs: [float], ys: [float], color: str = "#000000", width: float = 1.0) -> void
+def Canvas.draw_polyline(self, xs: [float], ys: [float], color: str = "#000000", width: float = 1.0) -> void
   let n = xs.len()
   if ys.len() < n
     n = ys.len()
@@ -1423,7 +1794,7 @@ def Widget.draw_polyline(self, xs: [float], ys: [float], color: str = "#000000",
   raw_canvas_polyline(self.win, self.id, color, width)
 end
 
-def Widget.draw_polygon(self, xs: [float], ys: [float], color: str = "#000000", fill: str = "", width: float = 1.0) -> void
+def Canvas.draw_polygon(self, xs: [float], ys: [float], color: str = "#000000", fill: str = "", width: float = 1.0) -> void
   let n = xs.len()
   if ys.len() < n
     n = ys.len()
@@ -1437,14 +1808,14 @@ def Widget.draw_polygon(self, xs: [float], ys: [float], color: str = "#000000", 
   raw_canvas_polygon(self.win, self.id, color, fill, width)
 end
 
-def Widget.draw_quad(self, x0: float, y0: float, cx: float, cy: float, x1: float, y1: float, color: str = "#000000", width: float = 1.0) -> void
+def Canvas.draw_quad(self, x0: float, y0: float, cx: float, cy: float, x1: float, y1: float, color: str = "#000000", width: float = 1.0) -> void
   raw_canvas_quad(self.win, self.id, x0, y0, cx, cy, x1, y1, color, width)
 end
 
-def Widget.draw_bezier(self, x0: float, y0: float, cx1: float, cy1: float, cx2: float, cy2: float, x1: float, y1: float, color: str = "#000000", width: float = 1.0) -> void
+def Canvas.draw_bezier(self, x0: float, y0: float, cx1: float, cy1: float, cx2: float, cy2: float, x1: float, y1: float, color: str = "#000000", width: float = 1.0) -> void
   raw_canvas_bezier(self.win, self.id, x0, y0, cx1, cy1, cx2, cy2, x1, y1, color, width)
 end
 
-def Widget.draw_text(self, x: float, y: float, text: str, color: str = "#000000", size: int = 12, bold: bool = false, italic: bool = false) -> void
+def Canvas.draw_text(self, x: float, y: float, text: str, color: str = "#000000", size: int = 12, bold: bool = false, italic: bool = false) -> void
   raw_canvas_text(self.win, self.id, x, y, text, color, size, bold, italic)
 end

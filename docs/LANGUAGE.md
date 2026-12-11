@@ -558,6 +558,14 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.51.0
+
+- Split `lib.gui` specialized widget methods out of `Widget` into thin typed handles (`lib/gui.myl`):
+  - Added `Canvas`, `TreeView`, `DataGrid`, `Tabs`, `ScrollPane`, and `Splitter` structs returned by `Window.canvas`, `Window.treeview`, `Window.grid`, `Window.tabs`, `Window.begin_scroll`, and `Window.splitter`
+  - Typed `Window.begin_tab(Tabs, ...)`, `Window.begin_pane(Splitter, ...)`, `Window.on_mouse_move(Canvas, ...)`, `Window.on_mouse_up(Canvas, ...)`, and `Window.on_view_change(Canvas, ...)` so mismatched widget calls (e.g. `button.draw_line(...)` or `button.add_column(...)`) fail at compile time
+  - Added `.widget() -> Widget` on every typed handle for generic `Window.on_click` / `on_change` / `on_double_click` / `add_context_item` / `Tabs.attach` wiring, plus common visibility/enable/stretch/focus/tooltip methods directly on each handle
+  - Updated `examples/gui_explorer.myl`, `tests/golden/gui_demo.myl`, and added `tests/fail/bad_gui_widget_type.myl`
+
 ### 0.50.0
 
 - Added portable multithreading, synchronization, and channels in `lib.thread` (`lib/thread.myl`, `src/runtime/mylang_thread.c`):

@@ -92,10 +92,10 @@ def main() -> int
   let sc_k = win.add_shortcut("Ctrl+Shift+K", fn() -> void
     sc_hits[0] = sc_hits[0] + 1
   end)
-  let ctx_item = win.add_context_item(tree, "Inspect Node", fn() -> void
+  let ctx_item = win.add_context_item(tree.widget(), "Inspect Node", fn() -> void
     sc_hits[0] = sc_hits[0] + 10
   end)
-  win.add_context_separator(tree)
+  win.add_context_separator(tree.widget())
   win.add_menu_separator(file_menu)
   win.set_status("Ready")
 
@@ -114,16 +114,16 @@ def main() -> int
   # TreeView & Grid interactions
   let tree_ev = [0, 0]
   let grid_ev = [0, 0]
-  win.on_change(tree, fn() -> void
+  win.on_change(tree.widget(), fn() -> void
     tree_ev[0] = tree_ev[0] + 1
   end)
-  win.on_double_click(tree, fn() -> void
+  win.on_double_click(tree.widget(), fn() -> void
     tree_ev[1] = tree_ev[1] + 1
   end)
-  win.on_change(grid, fn() -> void
+  win.on_change(grid.widget(), fn() -> void
     grid_ev[0] = grid_ev[0] + 1
   end)
-  win.on_double_click(grid, fn() -> void
+  win.on_double_click(grid.widget(), fn() -> void
     grid_ev[1] = grid_ev[1] + 1
   end)
 
@@ -150,7 +150,7 @@ def main() -> int
   grid.double_click()
 
   let split_changes = [0]
-  win.on_change(split, fn() -> void
+  win.on_change(split.widget(), fn() -> void
     split_changes[0] = split_changes[0] + 1
   end)
   split.set_value(20, fire: false)
@@ -159,7 +159,7 @@ def main() -> int
 
   let tab_vis_before = f"{tab0_lbl.is_visible()}/{tab1_lbl.is_visible()}"
   let tab_changes = [0]
-  win.on_change(tabs, fn() -> void
+  win.on_change(tabs.widget(), fn() -> void
     tab_changes[0] = tab_changes[0] + 1
   end)
   tabs.set_selected(1, fire: true)
@@ -250,7 +250,7 @@ def main() -> int
   cv.clear(bg: "#F8FAFC")
   let cv_after = cv.canvas_count()
   let cv_ev = [0, 0, 0]
-  win.on_click(cv, fn() -> void
+  win.on_click(cv.widget(), fn() -> void
     cv_ev[0] = cv_ev[0] + 1
   end)
   win.on_mouse_move(cv, fn() -> void
