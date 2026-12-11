@@ -15,7 +15,7 @@ def main() -> int
   win.set_padding(pad: 16, gap: 8)
 
   let lbl = win.label("Count: 0")
-  let name_in = win.input(text: "Guest", placeholder: "Your name", width: 220)
+  let name_in = win.input(text: "Guest", placeholder: "Your name", width: 220, stretch: true)
   let notes = win.textarea(text: "hi", width: 220, height: 60)
   let loud_cb = win.checkbox("Uppercase", checked: false)
   let theme_sel = win.select(items: ["Light", "Dark", "System"], selected: 1)
@@ -58,19 +58,25 @@ def main() -> int
     prog.set_value(vol.value())
   end)
 
-  # Simulate user interactions and run the event loop
-  name_in.set_text("Alice")
+  # Programmatic setters default to fire: false (no spurious change events)
+  let orig_name = name_in.text()
+  name_in.set_text("Bob")
+  # Verify returned string was copied safely (no UAF after set_text)
+  let name_safe = orig_name == "Guest"
+
+  # Simulate user interactions (fire: true) and run the event loop
+  name_in.set_text("Alice", fire: true)
   notes.set_text("line1\nline2")
   inc_btn.click()
   inc_btn.click()
   loud_cb.click()
-  theme_sel.set_selected(2)
+  theme_sel.set_selected(2, fire: true)
   tasks.add_item("Ship")
   tasks.set_selected(2)
-  vol.set_value(80)
+  vol.set_value(80, fire: true)
   win.run()
 
-  print(f"title={win.title()} widgets={win.widget_count()}")
+  print(f"title={win.title()} widgets={win.widget_count()} safe={name_safe}")
   print(f"label={lbl.text()}")
   print(f"checked={loud_cb.checked()} theme={theme_sel.selected_text()} task={tasks.selected_text()}/{tasks.item_count()}")
   print(f"vol={vol.value()} prog={prog.value()} changes={changes[0]}")
@@ -79,8 +85,17 @@ def main() -> int
   inc_btn.set_enabled(false)
   inc_btn.click()
   reset_btn.click()
+
+  # Test on_close hook: veto first close request, allow second
+  let close_attempts = [0]
+  win.on_close(fn() -> bool
+    close_attempts[0] = close_attempts[0] + 1
+    return close_attempts[0] >= 2
+  end)
+  win.request_close()
+  win.request_close()
   win.run()
-  print(f"after_reset={lbl.text()} clicks={clicks[0]}")
+  print(f"after_reset={lbl.text()} clicks={clicks[0]} close_attempts={close_attempts[0]}")
 
   return 0
 end

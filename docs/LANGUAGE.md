@@ -559,6 +559,10 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.28.1
+
+- Hardened & polished `lib.gui` (`lib/gui.myl`, `src/runtime/mylang_gui.c`): switched all Win32 APIs to UTF-16 (`*W`) with UTF-8 conversion for full Unicode support, added PerMonitorV2 DPI scaling (`GetDpiForWindow`, `AdjustWindowRectExForDpi`, `SystemParametersInfoForDpi`, `WM_DPICHANGED` live rescaling, and true client-area sizing), eliminated returned-string use-after-free (`get_text`, `selected_text`, `title` now return owned copies), made programmatic setters (`set_text`, `set_value`, `set_checked`, `set_selected`) suppress events by default with opt-in `fire: bool = false` (preventing `on_change` feedback loops), fixed multi-window `PostQuitMessage` lifecycle, deferred `ShowWindow` to `win.run()` / `win.show()` to eliminate startup flicker, added `stretch: bool` `WM_SIZE` reflow, `Window.on_close` interception, and owned modal dialogs (`win.alert`, `win.confirm`, `win.open_file`, `win.save_file`)
+
 ### 0.28.0
 
 - Reorganized project layout: top-level `lib/` standard library (resolved globally by `mylangc` via `MYLANG_LIB_DIR` env var, built-in `MYLANG_LIB_DIR`, or `<exe_dir>/../lib` for `import lib.*` / `import std.*` from any directory), curated user demos in `examples/`, positive test sources alongside `.out` files in `tests/golden/`, and negative compile-fail tests in `tests/fail/`

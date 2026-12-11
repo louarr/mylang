@@ -1,7 +1,7 @@
 /* Portable GUI runtime for mylang (included by mylang_rt.c).
- * - Windows (visible != 0): native Win32 Common Controls v6 window & widgets
- *   (STATIC, BUTTON, CHECKBOX, EDIT, MULTILINE EDIT, COMBOBOX, LISTBOX,
- *    TRACKBAR, PROGRESSBAR, ETCHED SEPARATOR, MessageBox, Open/Save dialogs).
+ * - Windows (visible != 0): native Win32 Common Controls v6 UTF-16 (*W) window
+ *   & widgets with PerMonitorV2 DPI scaling, WM_DPICHANGED & WM_SIZE reflow,
+ *   deferred ShowWindow, owned modal dialogs, and on_close interception.
  * - Headless (visible == 0) or non-Windows: in-memory widget tree + event queue.
  */
 
@@ -16,7 +16,12 @@
 #ifndef EM_SETCUEBANNER
 #define EM_SETCUEBANNER 0x1501
 #endif
+#ifndef WM_DPICHANGED
+#define WM_DPICHANGED 0x02E0
 #endif
+#endif
+
+#define GUI_EV_CLOSE 1
 
 typedef enum {
   GUI_W_LABEL = 1,
@@ -38,6 +43,7 @@ typedef struct {
   int32_t checked;
   int32_t enabled;
   int32_t visible;
+  int32_t stretch;
   int32_t min_val;
   int32_t max_val;
   int32_t value;
@@ -57,7 +63,11 @@ typedef struct {
   int32_t height;
   int32_t visible;
   int32_t resizable;
+  int32_t shown;
   int32_t closed;
+  int32_t force_close;
+  int32_t has_close_handler;
+  int32_t suppress_events;
   int32_t next_id;
   int32_t pad;
   int32_t gap;
@@ -77,6 +87,7 @@ typedef struct {
   HWND hwnd;
   HFONT font;
   int font_owned;
+  UINT dpi;
 #endif
 } MylangGuiWindow;
 
@@ -133,6 +144,129 @@ static GuiWidget* gui_find_widget(MylangGuiWindow* win, int32_t id) {
 }
 
 #ifdef _WIN32
+typedef UINT(WINAPI* PFN_GetDpiForWindow)(HWND);
+typedef BOOL(WINAPI* PFN_AdjustWindowRectExForDpi)(LPRECT, DWORD, BOOL, DWORD,
+                                                   UINT);
+typedef BOOL(WINAPI* PFN_SystemParametersInfoForDpi)(UINT, UINT, PVOID, UINT,
+                                                     UINT);
+
+static int g_gui_dpi_funcs_loaded = 0;
+static PFN_GetDpiForWindow g_pfn_get_dpi_for_window = NULL;
+static PFN_AdjustWindowRectExForDpi g_pfn_adjust_rect_for_dpi = NULL;
+static PFN_SystemParametersInfoForDpi g_pfn_spi_for_dpi = NULL;
+
+static void gui_load_dpi_funcs(void) {
+  if (g_gui_dpi_funcs_loaded) return;
+  g_gui_dpi_funcs_loaded = 1;
+  HMODULE u32 = GetModuleHandleW(L"user32.dll");
+  if (!u32) return;
+  g_pfn_get_dpi_for_window =
+      (PFN_GetDpiForWindow)(intptr_t)GetProcAddress(u32, "GetDpiForWindow");
+  g_pfn_adjust_rect_for_dpi =
+      (PFN_AdjustWindowRectExForDpi)(intptr_t)GetProcAddress(
+          u32, "AdjustWindowRectExForDpi");
+  g_pfn_spi_for_dpi = (PFN_SystemParametersInfoForDpi)(intptr_t)GetProcAddress(
+      u32, "SystemParametersInfoForDpi");
+}
+
+static UINT gui_system_dpi(void) {
+  HDC hdc = GetDC(NULL);
+  UINT dpi = 96;
+  if (hdc) {
+    int x = GetDeviceCaps(hdc, LOGPIXELSX);
+    if (x >= 48) dpi = (UINT)x;
+    ReleaseDC(NULL, hdc);
+  }
+  return dpi;
+}
+
+static int32_t gui_scale(const MylangGuiWindow* win, int32_t px) {
+  UINT dpi = (win && win->dpi >= 48) ? win->dpi : 96;
+  return (int32_t)MulDiv((int)px, (int)dpi, 96);
+}
+
+static int32_t gui_unscale(const MylangGuiWindow* win, int32_t px) {
+  UINT dpi = (win && win->dpi >= 48) ? win->dpi : 96;
+  return (int32_t)MulDiv((int)px, 96, (int)dpi);
+}
+
+static wchar_t* gui_utf8_to_wide(const char* s) {
+  if (!s) s = "";
+  int wlen = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
+  if (wlen <= 0) {
+    wchar_t* empty = (wchar_t*)mylang_alloc(sizeof(wchar_t));
+    if (!empty) exit(1);
+    empty[0] = L'\0';
+    return empty;
+  }
+  wchar_t* out = (wchar_t*)mylang_alloc((size_t)wlen * sizeof(wchar_t));
+  if (!out) exit(1);
+  MultiByteToWideChar(CP_UTF8, 0, s, -1, out, wlen);
+  return out;
+}
+
+static char* gui_wide_to_utf8(const wchar_t* ws) {
+  if (!ws) return gui_strdup("");
+  int len = WideCharToMultiByte(CP_UTF8, 0, ws, -1, NULL, 0, NULL, NULL);
+  if (len <= 0) return gui_strdup("");
+  char* out = (char*)mylang_alloc((size_t)len);
+  if (!out) exit(1);
+  WideCharToMultiByte(CP_UTF8, 0, ws, -1, out, len, NULL, NULL);
+  return out;
+}
+
+static HFONT gui_create_font_for_dpi(UINT dpi, int* owned_out) {
+  gui_load_dpi_funcs();
+  NONCLIENTMETRICSW ncm;
+  memset(&ncm, 0, sizeof(ncm));
+  ncm.cbSize = sizeof(ncm);
+  BOOL ok = FALSE;
+  if (g_pfn_spi_for_dpi) {
+    ok = g_pfn_spi_for_dpi(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0, dpi);
+  } else {
+    ok = SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0);
+    if (ok && dpi != 96) {
+      UINT sys = gui_system_dpi();
+      if (sys >= 48 && sys != dpi) {
+        ncm.lfMessageFont.lfHeight =
+            MulDiv(ncm.lfMessageFont.lfHeight, (int)dpi, (int)sys);
+      }
+    }
+  }
+  if (ok) {
+    HFONT f = CreateFontIndirectW(&ncm.lfMessageFont);
+    if (f) {
+      if (owned_out) *owned_out = 1;
+      return f;
+    }
+  }
+  if (owned_out) *owned_out = 0;
+  return (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+}
+
+static void gui_relayout_widgets(MylangGuiWindow* win) {
+  if (!win || !win->hwnd) return;
+  RECT rc;
+  int32_t client_w = win->width;
+  if (GetClientRect(win->hwnd, &rc)) {
+    int32_t cw = gui_unscale(win, rc.right - rc.left);
+    if (cw > 0) client_w = cw;
+  }
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* gw = &win->widgets[i];
+    if (!gw->hwnd) continue;
+    int32_t eff_w = gw->w;
+    if (gw->stretch) {
+      eff_w = client_w - gw->x - win->pad;
+      if (eff_w < 40) eff_w = 40;
+      gw->w = eff_w;
+    }
+    int32_t win32_h = (gw->kind == GUI_W_SELECT) ? (gw->h + 180) : gw->h;
+    MoveWindow(gw->hwnd, gui_scale(win, gw->x), gui_scale(win, gw->y),
+               gui_scale(win, eff_w), gui_scale(win, win32_h), TRUE);
+  }
+}
+
 static GuiWidget* gui_find_by_hwnd(MylangGuiWindow* win, HWND h) {
   if (!win || !h) return NULL;
   for (int32_t i = 0; i < win->w_len; ++i) {
@@ -143,12 +277,14 @@ static GuiWidget* gui_find_by_hwnd(MylangGuiWindow* win, HWND h) {
 
 static int g_gui_class_registered = 0;
 static int g_gui_comctl_init = 0;
+static int g_gui_open_windows = 0;
 
 static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
                                            LPARAM lp) {
   MylangGuiWindow* win =
-      (MylangGuiWindow*)GetWindowLongPtrA(hwnd, GWLP_USERDATA);
+      (MylangGuiWindow*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
   if (msg == WM_COMMAND && win) {
+    if (win->suppress_events) return 0;
     int32_t id = (int32_t)LOWORD(wp);
     int32_t code = (int32_t)HIWORD(wp);
     GuiWidget* w = gui_find_widget(win, id);
@@ -156,28 +292,57 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
       if (w->kind == GUI_W_BUTTON && code == BN_CLICKED) {
         gui_ev_push(win, id);
       } else if (w->kind == GUI_W_CHECKBOX && code == BN_CLICKED) {
-        LRESULT st = SendMessageA(w->hwnd, BM_GETCHECK, 0, 0);
+        LRESULT st = SendMessageW(w->hwnd, BM_GETCHECK, 0, 0);
         w->checked = (st == BST_CHECKED) ? 1 : 0;
         gui_ev_push(win, id);
       } else if ((w->kind == GUI_W_INPUT || w->kind == GUI_W_TEXTAREA) &&
                  code == EN_CHANGE) {
         gui_ev_push(win, id);
       } else if (w->kind == GUI_W_SELECT && code == CBN_SELCHANGE) {
-        w->selected = (int32_t)SendMessageA(w->hwnd, CB_GETCURSEL, 0, 0);
+        w->selected = (int32_t)SendMessageW(w->hwnd, CB_GETCURSEL, 0, 0);
         gui_ev_push(win, id);
       } else if (w->kind == GUI_W_LISTBOX && code == LBN_SELCHANGE) {
-        w->selected = (int32_t)SendMessageA(w->hwnd, LB_GETCURSEL, 0, 0);
+        w->selected = (int32_t)SendMessageW(w->hwnd, LB_GETCURSEL, 0, 0);
         gui_ev_push(win, id);
       }
     }
     return 0;
   }
   if (msg == WM_HSCROLL && win) {
+    if (win->suppress_events) return 0;
     GuiWidget* w = gui_find_by_hwnd(win, (HWND)lp);
     if (w && w->kind == GUI_W_SLIDER) {
-      w->value = (int32_t)SendMessageA(w->hwnd, TBM_GETPOS, 0, 0);
+      w->value = (int32_t)SendMessageW(w->hwnd, TBM_GETPOS, 0, 0);
       gui_ev_push(win, w->id);
     }
+    return 0;
+  }
+  if (msg == WM_SIZE && win && wp != SIZE_MINIMIZED) {
+    gui_relayout_widgets(win);
+    return 0;
+  }
+  if (msg == WM_DPICHANGED && win) {
+    UINT new_dpi = HIWORD(wp);
+    if (new_dpi >= 48) {
+      win->dpi = new_dpi;
+      if (win->font && win->font_owned) {
+        DeleteObject(win->font);
+        win->font = NULL;
+      }
+      win->font = gui_create_font_for_dpi(win->dpi, &win->font_owned);
+      for (int32_t i = 0; i < win->w_len; ++i) {
+        if (win->widgets[i].hwnd && win->font) {
+          SendMessageW(win->widgets[i].hwnd, WM_SETFONT, (WPARAM)win->font,
+                       TRUE);
+        }
+      }
+    }
+    const RECT* r = (const RECT*)lp;
+    if (r) {
+      SetWindowPos(hwnd, NULL, r->left, r->top, r->right - r->left,
+                   r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    gui_relayout_widgets(win);
     return 0;
   }
   if (msg == WM_CTLCOLORSTATIC) {
@@ -186,6 +351,10 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
     return (LRESULT)GetSysColorBrush(COLOR_BTNFACE);
   }
   if (msg == WM_CLOSE && win) {
+    if (win->has_close_handler && !win->force_close) {
+      gui_ev_push(win, GUI_EV_CLOSE);
+      return 0;
+    }
     win->closed = 1;
     DestroyWindow(hwnd);
     return 0;
@@ -195,10 +364,11 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
       win->closed = 1;
       win->hwnd = NULL;
     }
-    PostQuitMessage(0);
+    if (g_gui_open_windows > 0) g_gui_open_windows--;
+    if (g_gui_open_windows == 0) PostQuitMessage(0);
     return 0;
   }
-  return DefWindowProcA(hwnd, msg, wp, lp);
+  return DefWindowProcW(hwnd, msg, wp, lp);
 }
 #endif
 
@@ -217,7 +387,9 @@ void* mylang_gui_window_new(const char* title, int32_t width, int32_t height,
   win->cursor_y = 16;
 
 #ifdef _WIN32
+  win->dpi = 96;
   if (win->visible) {
+    gui_load_dpi_funcs();
     if (!g_gui_comctl_init) {
       INITCOMMONCONTROLSEX icc;
       icc.dwSize = sizeof(icc);
@@ -225,43 +397,80 @@ void* mylang_gui_window_new(const char* title, int32_t width, int32_t height,
       InitCommonControlsEx(&icc);
       g_gui_comctl_init = 1;
     }
-    HINSTANCE hinst = GetModuleHandleA(NULL);
+    HINSTANCE hinst = GetModuleHandleW(NULL);
     if (!g_gui_class_registered) {
-      WNDCLASSA wc;
+      WNDCLASSW wc;
       memset(&wc, 0, sizeof(wc));
       wc.lpfnWndProc = mylang_gui_wndproc;
       wc.hInstance = hinst;
-      wc.hCursor = LoadCursorA(NULL, IDC_ARROW);
+      wc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
       wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
-      wc.lpszClassName = "MylangGuiWindowClass";
-      RegisterClassA(&wc);
+      wc.lpszClassName = L"MylangGuiWindowClass";
+      RegisterClassW(&wc);
       g_gui_class_registered = 1;
     }
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     if (win->resizable) style |= WS_THICKFRAME | WS_MAXIMIZEBOX;
-    win->hwnd = CreateWindowExA(
-        WS_EX_CONTROLPARENT, "MylangGuiWindowClass", win->title, style,
-        CW_USEDEFAULT, CW_USEDEFAULT, win->width, win->height, NULL, NULL,
-        hinst, NULL);
+    DWORD ex_style = WS_EX_CONTROLPARENT;
+
+    win->dpi = gui_system_dpi();
+    RECT wr = {0, 0, gui_scale(win, win->width), gui_scale(win, win->height)};
+    if (g_pfn_adjust_rect_for_dpi) {
+      g_pfn_adjust_rect_for_dpi(&wr, style, FALSE, ex_style, win->dpi);
+    } else {
+      AdjustWindowRectEx(&wr, style, FALSE, ex_style);
+    }
+
+    wchar_t* wtitle = gui_utf8_to_wide(win->title);
+    win->hwnd = CreateWindowExW(ex_style, L"MylangGuiWindowClass", wtitle,
+                                style, CW_USEDEFAULT, CW_USEDEFAULT,
+                                wr.right - wr.left, wr.bottom - wr.top, NULL,
+                                NULL, hinst, NULL);
+    mylang_free(wtitle);
+
     if (win->hwnd) {
-      SetWindowLongPtrA(win->hwnd, GWLP_USERDATA, (LONG_PTR)win);
-      NONCLIENTMETRICSA ncm;
-      memset(&ncm, 0, sizeof(ncm));
-      ncm.cbSize = sizeof(ncm);
-      if (SystemParametersInfoA(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0)) {
-        win->font = CreateFontIndirectA(&ncm.lfMessageFont);
-        win->font_owned = (win->font != NULL);
+      g_gui_open_windows++;
+      SetWindowLongPtrW(win->hwnd, GWLP_USERDATA, (LONG_PTR)win);
+      if (g_pfn_get_dpi_for_window) {
+        UINT wd = g_pfn_get_dpi_for_window(win->hwnd);
+        if (wd >= 48 && wd != win->dpi) {
+          win->dpi = wd;
+          RECT wr2 = {0, 0, gui_scale(win, win->width),
+                      gui_scale(win, win->height)};
+          if (g_pfn_adjust_rect_for_dpi) {
+            g_pfn_adjust_rect_for_dpi(&wr2, style, FALSE, ex_style, win->dpi);
+          } else {
+            AdjustWindowRectEx(&wr2, style, FALSE, ex_style);
+          }
+          SetWindowPos(win->hwnd, NULL, 0, 0, wr2.right - wr2.left,
+                       wr2.bottom - wr2.top,
+                       SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
       }
-      if (!win->font) {
-        win->font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
-        win->font_owned = 0;
-      }
-      ShowWindow(win->hwnd, SW_SHOW);
-      UpdateWindow(win->hwnd);
+      win->font = gui_create_font_for_dpi(win->dpi, &win->font_owned);
     }
   }
 #endif
   return win;
+}
+
+void mylang_gui_window_show(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || !win->visible || win->shown) return;
+  win->shown = 1;
+#ifdef _WIN32
+  if (win->hwnd) {
+    gui_relayout_widgets(win);
+    ShowWindow(win->hwnd, SW_SHOW);
+    UpdateWindow(win->hwnd);
+  }
+#endif
+}
+
+void mylang_gui_set_has_close_handler(void* wp, int32_t enabled) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+  win->has_close_handler = enabled ? 1 : 0;
 }
 
 void mylang_gui_set_padding(void* wp, int32_t pad, int32_t gap) {
@@ -338,14 +547,19 @@ static GuiWidget* gui_alloc_widget(MylangGuiWindow* win, GuiWidgetKind kind,
 
 #ifdef _WIN32
 static void gui_create_win32_ctrl(MylangGuiWindow* win, GuiWidget* gw,
-                                  const char* cls, DWORD style, DWORD ex_style,
-                                  int32_t win32_h) {
+                                  const wchar_t* cls, DWORD style,
+                                  DWORD ex_style, int32_t win32_h) {
   if (!win->hwnd) return;
-  gw->hwnd = CreateWindowExA(
-      ex_style, cls, gw->text, style, gw->x, gw->y, gw->w, win32_h, win->hwnd,
-      (HMENU)(intptr_t)gw->id, GetModuleHandleA(NULL), NULL);
+  wchar_t* wtext = gui_utf8_to_wide(gw->text);
+  win->suppress_events++;
+  gw->hwnd = CreateWindowExW(
+      ex_style, cls, wtext, style, gui_scale(win, gw->x), gui_scale(win, gw->y),
+      gui_scale(win, gw->w), gui_scale(win, win32_h), win->hwnd,
+      (HMENU)(intptr_t)gw->id, GetModuleHandleW(NULL), NULL);
+  win->suppress_events--;
+  mylang_free(wtext);
   if (gw->hwnd && win->font) {
-    SendMessageA(gw->hwnd, WM_SETFONT, (WPARAM)win->font, TRUE);
+    SendMessageW(gw->hwnd, WM_SETFONT, (WPARAM)win->font, TRUE);
   }
 }
 #endif
@@ -356,7 +570,7 @@ int32_t mylang_gui_add_label(void* wp, const char* text, int32_t x, int32_t y,
   GuiWidget* gw = gui_alloc_widget(win, GUI_W_LABEL, text, x, y, w, h);
   if (!gw) return 0;
 #ifdef _WIN32
-  gui_create_win32_ctrl(win, gw, "STATIC",
+  gui_create_win32_ctrl(win, gw, L"STATIC",
                         WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE, 0, gw->h);
 #endif
   return gw->id;
@@ -368,7 +582,7 @@ int32_t mylang_gui_add_button(void* wp, const char* text, int32_t x, int32_t y,
   GuiWidget* gw = gui_alloc_widget(win, GUI_W_BUTTON, text, x, y, w, h);
   if (!gw) return 0;
 #ifdef _WIN32
-  gui_create_win32_ctrl(win, gw, "BUTTON",
+  gui_create_win32_ctrl(win, gw, L"BUTTON",
                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0,
                         gw->h);
 #endif
@@ -382,19 +596,13 @@ int32_t mylang_gui_add_input(void* wp, const char* text,
   GuiWidget* gw = gui_alloc_widget(win, GUI_W_INPUT, text, x, y, w, h);
   if (!gw) return 0;
 #ifdef _WIN32
-  gui_create_win32_ctrl(win, gw, "EDIT",
+  gui_create_win32_ctrl(win, gw, L"EDIT",
                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
                         WS_EX_CLIENTEDGE, gw->h);
   if (gw->hwnd && placeholder && placeholder[0]) {
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, placeholder, -1, NULL, 0);
-    if (wlen > 0) {
-      wchar_t* wbuf = (wchar_t*)mylang_alloc((size_t)wlen * sizeof(wchar_t));
-      if (wbuf) {
-        MultiByteToWideChar(CP_UTF8, 0, placeholder, -1, wbuf, wlen);
-        SendMessageW(gw->hwnd, EM_SETCUEBANNER, FALSE, (LPARAM)wbuf);
-        mylang_free(wbuf);
-      }
-    }
+    wchar_t* wbuf = gui_utf8_to_wide(placeholder);
+    SendMessageW(gw->hwnd, EM_SETCUEBANNER, FALSE, (LPARAM)wbuf);
+    mylang_free(wbuf);
   }
 #else
   (void)placeholder;
@@ -408,7 +616,7 @@ int32_t mylang_gui_add_textarea(void* wp, const char* text, int32_t x,
   GuiWidget* gw = gui_alloc_widget(win, GUI_W_TEXTAREA, text, x, y, w, h);
   if (!gw) return 0;
 #ifdef _WIN32
-  gui_create_win32_ctrl(win, gw, "EDIT",
+  gui_create_win32_ctrl(win, gw, L"EDIT",
                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL |
                             ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN,
                         WS_EX_CLIENTEDGE, gw->h);
@@ -423,11 +631,11 @@ int32_t mylang_gui_add_checkbox(void* wp, const char* text, int32_t checked,
   if (!gw) return 0;
   gw->checked = checked ? 1 : 0;
 #ifdef _WIN32
-  gui_create_win32_ctrl(win, gw, "BUTTON",
+  gui_create_win32_ctrl(win, gw, L"BUTTON",
                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 0,
                         gw->h);
   if (gw->hwnd && gw->checked) {
-    SendMessageA(gw->hwnd, BM_SETCHECK, BST_CHECKED, 0);
+    SendMessageW(gw->hwnd, BM_SETCHECK, BST_CHECKED, 0);
   }
 #endif
   return gw->id;
@@ -441,7 +649,7 @@ int32_t mylang_gui_add_select(void* wp, int32_t x, int32_t y, int32_t w,
 #ifdef _WIN32
   /* Win32 COMBOBOX height includes dropdown list height. */
   gui_create_win32_ctrl(
-      win, gw, "COMBOBOX",
+      win, gw, L"COMBOBOX",
       WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 0,
       gw->h + 180);
 #endif
@@ -455,7 +663,7 @@ int32_t mylang_gui_add_listbox(void* wp, int32_t x, int32_t y, int32_t w,
   if (!gw) return 0;
 #ifdef _WIN32
   gui_create_win32_ctrl(
-      win, gw, "LISTBOX",
+      win, gw, L"LISTBOX",
       WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY,
       WS_EX_CLIENTEDGE, gw->h);
 #endif
@@ -475,14 +683,14 @@ int32_t mylang_gui_add_slider(void* wp, int32_t min_v, int32_t max_v,
   gw->max_val = max_v;
   gw->value = val;
 #ifdef _WIN32
-  gui_create_win32_ctrl(win, gw, TRACKBAR_CLASSA,
+  gui_create_win32_ctrl(win, gw, TRACKBAR_CLASSW,
                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | TBS_HORZ |
                             TBS_AUTOTICKS,
                         0, gw->h);
   if (gw->hwnd) {
-    SendMessageA(gw->hwnd, TBM_SETRANGEMIN, FALSE, (LPARAM)min_v);
-    SendMessageA(gw->hwnd, TBM_SETRANGEMAX, FALSE, (LPARAM)max_v);
-    SendMessageA(gw->hwnd, TBM_SETPOS, TRUE, (LPARAM)val);
+    SendMessageW(gw->hwnd, TBM_SETRANGEMIN, FALSE, (LPARAM)min_v);
+    SendMessageW(gw->hwnd, TBM_SETRANGEMAX, FALSE, (LPARAM)max_v);
+    SendMessageW(gw->hwnd, TBM_SETPOS, TRUE, (LPARAM)val);
   }
 #endif
   return gw->id;
@@ -501,11 +709,11 @@ int32_t mylang_gui_add_progress(void* wp, int32_t min_v, int32_t max_v,
   gw->max_val = max_v;
   gw->value = val;
 #ifdef _WIN32
-  gui_create_win32_ctrl(win, gw, PROGRESS_CLASSA, WS_CHILD | WS_VISIBLE, 0,
+  gui_create_win32_ctrl(win, gw, PROGRESS_CLASSW, WS_CHILD | WS_VISIBLE, 0,
                         gw->h);
   if (gw->hwnd) {
-    SendMessageA(gw->hwnd, PBM_SETRANGE32, (WPARAM)min_v, (LPARAM)max_v);
-    SendMessageA(gw->hwnd, PBM_SETPOS, (WPARAM)val, 0);
+    SendMessageW(gw->hwnd, PBM_SETRANGE32, (WPARAM)min_v, (LPARAM)max_v);
+    SendMessageW(gw->hwnd, PBM_SETPOS, (WPARAM)val, 0);
   }
 #endif
   return gw->id;
@@ -516,10 +724,20 @@ int32_t mylang_gui_add_separator(void* wp, int32_t x, int32_t y, int32_t w) {
   GuiWidget* gw = gui_alloc_widget(win, GUI_W_SEPARATOR, "", x, y, w, 2);
   if (!gw) return 0;
 #ifdef _WIN32
-  gui_create_win32_ctrl(win, gw, "STATIC",
+  gui_create_win32_ctrl(win, gw, L"STATIC",
                         WS_CHILD | WS_VISIBLE | SS_ETCHEDHORZ, 0, 2);
 #endif
   return gw->id;
+}
+
+void mylang_gui_widget_set_stretch(void* wp, int32_t id, int32_t stretch) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* w = gui_find_widget(win, id);
+  if (!w) return;
+  w->stretch = stretch ? 1 : 0;
+#ifdef _WIN32
+  if (win->hwnd && win->shown) gui_relayout_widgets(win);
+#endif
 }
 
 void mylang_gui_widget_add_item(void* wp, int32_t id, const char* item) {
@@ -538,10 +756,12 @@ void mylang_gui_widget_add_item(void* wp, int32_t id, const char* item) {
   w->items[w->item_len++] = cp;
 #ifdef _WIN32
   if (w->hwnd) {
+    wchar_t* witem = gui_utf8_to_wide(cp);
     if (w->kind == GUI_W_SELECT)
-      SendMessageA(w->hwnd, CB_ADDSTRING, 0, (LPARAM)cp);
+      SendMessageW(w->hwnd, CB_ADDSTRING, 0, (LPARAM)witem);
     else
-      SendMessageA(w->hwnd, LB_ADDSTRING, 0, (LPARAM)cp);
+      SendMessageW(w->hwnd, LB_ADDSTRING, 0, (LPARAM)witem);
+    mylang_free(witem);
   }
 #endif
 }
@@ -555,9 +775,9 @@ void mylang_gui_widget_clear_items(void* wp, int32_t id) {
 #ifdef _WIN32
   if (w->hwnd) {
     if (w->kind == GUI_W_SELECT)
-      SendMessageA(w->hwnd, CB_RESETCONTENT, 0, 0);
+      SendMessageW(w->hwnd, CB_RESETCONTENT, 0, 0);
     else
-      SendMessageA(w->hwnd, LB_RESETCONTENT, 0, 0);
+      SendMessageW(w->hwnd, LB_RESETCONTENT, 0, 0);
   }
 #endif
 }
@@ -573,9 +793,9 @@ int32_t mylang_gui_widget_get_selected(void* wp, int32_t id) {
 #ifdef _WIN32
   if (w->hwnd) {
     if (w->kind == GUI_W_SELECT)
-      w->selected = (int32_t)SendMessageA(w->hwnd, CB_GETCURSEL, 0, 0);
+      w->selected = (int32_t)SendMessageW(w->hwnd, CB_GETCURSEL, 0, 0);
     else if (w->kind == GUI_W_LISTBOX)
-      w->selected = (int32_t)SendMessageA(w->hwnd, LB_GETCURSEL, 0, 0);
+      w->selected = (int32_t)SendMessageW(w->hwnd, LB_GETCURSEL, 0, 0);
   }
 #endif
   return w->selected;
@@ -590,21 +810,23 @@ void mylang_gui_widget_set_selected(void* wp, int32_t id, int32_t idx,
   w->selected = idx;
 #ifdef _WIN32
   if (w->hwnd) {
+    win->suppress_events++;
     if (w->kind == GUI_W_SELECT)
-      SendMessageA(w->hwnd, CB_SETCURSEL, (WPARAM)idx, 0);
+      SendMessageW(w->hwnd, CB_SETCURSEL, (WPARAM)idx, 0);
     else
-      SendMessageA(w->hwnd, LB_SETCURSEL, (WPARAM)idx, 0);
+      SendMessageW(w->hwnd, LB_SETCURSEL, (WPARAM)idx, 0);
+    win->suppress_events--;
   }
 #endif
   if (fire_event) gui_ev_push(win, id);
 }
 
-const char* mylang_gui_widget_selected_text(void* wp, int32_t id) {
+char* mylang_gui_widget_selected_text(void* wp, int32_t id) {
   GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
-  if (!w) return "";
+  if (!w) return gui_strdup("");
   int32_t idx = mylang_gui_widget_get_selected(wp, id);
-  if (idx < 0 || idx >= w->item_len) return "";
-  return w->items[idx] ? w->items[idx] : "";
+  if (idx < 0 || idx >= w->item_len) return gui_strdup("");
+  return gui_strdup(w->items[idx] ? w->items[idx] : "");
 }
 
 int32_t mylang_gui_widget_get_value(void* wp, int32_t id) {
@@ -612,13 +834,14 @@ int32_t mylang_gui_widget_get_value(void* wp, int32_t id) {
   if (!w) return 0;
 #ifdef _WIN32
   if (w->hwnd && w->kind == GUI_W_SLIDER) {
-    w->value = (int32_t)SendMessageA(w->hwnd, TBM_GETPOS, 0, 0);
+    w->value = (int32_t)SendMessageW(w->hwnd, TBM_GETPOS, 0, 0);
   }
 #endif
   return w->value;
 }
 
-void mylang_gui_widget_set_value(void* wp, int32_t id, int32_t val) {
+void mylang_gui_widget_set_value(void* wp, int32_t id, int32_t val,
+                                 int32_t fire_event) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   GuiWidget* w = gui_find_widget(win, id);
   if (!w) return;
@@ -627,36 +850,38 @@ void mylang_gui_widget_set_value(void* wp, int32_t id, int32_t val) {
   w->value = val;
 #ifdef _WIN32
   if (w->hwnd) {
+    win->suppress_events++;
     if (w->kind == GUI_W_SLIDER) {
-      SendMessageA(w->hwnd, TBM_SETPOS, TRUE, (LPARAM)val);
-      return;
+      SendMessageW(w->hwnd, TBM_SETPOS, TRUE, (LPARAM)val);
+    } else if (w->kind == GUI_W_PROGRESS) {
+      SendMessageW(w->hwnd, PBM_SETPOS, (WPARAM)val, 0);
     }
-    if (w->kind == GUI_W_PROGRESS) {
-      SendMessageA(w->hwnd, PBM_SETPOS, (WPARAM)val, 0);
-      return;
-    }
+    win->suppress_events--;
   }
 #endif
-  if (w->kind == GUI_W_SLIDER) gui_ev_push(win, id);
+  if (fire_event && w->kind == GUI_W_SLIDER) gui_ev_push(win, id);
 }
 
-const char* mylang_gui_widget_get_text(void* wp, int32_t id) {
+char* mylang_gui_widget_get_text(void* wp, int32_t id) {
   GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
-  if (!w) return "";
+  if (!w) return gui_strdup("");
 #ifdef _WIN32
   if (w->hwnd) {
-    int n = GetWindowTextLengthA(w->hwnd);
-    char* buf = (char*)mylang_alloc((size_t)n + 1);
-    if (!buf) exit(1);
-    GetWindowTextA(w->hwnd, buf, n + 1);
+    int n = GetWindowTextLengthW(w->hwnd);
+    wchar_t* wbuf = (wchar_t*)mylang_alloc(((size_t)n + 1) * sizeof(wchar_t));
+    if (!wbuf) exit(1);
+    GetWindowTextW(w->hwnd, wbuf, n + 1);
+    char* utf8 = gui_wide_to_utf8(wbuf);
+    mylang_free(wbuf);
     mylang_free(w->text);
-    w->text = buf;
+    w->text = utf8;
   }
 #endif
-  return w->text ? w->text : "";
+  return gui_strdup(w->text ? w->text : "");
 }
 
-void mylang_gui_widget_set_text(void* wp, int32_t id, const char* text) {
+void mylang_gui_widget_set_text(void* wp, int32_t id, const char* text,
+                                int32_t fire_event) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   GuiWidget* w = gui_find_widget(win, id);
   if (!w) return;
@@ -664,11 +889,16 @@ void mylang_gui_widget_set_text(void* wp, int32_t id, const char* text) {
   w->text = gui_strdup(text ? text : "");
 #ifdef _WIN32
   if (w->hwnd) {
-    SetWindowTextA(w->hwnd, w->text);
-    return;
+    wchar_t* wtext = gui_utf8_to_wide(w->text);
+    win->suppress_events++;
+    SetWindowTextW(w->hwnd, wtext);
+    win->suppress_events--;
+    mylang_free(wtext);
   }
 #endif
-  if (w->kind == GUI_W_INPUT || w->kind == GUI_W_TEXTAREA) gui_ev_push(win, id);
+  if (fire_event && (w->kind == GUI_W_INPUT || w->kind == GUI_W_TEXTAREA)) {
+    gui_ev_push(win, id);
+  }
 }
 
 int32_t mylang_gui_widget_get_checked(void* wp, int32_t id) {
@@ -677,24 +907,27 @@ int32_t mylang_gui_widget_get_checked(void* wp, int32_t id) {
 #ifdef _WIN32
   if (w->hwnd && w->kind == GUI_W_CHECKBOX) {
     w->checked =
-        (SendMessageA(w->hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED) ? 1 : 0;
+        (SendMessageW(w->hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED) ? 1 : 0;
   }
 #endif
   return w->checked;
 }
 
-void mylang_gui_widget_set_checked(void* wp, int32_t id, int32_t checked) {
+void mylang_gui_widget_set_checked(void* wp, int32_t id, int32_t checked,
+                                   int32_t fire_event) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   GuiWidget* w = gui_find_widget(win, id);
   if (!w) return;
   w->checked = checked ? 1 : 0;
 #ifdef _WIN32
   if (w->hwnd && w->kind == GUI_W_CHECKBOX) {
-    SendMessageA(w->hwnd, BM_SETCHECK,
+    win->suppress_events++;
+    SendMessageW(w->hwnd, BM_SETCHECK,
                  w->checked ? BST_CHECKED : BST_UNCHECKED, 0);
+    win->suppress_events--;
   }
 #endif
-  if (w->kind == GUI_W_CHECKBOX) gui_ev_push(win, id);
+  if (fire_event && w->kind == GUI_W_CHECKBOX) gui_ev_push(win, id);
 }
 
 void mylang_gui_widget_set_enabled(void* wp, int32_t id, int32_t enabled) {
@@ -728,7 +961,7 @@ void mylang_gui_widget_click(void* wp, int32_t id) {
   GuiWidget* w = gui_find_widget(win, id);
   if (!w || !w->enabled) return;
   if (w->kind == GUI_W_CHECKBOX) {
-    mylang_gui_widget_set_checked(wp, id, !w->checked);
+    mylang_gui_widget_set_checked(wp, id, !w->checked, 1);
     return;
   }
   gui_ev_push(win, id);
@@ -740,13 +973,17 @@ void mylang_gui_window_set_title(void* wp, const char* title) {
   mylang_free(win->title);
   win->title = gui_strdup(title ? title : "");
 #ifdef _WIN32
-  if (win->hwnd) SetWindowTextA(win->hwnd, win->title);
+  if (win->hwnd) {
+    wchar_t* wtitle = gui_utf8_to_wide(win->title);
+    SetWindowTextW(win->hwnd, wtitle);
+    mylang_free(wtitle);
+  }
 #endif
 }
 
-const char* mylang_gui_window_get_title(void* wp) {
+char* mylang_gui_window_get_title(void* wp) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
-  return (win && win->title) ? win->title : "";
+  return gui_strdup((win && win->title) ? win->title : "");
 }
 
 int32_t mylang_gui_window_widget_count(void* wp) {
@@ -757,25 +994,43 @@ int32_t mylang_gui_window_widget_count(void* wp) {
 void mylang_gui_window_close(void* wp) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   if (!win) return;
+  win->force_close = 1;
   win->closed = 1;
 #ifdef _WIN32
-  if (win->hwnd) PostMessageA(win->hwnd, WM_CLOSE, 0, 0);
+  if (win->hwnd) PostMessageW(win->hwnd, WM_CLOSE, 0, 0);
 #endif
+}
+
+void mylang_gui_window_request_close(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+#ifdef _WIN32
+  if (win->hwnd) {
+    PostMessageW(win->hwnd, WM_CLOSE, 0, 0);
+    return;
+  }
+#endif
+  if (win->has_close_handler) {
+    gui_ev_push(win, GUI_EV_CLOSE);
+  } else {
+    win->closed = 1;
+  }
 }
 
 int32_t mylang_gui_poll_event(void* wp) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   if (!win) return -1;
+  if (win->visible && !win->shown) mylang_gui_window_show(win);
   int32_t queued = gui_ev_pop(win);
   if (queued > 0) return queued;
   if (win->closed) return -1;
 #ifdef _WIN32
   if (win->visible && win->hwnd) {
     MSG msg;
-    while (GetMessageA(&msg, NULL, 0, 0) > 0) {
-      if (!IsDialogMessageA(win->hwnd, &msg)) {
+    while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+      if (!IsDialogMessageW(win->hwnd, &msg)) {
         TranslateMessage(&msg);
-        DispatchMessageA(&msg);
+        DispatchMessageW(&msg);
       }
       queued = gui_ev_pop(win);
       if (queued > 0) return queued;
@@ -793,7 +1048,7 @@ void mylang_gui_window_free(void* wp) {
   if (!win) return;
 #ifdef _WIN32
   if (win->hwnd) {
-    SetWindowLongPtrA(win->hwnd, GWLP_USERDATA, 0);
+    SetWindowLongPtrW(win->hwnd, GWLP_USERDATA, 0);
     DestroyWindow(win->hwnd);
     win->hwnd = NULL;
   }
@@ -815,81 +1070,130 @@ void mylang_gui_window_free(void* wp) {
   mylang_free(win);
 }
 
-void mylang_gui_alert(const char* title, const char* message) {
+void mylang_gui_window_alert(void* wp, const char* title, const char* message) {
   if (!title) title = "mylang";
   if (!message) message = "";
 #ifdef _WIN32
-  MessageBoxA(NULL, message, title, MB_OK | MB_ICONINFORMATION);
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  HWND owner = (win && win->hwnd) ? win->hwnd : NULL;
+  wchar_t* wt = gui_utf8_to_wide(title);
+  wchar_t* wm = gui_utf8_to_wide(message);
+  MessageBoxW(owner, wm, wt, MB_OK | MB_ICONINFORMATION);
+  mylang_free(wt);
+  mylang_free(wm);
 #else
+  (void)wp;
   fprintf(stderr, "[%s] %s\n", title, message);
 #endif
 }
 
-int32_t mylang_gui_confirm(const char* title, const char* message) {
+void mylang_gui_alert(const char* title, const char* message) {
+  mylang_gui_window_alert(NULL, title, message);
+}
+
+int32_t mylang_gui_window_confirm(void* wp, const char* title,
+                                  const char* message) {
   if (!title) title = "mylang";
   if (!message) message = "";
 #ifdef _WIN32
-  return MessageBoxA(NULL, message, title, MB_YESNO | MB_ICONQUESTION) == IDYES
-             ? 1
-             : 0;
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  HWND owner = (win && win->hwnd) ? win->hwnd : NULL;
+  wchar_t* wt = gui_utf8_to_wide(title);
+  wchar_t* wm = gui_utf8_to_wide(message);
+  int res = MessageBoxW(owner, wm, wt, MB_YESNO | MB_ICONQUESTION) == IDYES ? 1
+                                                                            : 0;
+  mylang_free(wt);
+  mylang_free(wm);
+  return res;
 #else
+  (void)wp;
   fprintf(stderr, "[confirm:%s] %s\n", title, message);
   return 0;
 #endif
 }
 
+int32_t mylang_gui_confirm(const char* title, const char* message) {
+  return mylang_gui_window_confirm(NULL, title, message);
+}
+
 #ifdef _WIN32
-static char* gui_file_dialog(int is_save, const char* title,
+static char* gui_file_dialog(HWND owner, int is_save, const char* title,
                              const char* filter_desc, const char* filter_pat) {
-  char buf[4096];
-  buf[0] = '\0';
-  char filt[512];
+  wchar_t buf[4096];
+  buf[0] = L'\0';
+  wchar_t filt[512];
   memset(filt, 0, sizeof(filt));
   const char* fd = (filter_desc && filter_desc[0]) ? filter_desc : "All Files";
   const char* fp = (filter_pat && filter_pat[0]) ? filter_pat : "*.*";
-  size_t n1 = strlen(fd);
-  size_t n2 = strlen(fp);
-  if (n1 + n2 + 3 < sizeof(filt)) {
-    memcpy(filt, fd, n1);
-    filt[n1] = '\0';
-    memcpy(filt + n1 + 1, fp, n2);
-    filt[n1 + 1 + n2] = '\0';
-    filt[n1 + 1 + n2 + 1] = '\0';
+  wchar_t* wfd = gui_utf8_to_wide(fd);
+  wchar_t* wfp = gui_utf8_to_wide(fp);
+  size_t n1 = wcslen(wfd);
+  size_t n2 = wcslen(wfp);
+  if (n1 + n2 + 3 < sizeof(filt) / sizeof(wchar_t)) {
+    memcpy(filt, wfd, n1 * sizeof(wchar_t));
+    filt[n1] = L'\0';
+    memcpy(filt + n1 + 1, wfp, n2 * sizeof(wchar_t));
+    filt[n1 + 1 + n2] = L'\0';
+    filt[n1 + 1 + n2 + 1] = L'\0';
   }
-  OPENFILENAMEA ofn;
+  mylang_free(wfd);
+  mylang_free(wfp);
+
+  wchar_t* wtitle = (title && title[0]) ? gui_utf8_to_wide(title) : NULL;
+  OPENFILENAMEW ofn;
   memset(&ofn, 0, sizeof(ofn));
   ofn.lStructSize = sizeof(ofn);
+  ofn.hwndOwner = owner;
   ofn.lpstrFilter = filt;
   ofn.lpstrFile = buf;
-  ofn.nMaxFile = (DWORD)sizeof(buf);
-  ofn.lpstrTitle = (title && title[0]) ? title : NULL;
+  ofn.nMaxFile = (DWORD)(sizeof(buf) / sizeof(wchar_t));
+  ofn.lpstrTitle = wtitle;
   ofn.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR |
               (is_save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
-  BOOL ok = is_save ? GetSaveFileNameA(&ofn) : GetOpenFileNameA(&ofn);
-  return ok ? gui_strdup(buf) : gui_strdup("");
+  BOOL ok = is_save ? GetSaveFileNameW(&ofn) : GetOpenFileNameW(&ofn);
+  if (wtitle) mylang_free(wtitle);
+  return ok ? gui_wide_to_utf8(buf) : gui_strdup("");
 }
 #endif
 
-char* mylang_gui_open_file(const char* title, const char* filter_desc,
-                           const char* filter_pat) {
+char* mylang_gui_window_open_file(void* wp, const char* title,
+                                  const char* filter_desc,
+                                  const char* filter_pat) {
 #ifdef _WIN32
-  return gui_file_dialog(0, title, filter_desc, filter_pat);
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  HWND owner = (win && win->hwnd) ? win->hwnd : NULL;
+  return gui_file_dialog(owner, 0, title, filter_desc, filter_pat);
 #else
+  (void)wp;
   (void)title;
   (void)filter_desc;
   (void)filter_pat;
   return gui_strdup("");
 #endif
+}
+
+char* mylang_gui_window_save_file(void* wp, const char* title,
+                                  const char* filter_desc,
+                                  const char* filter_pat) {
+#ifdef _WIN32
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  HWND owner = (win && win->hwnd) ? win->hwnd : NULL;
+  return gui_file_dialog(owner, 1, title, filter_desc, filter_pat);
+#else
+  (void)wp;
+  (void)title;
+  (void)filter_desc;
+  (void)filter_pat;
+  return gui_strdup("");
+#endif
+}
+
+char* mylang_gui_open_file(const char* title, const char* filter_desc,
+                           const char* filter_pat) {
+  return mylang_gui_window_open_file(NULL, title, filter_desc, filter_pat);
 }
 
 char* mylang_gui_save_file(const char* title, const char* filter_desc,
                            const char* filter_pat) {
-#ifdef _WIN32
-  return gui_file_dialog(1, title, filter_desc, filter_pat);
-#else
-  (void)title;
-  (void)filter_desc;
-  (void)filter_pat;
-  return gui_strdup("");
-#endif
+  return mylang_gui_window_save_file(NULL, title, filter_desc, filter_pat);
 }

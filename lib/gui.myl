@@ -1,10 +1,14 @@
-# Native GUI toolkit with Common Controls v6 manifest, named arguments,
-# default parameters, row/stack layout, and closure callbacks (backed by mylang_gui.c).
+# Native GUI toolkit with Common Controls v6 + PerMonitorV2 DPI scaling,
+# UTF-16 Win32 controls, named arguments, default parameters, row/stack/stretch
+# layout, owned modal dialogs, on_close hook, and closure callbacks.
 # Import qualified: import lib.gui -> let win = gui.window(title: "App", width: 420, height: 320)
 
 extern def raw_win_new as "mylang_gui_window_new"(title: str, width: int, height: int, visible: bool, resizable: bool) -> ptr
+extern def raw_win_show as "mylang_gui_window_show"(win: ptr) -> void
 extern def raw_win_free as "mylang_gui_window_free"(win: ptr) -> void
 extern def raw_win_close as "mylang_gui_window_close"(win: ptr) -> void
+extern def raw_win_request_close as "mylang_gui_window_request_close"(win: ptr) -> void
+extern def raw_win_set_has_close_handler as "mylang_gui_set_has_close_handler"(win: ptr, enabled: bool) -> void
 extern def raw_win_set_title as "mylang_gui_window_set_title"(win: ptr, title: str) -> void
 extern def raw_win_get_title as "mylang_gui_window_get_title"(win: ptr) -> str
 extern def raw_win_widget_count as "mylang_gui_window_widget_count"(win: ptr) -> int
@@ -23,13 +27,14 @@ extern def raw_add_listbox as "mylang_gui_add_listbox"(win: ptr, x: int, y: int,
 extern def raw_add_slider as "mylang_gui_add_slider"(win: ptr, min_v: int, max_v: int, val: int, x: int, y: int, w: int, h: int) -> int
 extern def raw_add_progress as "mylang_gui_add_progress"(win: ptr, min_v: int, max_v: int, val: int, x: int, y: int, w: int, h: int) -> int
 extern def raw_add_separator as "mylang_gui_add_separator"(win: ptr, x: int, y: int, w: int) -> int
+extern def raw_set_stretch as "mylang_gui_widget_set_stretch"(win: ptr, id: int, stretch: bool) -> void
 
 extern def raw_get_text as "mylang_gui_widget_get_text"(win: ptr, id: int) -> str
-extern def raw_set_text as "mylang_gui_widget_set_text"(win: ptr, id: int, text: str) -> void
+extern def raw_set_text as "mylang_gui_widget_set_text"(win: ptr, id: int, text: str, fire: bool) -> void
 extern def raw_get_checked as "mylang_gui_widget_get_checked"(win: ptr, id: int) -> bool
-extern def raw_set_checked as "mylang_gui_widget_set_checked"(win: ptr, id: int, checked: bool) -> void
+extern def raw_set_checked as "mylang_gui_widget_set_checked"(win: ptr, id: int, checked: bool, fire: bool) -> void
 extern def raw_get_value as "mylang_gui_widget_get_value"(win: ptr, id: int) -> int
-extern def raw_set_value as "mylang_gui_widget_set_value"(win: ptr, id: int, val: int) -> void
+extern def raw_set_value as "mylang_gui_widget_set_value"(win: ptr, id: int, val: int, fire: bool) -> void
 extern def raw_add_item as "mylang_gui_widget_add_item"(win: ptr, id: int, item: str) -> void
 extern def raw_clear_items as "mylang_gui_widget_clear_items"(win: ptr, id: int) -> void
 extern def raw_item_count as "mylang_gui_widget_item_count"(win: ptr, id: int) -> int
@@ -45,6 +50,10 @@ extern def alert as "mylang_gui_alert"(title: str, message: str) -> void
 extern def confirm as "mylang_gui_confirm"(title: str, message: str) -> bool
 extern def raw_open_file as "mylang_gui_open_file"(title: str, filter_desc: str, filter_pat: str) -> str
 extern def raw_save_file as "mylang_gui_save_file"(title: str, filter_desc: str, filter_pat: str) -> str
+extern def raw_win_alert as "mylang_gui_window_alert"(win: ptr, title: str, message: str) -> void
+extern def raw_win_confirm as "mylang_gui_window_confirm"(win: ptr, title: str, message: str) -> bool
+extern def raw_win_open_file as "mylang_gui_window_open_file"(win: ptr, title: str, filter_desc: str, filter_pat: str) -> str
+extern def raw_win_save_file as "mylang_gui_window_save_file"(win: ptr, title: str, filter_desc: str, filter_pat: str) -> str
 
 struct Widget
   win: ptr
@@ -54,6 +63,7 @@ end
 struct Window
   handle: ptr
   handlers: {int: fn() -> void}
+  close_handlers: {int: fn() -> bool}
 end
 
 def window(
@@ -65,7 +75,8 @@ def window(
 ) -> Window
   let h = raw_win_new(title, width, height, visible, resizable)
   let handlers: {int: fn() -> void} = {}
-  return Window(h, handlers)
+  let close_handlers: {int: fn() -> bool} = {}
+  return Window(h, handlers, close_handlers)
 end
 
 def open_file(title: str = "Open File", filter_desc: str = "All Files", filter_pat: str = "*.*") -> str
@@ -74,6 +85,10 @@ end
 
 def save_file(title: str = "Save File", filter_desc: str = "All Files", filter_pat: str = "*.*") -> str
   return raw_save_file(title, filter_desc, filter_pat)
+end
+
+def Window.show(self) -> void
+  raw_win_show(self.handle)
 end
 
 def Window.set_padding(self, pad: int = 16, gap: int = 10) -> void
@@ -88,8 +103,11 @@ def Window.end_row(self) -> void
   raw_end_row(self.handle)
 end
 
-def Window.label(self, text: str, x: int = -1, y: int = -1, width: int = 240, height: int = 24) -> Widget
+def Window.label(self, text: str, x: int = -1, y: int = -1, width: int = 240, height: int = 24, stretch: bool = false) -> Widget
   let id = raw_add_label(self.handle, text, x, y, width, height)
+  if stretch
+    raw_set_stretch(self.handle, id, true)
+  end
   return Widget(self.handle, id)
 end
 
@@ -106,13 +124,20 @@ def Window.input(
   y: int = -1,
   width: int = 240,
   height: int = 26,
+  stretch: bool = false,
 ) -> Widget
   let id = raw_add_input(self.handle, text, placeholder, x, y, width, height)
+  if stretch
+    raw_set_stretch(self.handle, id, true)
+  end
   return Widget(self.handle, id)
 end
 
-def Window.textarea(self, text: str = "", x: int = -1, y: int = -1, width: int = 280, height: int = 96) -> Widget
+def Window.textarea(self, text: str = "", x: int = -1, y: int = -1, width: int = 280, height: int = 96, stretch: bool = false) -> Widget
   let id = raw_add_textarea(self.handle, text, x, y, width, height)
+  if stretch
+    raw_set_stretch(self.handle, id, true)
+  end
   return Widget(self.handle, id)
 end
 
@@ -129,8 +154,12 @@ def Window.select(
   y: int = -1,
   width: int = 200,
   height: int = 28,
+  stretch: bool = false,
 ) -> Widget
   let id = raw_add_select(self.handle, x, y, width, height)
+  if stretch
+    raw_set_stretch(self.handle, id, true)
+  end
   for item in items
     raw_add_item(self.handle, id, item)
   end
@@ -148,8 +177,12 @@ def Window.listbox(
   y: int = -1,
   width: int = 240,
   height: int = 110,
+  stretch: bool = false,
 ) -> Widget
   let id = raw_add_listbox(self.handle, x, y, width, height)
+  if stretch
+    raw_set_stretch(self.handle, id, true)
+  end
   for item in items
     raw_add_item(self.handle, id, item)
   end
@@ -168,8 +201,12 @@ def Window.slider(
   y: int = -1,
   width: int = 240,
   height: int = 28,
+  stretch: bool = false,
 ) -> Widget
   let id = raw_add_slider(self.handle, min, max, value, x, y, width, height)
+  if stretch
+    raw_set_stretch(self.handle, id, true)
+  end
   return Widget(self.handle, id)
 end
 
@@ -182,13 +219,20 @@ def Window.progress(
   y: int = -1,
   width: int = 240,
   height: int = 22,
+  stretch: bool = false,
 ) -> Widget
   let id = raw_add_progress(self.handle, min, max, value, x, y, width, height)
+  if stretch
+    raw_set_stretch(self.handle, id, true)
+  end
   return Widget(self.handle, id)
 end
 
-def Window.separator(self, x: int = -1, y: int = -1, width: int = 280) -> Widget
+def Window.separator(self, x: int = -1, y: int = -1, width: int = 280, stretch: bool = false) -> Widget
   let id = raw_add_separator(self.handle, x, y, width)
+  if stretch
+    raw_set_stretch(self.handle, id, true)
+  end
   return Widget(self.handle, id)
 end
 
@@ -198,6 +242,27 @@ end
 
 def Window.on_change(self, w: Widget, cb: fn() -> void) -> void
   self.handlers[w.id] = cb
+end
+
+def Window.on_close(self, cb: fn() -> bool) -> void
+  self.close_handlers[1] = cb
+  raw_win_set_has_close_handler(self.handle, true)
+end
+
+def Window.alert(self, title: str, message: str) -> void
+  raw_win_alert(self.handle, title, message)
+end
+
+def Window.confirm(self, title: str, message: str) -> bool
+  return raw_win_confirm(self.handle, title, message)
+end
+
+def Window.open_file(self, title: str = "Open File", filter_desc: str = "All Files", filter_pat: str = "*.*") -> str
+  return raw_win_open_file(self.handle, title, filter_desc, filter_pat)
+end
+
+def Window.save_file(self, title: str = "Save File", filter_desc: str = "All Files", filter_pat: str = "*.*") -> str
+  return raw_win_save_file(self.handle, title, filter_desc, filter_pat)
 end
 
 def Window.set_title(self, title: str) -> void
@@ -213,16 +278,34 @@ def Window.widget_count(self) -> int
 end
 
 def Window.run(self) -> void
+  raw_win_show(self.handle)
   while true
     let ev = raw_poll_event(self.handle)
     if ev < 0
       break
     end
-    if ev > 0 and self.handlers.has(ev)
-      let cb = self.handlers[ev]
-      cb()
+    if ev == 1
+      if self.close_handlers.has(1)
+        let cb = self.close_handlers[1]
+        if cb()
+          raw_win_close(self.handle)
+          break
+        end
+      else
+        raw_win_close(self.handle)
+        break
+      end
+    else
+      if ev > 0 and self.handlers.has(ev)
+        let cb = self.handlers[ev]
+        cb()
+      end
     end
   end
+end
+
+def Window.request_close(self) -> void
+  raw_win_request_close(self.handle)
 end
 
 def Window.close(self) -> void
@@ -231,6 +314,7 @@ end
 
 def Window.free(self) -> void
   self.handlers.free()
+  self.close_handlers.free()
   raw_win_free(self.handle)
 end
 
@@ -238,24 +322,24 @@ def Widget.text(self) -> str
   return raw_get_text(self.win, self.id)
 end
 
-def Widget.set_text(self, s: str) -> void
-  raw_set_text(self.win, self.id, s)
+def Widget.set_text(self, s: str, fire: bool = false) -> void
+  raw_set_text(self.win, self.id, s, fire)
 end
 
 def Widget.checked(self) -> bool
   return raw_get_checked(self.win, self.id)
 end
 
-def Widget.set_checked(self, v: bool) -> void
-  raw_set_checked(self.win, self.id, v)
+def Widget.set_checked(self, v: bool, fire: bool = false) -> void
+  raw_set_checked(self.win, self.id, v, fire)
 end
 
 def Widget.value(self) -> int
   return raw_get_value(self.win, self.id)
 end
 
-def Widget.set_value(self, v: int) -> void
-  raw_set_value(self.win, self.id, v)
+def Widget.set_value(self, v: int, fire: bool = false) -> void
+  raw_set_value(self.win, self.id, v, fire)
 end
 
 def Widget.add_item(self, item: str) -> void
@@ -274,8 +358,8 @@ def Widget.selected(self) -> int
   return raw_get_selected(self.win, self.id)
 end
 
-def Widget.set_selected(self, idx: int) -> void
-  raw_set_selected(self.win, self.id, idx, true)
+def Widget.set_selected(self, idx: int, fire: bool = false) -> void
+  raw_set_selected(self.win, self.id, idx, fire)
 end
 
 def Widget.selected_text(self) -> str
@@ -288,6 +372,10 @@ end
 
 def Widget.set_visible(self, v: bool) -> void
   raw_set_visible(self.win, self.id, v)
+end
+
+def Widget.set_stretch(self, v: bool) -> void
+  raw_set_stretch(self.win, self.id, v)
 end
 
 def Widget.focus(self) -> void

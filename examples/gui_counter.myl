@@ -7,18 +7,18 @@ def main() -> int
   let win = gui.window(
     title: "mylang GUI Demo",
     width: 380,
-    height: 360,
-    resizable: false,
+    height: 290,
+    resizable: true,
   )
   defer win.free()
   win.set_padding(pad: 16, gap: 10)
 
-  let status = win.label("Hello, World! Count: 0", width: 330)
-  let name_in = win.input(text: "World", placeholder: "Enter your name...", width: 330)
+  let status = win.label("Hello, World! Count: 0", width: 348, stretch: true)
+  let name_in = win.input(text: "World", placeholder: "Enter your name...", width: 348, stretch: true)
   let mode_sel = win.select(items: ["Normal", "Excited", "Quiet"], selected: 0, width: 180)
-  let vol = win.slider(min: 0, max: 100, value: 30, width: 330)
-  let bar = win.progress(min: 0, max: 100, value: 30, width: 330)
-  let _sep = win.separator(width: 330)
+  let vol = win.slider(min: 0, max: 100, value: 30, width: 348, stretch: true)
+  let bar = win.progress(min: 0, max: 100, value: 30, width: 348, stretch: true)
+  let _sep = win.separator(width: 348, stretch: true)
 
   win.begin_row(gap: 10)
   let inc_btn = win.button(text: "Increment", width: 105)
@@ -40,7 +40,7 @@ def main() -> int
   end)
 
   win.on_click(about_btn, fn() -> void
-    gui.alert("mylang", "Built natively with lib.gui + Common Controls v6!")
+    win.alert("mylang", "Built natively with lib.gui (UTF-16, PerMonitorV2 DPI, Common Controls v6)!")
   end)
 
   win.on_change(vol, fn() -> void
