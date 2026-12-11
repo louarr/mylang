@@ -558,6 +558,14 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.57.0
+
+- Added **`lib.soup`** (`lib/soup.myl`, `src/runtime/mylang_soup.c`) — a BeautifulSoup4-inspired HTML/XML DOM parser, CSS4 selector engine, tree navigator, mutator, and serializer:
+  - **Forgiving HTML5 & Case-Preserving XML Parsers**: `soup.parse(html)`, `soup.parse_xml(xml)`, and `soup.parse_file(path)` supporting HTML5 void elements, raw-text `<script>`/`<style>`/`<title>`/`<textarea>`, implicit auto-closing (`<p>`, `<li>`, `<td>`, `<th>`, `<tr>`, `<option>`), comments, CDATA, boolean attributes, and named/numeric/hex UTF-8 HTML entity decoding
+  - **BS4-Style Queries, Relative Search, Regex & CSS4 Selectors**: `find`, `find_all`, `find_parent(s)`, `find_next_sibling(s)`, `find_previous_sibling(s)`, `find_regex` (backed by `mylang_regex`), `select`, and `select_one` with tag, `#id`, `.class`, multi-class, attribute operators (`[a]`, `=`, `~=`, `^=`, `$=`, `*=`, `|=`, case-insensitive `i` flag), combinators (`A B`, `A > B`, `A + B`, `A ~ B`), comma lists, `:not(...)`, `:contains(...)`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`, `:last-of-type`, `:nth-child(an+b|odd|even)`, `:nth-of-type(an+b|odd|even)`, and `:empty`
+  - **Tree Navigation, Rich Mutation & Serialization**: `parent`, `parents`, `children`, `contents`, `descendants`, `next_sibling(s)`, `prev_sibling` / `previous_siblings`, `attr`, `attrs`, `classes`, `has_class`, `add_class`, `remove_class`, `toggle_class`, `text`, `get_text(sep, strip)`, `stripped_strings`, `inner_html`, `outer_html`, `prettify(indent)`, `new_tag`, `new_text`, `new_comment`, `append`, `insert`, `insert_before`, `insert_after`, `replace_with`, `wrap`, `unwrap`, `clone`, `set_attr`, `remove_attr`, `set_text`, `clear`, `extract`, `decompose`
+- Added `tests/golden/soup_demo.myl` golden test
+
 ### 0.56.0
 
 - Upgraded **HTML Lite Control** (`HtmlView` in `src/runtime/gui/gui_html.c`, `src/runtime/gui/gui_window.c`, `lib/gui.myl`):

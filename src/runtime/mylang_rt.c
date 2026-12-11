@@ -827,3 +827,4 @@ void mylang_map_free(void* mp) {
 #include "mylang_csv.c"
 #include "mylang_gui.c"
 #include "mylang_thread.c"
+#include "mylang_soup.c"

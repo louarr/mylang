@@ -1,0 +1,532 @@
+# BeautifulSoup4-inspired HTML/XML DOM parser, CSS selector engine,
+# tree navigator, mutator, and serializer (backed by mylang_soup.c).
+# Import qualified: import lib.soup -> let doc = soup.parse(html)
+
+extern def last_error as "mylang_soup_last_error"() -> str
+extern def raw_parse as "mylang_soup_parse"(html: str) -> ptr
+extern def raw_parse_xml as "mylang_soup_parse_xml"(xml: str) -> ptr
+extern def raw_parse_file as "mylang_soup_parse_file"(path: str) -> ptr
+extern def raw_free as "mylang_soup_free"(doc: ptr) -> void
+extern def raw_root as "mylang_soup_root"(doc: ptr) -> ptr
+extern def raw_new_tag as "mylang_soup_new_tag"(doc: ptr, name: str, text: str) -> ptr
+extern def raw_new_text as "mylang_soup_new_text"(doc: ptr, text: str) -> ptr
+extern def raw_new_comment as "mylang_soup_new_comment"(doc: ptr, text: str) -> ptr
+
+extern def raw_list_len as "mylang_soup_list_len"(lp: ptr) -> int
+extern def raw_list_at as "mylang_soup_list_at"(lp: ptr, idx: int) -> ptr
+extern def raw_list_free as "mylang_soup_list_free"(lp: ptr) -> void
+
+extern def raw_node_kind as "mylang_soup_node_kind"(n: ptr) -> int
+extern def raw_node_tag as "mylang_soup_node_tag"(n: ptr) -> str
+extern def raw_node_attr_count as "mylang_soup_node_attr_count"(n: ptr) -> int
+extern def raw_node_attr_key as "mylang_soup_node_attr_key"(n: ptr, idx: int) -> str
+extern def raw_node_attr_val as "mylang_soup_node_attr_val"(n: ptr, idx: int) -> str
+extern def raw_node_has_attr as "mylang_soup_node_has_attr"(n: ptr, key: str) -> int
+extern def raw_node_get_attr as "mylang_soup_node_get_attr"(n: ptr, key: str, fallback: str) -> str
+extern def raw_node_set_attr as "mylang_soup_node_set_attr"(n: ptr, key: str, val: str) -> void
+extern def raw_node_remove_attr as "mylang_soup_node_remove_attr"(n: ptr, key: str) -> void
+extern def raw_node_has_class as "mylang_soup_node_has_class"(n: ptr, cls: str) -> int
+extern def raw_node_add_class as "mylang_soup_node_add_class"(n: ptr, cls: str) -> void
+extern def raw_node_remove_class as "mylang_soup_node_remove_class"(n: ptr, cls: str) -> void
+extern def raw_node_toggle_class as "mylang_soup_node_toggle_class"(n: ptr, cls: str) -> int
+
+extern def raw_node_get_text as "mylang_soup_node_get_text"(n: ptr, sep: str, strip: int) -> str
+extern def raw_node_outer_html as "mylang_soup_node_outer_html"(n: ptr) -> str
+extern def raw_node_inner_html as "mylang_soup_node_inner_html"(n: ptr) -> str
+extern def raw_node_prettify as "mylang_soup_node_prettify"(n: ptr, indent: int) -> str
+
+extern def raw_node_parent as "mylang_soup_node_parent"(n: ptr) -> ptr
+extern def raw_node_next_sibling as "mylang_soup_node_next_sibling"(n: ptr) -> ptr
+extern def raw_node_prev_sibling as "mylang_soup_node_prev_sibling"(n: ptr) -> ptr
+extern def raw_node_children as "mylang_soup_node_children"(n: ptr, include_non_elements: int) -> ptr
+extern def raw_node_descendants as "mylang_soup_node_descendants"(n: ptr) -> ptr
+extern def raw_node_text_nodes as "mylang_soup_node_text_nodes"(n: ptr) -> ptr
+extern def raw_node_parents as "mylang_soup_node_parents"(n: ptr) -> ptr
+extern def raw_node_next_siblings as "mylang_soup_node_next_siblings"(n: ptr) -> ptr
+extern def raw_node_prev_siblings as "mylang_soup_node_prev_siblings"(n: ptr) -> ptr
+
+extern def raw_node_set_text as "mylang_soup_node_set_text"(n: ptr, text: str) -> void
+extern def raw_node_clear as "mylang_soup_node_clear"(n: ptr) -> void
+extern def raw_node_append as "mylang_soup_node_append"(parent: ptr, child: ptr) -> void
+extern def raw_node_insert as "mylang_soup_node_insert"(parent: ptr, idx: int, child: ptr) -> void
+extern def raw_node_insert_before as "mylang_soup_node_insert_before"(ref: ptr, node: ptr) -> void
+extern def raw_node_insert_after as "mylang_soup_node_insert_after"(ref: ptr, node: ptr) -> void
+extern def raw_node_replace_with as "mylang_soup_node_replace_with"(target: ptr, repl: ptr) -> ptr
+extern def raw_node_wrap as "mylang_soup_node_wrap"(target: ptr, wrapper: ptr) -> ptr
+extern def raw_node_unwrap as "mylang_soup_node_unwrap"(target: ptr) -> ptr
+extern def raw_node_clone as "mylang_soup_node_clone"(n: ptr) -> ptr
+extern def raw_node_extract as "mylang_soup_node_extract"(n: ptr) -> ptr
+extern def raw_node_decompose as "mylang_soup_node_decompose"(n: ptr) -> void
+
+extern def raw_find as "mylang_soup_find"(n: ptr, tag: str, id: str, cls: str, attr: str, attr_val: str, text: str) -> ptr
+extern def raw_find_all as "mylang_soup_find_all"(n: ptr, tag: str, id: str, cls: str, attr: str, attr_val: str, text: str, limit: int) -> ptr
+extern def raw_find_parent as "mylang_soup_find_parent"(n: ptr, tag: str, id: str, cls: str, attr: str, attr_val: str, text: str) -> ptr
+extern def raw_find_parents as "mylang_soup_find_parents"(n: ptr, tag: str, id: str, cls: str, attr: str, attr_val: str, text: str, limit: int) -> ptr
+extern def raw_find_next_sibling as "mylang_soup_find_next_sibling"(n: ptr, tag: str, id: str, cls: str, attr: str, attr_val: str, text: str) -> ptr
+extern def raw_find_next_siblings as "mylang_soup_find_next_siblings"(n: ptr, tag: str, id: str, cls: str, attr: str, attr_val: str, text: str, limit: int) -> ptr
+extern def raw_find_prev_sibling as "mylang_soup_find_prev_sibling"(n: ptr, tag: str, id: str, cls: str, attr: str, attr_val: str, text: str) -> ptr
+extern def raw_find_prev_siblings as "mylang_soup_find_prev_siblings"(n: ptr, tag: str, id: str, cls: str, attr: str, attr_val: str, text: str, limit: int) -> ptr
+extern def raw_find_regex as "mylang_soup_find_regex"(n: ptr, tag: str, attr: str, attr_pat: str, text_pat: str, limit: int) -> ptr
+extern def raw_select as "mylang_soup_select"(n: ptr, selector: str, limit: int) -> ptr
+extern def raw_select_one as "mylang_soup_select_one"(n: ptr, selector: str) -> ptr
+
+struct Soup
+  handle: ptr
+end
+
+struct Tag
+  handle: ptr
+end
+
+enum SoupResult
+  Ok(Soup)
+  Err(str)
+end
+
+def list_to_tags(lp: ptr) -> [Tag]
+  let out: [Tag] = []
+  let n = raw_list_len(lp)
+  for i in 0..n
+    out.push(Tag(raw_list_at(lp, i)))
+  end
+  raw_list_free(lp)
+  return out
+end
+
+def parse(html: str) -> Soup
+  return Soup(raw_parse(html))
+end
+
+def parse_xml(xml: str) -> Soup
+  return Soup(raw_parse_xml(xml))
+end
+
+def parse_file(path: str) -> SoupResult
+  let d = raw_parse_file(path)
+  if is_null(d)
+    return SoupResult.Err(last_error())
+  end
+  return SoupResult.Ok(Soup(d))
+end
+
+# ---- Tag methods ----
+
+def Tag.exists(self) -> bool
+  return not is_null(self.handle)
+end
+
+def Tag.is_element(self) -> bool
+  return raw_node_kind(self.handle) == 1
+end
+
+def Tag.is_text(self) -> bool
+  return raw_node_kind(self.handle) == 2
+end
+
+def Tag.is_comment(self) -> bool
+  return raw_node_kind(self.handle) == 3
+end
+
+def Tag.name(self) -> str
+  return raw_node_tag(self.handle)
+end
+
+def Tag.id(self) -> str
+  return raw_node_get_attr(self.handle, "id", "")
+end
+
+def Tag.attr(self, key: str, fallback: str = "") -> str
+  return raw_node_get_attr(self.handle, key, fallback)
+end
+
+def Tag.has_attr(self, key: str) -> bool
+  return raw_node_has_attr(self.handle, key) != 0
+end
+
+def Tag.attrs(self) -> {str: str}
+  let out: {str: str} = {}
+  let n = raw_node_attr_count(self.handle)
+  for i in 0..n
+    out[raw_node_attr_key(self.handle, i)] = raw_node_attr_val(self.handle, i)
+  end
+  return out
+end
+
+def Tag.set_attr(self, key: str, val: str) -> void
+  raw_node_set_attr(self.handle, key, val)
+end
+
+def Tag.remove_attr(self, key: str) -> void
+  raw_node_remove_attr(self.handle, key)
+end
+
+def Tag.has_class(self, cls: str) -> bool
+  return raw_node_has_class(self.handle, cls) != 0
+end
+
+def Tag.add_class(self, cls: str) -> void
+  raw_node_add_class(self.handle, cls)
+end
+
+def Tag.remove_class(self, cls: str) -> void
+  raw_node_remove_class(self.handle, cls)
+end
+
+def Tag.toggle_class(self, cls: str) -> bool
+  return raw_node_toggle_class(self.handle, cls) != 0
+end
+
+def Tag.classes(self) -> [str]
+  let raw = raw_node_get_attr(self.handle, "class", "")
+  let out: [str] = []
+  let n = len(raw)
+  let i = 0
+  while i < n
+    while i < n and (int(raw[i]) == 32 or int(raw[i]) == 9 or int(raw[i]) == 10 or int(raw[i]) == 13)
+      i = i + 1
+    end
+    let start = i
+    while i < n and int(raw[i]) != 32 and int(raw[i]) != 9 and int(raw[i]) != 10 and int(raw[i]) != 13
+      i = i + 1
+    end
+    if i > start
+      out.push(raw[start..i])
+    end
+  end
+  return out
+end
+
+def Tag.text(self) -> str
+  return raw_node_get_text(self.handle, "", 0)
+end
+
+def Tag.get_text(self, sep: str = "", strip: bool = false) -> str
+  let s = 0
+  if strip
+    s = 1
+  end
+  return raw_node_get_text(self.handle, sep, s)
+end
+
+def Tag.stripped_strings(self) -> [str]
+  let out: [str] = []
+  let lp = raw_node_text_nodes(self.handle)
+  let n = raw_list_len(lp)
+  for i in 0..n
+    let s = raw_node_get_text(raw_list_at(lp, i), "", 1)
+    if len(s) > 0
+      out.push(s)
+    end
+  end
+  raw_list_free(lp)
+  return out
+end
+
+def Tag.outer_html(self) -> str
+  return raw_node_outer_html(self.handle)
+end
+
+def Tag.inner_html(self) -> str
+  return raw_node_inner_html(self.handle)
+end
+
+def Tag.prettify(self, indent: int = 2) -> str
+  return raw_node_prettify(self.handle, indent)
+end
+
+def Tag.find(
+  self,
+  tag: str = "",
+  id: str = "",
+  class_name: str = "",
+  attr: str = "",
+  attr_val: str = "",
+  text: str = "",
+) -> Tag
+  return Tag(raw_find(self.handle, tag, id, class_name, attr, attr_val, text))
+end
+
+def Tag.find_all(
+  self,
+  tag: str = "",
+  id: str = "",
+  class_name: str = "",
+  attr: str = "",
+  attr_val: str = "",
+  text: str = "",
+  limit: int = 0,
+) -> [Tag]
+  return list_to_tags(raw_find_all(self.handle, tag, id, class_name, attr, attr_val, text, limit))
+end
+
+def Tag.find_parent(
+  self,
+  tag: str = "",
+  id: str = "",
+  class_name: str = "",
+  attr: str = "",
+  attr_val: str = "",
+  text: str = "",
+) -> Tag
+  return Tag(raw_find_parent(self.handle, tag, id, class_name, attr, attr_val, text))
+end
+
+def Tag.find_parents(
+  self,
+  tag: str = "",
+  id: str = "",
+  class_name: str = "",
+  attr: str = "",
+  attr_val: str = "",
+  text: str = "",
+  limit: int = 0,
+) -> [Tag]
+  return list_to_tags(raw_find_parents(self.handle, tag, id, class_name, attr, attr_val, text, limit))
+end
+
+def Tag.find_next_sibling(
+  self,
+  tag: str = "",
+  id: str = "",
+  class_name: str = "",
+  attr: str = "",
+  attr_val: str = "",
+  text: str = "",
+) -> Tag
+  return Tag(raw_find_next_sibling(self.handle, tag, id, class_name, attr, attr_val, text))
+end
+
+def Tag.find_next_siblings(
+  self,
+  tag: str = "",
+  id: str = "",
+  class_name: str = "",
+  attr: str = "",
+  attr_val: str = "",
+  text: str = "",
+  limit: int = 0,
+) -> [Tag]
+  return list_to_tags(raw_find_next_siblings(self.handle, tag, id, class_name, attr, attr_val, text, limit))
+end
+
+def Tag.find_previous_sibling(
+  self,
+  tag: str = "",
+  id: str = "",
+  class_name: str = "",
+  attr: str = "",
+  attr_val: str = "",
+  text: str = "",
+) -> Tag
+  return Tag(raw_find_prev_sibling(self.handle, tag, id, class_name, attr, attr_val, text))
+end
+
+def Tag.find_previous_siblings(
+  self,
+  tag: str = "",
+  id: str = "",
+  class_name: str = "",
+  attr: str = "",
+  attr_val: str = "",
+  text: str = "",
+  limit: int = 0,
+) -> [Tag]
+  return list_to_tags(raw_find_prev_siblings(self.handle, tag, id, class_name, attr, attr_val, text, limit))
+end
+
+def Tag.find_regex(
+  self,
+  tag: str = "",
+  attr: str = "",
+  attr_pattern: str = "",
+  text_pattern: str = "",
+  limit: int = 0,
+) -> [Tag]
+  return list_to_tags(raw_find_regex(self.handle, tag, attr, attr_pattern, text_pattern, limit))
+end
+
+def Tag.select(self, selector: str) -> [Tag]
+  return list_to_tags(raw_select(self.handle, selector, 0))
+end
+
+def Tag.select_one(self, selector: str) -> Tag
+  return Tag(raw_select_one(self.handle, selector))
+end
+
+def Tag.parent(self) -> Tag
+  return Tag(raw_node_parent(self.handle))
+end
+
+def Tag.parents(self) -> [Tag]
+  return list_to_tags(raw_node_parents(self.handle))
+end
+
+def Tag.children(self) -> [Tag]
+  return list_to_tags(raw_node_children(self.handle, 0))
+end
+
+def Tag.contents(self) -> [Tag]
+  return list_to_tags(raw_node_children(self.handle, 1))
+end
+
+def Tag.descendants(self) -> [Tag]
+  return list_to_tags(raw_node_descendants(self.handle))
+end
+
+def Tag.next_sibling(self) -> Tag
+  return Tag(raw_node_next_sibling(self.handle))
+end
+
+def Tag.prev_sibling(self) -> Tag
+  return Tag(raw_node_prev_sibling(self.handle))
+end
+
+def Tag.next_siblings(self) -> [Tag]
+  return list_to_tags(raw_node_next_siblings(self.handle))
+end
+
+def Tag.previous_siblings(self) -> [Tag]
+  return list_to_tags(raw_node_prev_siblings(self.handle))
+end
+
+def Tag.set_text(self, text: str) -> void
+  raw_node_set_text(self.handle, text)
+end
+
+def Tag.clear(self) -> void
+  raw_node_clear(self.handle)
+end
+
+def Tag.append(self, child: Tag) -> void
+  raw_node_append(self.handle, child.handle)
+end
+
+def Tag.insert(self, idx: int, child: Tag) -> void
+  raw_node_insert(self.handle, idx, child.handle)
+end
+
+def Tag.insert_before(self, node: Tag) -> void
+  raw_node_insert_before(self.handle, node.handle)
+end
+
+def Tag.insert_after(self, node: Tag) -> void
+  raw_node_insert_after(self.handle, node.handle)
+end
+
+def Tag.replace_with(self, node: Tag) -> Tag
+  return Tag(raw_node_replace_with(self.handle, node.handle))
+end
+
+def Tag.wrap(self, wrapper: Tag) -> Tag
+  return Tag(raw_node_wrap(self.handle, wrapper.handle))
+end
+
+def Tag.unwrap(self) -> Tag
+  return Tag(raw_node_unwrap(self.handle))
+end
+
+def Tag.clone(self) -> Tag
+  return Tag(raw_node_clone(self.handle))
+end
+
+def Tag.extract(self) -> Tag
+  return Tag(raw_node_extract(self.handle))
+end
+
+def Tag.decompose(self) -> void
+  raw_node_decompose(self.handle)
+end
+
+# ---- Soup document methods ----
+
+def Soup.root(self) -> Tag
+  return Tag(raw_root(self.handle))
+end
+
+def Soup.free(self) -> void
+  raw_free(self.handle)
+end
+
+def Soup.new_tag(self, name: str, text: str = "") -> Tag
+  return Tag(raw_new_tag(self.handle, name, text))
+end
+
+def Soup.new_text(self, text: str) -> Tag
+  return Tag(raw_new_text(self.handle, text))
+end
+
+def Soup.new_comment(self, text: str) -> Tag
+  return Tag(raw_new_comment(self.handle, text))
+end
+
+def Soup.title(self) -> str
+  let t = self.root().find(tag: "title")
+  if not t.exists()
+    return ""
+  end
+  return t.get_text("", true)
+end
+
+def Soup.find(
+  self,
+  tag: str = "",
+  id: str = "",
+  class_name: str = "",
+  attr: str = "",
+  attr_val: str = "",
+  text: str = "",
+) -> Tag
+  return self.root().find(tag: tag, id: id, class_name: class_name, attr: attr, attr_val: attr_val, text: text)
+end
+
+def Soup.find_all(
+  self,
+  tag: str = "",
+  id: str = "",
+  class_name: str = "",
+  attr: str = "",
+  attr_val: str = "",
+  text: str = "",
+  limit: int = 0,
+) -> [Tag]
+  return self.root().find_all(tag: tag, id: id, class_name: class_name, attr: attr, attr_val: attr_val, text: text, limit: limit)
+end
+
+def Soup.find_regex(
+  self,
+  tag: str = "",
+  attr: str = "",
+  attr_pattern: str = "",
+  text_pattern: str = "",
+  limit: int = 0,
+) -> [Tag]
+  return self.root().find_regex(tag: tag, attr: attr, attr_pattern: attr_pattern, text_pattern: text_pattern, limit: limit)
+end
+
+def Soup.select(self, selector: str) -> [Tag]
+  return self.root().select(selector)
+end
+
+def Soup.select_one(self, selector: str) -> Tag
+  return self.root().select_one(selector)
+end
+
+def Soup.text(self) -> str
+  return self.root().text()
+end
+
+def Soup.get_text(self, sep: str = "", strip: bool = false) -> str
+  return self.root().get_text(sep, strip)
+end
+
+def Soup.stripped_strings(self) -> [str]
+  return self.root().stripped_strings()
+end
+
+def Soup.outer_html(self) -> str
+  return self.root().outer_html()
+end
+
+def Soup.prettify(self, indent: int = 2) -> str
+  return self.root().prettify(indent)
+end

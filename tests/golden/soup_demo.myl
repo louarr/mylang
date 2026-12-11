@@ -1,0 +1,185 @@
+import lib.soup
+import lib.fs
+
+def main() -> int
+  let html = "<!DOCTYPE html><html><head><title>  MyLang &amp; Soup  </title><style>body { color: #111; }</style></head><body><!-- hero --><div id=\"main\" class=\"container dark\"><h1 class=\"title\">Hello <b>World</b> &mdash; &#65;</h1><p class=\"lead\">First paragraph<p class=\"lead\">Second paragraph<ul id=\"nav\"><li class=\"item active\"><a href=\"https://example.com/a\" data-role=\"primary\">Alpha</a></li><li class=\"item\"><a href=\"https://example.com/b\" data-role=\"secondary\">Beta</a></li><li class=\"item\"><a href=\"/local.html\" disabled>Gamma</a></li></ul><div id=\"empty-box\"></div></div></body></html>"
+
+  let doc = soup.parse(html)
+  defer doc.free()
+
+  # 1. Title & entities
+  print(doc.title())
+  let h1 = doc.find(tag: "h1")
+  assert(h1.exists())
+  assert(h1.name() == "h1")
+  assert(h1.has_class("title"))
+  print(h1.get_text(sep: " ", strip: true))
+
+  # 2. Implicit <p> auto-closing & find_all with class_name / limit
+  let leads = doc.find_all(tag: "p", class_name: "lead")
+  assert(len(leads) == 2)
+  print(leads[0].text())
+  print(leads[1].text())
+  let limited = doc.find_all(tag: "li", limit: 2)
+  assert(len(limited) == 2)
+
+  # 3. Attributes, classes, multi-class check
+  let main_div = doc.find(id: "main")
+  assert(main_div.exists())
+  assert(main_div.id() == "main")
+  assert(main_div.has_class("container dark"))
+  assert(not main_div.has_class("container light"))
+  let cls = main_div.classes()
+  assert(len(cls) == 2)
+  assert(cls[0] == "container")
+  assert(cls[1] == "dark")
+
+  # 4. CSS selectors: combinators, attribute operators, pseudo-classes, comma lists
+  let links = doc.select("ul#nav > li.item a[href^=\"https://\"]")
+  assert(len(links) == 2)
+  print(links[0].attr("href"))
+  print(links[1].text())
+
+  let local_link = doc.select_one("a[href$=\".html\"][disabled]")
+  assert(local_link.exists())
+  assert(local_link.has_attr("disabled"))
+  assert(local_link.attr("missing", "fb") == "fb")
+
+  let first_li = doc.select_one("#nav > li:first-child")
+  assert(first_li.has_class("active"))
+  let second_li = doc.select_one("#nav > li:nth-child(2)")
+  print(second_li.text())
+  let last_li = doc.select_one("#nav > li:last-child")
+  print(last_li.text())
+  let adj = doc.select_one("h1 + p")
+  assert(adj.exists())
+  assert(adj.text() == "First paragraph")
+  let empty_box = doc.select_one("#empty-box:empty")
+  assert(empty_box.exists())
+  let multi = doc.select("h1, #nav > li.active")
+  assert(len(multi) == 2)
+
+  # 5. Tree navigation: parent, parents, children, siblings, stripped_strings
+  assert(first_li.parent().id() == "nav")
+  assert(first_li.next_sibling().text() == "Beta")
+  assert(last_li.prev_sibling().text() == "Beta")
+  let nav = doc.find(id: "nav")
+  assert(len(nav.children()) == 3)
+  let nav_strings = nav.stripped_strings()
+  assert(len(nav_strings) == 3)
+  assert(nav_strings[0] == "Alpha")
+  assert(nav_strings[2] == "Gamma")
+
+  # 6. Tree mutation: new_tag, append, set_attr, remove_attr, set_text, extract, decompose
+  let badge = doc.new_tag("span", "NEW")
+  badge.set_attr("class", "badge")
+  badge.set_attr("data-tmp", "1")
+  badge.remove_attr("data-tmp")
+  assert(not badge.has_attr("data-tmp"))
+  empty_box.append(badge)
+  print(empty_box.inner_html())
+
+  let extracted = second_li.extract()
+  assert(extracted.exists())
+  assert(len(nav.children()) == 2)
+
+  last_li.decompose()
+  assert(len(nav.children()) == 1)
+
+  h1.set_text("Updated Title")
+  print(h1.outer_html())
+
+  # 7. parse_file round-trip & prettify
+  let tmp_path = "mylang_soup_test.html"
+  defer fs.remove(tmp_path)
+  let pretty = doc.select_one("#empty-box").prettify(2)
+  match fs.try_write_text(tmp_path, pretty)
+    case fs.IoResult.Ok:
+      pass
+    case fs.IoResult.Err(_):
+      assert(false)
+  end
+
+  match soup.parse_file(tmp_path)
+    case soup.SoupResult.Ok(fdoc):
+      defer fdoc.free()
+      let sp = fdoc.select_one("span.badge")
+      assert(sp.exists())
+      print(sp.get_text("", true))
+    case soup.SoupResult.Err(_):
+      assert(false)
+  end
+
+  # Missing file returns Err
+  match soup.parse_file("definitely_missing_soup_file_xyz.html")
+    case soup.SoupResult.Ok(_):
+      assert(false)
+    case soup.SoupResult.Err(msg):
+      assert(len(msg) > 0)
+  end
+
+  # 8. Upgraded CSS4 selectors (:not, :contains, :nth-child(an+b), :nth-of-type, |=, i-flag)
+  let doc2 = soup.parse("<section lang=\"en-US\"><h2 data-tag=\"News\">Top</h2><p class=\"lead\">One</p><p class=\"body\">Two <em>special</em></p><p class=\"body muted\">Three</p><ul><li class=\"a\">L1</li><li class=\"b\">L2</li><li class=\"c\">L3</li><li class=\"d\">L4</li></ul></section>")
+  defer doc2.free()
+
+  assert(doc2.select_one("section[lang|=\"en\"]").exists())
+  assert(doc2.select_one("h2[data-tag=\"news\" i]").exists())
+  let non_muted = doc2.select("p:not(.muted)")
+  assert(len(non_muted) == 2)
+  let has_special = doc2.select_one("p:contains(\"special\")")
+  assert(has_special.exists())
+  assert(has_special.has_class("body"))
+  let second_p = doc2.select_one("p:nth-of-type(2)")
+  assert(second_p.text() == "Two special")
+  let odd_lis = doc2.select("ul > li:nth-child(2n+1)")
+  assert(len(odd_lis) == 2)
+  assert(odd_lis[0].text() == "L1")
+  assert(odd_lis[1].text() == "L3")
+
+  # 9. Relative searches & regex search
+  let em = doc2.find(tag: "em")
+  assert(em.find_parent(tag: "section").exists())
+  let p1 = doc2.select_one("p:first-of-type")
+  assert(len(p1.find_next_siblings(tag: "p")) == 2)
+  assert(p1.find_next_sibling(class_name: "muted").text() == "Three")
+  let rx_hits = doc2.find_regex(tag: "li", text_pattern: "^L[24]$")
+  assert(len(rx_hits) == 2)
+  print(rx_hits[0].text() + "," + rx_hits[1].text())
+
+  # 10. Rich mutations: insert, insert_before/after, wrap, unwrap, replace_with, clone, class helpers
+  let box = doc2.new_tag("div")
+  box.add_class("card")
+  assert(box.toggle_class("open"))
+  assert(box.has_class("card open"))
+  assert(not box.toggle_class("open"))
+  box.remove_class("card")
+  assert(not box.has_attr("class"))
+
+  let em_wrap = em.wrap(doc2.new_tag("mark"))
+  assert(em_wrap.name() == "mark")
+  let unwrapped = em_wrap.unwrap()
+  assert(unwrapped.name() == "mark")
+
+  let ul = doc2.find(tag: "ul")
+  ul.insert(0, doc2.new_tag("li", "L0"))
+  let l0 = ul.children()[0]
+  assert(l0.text() == "L0")
+  l0.insert_after(doc2.new_tag("li", "L0.5"))
+  assert(l0.next_sibling().text() == "L0.5")
+  let l0_copy = l0.clone()
+  l0_copy.set_text("L0-clone")
+  l0.replace_with(l0_copy)
+  assert(ul.children()[0].text() == "L0-clone")
+
+  # 11. XML mode (case-preserving + self-closing)
+  let xdoc = soup.parse_xml("<?xml version=\"1.0\"?><Feed><Entry id=\"42\"><Title>XML &amp; Soup</Title><Empty/></Entry></Feed>")
+  defer xdoc.free()
+  let entry = xdoc.select_one("Feed > Entry[id=\"42\"]")
+  assert(entry.exists())
+  assert(entry.name() == "Entry")
+  print(entry.select_one("Title").text())
+  print(entry.select_one("Empty").outer_html())
+  print("soup-ok")
+
+  return 0
+end
