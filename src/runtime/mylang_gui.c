@@ -1249,6 +1249,45 @@ static LRESULT CALLBACK mylang_gui_splitter_wndproc(HWND hwnd, UINT msg,
   }
   return DefWindowProcW(hwnd, msg, wp, lp);
 }
+
+static WNDPROC g_orig_tab_wndproc = NULL;
+
+static LRESULT CALLBACK mylang_gui_tab_wndproc(HWND hwnd, UINT msg, WPARAM wp,
+                                               LPARAM lp) {
+  if (msg == WM_ERASEBKGND) {
+    return 1;
+  }
+  if (msg == WM_PAINT && g_orig_tab_wndproc) {
+    PAINTSTRUCT ps;
+    HDC hdc = BeginPaint(hwnd, &ps);
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    int w = rc.right - rc.left;
+    int h = rc.bottom - rc.top;
+    if (w > 0 && h > 0) {
+      HDC memdc = CreateCompatibleDC(hdc);
+      HBITMAP membmp = CreateCompatibleBitmap(hdc, w, h);
+      if (memdc && membmp) {
+        HGDIOBJ old = SelectObject(memdc, membmp);
+        FillRect(memdc, &rc, GetSysColorBrush(COLOR_BTNFACE));
+        CallWindowProcW(g_orig_tab_wndproc, hwnd, WM_PRINTCLIENT,
+                        (WPARAM)memdc, PRF_CLIENT | PRF_ERASEBKGND);
+        BitBlt(hdc, ps.rcPaint.left, ps.rcPaint.top,
+               ps.rcPaint.right - ps.rcPaint.left,
+               ps.rcPaint.bottom - ps.rcPaint.top, memdc, ps.rcPaint.left,
+               ps.rcPaint.top, SRCCOPY);
+        SelectObject(memdc, old);
+      }
+      if (membmp) DeleteObject(membmp);
+      if (memdc) DeleteDC(memdc);
+    }
+    EndPaint(hwnd, &ps);
+    return 0;
+  }
+  return g_orig_tab_wndproc
+             ? CallWindowProcW(g_orig_tab_wndproc, hwnd, msg, wp, lp)
+             : DefWindowProcW(hwnd, msg, wp, lp);
+}
 #endif
 
 void* mylang_gui_window_new(const char* title, int32_t width, int32_t height,
@@ -1300,7 +1339,8 @@ void* mylang_gui_window_new(const char* title, int32_t width, int32_t height,
       RegisterClassW(&swc);
       g_gui_class_registered = 1;
     }
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX |
+                  WS_CLIPCHILDREN;
     if (win->resizable) style |= WS_THICKFRAME | WS_MAXIMIZEBOX;
     DWORD ex_style = WS_EX_CONTROLPARENT;
 
@@ -2537,7 +2577,7 @@ int32_t mylang_gui_add_groupbox(void* wp, const char* title, int32_t x,
 #ifdef _WIN32
   gui_create_win32_ctrl(win, gw, L"BUTTON",
                         WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | BS_GROUPBOX,
-                        0, gw->h);
+                        WS_EX_TRANSPARENT, gw->h);
 #endif
   return gw->id;
 }
@@ -2570,6 +2610,13 @@ int32_t mylang_gui_add_tabs(void* wp, int32_t x, int32_t y, int32_t w,
   gui_create_win32_ctrl(
       win, gw, WC_TABCONTROLW,
       WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS, 0, gw->h);
+  if (gw->hwnd) {
+    WNDPROC prev = (WNDPROC)SetWindowLongPtrW(
+        gw->hwnd, GWLP_WNDPROC, (LONG_PTR)mylang_gui_tab_wndproc);
+    if (!g_orig_tab_wndproc && prev && prev != mylang_gui_tab_wndproc) {
+      g_orig_tab_wndproc = prev;
+    }
+  }
 #endif
   return gw->id;
 }

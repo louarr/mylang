@@ -559,6 +559,12 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.33.1
+
+- Eliminated `TabControl` header flicker during splitter drags and live window resizing (`src/runtime/mylang_gui.c`):
+  - Added `WS_CLIPCHILDREN` to `MylangGuiWindowClass` (and `WS_EX_TRANSPARENT` to `GroupBox` so group interiors still paint cleanly) so parent `WM_ERASEBKGND` never wipes child controls during reflow
+  - Subclassed `WC_TABCONTROLW` with off-screen double-buffered `WM_PAINT` (`WM_PRINTCLIENT` + `BitBlt`) and no-op `WM_ERASEBKGND` to eliminate `SysTabControl32`'s `CS_HREDRAW | CS_VREDRAW` header flashing
+
 ### 0.33.0
 
 - Added native draggable **Splitter** container to `lib.gui` (`src/runtime/mylang_gui.c`, `lib/gui.myl`):
