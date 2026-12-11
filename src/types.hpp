@@ -32,11 +32,14 @@ struct Type {
   std::string struct_name;                    // Struct
   std::vector<std::string> field_names;       // Struct
   std::vector<std::shared_ptr<Type>> fields;  // Struct field types
+  std::vector<const Expr*> field_defaults;    // Struct optional default exprs
   std::string enum_name;                      // Enum
   std::vector<std::string> variant_names;     // Enum
   std::vector<std::vector<std::shared_ptr<Type>>> variant_fields;  // Enum
   std::vector<std::shared_ptr<Type>> params;  // Func
   std::vector<std::string> param_names;       // Func (optional parameter names)
+  std::vector<const Expr*> param_defaults;    // Func optional default exprs
+  std::string def_mod_prefix;                 // Defining module prefix for defaults
   std::shared_ptr<Type> ret;                  // Func
   bool is_variadic = false;                   // Func (extern only)
   bool is_dyn = false;                        // Func (extern dyn def)

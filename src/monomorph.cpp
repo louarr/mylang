@@ -358,7 +358,7 @@ class Monomorphizer {
       auto r = std::make_unique<Lambda>();
       r->line = lam->line;
       for (const auto& p : lam->params)
-        r->params.push_back({p.name, clone_type_ann(p.ann.get(), subst)});
+        r->params.push_back({p.name, clone_type_ann(p.ann.get(), subst), nullptr});
       r->ret_ann = clone_type_ann(lam->ret_ann.get(), subst);
       for (const auto& st : lam->body)
         r->body.push_back(clone_stmt(st.get(), subst));
@@ -535,6 +535,7 @@ class Monomorphizer {
         ParamDef np;
         np.name = p.name;
         np.ann = clone_type_ann(p.ann.get(), subst);
+        if (p.default_val) np.default_val = clone_expr(p.default_val.get(), subst);
         nf.params.push_back(std::move(np));
       }
       nf.ret_ann = clone_type_ann(m.ret_ann.get(), subst);
@@ -566,6 +567,7 @@ class Monomorphizer {
         FieldDef nfd;
         nfd.name = fd.name;
         nfd.ann = clone_type_ann(fd.ann.get(), subst);
+        if (fd.default_val) nfd.default_val = clone_expr(fd.default_val.get(), subst);
         ns.fields.push_back(std::move(nfd));
       }
       pending_structs_.push_back(std::move(ns));
@@ -626,6 +628,7 @@ class Monomorphizer {
         ParamDef np;
         np.name = p.name;
         np.ann = clone_type_ann(p.ann.get(), subst);
+        if (p.default_val) np.default_val = clone_expr(p.default_val.get(), subst);
         nf.params.push_back(std::move(np));
       }
       nf.ret_ann = clone_type_ann(tmpl.ret_ann.get(), subst);
@@ -809,6 +812,7 @@ class Monomorphizer {
     cur_mod_ = mod_prefix_of_name(s.name);
     for (auto& fd : s.fields) {
       if (fd.ann) rewrite_type_ann(fd.ann.get(), s.line);
+      if (fd.default_val) rewrite_expr(fd.default_val);
     }
   }
 
@@ -823,6 +827,7 @@ class Monomorphizer {
     cur_mod_ = mod_prefix_of_name(f.name);
     for (auto& p : f.params) {
       if (p.ann) rewrite_type_ann(p.ann.get(), f.line);
+      if (p.default_val) rewrite_expr(p.default_val);
     }
     if (f.ret_ann) rewrite_type_ann(f.ret_ann.get(), f.line);
     for (auto& st : f.body) rewrite_stmt(st.get());

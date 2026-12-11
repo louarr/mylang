@@ -559,6 +559,10 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.25.0
+
+- Default parameter values (`def f(x: int, step = 1)`) and struct field defaults (`struct WindowOpts` with `width: int = 800`), working with positional omission, selective named-argument overrides, type inference from defaults, methods, generics, and cross-module constants (`examples/default_params_demo.myl`, `examples/bad_default_order.myl`)
+
 ### 0.24.0
 
 - Named arguments (`name: expr`) for functions, methods (`self` bound automatically), struct constructors, generic functions/structs, and first-class lambdas, with positional-before-named mixing, compile-time unknown/duplicate/missing parameter checks, and multiline call argument lists (`examples/named_args_demo.myl`, `examples/bad_named_arg.myl`)

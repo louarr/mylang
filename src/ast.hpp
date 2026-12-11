@@ -84,6 +84,7 @@ struct DictLit : Expr {
 struct ParamDef {
   std::string name;
   TypeAnnPtr ann;
+  ExprPtr default_val;  // optional default value expression
 };
 
 struct Lambda : Expr {
@@ -203,6 +204,7 @@ struct EnumDef {
 struct FieldDef {
   std::string name;
   TypeAnnPtr ann;
+  ExprPtr default_val;  // optional default value expression
 };
 
 struct StructDef {

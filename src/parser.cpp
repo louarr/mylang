@@ -160,6 +160,7 @@ class Parser {
       FieldDef fd;
       fd.name = expect(TokKind::Ident, "expected field name").value;
       if (match(TokKind::Colon)) fd.ann = parse_type_ann();
+      if (match(TokKind::Eq)) fd.default_val = parse_expr();
       sd.fields.push_back(std::move(fd));
       skip_nl();
     }
@@ -256,10 +257,13 @@ class Parser {
       }
     }
     expect(TokKind::LParen, "expected '('");
+    skip_nl();
     std::vector<ParamDef> params;
     bool is_variadic = false;
+    bool seen_default = false;
     if (!check(TokKind::RParen)) {
       while (true) {
+        skip_nl();
         if (check(TokKind::Ellipsis)) {
           Token el = advance();
           if (!extern_fn)
@@ -272,10 +276,24 @@ class Parser {
           break;
         }
         ParamDef pd;
-        pd.name = expect(TokKind::Ident, "expected parameter").value;
+        Token ptok = expect(TokKind::Ident, "expected parameter");
+        pd.name = ptok.value;
         if (match(TokKind::Colon)) pd.ann = parse_type_ann();
+        if (match(TokKind::Eq)) {
+          if (extern_fn)
+            diag::fail(ptok.line, ptok.col,
+                       "extern def parameters cannot have default values");
+          pd.default_val = parse_expr();
+          seen_default = true;
+        } else if (seen_default) {
+          diag::fail(ptok.line, ptok.col,
+                     "non-default parameter '" + pd.name +
+                         "' cannot follow a default parameter");
+        }
         params.push_back(std::move(pd));
+        skip_nl();
         if (!match(TokKind::Comma)) break;
+        skip_nl();
         if (check(TokKind::RParen)) break;  // trailing comma
       }
     }
@@ -357,7 +375,7 @@ class Parser {
           Token pn = expect(TokKind::Ident, "expected parameter name");
           TypeAnnPtr ann;
           if (match(TokKind::Colon)) ann = parse_type_ann();
-          lam->params.push_back({pn.value, std::move(ann)});
+          lam->params.push_back({pn.value, std::move(ann), nullptr});
           if (!match(TokKind::Comma)) break;
         }
       }
@@ -1057,7 +1075,7 @@ class Parser {
           Token pn = expect(TokKind::Ident, "expected parameter name");
           TypeAnnPtr ann;
           if (match(TokKind::Colon)) ann = parse_type_ann();
-          lam->params.push_back({pn.value, std::move(ann)});
+          lam->params.push_back({pn.value, std::move(ann), nullptr});
           if (!match(TokKind::Comma)) break;
           if (check(TokKind::RParen)) break;
         }

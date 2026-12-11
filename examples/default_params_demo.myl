@@ -1,0 +1,61 @@
+# Default parameter values & struct field defaults demo
+
+const DEFAULT_WIDTH: int = 800
+
+struct WindowOpts
+  title: str = "Untitled"
+  width: int = DEFAULT_WIDTH
+  height: int = 600
+  resizable: bool = true
+end
+
+struct Box[T]
+  value: T
+  tag: str = "default"
+end
+
+def WindowOpts.summary(self, prefix: str = "WIN", verbose: bool = false) -> str
+  if verbose
+    return f"{prefix}:{self.title} {self.width}x{self.height} resize={self.resizable}"
+  end
+  return f"{prefix}:{self.title} {self.width}x{self.height}"
+end
+
+def greet(name: str, greeting: str = "Hello", punct: str = "!") -> str
+  return f"{greeting}, {name}{punct}"
+end
+
+def bump(x: int, step = 1) -> int
+  return x + step
+end
+
+def wrap[T](val: T, tag: str = "auto") -> Box[T]
+  return Box[T](value: val, tag: tag)
+end
+
+def main() -> int
+  # 1. Function defaults: positional omission, partial override, selective named override
+  print(greet("Alice"))
+  print(greet("Bob", "Hi"))
+  print(greet("Cara", punct: "?"))
+  print(greet(punct: "...", name: "Dan"))
+
+  # 2. Type inferred from default value
+  print(f"bump={bump(10)},{bump(10, 5)}")
+
+  # 3. Struct field defaults: all defaults, named selective override, positional partial
+  let w0 = WindowOpts()
+  let w1 = WindowOpts(title: "Counter", width: 360)
+  let w2 = WindowOpts("Mini", 200)
+  print(w0.summary())
+  print(w1.summary(verbose: true))
+  print(w2.summary("APP"))
+
+  # 4. Generic struct & generic function with defaults
+  let b1 = Box[int](value: 99)
+  let b2 = wrap[str]("ok")
+  let b3 = wrap[int](7, tag: "custom")
+  print(f"boxes={b1.tag}:{b1.value},{b2.tag}:{b2.value},{b3.tag}:{b3.value}")
+
+  return 0
+end

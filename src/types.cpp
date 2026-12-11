@@ -122,6 +122,8 @@ class Infer {
       auto out = Type::make(TypeKind::Struct);
       out->struct_name = t->struct_name;
       out->field_names = t->field_names;
+      out->field_defaults = t->field_defaults;
+      out->def_mod_prefix = t->def_mod_prefix;
       for (auto& f : t->fields) out->fields.push_back(resolve(f));
       return out;
     }
@@ -142,6 +144,8 @@ class Infer {
       auto out = Type::make(TypeKind::Func);
       for (auto& p : t->params) out->params.push_back(resolve(p));
       out->param_names = t->param_names;
+      out->param_defaults = t->param_defaults;
+      out->def_mod_prefix = t->def_mod_prefix;
       out->ret = resolve(t->ret);
       out->is_variadic = t->is_variadic;
       out->is_dyn = t->is_dyn;
@@ -502,6 +506,118 @@ class Infer {
     return resolve(ft);
   }
 
+  ExprPtr clone_default_expr(const Expr* e, int call_line,
+                             const std::string& def_mod,
+                             const std::unordered_map<std::string, TypePtr>& env) const {
+    if (!e) return nullptr;
+    if (auto* x = dynamic_cast<const IntLit*>(e)) {
+      auto r = std::make_unique<IntLit>();
+      r->line = call_line;
+      r->value = x->value;
+      return r;
+    }
+    if (auto* x = dynamic_cast<const FloatLit*>(e)) {
+      auto r = std::make_unique<FloatLit>();
+      r->line = call_line;
+      r->value = x->value;
+      return r;
+    }
+    if (auto* x = dynamic_cast<const BoolLit*>(e)) {
+      auto r = std::make_unique<BoolLit>();
+      r->line = call_line;
+      r->value = x->value;
+      return r;
+    }
+    if (auto* x = dynamic_cast<const StringLit*>(e)) {
+      auto r = std::make_unique<StringLit>();
+      r->line = call_line;
+      r->value = x->value;
+      return r;
+    }
+    if (auto* x = dynamic_cast<const Name*>(e)) {
+      if (!def_mod.empty()) {
+        std::string qual = def_mod + x->id;
+        if (const_types.count(qual) || env.count(qual) ||
+            struct_types.count(qual) || enum_types.count(qual)) {
+          auto base = std::make_unique<Name>();
+          base->line = call_line;
+          base->id = def_mod.substr(0, def_mod.size() - 1);
+          auto fg = std::make_unique<FieldGet>();
+          fg->line = call_line;
+          fg->base = std::move(base);
+          fg->field = x->id;
+          return fg;
+        }
+      }
+      auto r = std::make_unique<Name>();
+      r->line = call_line;
+      r->id = x->id;
+      return r;
+    }
+    if (auto* x = dynamic_cast<const UnaryOp*>(e)) {
+      auto r = std::make_unique<UnaryOp>();
+      r->line = call_line;
+      r->op = x->op;
+      r->operand = clone_default_expr(x->operand.get(), call_line, def_mod, env);
+      return r;
+    }
+    if (auto* x = dynamic_cast<const BinOp*>(e)) {
+      auto r = std::make_unique<BinOp>();
+      r->line = call_line;
+      r->op = x->op;
+      r->left = clone_default_expr(x->left.get(), call_line, def_mod, env);
+      r->right = clone_default_expr(x->right.get(), call_line, def_mod, env);
+      return r;
+    }
+    if (auto* x = dynamic_cast<const Call*>(e)) {
+      auto r = std::make_unique<Call>();
+      r->line = call_line;
+      r->func = clone_default_expr(x->func.get(), call_line, def_mod, env);
+      for (const auto& a : x->args)
+        r->args.push_back(clone_default_expr(a.get(), call_line, def_mod, env));
+      r->arg_names = x->arg_names;
+      return r;
+    }
+    if (auto* x = dynamic_cast<const Index*>(e)) {
+      auto r = std::make_unique<Index>();
+      r->line = call_line;
+      r->base = clone_default_expr(x->base.get(), call_line, def_mod, env);
+      r->index = clone_default_expr(x->index.get(), call_line, def_mod, env);
+      return r;
+    }
+    if (auto* x = dynamic_cast<const Slice*>(e)) {
+      auto r = std::make_unique<Slice>();
+      r->line = call_line;
+      r->base = clone_default_expr(x->base.get(), call_line, def_mod, env);
+      r->start = clone_default_expr(x->start.get(), call_line, def_mod, env);
+      r->end_excl = clone_default_expr(x->end_excl.get(), call_line, def_mod, env);
+      return r;
+    }
+    if (auto* x = dynamic_cast<const FieldGet*>(e)) {
+      auto r = std::make_unique<FieldGet>();
+      r->line = call_line;
+      r->base = clone_default_expr(x->base.get(), call_line, def_mod, env);
+      r->field = x->field;
+      return r;
+    }
+    if (auto* x = dynamic_cast<const ArrayLit*>(e)) {
+      auto r = std::make_unique<ArrayLit>();
+      r->line = call_line;
+      for (const auto& el : x->elems)
+        r->elems.push_back(clone_default_expr(el.get(), call_line, def_mod, env));
+      return r;
+    }
+    if (auto* x = dynamic_cast<const DictLit*>(e)) {
+      auto r = std::make_unique<DictLit>();
+      r->line = call_line;
+      for (const auto& [k, v] : x->entries)
+        r->entries.push_back({clone_default_expr(k.get(), call_line, def_mod, env),
+                              clone_default_expr(v.get(), call_line, def_mod, env)});
+      return r;
+    }
+    type_error(call_line, "unsupported expression in default value");
+  }
+
   TypePtr infer_expr(std::unordered_map<std::string, TypePtr>& env, Expr* e) {
     if (auto* lam = dynamic_cast<Lambda*>(e)) {
       return infer_lambda(env, lam);
@@ -724,11 +840,33 @@ class Infer {
           type_error(c->line, "named arguments are not supported for " + what);
       };
       auto resolve_named = [&](const std::vector<std::string>& names,
-                               size_t skip_prefix, const std::string& what) {
-        if (c->arg_names.empty()) return;
-        if (names.size() < skip_prefix)
-          type_error(c->line, "named arguments are not supported for " + what);
+                               const std::vector<const Expr*>& defaults,
+                               const std::string& def_mod, size_t skip_prefix,
+                               const std::string& what) {
+        if (names.size() < skip_prefix) {
+          if (!c->arg_names.empty())
+            type_error(c->line, "named arguments are not supported for " + what);
+          return;
+        }
         size_t n = names.size() - skip_prefix;
+        if (c->arg_names.empty()) {
+          if (c->args.size() < n && defaults.size() >= skip_prefix + n) {
+            bool all_defaultable = true;
+            for (size_t j = c->args.size(); j < n; ++j) {
+              if (!defaults[skip_prefix + j]) {
+                all_defaultable = false;
+                break;
+              }
+            }
+            if (all_defaultable) {
+              for (size_t j = c->args.size(); j < n; ++j) {
+                c->args.push_back(clone_default_expr(defaults[skip_prefix + j],
+                                                     c->line, def_mod, env));
+              }
+            }
+          }
+          return;
+        }
         std::vector<ExprPtr> ordered(n);
         std::vector<bool> filled(n, false);
         for (size_t i = 0; i < c->args.size(); ++i) {
@@ -758,9 +896,15 @@ class Infer {
           }
         }
         for (size_t j = 0; j < n; ++j) {
-          if (!filled[j])
-            type_error(c->line, "missing required argument '" +
-                                    names[skip_prefix + j] + "' for " + what);
+          if (!filled[j]) {
+            if (defaults.size() > skip_prefix + j && defaults[skip_prefix + j]) {
+              ordered[j] = clone_default_expr(defaults[skip_prefix + j],
+                                              c->line, def_mod, env);
+            } else {
+              type_error(c->line, "missing required argument '" +
+                                      names[skip_prefix + j] + "' for " + what);
+            }
+          }
         }
         c->args = std::move(ordered);
         c->arg_names.clear();
@@ -1309,7 +1453,8 @@ class Infer {
         sit = struct_types.find(cur_mod_prefix + qname);
       if (sit != struct_types.end()) {
         auto st = resolve(sit->second);
-        resolve_named(st->field_names, 0, "struct '" + qname + "'");
+        resolve_named(st->field_names, st->field_defaults, st->def_mod_prefix,
+                      0, "struct '" + qname + "'");
         if (c->args.size() != st->fields.size())
           type_error(c->line, "wrong arity constructing '" + qname + "'");
         for (size_t i = 0; i < c->args.size(); ++i) {
@@ -1453,7 +1598,8 @@ class Infer {
               auto ft = resolve(mit->second);
               if (ft->kind != TypeKind::Func)
                 type_error(c->line, "'" + mkey + "' is not callable");
-              resolve_named(ft->param_names, 1, "method '" + mkey + "'");
+              resolve_named(ft->param_names, ft->param_defaults,
+                            ft->def_mod_prefix, 1, "method '" + mkey + "'");
               if (ft->params.size() != c->args.size() + 1)
                 type_error(c->line, "wrong arity calling method '" + mkey + "'");
               unify(bt, ft->params[0], c->line);
@@ -1497,7 +1643,8 @@ class Infer {
                                   "' is not callable");
         if (!c->arg_names.empty()) {
           if (ft->param_names.size() == ft->params.size())
-            resolve_named(ft->param_names, 0, "function value");
+            resolve_named(ft->param_names, ft->param_defaults,
+                          ft->def_mod_prefix, 0, "function value");
           else
             reject_named("function value");
         }
@@ -1550,7 +1697,8 @@ class Infer {
         }
         return resolve(ft->ret);
       }
-      resolve_named(ft->param_names, 0, "'" + qname + "'");
+      resolve_named(ft->param_names, ft->param_defaults, ft->def_mod_prefix, 0,
+                    "'" + qname + "'");
       if (ft->params.size() != c->args.size())
         type_error(c->line, "wrong arity calling '" + qname + "'");
       for (size_t i = 0; i < c->args.size(); ++i) {
@@ -2065,12 +2213,14 @@ TypedProgram typecheck(Program& program) {
     diag::switch_source(sd.source_file);
     infer.cur_mod_prefix = mod_prefix_of(sd.name);
     auto st = infer.struct_types[sd.name];
+    st->def_mod_prefix = infer.cur_mod_prefix;
     for (auto& fd : sd.fields) {
       st->field_names.push_back(fd.name);
       if (fd.ann)
         st->fields.push_back(infer.resolve_ann(fd.ann.get(), sd.line));
       else
         st->fields.push_back(infer.fresh());
+      st->field_defaults.push_back(fd.default_val.get());
     }
   }
   for (auto& ed : program.enums) {
@@ -2234,18 +2384,63 @@ TypedProgram typecheck(Program& program) {
       continue;
     }
     auto ft = Type::make(TypeKind::Func);
+    ft->def_mod_prefix = infer.cur_mod_prefix;
     for (auto& pd : fn.params) {
       if (pd.ann)
         ft->params.push_back(infer.resolve_ann(pd.ann.get(), fn.line));
       else
         ft->params.push_back(infer.fresh());
       ft->param_names.push_back(pd.name);
+      ft->param_defaults.push_back(pd.default_val.get());
     }
     if (fn.ret_ann)
       ft->ret = infer.resolve_ann(fn.ret_ann.get(), fn.line);
     else
       ft->ret = infer.fresh();
     globals[fn.name] = ft;
+  }
+
+  // Typecheck struct field defaults and function parameter defaults
+  for (auto& sd : program.structs) {
+    diag::switch_source(sd.source_file);
+    infer.cur_mod_prefix = mod_prefix_of(sd.name);
+    auto st = infer.struct_types[sd.name];
+    auto env = globals;
+    infer.local_names.clear();
+    for (size_t i = 0; i < sd.fields.size(); ++i) {
+      if (!sd.fields[i].default_val) continue;
+      auto dt = infer.infer_expr(env, sd.fields[i].default_val.get());
+      auto ft_i = infer.resolve(st->fields[i]);
+      if (ft_i->kind == TypeKind::Usize)
+        infer.check_usize_arg(dt, sd.fields[i].default_val->line);
+      else if (ft_i->kind == TypeKind::I64)
+        infer.check_i64_arg(dt, sd.fields[i].default_val->line);
+      else if (ft_i->kind == TypeKind::U8)
+        infer.check_u8_arg(dt, sd.fields[i].default_val->line);
+      else
+        infer.unify(dt, st->fields[i], sd.fields[i].default_val->line);
+    }
+  }
+  for (auto& fn : program.funcs) {
+    if (fn.is_extern) continue;
+    diag::switch_source(fn.source_file);
+    infer.cur_mod_prefix = mod_prefix_of(fn.name);
+    auto ft = globals[fn.name];
+    auto env = globals;
+    infer.local_names.clear();
+    for (size_t i = 0; i < fn.params.size(); ++i) {
+      if (!fn.params[i].default_val) continue;
+      auto dt = infer.infer_expr(env, fn.params[i].default_val.get());
+      auto pt = infer.resolve(ft->params[i]);
+      if (pt->kind == TypeKind::Usize)
+        infer.check_usize_arg(dt, fn.params[i].default_val->line);
+      else if (pt->kind == TypeKind::I64)
+        infer.check_i64_arg(dt, fn.params[i].default_val->line);
+      else if (pt->kind == TypeKind::U8)
+        infer.check_u8_arg(dt, fn.params[i].default_val->line);
+      else
+        infer.unify(dt, ft->params[i], fn.params[i].default_val->line);
+    }
   }
 
   for (auto& fn : program.funcs) {
