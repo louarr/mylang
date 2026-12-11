@@ -57,8 +57,12 @@ typedef enum {
   GUI_W_TREEVIEW = 12,
   GUI_W_GRID = 13,
   GUI_W_GROUPBOX = 14,
-  GUI_W_TABS = 15
+  GUI_W_TABS = 15,
+  GUI_W_SPLITTER = 16
 } GuiWidgetKind;
+
+#define GUI_SPLIT_BAR 6
+#define GUI_SPLIT_GAP 4
 
 typedef struct {
   int32_t id;
@@ -132,6 +136,15 @@ typedef struct {
   int32_t tab_owner_id;
   int32_t tab_page;
   int32_t group_owner_id;
+  int32_t split_owner_id;
+  int32_t split_pane;
+  int32_t split_vertical;
+  int32_t split_init_pos;
+  int32_t split_last_span;
+  int32_t split_hover;
+  int32_t split_dragging;
+  int32_t split_drag_origin;
+  int32_t split_drag_start_pos;
   int32_t x, y, w, h;
 #ifdef _WIN32
   HWND hwnd;
@@ -173,6 +186,10 @@ typedef struct {
   int32_t active_group_id;
   int32_t group_saved_pad;
   int32_t group_auto_h;
+  int32_t active_split_id;
+  int32_t active_split_pane;
+  int32_t split_saved_pad;
+  int32_t split_saved_cursor_y;
   GuiWidget* widgets;
   int32_t w_len;
   int32_t w_cap;
@@ -234,6 +251,29 @@ static void gui_ev_push_ex(MylangGuiWindow* win, int32_t id, int32_t kind) {
 
 static void gui_ev_push(MylangGuiWindow* win, int32_t id) {
   gui_ev_push_ex(win, id, GUI_EVK_PRIMARY);
+}
+
+static void gui_ev_push_coalesced(MylangGuiWindow* win, int32_t id) {
+  if (!win || id <= 0) return;
+  if (win->ev_tail > win->ev_head) {
+    GuiEvent* last = &win->ev_queue[win->ev_tail - 1];
+    if (last->id == id && last->kind == GUI_EVK_PRIMARY) return;
+  }
+  gui_ev_push(win, id);
+}
+
+static int32_t gui_clamp_split_pos(const GuiWidget* sw, int32_t pos,
+                                   int32_t span) {
+  int32_t min_a = sw->min_val > 0 ? sw->min_val : 40;
+  int32_t min_b = sw->max_val > 0 ? sw->max_val : 40;
+  int32_t max_pos = span - GUI_SPLIT_BAR - min_b;
+  if (max_pos < min_a) {
+    int32_t half = (span - GUI_SPLIT_BAR) / 2;
+    return half > 20 ? half : 20;
+  }
+  if (pos < min_a) pos = min_a;
+  if (pos > max_pos) pos = max_pos;
+  return pos;
 }
 
 static int32_t gui_ev_pop(MylangGuiWindow* win) {
@@ -456,14 +496,17 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
   uint8_t* row_done = (uint8_t*)mylang_calloc((size_t)win->w_len, 1);
   if (!rx || !ry || !rw || !rh || !row_done) exit(1);
 
-  /* Pass 1: top-level non-group widgets (tab_owner_id == 0 && group_owner_id == 0). */
+  /* Pass 1: top-level widgets (not inside a splitter, tab, or group). */
   for (int32_t i = 0; i < win->w_len; ++i) {
     GuiWidget* gw = &win->widgets[i];
     rx[i] = gw->x;
     ry[i] = gw->y;
     rw[i] = gw->w;
     rh[i] = gw->h;
-    if (gw->tab_owner_id > 0 || gw->group_owner_id > 0) continue;
+    if (gw->split_owner_id > 0 || gw->tab_owner_id > 0 ||
+        gw->group_owner_id > 0) {
+      continue;
+    }
     int32_t right_edge = client_w - win->pad;
     int32_t bottom_edge = avail_h - win->pad;
     if (gw->stretch && gw->row_id == 0) {
@@ -476,11 +519,11 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
     }
   }
 
-  /* Pass 2: top-level non-group flex rows. */
+  /* Pass 2: top-level flex rows. */
   for (int32_t i = 0; i < win->w_len; ++i) {
     GuiWidget* first = &win->widgets[i];
-    if (first->tab_owner_id > 0 || first->group_owner_id > 0 ||
-        first->row_id <= 0 || row_done[i]) {
+    if (first->split_owner_id > 0 || first->tab_owner_id > 0 ||
+        first->group_owner_id > 0 || first->row_id <= 0 || row_done[i]) {
       continue;
     }
     int32_t rid = first->row_id;
@@ -525,22 +568,48 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
     }
   }
 
-  /* Pass 3: tab-owned non-group standalone widgets (using final TabControl bounds). */
+  /* Pass 3: split-pane standalone widgets (using final Splitter bounds). */
   for (int32_t i = 0; i < win->w_len; ++i) {
     GuiWidget* gw = &win->widgets[i];
-    if (gw->tab_owner_id <= 0 || gw->group_owner_id > 0) continue;
+    if (gw->split_owner_id <= 0 || gw->tab_owner_id > 0 ||
+        gw->group_owner_id > 0) {
+      continue;
+    }
     int32_t right_edge = client_w - win->pad;
     int32_t bottom_edge = avail_h - win->pad;
-    int32_t tab_dx = 0;
-    for (int32_t t = 0; t < win->w_len; ++t) {
-      if (win->widgets[t].id == gw->tab_owner_id) {
-        tab_dx = rx[t] - win->widgets[t].x;
-        right_edge = rx[t] + rw[t] - 12;
-        bottom_edge = ry[t] + rh[t] - 12;
+    int32_t dx = 0;
+    int32_t dy = 0;
+    for (int32_t s = 0; s < win->w_len; ++s) {
+      if (win->widgets[s].id == gw->split_owner_id) {
+        GuiWidget* sw = &win->widgets[s];
+        int32_t span = sw->split_vertical ? rw[s] : rh[s];
+        int32_t eff_pos = gui_clamp_split_pos(sw, sw->value, span);
+        if (gw->split_pane == 0) {
+          dx = rx[s] - sw->x;
+          dy = ry[s] - sw->y;
+          if (sw->split_vertical) {
+            right_edge = rx[s] + eff_pos - GUI_SPLIT_GAP;
+            bottom_edge = ry[s] + rh[s];
+          } else {
+            right_edge = rx[s] + rw[s];
+            bottom_edge = ry[s] + eff_pos - GUI_SPLIT_GAP;
+          }
+        } else {
+          if (sw->split_vertical) {
+            dx = (rx[s] - sw->x) + (eff_pos - sw->split_init_pos);
+            dy = ry[s] - sw->y;
+          } else {
+            dx = rx[s] - sw->x;
+            dy = (ry[s] - sw->y) + (eff_pos - sw->split_init_pos);
+          }
+          right_edge = rx[s] + rw[s];
+          bottom_edge = ry[s] + rh[s];
+        }
         break;
       }
     }
-    rx[i] = gw->x + tab_dx;
+    rx[i] = gw->x + dx;
+    ry[i] = gw->y + dy;
     if (gw->stretch && gw->row_id == 0) {
       rw[i] = right_edge - rx[i];
       if (rw[i] < 40) rw[i] = 40;
@@ -551,7 +620,105 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
     }
   }
 
-  /* Pass 4: tab-owned non-group flex rows. */
+  /* Pass 4: split-pane flex rows. */
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* first = &win->widgets[i];
+    if (first->split_owner_id <= 0 || first->tab_owner_id > 0 ||
+        first->group_owner_id > 0 || first->row_id <= 0 || row_done[i]) {
+      continue;
+    }
+    int32_t rid = first->row_id;
+    int32_t rgap = first->row_gap;
+    int32_t left_edge = win->pad;
+    int32_t right_edge = client_w - win->pad;
+    for (int32_t s = 0; s < win->w_len; ++s) {
+      if (win->widgets[s].id == first->split_owner_id) {
+        GuiWidget* sw = &win->widgets[s];
+        int32_t span = sw->split_vertical ? rw[s] : rh[s];
+        int32_t eff_pos = gui_clamp_split_pos(sw, sw->value, span);
+        if (sw->split_vertical) {
+          if (first->split_pane == 0) {
+            left_edge = rx[s];
+            right_edge = rx[s] + eff_pos - GUI_SPLIT_GAP;
+          } else {
+            left_edge = rx[s] + eff_pos + GUI_SPLIT_BAR + GUI_SPLIT_GAP;
+            right_edge = rx[s] + rw[s];
+          }
+        } else {
+          left_edge = rx[s];
+          right_edge = rx[s] + rw[s];
+        }
+        break;
+      }
+    }
+    int32_t count = 0;
+    int32_t stretch_count = 0;
+    int32_t fixed_w = 0;
+    for (int32_t j = i; j < win->w_len; ++j) {
+      if (win->widgets[j].row_id == rid) {
+        row_done[j] = 1;
+        count++;
+        if (win->widgets[j].stretch)
+          stretch_count++;
+        else
+          fixed_w += win->widgets[j].w;
+      }
+    }
+    if (stretch_count > 0 && count > 0) {
+      int32_t total_gaps = (count - 1) * rgap;
+      int32_t avail_w = (right_edge - left_edge) - fixed_w - total_gaps;
+      int32_t flex_w = avail_w / stretch_count;
+      int32_t rem = avail_w - flex_w * stretch_count;
+      if (flex_w < 40) {
+        flex_w = 40;
+        rem = 0;
+      }
+      int32_t cur_x = left_edge;
+      int32_t seen_stretch = 0;
+      for (int32_t j = i; j < win->w_len; ++j) {
+        if (win->widgets[j].row_id != rid) continue;
+        rx[j] = cur_x;
+        if (win->widgets[j].stretch) {
+          seen_stretch++;
+          rw[j] = flex_w + (seen_stretch == stretch_count ? rem : 0);
+        } else {
+          rw[j] = win->widgets[j].w;
+        }
+        cur_x += rw[j] + rgap;
+      }
+    }
+  }
+
+  /* Pass 5: tab-owned non-group standalone widgets (using final TabControl bounds). */
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* gw = &win->widgets[i];
+    if (gw->tab_owner_id <= 0 || gw->group_owner_id > 0) continue;
+    int32_t right_edge = client_w - win->pad;
+    int32_t bottom_edge = avail_h - win->pad;
+    int32_t tab_dx = 0;
+    int32_t tab_dy = 0;
+    for (int32_t t = 0; t < win->w_len; ++t) {
+      if (win->widgets[t].id == gw->tab_owner_id) {
+        tab_dx = rx[t] - win->widgets[t].x;
+        tab_dy = ry[t] - win->widgets[t].y;
+        right_edge = rx[t] + rw[t] - 12;
+        bottom_edge = ry[t] + rh[t] - 12;
+        break;
+      }
+    }
+    rx[i] = gw->x + tab_dx;
+    ry[i] = gw->y + tab_dy;
+    if (gw->stretch && gw->row_id == 0) {
+      rw[i] = right_edge - rx[i];
+      if (rw[i] < 40) rw[i] = 40;
+    }
+    if (gw->stretch_h) {
+      rh[i] = bottom_edge - ry[i];
+      if (rh[i] < 32) rh[i] = 32;
+    }
+  }
+
+  /* Pass 6: tab-owned non-group flex rows. */
   for (int32_t i = 0; i < win->w_len; ++i) {
     GuiWidget* first = &win->widgets[i];
     if (first->tab_owner_id <= 0 || first->group_owner_id > 0 ||
@@ -607,7 +774,7 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
     }
   }
 
-  /* Pass 5: group-owned standalone widgets (using final GroupBox bounds). */
+  /* Pass 7: group-owned standalone widgets (using final GroupBox bounds). */
   for (int32_t i = 0; i < win->w_len; ++i) {
     GuiWidget* gw = &win->widgets[i];
     if (gw->group_owner_id <= 0) continue;
@@ -636,7 +803,7 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
     }
   }
 
-  /* Pass 6: group-owned flex rows. */
+  /* Pass 8: group-owned flex rows. */
   for (int32_t i = 0; i < win->w_len; ++i) {
     GuiWidget* first = &win->widgets[i];
     if (first->group_owner_id <= 0 || first->row_id <= 0 || row_done[i]) continue;
@@ -697,11 +864,22 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
   for (int32_t i = 0; i < win->w_len; ++i) {
     GuiWidget* gw = &win->widgets[i];
     if (!gw->hwnd) continue;
-    int32_t win32_h = (gw->kind == GUI_W_SELECT) ? (rh[i] + 180) : rh[i];
-    int sx = gui_scale(win, rx[i]);
-    int sy = gui_scale(win, ry[i]);
-    int sw = gui_scale(win, rw[i]);
-    int sh = gui_scale(win, win32_h);
+    int sx, sy, sw, sh;
+    if (gw->kind == GUI_W_SPLITTER) {
+      int32_t span = gw->split_vertical ? rw[i] : rh[i];
+      gw->split_last_span = span;
+      int32_t eff_pos = gui_clamp_split_pos(gw, gw->value, span);
+      sx = gui_scale(win, gw->split_vertical ? (rx[i] + eff_pos) : rx[i]);
+      sy = gui_scale(win, gw->split_vertical ? ry[i] : (ry[i] + eff_pos));
+      sw = gui_scale(win, gw->split_vertical ? GUI_SPLIT_BAR : rw[i]);
+      sh = gui_scale(win, gw->split_vertical ? rh[i] : GUI_SPLIT_BAR);
+    } else {
+      int32_t win32_h = (gw->kind == GUI_W_SELECT) ? (rh[i] + 180) : rh[i];
+      sx = gui_scale(win, rx[i]);
+      sy = gui_scale(win, ry[i]);
+      sw = gui_scale(win, rw[i]);
+      sh = gui_scale(win, win32_h);
+    }
     if (hdwp) {
       hdwp = DeferWindowPos(hdwp, gw->hwnd, NULL, sx, sy, sw, sh,
                             SWP_NOZORDER | SWP_NOACTIVATE);
@@ -712,6 +890,11 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
   }
   if (hdwp) {
     EndDeferWindowPos(hdwp);
+  }
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    if (win->widgets[i].kind == GUI_W_SPLITTER && win->widgets[i].hwnd) {
+      InvalidateRect(win->widgets[i].hwnd, NULL, FALSE);
+    }
   }
 
   mylang_free(rx);
@@ -958,6 +1141,114 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
   }
   return DefWindowProcW(hwnd, msg, wp, lp);
 }
+
+static LRESULT CALLBACK mylang_gui_splitter_wndproc(HWND hwnd, UINT msg,
+                                                    WPARAM wp, LPARAM lp) {
+  HWND parent = GetParent(hwnd);
+  MylangGuiWindow* win =
+      parent ? (MylangGuiWindow*)GetWindowLongPtrW(parent, GWLP_USERDATA)
+             : NULL;
+  GuiWidget* sw = win ? gui_find_by_hwnd(win, hwnd) : NULL;
+
+  if (msg == WM_SETCURSOR && sw) {
+    SetCursor(LoadCursorW(NULL, MAKEINTRESOURCEW(sw->split_vertical ? 32644 : 32645)));
+    return TRUE;
+  }
+  if (msg == WM_ERASEBKGND) {
+    return 1;
+  }
+  if (msg == WM_PAINT) {
+    PAINTSTRUCT ps;
+    HDC hdc = BeginPaint(hwnd, &ps);
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    if (sw && (sw->split_hover || sw->split_dragging)) {
+      HBRUSH hb = CreateSolidBrush(sw->split_dragging ? RGB(196, 200, 208)
+                                                      : RGB(214, 218, 224));
+      FillRect(hdc, &rc, hb);
+      DeleteObject(hb);
+    } else {
+      FillRect(hdc, &rc, GetSysColorBrush(COLOR_BTNFACE));
+    }
+    /* Subtle 3-dot grip centered on the divider bar. */
+    HBRUSH dot_br = GetSysColorBrush(COLOR_BTNSHADOW);
+    int cx = (rc.left + rc.right) / 2;
+    int cy = (rc.top + rc.bottom) / 2;
+    int d = win ? gui_scale(win, 2) : 2;
+    if (d < 2) d = 2;
+    int step = d * 3;
+    for (int k = -1; k <= 1; ++k) {
+      RECT dr;
+      if (!sw || sw->split_vertical) {
+        dr.left = cx - d / 2;
+        dr.top = cy + k * step - d / 2;
+      } else {
+        dr.left = cx + k * step - d / 2;
+        dr.top = cy - d / 2;
+      }
+      dr.right = dr.left + d;
+      dr.bottom = dr.top + d;
+      FillRect(hdc, &dr, dot_br);
+    }
+    EndPaint(hwnd, &ps);
+    return 0;
+  }
+  if (msg == WM_MOUSEMOVE && win && sw) {
+    if (!sw->split_hover) {
+      sw->split_hover = 1;
+      TRACKMOUSEEVENT tme;
+      tme.cbSize = sizeof(tme);
+      tme.dwFlags = TME_LEAVE;
+      tme.hwndTrack = hwnd;
+      tme.dwHoverTime = 0;
+      TrackMouseEvent(&tme);
+      InvalidateRect(hwnd, NULL, FALSE);
+    }
+    if (sw->split_dragging) {
+      POINT pt;
+      GetCursorPos(&pt);
+      int32_t delta_px =
+          sw->split_vertical ? (pt.x - sw->split_drag_origin)
+                             : (pt.y - sw->split_drag_origin);
+      int32_t delta_log = gui_unscale(win, delta_px);
+      int32_t span = sw->split_last_span > 0
+                         ? sw->split_last_span
+                         : (sw->split_vertical ? sw->w : sw->h);
+      int32_t new_pos =
+          gui_clamp_split_pos(sw, sw->split_drag_start_pos + delta_log, span);
+      if (new_pos != sw->value) {
+        sw->value = new_pos;
+        gui_relayout_widgets(win);
+        gui_ev_push_coalesced(win, sw->id);
+      }
+    }
+    return 0;
+  }
+  if (msg == WM_MOUSELEAVE && sw) {
+    sw->split_hover = 0;
+    InvalidateRect(hwnd, NULL, FALSE);
+    return 0;
+  }
+  if (msg == WM_LBUTTONDOWN && sw) {
+    POINT pt;
+    GetCursorPos(&pt);
+    sw->split_dragging = 1;
+    sw->split_drag_origin = sw->split_vertical ? pt.x : pt.y;
+    sw->split_drag_start_pos = sw->value;
+    SetCapture(hwnd);
+    InvalidateRect(hwnd, NULL, FALSE);
+    return 0;
+  }
+  if ((msg == WM_LBUTTONUP || msg == WM_CAPTURECHANGED) && sw) {
+    if (sw->split_dragging) {
+      sw->split_dragging = 0;
+      if (msg == WM_LBUTTONUP && GetCapture() == hwnd) ReleaseCapture();
+      InvalidateRect(hwnd, NULL, FALSE);
+    }
+    return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wp, lp);
+}
 #endif
 
 void* mylang_gui_window_new(const char* title, int32_t width, int32_t height,
@@ -999,6 +1290,14 @@ void* mylang_gui_window_new(const char* title, int32_t width, int32_t height,
       wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
       wc.lpszClassName = L"MylangGuiWindowClass";
       RegisterClassW(&wc);
+      WNDCLASSW swc;
+      memset(&swc, 0, sizeof(swc));
+      swc.lpfnWndProc = mylang_gui_splitter_wndproc;
+      swc.hInstance = hinst;
+      swc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32644));
+      swc.hbrBackground = NULL;
+      swc.lpszClassName = L"MylangSplitterBar";
+      RegisterClassW(&swc);
       g_gui_class_registered = 1;
     }
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
@@ -1212,6 +1511,44 @@ void mylang_gui_end_tab(void* wp) {
   win->active_tab_page = 0;
 }
 
+void mylang_gui_begin_pane(void* wp, int32_t split_id, int32_t pane_idx) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* sw = gui_find_widget(win, split_id);
+  if (!win || !sw || sw->kind != GUI_W_SPLITTER) return;
+  if (pane_idx != 0 && pane_idx != 1) return;
+  if (win->in_row) mylang_gui_end_row(wp);
+  if (win->active_group_id > 0) mylang_gui_end_group(wp);
+  if (win->active_tab_id > 0) mylang_gui_end_tab(wp);
+  if (win->active_split_id == 0) {
+    win->split_saved_pad = win->pad;
+    win->split_saved_cursor_y = win->cursor_y;
+  }
+  win->active_split_id = sw->id;
+  win->active_split_pane = pane_idx;
+  if (pane_idx == 0) {
+    win->pad = sw->x;
+    win->cursor_y = sw->y;
+  } else if (sw->split_vertical) {
+    win->pad = sw->x + sw->split_init_pos + GUI_SPLIT_BAR + GUI_SPLIT_GAP;
+    win->cursor_y = sw->y;
+  } else {
+    win->pad = sw->x;
+    win->cursor_y = sw->y + sw->split_init_pos + GUI_SPLIT_BAR + GUI_SPLIT_GAP;
+  }
+}
+
+void mylang_gui_end_pane(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || win->active_split_id == 0) return;
+  if (win->in_row) mylang_gui_end_row(wp);
+  if (win->active_group_id > 0) mylang_gui_end_group(wp);
+  if (win->active_tab_id > 0) mylang_gui_end_tab(wp);
+  win->pad = win->split_saved_pad;
+  win->cursor_y = win->split_saved_cursor_y;
+  win->active_split_id = 0;
+  win->active_split_pane = 0;
+}
+
 /* Menu bar */
 int32_t mylang_gui_add_menu(void* wp, const char* title) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
@@ -1420,6 +1757,11 @@ static GuiWidget* gui_alloc_widget(MylangGuiWindow* win, GuiWidgetKind kind,
     if (tw && gw->tab_page != tw->selected) {
       gw->visible = 0;
     }
+  }
+  if (win->active_split_id > 0 && kind != GUI_W_SPLITTER &&
+      win->active_tab_id == 0) {
+    gw->split_owner_id = win->active_split_id;
+    gw->split_pane = win->active_split_pane;
   }
   if (win->active_group_id > 0 && kind != GUI_W_GROUPBOX) {
     gw->group_owner_id = win->active_group_id;
@@ -2232,6 +2574,37 @@ int32_t mylang_gui_add_tabs(void* wp, int32_t x, int32_t y, int32_t w,
   return gw->id;
 }
 
+int32_t mylang_gui_add_splitter(void* wp, int32_t vertical, int32_t pos,
+                                int32_t min_first, int32_t min_second,
+                                int32_t x, int32_t y, int32_t w, int32_t h) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_alloc_widget(win, GUI_W_SPLITTER, "", x, y, w, h);
+  if (!gw) return 0;
+  gw->split_vertical = vertical ? 1 : 0;
+  gw->min_val = min_first > 0 ? min_first : 60;
+  gw->max_val = min_second > 0 ? min_second : 60;
+  int32_t span = gw->split_vertical ? gw->w : gw->h;
+  gw->split_last_span = span;
+  int32_t init_pos = pos > 0 ? pos : (span / 3);
+  init_pos = gui_clamp_split_pos(gw, init_pos, span);
+  gw->value = init_pos;
+  gw->split_init_pos = init_pos;
+#ifdef _WIN32
+  if (win->hwnd) {
+    int32_t bx = gw->split_vertical ? (gw->x + init_pos) : gw->x;
+    int32_t by = gw->split_vertical ? gw->y : (gw->y + init_pos);
+    int32_t bw = gw->split_vertical ? GUI_SPLIT_BAR : gw->w;
+    int32_t bh = gw->split_vertical ? gw->h : GUI_SPLIT_BAR;
+    gw->hwnd = CreateWindowExW(
+        0, L"MylangSplitterBar", L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+        gui_scale(win, bx), gui_scale(win, by), gui_scale(win, bw),
+        gui_scale(win, bh), win->hwnd, (HMENU)(intptr_t)gw->id,
+        GetModuleHandleW(NULL), NULL);
+  }
+#endif
+  return gw->id;
+}
+
 void mylang_gui_tab_attach(void* wp, int32_t tab_id, int32_t page_idx,
                            int32_t child_id) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
@@ -2514,6 +2887,17 @@ void mylang_gui_widget_set_value(void* wp, int32_t id, int32_t val,
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   GuiWidget* w = gui_find_widget(win, id);
   if (!w) return;
+  if (w->kind == GUI_W_SPLITTER) {
+    int32_t span = w->split_last_span > 0
+                       ? w->split_last_span
+                       : (w->split_vertical ? w->w : w->h);
+    w->value = gui_clamp_split_pos(w, val, span);
+#ifdef _WIN32
+    if (win->hwnd && win->shown) gui_relayout_widgets(win);
+#endif
+    if (fire_event) gui_ev_push(win, id);
+    return;
+  }
   if (val < w->min_val) val = w->min_val;
   if (val > w->max_val) val = w->max_val;
   w->value = val;

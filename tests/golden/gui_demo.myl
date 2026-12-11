@@ -31,6 +31,13 @@ def main() -> int
   let _grp = win.begin_group("Details", width: 260, stretch: true)
   let _grp_lbl = win.label("Grouped body", stretch: true)
   win.end_group()
+  let split = win.splitter(vertical: true, pos: 120, min_first: 80, min_second: 80, width: 320, height: 100, stretch: true)
+  win.begin_pane(split, 0)
+  let _sp0 = win.label("Left pane", stretch: true)
+  win.end_pane()
+  win.begin_pane(split, 1)
+  let _sp1 = win.label("Right pane", stretch: true)
+  win.end_pane()
   let tabs = win.tabs(items: ["General", "Advanced"], selected: 0, width: 260, height: 100, stretch: true)
   win.begin_tab(tabs, 0)
   let tab0_lbl = win.label("Tab 0 body")
@@ -133,6 +140,14 @@ def main() -> int
   grid.set_selected(1, fire: true)
   grid.double_click()
 
+  let split_changes = [0]
+  win.on_change(split, fn() -> void
+    split_changes[0] = split_changes[0] + 1
+  end)
+  split.set_value(20, fire: false)
+  let split_clamped = split.value()
+  split.set_value(160, fire: true)
+
   let tab_vis_before = f"{tab0_lbl.is_visible()}/{tab1_lbl.is_visible()}"
   let tab_changes = [0]
   win.on_change(tabs, fn() -> void
@@ -180,7 +195,7 @@ def main() -> int
   print(f"status={win.status()} size={win.width()}x{win.height()} ticks={ticks[0]} extra={extra[0]},{extra[1]},{extra[2]},{extra[3]}")
   print(f"tree=nodes:{tree.item_count()} sel:{tree.selected_text()} parent:{tree.node_parent(n_gui)} children:{tree.node_child_count(n_root)} exp:{tree.is_expanded(n_root)} ev:{tree_ev[0]},{tree_ev[1]}")
   print(f"grid=cols:{grid.column_count()} rows:{grid.row_count()} sel:{grid.selected()}/{grid.selected_text()} cell:{grid.cell(1, 2)} num:{num_order} ev:{grid_ev[0]},{grid_ev[1]}")
-  print(f"tabs=sel:{tabs.selected()}/{tabs.selected_text()} vis:{tab_vis_before}->{tab_vis_after} ev:{tab_changes[0]}")
+  print(f"tabs=sel:{tabs.selected()}/{tabs.selected_text()} vis:{tab_vis_before}->{tab_vis_after} ev:{tab_changes[0]} split:{split_clamped}->{split.value()}({split_changes[0]})")
   grid.remove_row(0)
   let after_rm = grid.row_count()
   grid.clear_items()

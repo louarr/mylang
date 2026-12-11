@@ -27,6 +27,8 @@ extern def raw_begin_tab as "mylang_gui_begin_tab"(win: ptr, tab_id: int, page: 
 extern def raw_end_tab as "mylang_gui_end_tab"(win: ptr) -> void
 extern def raw_begin_group as "mylang_gui_begin_group"(win: ptr, title: str, x: int, y: int, w: int, h: int) -> int
 extern def raw_end_group as "mylang_gui_end_group"(win: ptr) -> void
+extern def raw_begin_pane as "mylang_gui_begin_pane"(win: ptr, split_id: int, pane: int) -> void
+extern def raw_end_pane as "mylang_gui_end_pane"(win: ptr) -> void
 
 extern def raw_add_menu as "mylang_gui_add_menu"(win: ptr, title: str) -> int
 extern def raw_add_menu_item as "mylang_gui_add_menu_item"(win: ptr, menu_id: int, label: str) -> int
@@ -72,6 +74,7 @@ extern def raw_grid_sort as "mylang_gui_grid_sort"(win: ptr, id: int, col: int, 
 extern def raw_add_groupbox as "mylang_gui_add_groupbox"(win: ptr, title: str, x: int, y: int, w: int, h: int) -> int
 extern def raw_add_tabs as "mylang_gui_add_tabs"(win: ptr, x: int, y: int, w: int, h: int) -> int
 extern def raw_tab_attach as "mylang_gui_tab_attach"(win: ptr, tab_id: int, page: int, child_id: int) -> void
+extern def raw_add_splitter as "mylang_gui_add_splitter"(win: ptr, vertical: bool, pos: int, min_first: int, min_second: int, x: int, y: int, w: int, h: int) -> int
 extern def raw_set_stretch as "mylang_gui_widget_set_stretch"(win: ptr, id: int, stretch: bool) -> void
 extern def raw_set_stretch_h as "mylang_gui_widget_set_stretch_h"(win: ptr, id: int, stretch_h: bool) -> void
 
@@ -206,6 +209,14 @@ end
 
 def Window.end_group(self) -> void
   raw_end_group(self.handle)
+end
+
+def Window.begin_pane(self, split: Widget, pane: int) -> void
+  raw_begin_pane(self.handle, split.id, pane)
+end
+
+def Window.end_pane(self) -> void
+  raw_end_pane(self.handle)
 end
 
 def Window.add_menu(self, title: str) -> int
@@ -483,6 +494,29 @@ def Window.groupbox(
   stretch_h: bool = false,
 ) -> Widget
   let id = raw_add_groupbox(self.handle, title, x, y, width, height)
+  if stretch
+    raw_set_stretch(self.handle, id, true)
+  end
+  if stretch_h
+    raw_set_stretch_h(self.handle, id, true)
+  end
+  return Widget(self.handle, id)
+end
+
+def Window.splitter(
+  self,
+  vertical: bool = true,
+  pos: int = 200,
+  min_first: int = 80,
+  min_second: int = 80,
+  x: int = -1,
+  y: int = -1,
+  width: int = 440,
+  height: int = 260,
+  stretch: bool = false,
+  stretch_h: bool = false,
+) -> Widget
+  let id = raw_add_splitter(self.handle, vertical, pos, min_first, min_second, x, y, width, height)
   if stretch
     raw_set_stretch(self.handle, id, true)
   end

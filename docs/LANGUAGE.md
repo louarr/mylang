@@ -559,6 +559,14 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.33.0
+
+- Added native draggable **Splitter** container to `lib.gui` (`src/runtime/mylang_gui.c`, `lib/gui.myl`):
+  - `Window.splitter(vertical, pos, min_first, min_second, ...)` + `Window.begin_pane(split, 0|1)` / `Window.end_pane()` supporting both vertical (`left | right`, `IDC_SIZEWE`) and horizontal (`top / bottom`, `IDC_SIZENS`) split panes
+  - Custom `MylangSplitterBar` Win32 divider control with subtle hover/drag highlight, centered 3-dot grip, `SetCapture` live dragging with `BeginDeferWindowPos` atomic reflow, `min_first`/`min_second` clamping, `value()`/`set_value(pos, fire)` programmatic control, and coalesced `on_change` notifications
+  - Extended `gui_relayout_widgets` to 8 ordered passes so split panes seamlessly host multi-widget layouts, flex rows, `TabControl`s, and nested `GroupBox`es
+- Upgraded `examples/gui_explorer.myl` to place its `TreeView` and `TabControl` inside a live draggable vertical splitter and expanded `tests/golden/gui_demo.myl`
+
 ### 0.32.0
 
 - Polished `lib.gui` layout, repainting, and container ergonomics (`src/runtime/mylang_gui.c`, `lib/gui.myl`):

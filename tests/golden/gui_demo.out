@@ -1,10 +1,10 @@
-title=Counter App widgets=20 safe=1
+title=Counter App widgets=23 safe=1
 label=Count: 2 (Alice)
 checked=1 radio=0/1 theme=System task=Ship/3
 vol=80 prog=80 changes=111
 status=Saved size=640x480 ticks=2 extra=1,1,1,1
 tree=nodes:3 sel:gui.c parent:2 children:1 exp:1 ev:1,1
 grid=cols:3 rows:3 sel:1/Ben cell:91 num:91<95<100 ev:1,1
-tabs=sel:1/Advanced vis:1/0->0/1 ev:1
+tabs=sel:1/Advanced vis:1/0->0/1 ev:1 split:80->160(1)
 cleared=tree:0 grid_rm:2 grid:0
 after_reset=Count: 0 clicks=0 close_attempts=2
