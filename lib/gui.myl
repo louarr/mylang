@@ -9,6 +9,7 @@ extern def raw_win_show as "mylang_gui_window_show"(win: ptr) -> void
 extern def raw_win_free as "mylang_gui_window_free"(win: ptr) -> void
 extern def raw_win_close as "mylang_gui_window_close"(win: ptr) -> void
 extern def raw_win_request_close as "mylang_gui_window_request_close"(win: ptr) -> void
+extern def raw_win_wake as "mylang_gui_window_wake"(win: ptr) -> void
 extern def raw_win_set_has_close_handler as "mylang_gui_set_has_close_handler"(win: ptr, enabled: bool) -> void
 extern def raw_win_set_has_resize_handler as "mylang_gui_set_has_resize_handler"(win: ptr, enabled: bool) -> void
 extern def raw_win_set_has_drop_handler as "mylang_gui_set_has_drop_handler"(win: ptr, enabled: bool) -> void
@@ -1032,6 +1033,10 @@ end
 
 def Window.request_close(self) -> void
   raw_win_request_close(self.handle)
+end
+
+def Window.wake(self) -> void
+  raw_win_wake(self.handle)
 end
 
 def Window.close(self) -> void

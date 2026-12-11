@@ -1,0 +1,7 @@
+sys=cpu:1 tid:1 diff:1 join:1
+atom=ops:10,15,12,0,1 sum:2000
+mtx=try:1,0 sum:2000 wg:0
+chan=empty:empty len:3 msgs:hello|ok:0|world to:empty closed:1/0/closed
+mpsc=count:400 sum:20200
+bounded=try:1,1,0 seq:a,b,c
+arena=worker:1 main_depth:0

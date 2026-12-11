@@ -773,3 +773,14 @@ void mylang_gui_tick_timer(void* wp, int32_t tid) {
   if (!tm || !tm->active) return;
   gui_ev_push_ex(win, tid, GUI_EVK_TIMER);
 }
+
+void mylang_gui_window_wake(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+#ifdef _WIN32
+  if (win && win->hwnd) {
+    PostMessageW(win->hwnd, WM_NULL, 0, 0);
+  }
+#else
+  (void)win;
+#endif
+}

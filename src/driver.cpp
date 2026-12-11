@@ -475,6 +475,7 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
   (void)gui_subsystem;
   link_args.push_back("-ldl");
   link_args.push_back("-lm");
+  link_args.push_back("-lpthread");
 #endif
   link_args.push_back("-o");
   link_args.push_back(output.string());

@@ -1,0 +1,308 @@
+# Portable multithreading, synchronization, and channels (backed by mylang_thread.c).
+# Import qualified: import lib.thread -> thread.spawn(...), thread.channel(), thread.mutex(), etc.
+
+extern def raw_spawn as "mylang_thread_spawn"(closure_ptr: ptr) -> ptr
+extern def raw_join as "mylang_thread_join"(tp: ptr) -> bool
+extern def raw_detach as "mylang_thread_detach"(tp: ptr) -> bool
+extern def raw_is_done as "mylang_thread_is_done"(tp: ptr) -> bool
+extern def sleep_ms as "mylang_thread_sleep_ms"(ms: int) -> void
+extern def yield_now as "mylang_thread_yield"() -> void
+extern def current_id as "mylang_thread_current_id"() -> i64
+extern def cpu_count as "mylang_thread_cpu_count"() -> int
+
+extern def raw_mutex_new as "mylang_mutex_new"() -> ptr
+extern def raw_mutex_lock as "mylang_mutex_lock"(mp: ptr) -> void
+extern def raw_mutex_try_lock as "mylang_mutex_try_lock"(mp: ptr) -> bool
+extern def raw_mutex_unlock as "mylang_mutex_unlock"(mp: ptr) -> void
+extern def raw_mutex_free as "mylang_mutex_free"(mp: ptr) -> void
+
+extern def raw_atomic_new as "mylang_atomic_new"(init: i64) -> ptr
+extern def raw_atomic_load as "mylang_atomic_load"(ap: ptr) -> i64
+extern def raw_atomic_store as "mylang_atomic_store"(ap: ptr, v: i64) -> void
+extern def raw_atomic_add as "mylang_atomic_add"(ap: ptr, delta: i64) -> i64
+extern def raw_atomic_swap as "mylang_atomic_swap"(ap: ptr, v: i64) -> i64
+extern def raw_atomic_cas as "mylang_atomic_cas"(ap: ptr, expected: i64, desired: i64) -> bool
+extern def raw_atomic_free as "mylang_atomic_free"(ap: ptr) -> void
+
+extern def raw_wg_new as "mylang_wg_new"() -> ptr
+extern def raw_wg_add as "mylang_wg_add"(wp: ptr, delta: int) -> void
+extern def raw_wg_wait as "mylang_wg_wait"(wp: ptr) -> void
+extern def raw_wg_count as "mylang_wg_count"(wp: ptr) -> int
+extern def raw_wg_free as "mylang_wg_free"(wp: ptr) -> void
+
+extern def raw_chan_new as "mylang_chan_new"(capacity: int) -> ptr
+extern def raw_chan_send_str as "mylang_chan_send_str"(cp: ptr, s: str) -> bool
+extern def raw_chan_try_send_str as "mylang_chan_try_send_str"(cp: ptr, s: str) -> bool
+extern def raw_chan_send_int as "mylang_chan_send_int"(cp: ptr, v: i64) -> bool
+extern def raw_chan_try_send_int as "mylang_chan_try_send_int"(cp: ptr, v: i64) -> bool
+extern def raw_chan_recv_str as "mylang_chan_recv_str"(cp: ptr, timeout_ms: int) -> str
+extern def raw_chan_recv_int as "mylang_chan_recv_int"(cp: ptr, timeout_ms: int) -> i64
+extern def raw_chan_last_status as "mylang_chan_last_status"(cp: ptr) -> int
+extern def raw_chan_len as "mylang_chan_len"(cp: ptr) -> int
+extern def raw_chan_is_closed as "mylang_chan_is_closed"(cp: ptr) -> bool
+extern def raw_chan_close as "mylang_chan_close"(cp: ptr) -> void
+extern def raw_chan_free as "mylang_chan_free"(cp: ptr) -> void
+
+# ---- Thread ----
+
+struct Thread
+  handle: ptr
+end
+
+struct TaskBox
+  func: fn() -> void
+end
+
+def spawn(f: fn() -> void) -> Thread
+  let box = TaskBox(f)
+  return Thread(raw_spawn(addr_of(box)))
+end
+
+def Thread.join(self) -> bool
+  return raw_join(self.handle)
+end
+
+def Thread.detach(self) -> bool
+  return raw_detach(self.handle)
+end
+
+def Thread.is_done(self) -> bool
+  return raw_is_done(self.handle)
+end
+
+# ---- Mutex ----
+
+struct Mutex
+  handle: ptr
+end
+
+def mutex() -> Mutex
+  return Mutex(raw_mutex_new())
+end
+
+def Mutex.lock(self) -> void
+  raw_mutex_lock(self.handle)
+end
+
+def Mutex.try_lock(self) -> bool
+  return raw_mutex_try_lock(self.handle)
+end
+
+def Mutex.unlock(self) -> void
+  raw_mutex_unlock(self.handle)
+end
+
+def Mutex.with_lock(self, f: fn() -> void) -> void
+  raw_mutex_lock(self.handle)
+  defer raw_mutex_unlock(self.handle)
+  f()
+end
+
+def Mutex.free(self) -> void
+  raw_mutex_free(self.handle)
+end
+
+# ---- AtomicInt ----
+
+struct AtomicInt
+  handle: ptr
+end
+
+def atomic_int(initial: i64 = i64(0)) -> AtomicInt
+  return AtomicInt(raw_atomic_new(initial))
+end
+
+def AtomicInt.load(self) -> i64
+  return raw_atomic_load(self.handle)
+end
+
+def AtomicInt.store(self, v: i64) -> void
+  raw_atomic_store(self.handle, v)
+end
+
+def AtomicInt.add(self, delta: i64) -> i64
+  return raw_atomic_add(self.handle, delta)
+end
+
+def AtomicInt.sub(self, delta: i64) -> i64
+  return raw_atomic_add(self.handle, i64(0) - delta)
+end
+
+def AtomicInt.swap(self, v: i64) -> i64
+  return raw_atomic_swap(self.handle, v)
+end
+
+def AtomicInt.cas(self, expected: i64, desired: i64) -> bool
+  return raw_atomic_cas(self.handle, expected, desired)
+end
+
+def AtomicInt.free(self) -> void
+  raw_atomic_free(self.handle)
+end
+
+# ---- WaitGroup ----
+
+struct WaitGroup
+  handle: ptr
+end
+
+def wait_group() -> WaitGroup
+  return WaitGroup(raw_wg_new())
+end
+
+def WaitGroup.add(self, delta: int = 1) -> void
+  raw_wg_add(self.handle, delta)
+end
+
+def WaitGroup.done(self) -> void
+  raw_wg_add(self.handle, -1)
+end
+
+def WaitGroup.wait(self) -> void
+  raw_wg_wait(self.handle)
+end
+
+def WaitGroup.count(self) -> int
+  return raw_wg_count(self.handle)
+end
+
+def WaitGroup.free(self) -> void
+  raw_wg_free(self.handle)
+end
+
+# ---- Channel ----
+
+enum RecvResult
+  Ok(str)
+  Empty
+  Closed
+end
+
+enum RecvIntResult
+  Ok(i64)
+  Empty
+  Closed
+end
+
+struct Channel
+  handle: ptr
+end
+
+def channel(capacity: int = 0) -> Channel
+  return Channel(raw_chan_new(capacity))
+end
+
+def Channel.send(self, msg: str) -> bool
+  return raw_chan_send_str(self.handle, msg)
+end
+
+def Channel.try_send(self, msg: str) -> bool
+  return raw_chan_try_send_str(self.handle, msg)
+end
+
+def Channel.recv(self) -> str
+  return raw_chan_recv_str(self.handle, -1)
+end
+
+def Channel.recv_timeout(self, ms: int) -> str
+  return raw_chan_recv_str(self.handle, ms)
+end
+
+def Channel.try_recv(self) -> str
+  return raw_chan_recv_str(self.handle, 0)
+end
+
+def Channel.recv_result(self) -> RecvResult
+  let s = raw_chan_recv_str(self.handle, -1)
+  let st = raw_chan_last_status(self.handle)
+  if st == 1
+    return RecvResult.Ok(s)
+  elif st == -1
+    return RecvResult.Closed
+  end
+  return RecvResult.Empty
+end
+
+def Channel.recv_timeout_result(self, ms: int) -> RecvResult
+  let s = raw_chan_recv_str(self.handle, ms)
+  let st = raw_chan_last_status(self.handle)
+  if st == 1
+    return RecvResult.Ok(s)
+  elif st == -1
+    return RecvResult.Closed
+  end
+  return RecvResult.Empty
+end
+
+def Channel.try_recv_result(self) -> RecvResult
+  let s = raw_chan_recv_str(self.handle, 0)
+  let st = raw_chan_last_status(self.handle)
+  if st == 1
+    return RecvResult.Ok(s)
+  elif st == -1
+    return RecvResult.Closed
+  end
+  return RecvResult.Empty
+end
+
+def Channel.send_int(self, v: i64) -> bool
+  return raw_chan_send_int(self.handle, v)
+end
+
+def Channel.try_send_int(self, v: i64) -> bool
+  return raw_chan_try_send_int(self.handle, v)
+end
+
+def Channel.recv_int(self) -> i64
+  return raw_chan_recv_int(self.handle, -1)
+end
+
+def Channel.recv_int_timeout(self, ms: int) -> i64
+  return raw_chan_recv_int(self.handle, ms)
+end
+
+def Channel.try_recv_int(self) -> i64
+  return raw_chan_recv_int(self.handle, 0)
+end
+
+def Channel.recv_int_result(self) -> RecvIntResult
+  let v = raw_chan_recv_int(self.handle, -1)
+  let st = raw_chan_last_status(self.handle)
+  if st == 1
+    return RecvIntResult.Ok(v)
+  elif st == -1
+    return RecvIntResult.Closed
+  end
+  return RecvIntResult.Empty
+end
+
+def Channel.try_recv_int_result(self) -> RecvIntResult
+  let v = raw_chan_recv_int(self.handle, 0)
+  let st = raw_chan_last_status(self.handle)
+  if st == 1
+    return RecvIntResult.Ok(v)
+  elif st == -1
+    return RecvIntResult.Closed
+  end
+  return RecvIntResult.Empty
+end
+
+def Channel.len(self) -> int
+  return raw_chan_len(self.handle)
+end
+
+def Channel.has_msg(self) -> bool
+  return raw_chan_len(self.handle) > 0
+end
+
+def Channel.is_closed(self) -> bool
+  return raw_chan_is_closed(self.handle)
+end
+
+def Channel.close(self) -> void
+  raw_chan_close(self.handle)
+end
+
+def Channel.free(self) -> void
+  raw_chan_free(self.handle)
+end

@@ -10,6 +10,7 @@
 import lib.gui
 import lib.path
 import lib.str
+import lib.thread
 
 def main() -> int
   let win = gui.window(
@@ -99,6 +100,12 @@ def main() -> int
   let lock_cb = win.checkbox("Read-only mode (disable Delete & Toggle Status)", checked: false, width: 360, height: 24)
   let _cov_lbl = win.label("Folder Verification Progress:", width: 320, height: 20, color: "muted")
   let cov_bar = win.progress(min: 0, max: 100, value: 85, width: 456, height: 20, stretch: true)
+  win.begin_row(gap: 8)
+  let scan_btn = win.button(text: "Run Background Scan", width: 152, height: 26)
+  let scan_cancel_btn = win.button(text: "Cancel", width: 72, height: 26)
+  let scan_lbl = win.label("Idle (worker ready)", width: 210, height: 26, stretch: true, color: "muted")
+  win.end_row()
+  scan_cancel_btn.set_enabled(false)
   win.end_group()
 
   let _nav_grp = win.begin_group("Quick Navigation", width: 480, stretch: true)
@@ -737,6 +744,96 @@ def main() -> int
 
   win.on_resize(fn() -> void
     refresh_status()
+  end)
+
+  # --- Background Worker Demo (lib.thread + Channel + AtomicInt + Window.wake) ---
+  let scan_ch = thread.channel()
+  defer scan_ch.free()
+  let scan_prog = thread.atomic_int(i64(0))
+  defer scan_prog.free()
+  let scan_cancel = thread.atomic_int(i64(0))
+  defer scan_cancel.free()
+  let scan_running = thread.atomic_int(i64(0))
+  defer scan_running.free()
+  let scan_tid = [0]
+
+  let poll_scan = fn() -> void
+    let pct = int(scan_prog.load())
+    cov_bar.set_value(pct)
+    match scan_ch.try_recv_result()
+      case thread.RecvResult.Ok(outcome):
+        if scan_tid[0] > 0
+          win.clear_interval(scan_tid[0])
+          scan_tid[0] = 0
+        end
+        scan_btn.set_enabled(true)
+        scan_cancel_btn.set_enabled(false)
+        if outcome == "done"
+          scan_lbl.set_text("Scan complete (100%)")
+          last_msg[0] = "Background scan finished (100%)"
+        else
+          scan_lbl.set_text(f"Scan cancelled at {pct}%")
+          last_msg[0] = f"Background scan cancelled at {pct}%"
+        end
+        refresh_status()
+      case thread.RecvResult.Empty:
+        if scan_running.load() != i64(0)
+          scan_lbl.set_text(f"Scanning... {pct}%")
+        end
+      case thread.RecvResult.Closed:
+        if scan_tid[0] > 0
+          win.clear_interval(scan_tid[0])
+          scan_tid[0] = 0
+        end
+    end
+  end
+
+  win.on_click(scan_btn, fn() -> void
+    if scan_running.load() != i64(0)
+      return
+    end
+    scan_cancel.store(i64(0))
+    scan_prog.store(i64(0))
+    scan_running.store(i64(1))
+    scan_btn.set_enabled(false)
+    scan_cancel_btn.set_enabled(true)
+    cov_bar.set_value(0)
+    scan_lbl.set_text("Scanning... 0%")
+    last_msg[0] = "Background worker started"
+    refresh_status()
+
+    let worker = thread.spawn(fn() -> void
+      let step = 1
+      let was_cancelled = false
+      while step <= 20
+        if scan_cancel.load() != i64(0)
+          was_cancelled = true
+          break
+        end
+        thread.sleep_ms(60)
+        scan_prog.store(i64(step * 5))
+        step = step + 1
+      end
+      if was_cancelled
+        let _ok = scan_ch.send("cancelled")
+      else
+        let _ok = scan_ch.send("done")
+      end
+      scan_running.store(i64(0))
+      win.wake()
+    end)
+    let _d = worker.detach()
+    scan_tid[0] = win.set_interval(50, poll_scan)
+  end)
+
+  win.on_click(scan_cancel_btn, fn() -> void
+    scan_cancel.store(i64(1))
+    scan_lbl.set_text("Cancelling...")
+  end)
+
+  win.on_close(fn() -> bool
+    scan_cancel.store(i64(1))
+    return true
   end)
 
   win.on_drop_files(fn(files: [str]) -> void

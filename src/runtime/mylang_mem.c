@@ -23,12 +23,36 @@ typedef struct {
   size_t total_used;
 } MylangArena;
 
-static MylangArena g_mylang_arenas[MYLANG_ARENA_MAX_DEPTH];
-static int32_t g_mylang_arena_depth = 0;
+#if defined(_MSC_VER) && !defined(__clang__)
+#define MYLANG_TLS __declspec(thread)
+#else
+#define MYLANG_TLS _Thread_local
+#endif
 
+static MYLANG_TLS MylangArena g_mylang_arenas[MYLANG_ARENA_MAX_DEPTH];
+static MYLANG_TLS int32_t g_mylang_arena_depth = 0;
+
+#ifdef _WIN32
+static volatile LONG64 g_mylang_live_allocs = 0;
+static volatile LONG64 g_mylang_live_bytes = 0;
+static volatile LONG64 g_mylang_total_allocs = 0;
+static int64_t mylang_mem_atomic_add64(volatile LONG64* p, int64_t d) {
+  return (int64_t)InterlockedExchangeAdd64(p, (LONG64)d);
+}
+static int64_t mylang_mem_atomic_load64(volatile LONG64* p) {
+  return (int64_t)InterlockedOr64(p, 0);
+}
+#else
 static int64_t g_mylang_live_allocs = 0;
 static int64_t g_mylang_live_bytes = 0;
 static int64_t g_mylang_total_allocs = 0;
+static int64_t mylang_mem_atomic_add64(int64_t* p, int64_t d) {
+  return __atomic_fetch_add(p, d, __ATOMIC_RELAXED);
+}
+static int64_t mylang_mem_atomic_load64(int64_t* p) {
+  return __atomic_load_n(p, __ATOMIC_RELAXED);
+}
+#endif
 
 static size_t mylang_align16(size_t n) {
   return (n + 15u) & ~(size_t)15u;
@@ -57,7 +81,7 @@ static MylangArenaBlock* mylang_arena_new_block(size_t min_cap) {
 
 static void* mylang_alloc_in(int32_t depth, size_t n) {
   size_t req = n > 0 ? n : 1u;
-  g_mylang_total_allocs += 1;
+  mylang_mem_atomic_add64(&g_mylang_total_allocs, 1);
   if (depth > 0) {
     MylangArena* a = &g_mylang_arenas[depth - 1];
     size_t total = mylang_align16(sizeof(MylangAllocHdr) + req);
@@ -89,8 +113,8 @@ static void* mylang_alloc_in(int32_t depth, size_t n) {
   }
   hdr->magic = MYLANG_HDR_HEAP;
   hdr->size = (uint64_t)req;
-  g_mylang_live_allocs += 1;
-  g_mylang_live_bytes += (int64_t)req;
+  mylang_mem_atomic_add64(&g_mylang_live_allocs, 1);
+  mylang_mem_atomic_add64(&g_mylang_live_bytes, (int64_t)req);
   return (void*)(hdr + 1);
 }
 
@@ -124,7 +148,8 @@ void* mylang_realloc(void* p, size_t new_sz) {
       exit(1);
     }
     nhdr->size = (uint64_t)req;
-    g_mylang_live_bytes += (int64_t)req - (int64_t)old_sz;
+    mylang_mem_atomic_add64(&g_mylang_live_bytes,
+                            (int64_t)req - (int64_t)old_sz);
     return (void*)(nhdr + 1);
   }
   fprintf(stderr, "memory error: invalid realloc pointer\n");
@@ -136,8 +161,8 @@ void mylang_free(void* p) {
   MylangAllocHdr* hdr = ((MylangAllocHdr*)p) - 1;
   if (hdr->magic == MYLANG_HDR_ARENA) return;
   if (hdr->magic == MYLANG_HDR_HEAP) {
-    g_mylang_live_allocs -= 1;
-    g_mylang_live_bytes -= (int64_t)hdr->size;
+    mylang_mem_atomic_add64(&g_mylang_live_allocs, -1);
+    mylang_mem_atomic_add64(&g_mylang_live_bytes, -(int64_t)hdr->size);
     hdr->magic = 0;
     hdr->size = 0;
     free(hdr);
@@ -204,9 +229,15 @@ char* mylang_persist_str(const char* s) {
   return out;
 }
 
-int64_t mylang_mem_live_allocs(void) { return g_mylang_live_allocs; }
-int64_t mylang_mem_live_bytes(void) { return g_mylang_live_bytes; }
-int64_t mylang_mem_total_allocs(void) { return g_mylang_total_allocs; }
+int64_t mylang_mem_live_allocs(void) {
+  return mylang_mem_atomic_load64(&g_mylang_live_allocs);
+}
+int64_t mylang_mem_live_bytes(void) {
+  return mylang_mem_atomic_load64(&g_mylang_live_bytes);
+}
+int64_t mylang_mem_total_allocs(void) {
+  return mylang_mem_atomic_load64(&g_mylang_total_allocs);
+}
 
 int64_t mylang_mem_arena_used(void) {
   if (g_mylang_arena_depth <= 0) return 0;

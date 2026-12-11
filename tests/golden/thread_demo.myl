@@ -1,0 +1,154 @@
+import lib.thread
+import lib.mem
+
+def describe_recv(r: thread.RecvResult) -> str
+  match r
+    case thread.RecvResult.Ok(s):
+      return f"ok:{len(s)}"
+    case thread.RecvResult.Empty:
+      return "empty"
+    case thread.RecvResult.Closed:
+      return "closed"
+  end
+  return "err"
+end
+
+def main() -> int
+  let cpu_ok = thread.cpu_count() >= 1
+  let main_tid = thread.current_id()
+  let tid_ok = main_tid != i64(0)
+
+  # 1. Spawn + join + distinct thread id + is_done
+  let worker_tid = thread.atomic_int(i64(0))
+  defer worker_tid.free()
+  let t0 = thread.spawn(fn() -> void
+    worker_tid.store(thread.current_id())
+    thread.yield_now()
+  end)
+  let joined0 = t0.join()
+  let diff_tid = worker_tid.load() != main_tid and worker_tid.load() != i64(0)
+
+  # 2. AtomicInt basics + 4-thread contention (4 * 500 = 2000)
+  let atom = thread.atomic_int(i64(10))
+  defer atom.free()
+  let prev_add = atom.add(i64(5))
+  let prev_sub = atom.sub(i64(3))
+  let prev_swap = atom.swap(i64(0))
+  let cas_bad = atom.cas(i64(99), i64(1))
+  let cas_ok = atom.cas(i64(0), i64(0))
+
+  # 3. Mutex try_lock + with_lock across 4 threads (4 * 500 = 2000)
+  let mtx = thread.mutex()
+  defer mtx.free()
+  let tl1 = mtx.try_lock()
+  let tl2 = mtx.try_lock()
+  mtx.unlock()
+  let shared = [0]
+  defer shared.free()
+
+  let wg = thread.wait_group()
+  defer wg.free()
+  wg.add(4)
+  let i = 0
+  while i < 4
+    let th = thread.spawn(fn() -> void
+      defer wg.done()
+      let k = 0
+      while k < 500
+        let _p = atom.add(i64(1))
+        mtx.with_lock(fn() -> void
+          shared[0] = shared[0] + 1
+        end)
+        k = k + 1
+      end
+    end)
+    let _d = th.detach()
+    i = i + 1
+  end
+  wg.wait()
+  let wg_rem = wg.count()
+
+  # 4. Unbounded Channel: Ok / Empty / Closed + empty-string preservation + timeout
+  let ch = thread.channel()
+  defer ch.free()
+  let r_empty = describe_recv(ch.try_recv_result())
+  let _s1 = ch.send("hello")
+  let _s2 = ch.send("")
+  let _s3 = ch.send("world")
+  let ch_len3 = ch.len()
+  let m1 = ch.recv()
+  let m2 = describe_recv(ch.recv_result())
+  let m3 = ch.recv()
+  let r_to = describe_recv(ch.recv_timeout_result(10))
+  ch.close()
+  let send_closed = ch.send("nope")
+  let r_closed = describe_recv(ch.try_recv_result())
+
+  # 5. Multi-producer int channel: 4 workers * sum(1..100) = 20200
+  let ich = thread.channel()
+  defer ich.free()
+  let p = 0
+  let prod_threads: [thread.Thread] = []
+  defer prod_threads.free()
+  while p < 4
+    let pt = thread.spawn(fn() -> void
+      let n = 1
+      while n <= 100
+        let _ok = ich.send_int(i64(n))
+        n = n + 1
+      end
+    end)
+    prod_threads.push(pt)
+    p = p + 1
+  end
+  let total_sum = i64(0)
+  let recv_cnt = 0
+  while recv_cnt < 400
+    total_sum = total_sum + ich.recv_int()
+    recv_cnt = recv_cnt + 1
+  end
+  for pt in prod_threads
+    let _j = pt.join()
+  end
+
+  # 6. Bounded Channel(capacity: 2) backpressure
+  let bch = thread.channel(capacity: 2)
+  defer bch.free()
+  let b1 = bch.try_send("a")
+  let b2 = bch.try_send("b")
+  let b3 = bch.try_send("c")
+  let bt = thread.spawn(fn() -> void
+    let _ok = bch.send("c")
+  end)
+  thread.sleep_ms(10)
+  let bv1 = bch.recv()
+  let bv2 = bch.recv()
+  let bv3 = bch.recv()
+  let _bj = bt.join()
+
+  # 7. Per-thread lib.mem arena isolation
+  let arena_ok = thread.atomic_int(i64(0))
+  defer arena_ok.free()
+  let at = thread.spawn(fn() -> void
+    mem.arena_push()
+    let d1 = mem.arena_depth()
+    let tmp = f"worker-{thread.current_id()}"
+    let used = mem.arena_used()
+    mem.arena_pop()
+    let d2 = mem.arena_depth()
+    if d1 == 1 and d2 == 0 and used > i64(0) and len(tmp) > 0
+      arena_ok.store(i64(1))
+    end
+  end)
+  let _aj = at.join()
+  let main_depth = mem.arena_depth()
+
+  print(f"sys=cpu:{cpu_ok} tid:{tid_ok} diff:{diff_tid} join:{joined0}")
+  print(f"atom=ops:{prev_add},{prev_sub},{prev_swap},{cas_bad},{cas_ok} sum:{atom.load()}")
+  print(f"mtx=try:{tl1},{tl2} sum:{shared[0]} wg:{wg_rem}")
+  print(f"chan=empty:{r_empty} len:{ch_len3} msgs:{m1}|{m2}|{m3} to:{r_to} closed:{ch.is_closed()}/{send_closed}/{r_closed}")
+  print(f"mpsc=count:{recv_cnt} sum:{total_sum}")
+  print(f"bounded=try:{b1},{b2},{b3} seq:{bv1},{bv2},{bv3}")
+  print(f"arena=worker:{arena_ok.load()} main_depth:{main_depth}")
+  return 0
+end

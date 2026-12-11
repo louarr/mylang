@@ -552,12 +552,21 @@ Not implemented (document when added):
 - Traits / interfaces / dynamic dispatch (compile-time monomorphized generics are supported)
 - Sets
 - Exceptions
-- Parallelism
 - Package manager
 
 ---
 
 ## 13. Changelog
+
+### 0.50.0
+
+- Added portable multithreading, synchronization, and channels in `lib.thread` (`lib/thread.myl`, `src/runtime/mylang_thread.c`):
+  - **Threads**: `thread.spawn(fn() -> void) -> Thread` with full closure capture support, `Thread.join()`, `Thread.detach()`, `Thread.is_done()`, `thread.sleep_ms(ms)`, `thread.yield_now()`, `thread.current_id()`, and `thread.cpu_count()`
+  - **Synchronization**: `Mutex` (`lock`, `try_lock`, `unlock`, `with_lock`, `free`), `AtomicInt` (`load`, `store`, `add`, `sub`, `swap`, `cas`, `free`), and `WaitGroup` (`add`, `done`, `wait`, `count`, `free`)
+  - **MPMC Channels**: `thread.channel(capacity: 0)` supporting unbounded (golden-ratio ring growth) and bounded backpressure queues for strings (`send`, `try_send`, `recv`, `recv_timeout`, `try_recv`, `recv_result`, `try_recv_result`, `recv_timeout_result`) and 64-bit ints (`send_int`, `try_send_int`, `recv_int`, `recv_int_timeout`, `try_recv_int`, `recv_int_result`, `try_recv_int_result`), plus `len`, `has_msg`, `is_closed`, `close`, and `free`
+- Made `src/runtime/mylang_mem.c` thread-safe: per-thread bump arena stacks (`_Thread_local` / `__declspec(thread)`) and atomic `live_allocs`/`live_bytes`/`total_allocs` counters, plus `-lpthread` linking on POSIX (`src/driver.cpp`)
+- Added `Window.wake()` to `lib.gui` (`src/runtime/gui/gui_window.c`, `lib/gui.myl`) so worker threads can wake a sleeping Win32 GUI event loop via `PostMessageW(hwnd, WM_NULL, 0, 0)`
+- Added `tests/golden/thread_demo.myl` covering concurrent threads, `Mutex`, `AtomicInt`, `WaitGroup`, unbounded/bounded channels, timeouts, and per-thread `lib.mem` arena isolation
 
 ### 0.49.1
 
