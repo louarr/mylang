@@ -559,6 +559,10 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.21.0
+
+- Portable `lib.crypto` module (`examples/lib/crypto.myl`, `src/runtime/mylang_crypto.c`): FIPS 180-4 `sha256` & streaming `sha256_file`, RFC 2104 `hmac_sha256`, IEEE `crc32`, `fnv1a64`, `constant_time_eq`, `hex_encode`/`hex_decode`, RFC 4648 `base64_encode`/`base64_decode` & `base64url_encode`/`base64url_decode`, OS CSPRNG (`random_hex`, `random_token`, `random_u64`), and RFC 4122 `uuid_v4`
+
 ### 0.20.0
 
 - Structured leveled `lib.log` module (`examples/lib/log.myl`): `Level` (`Debug`/`Info`/`Warn`/`Error`/`Off`), `Format` (`Text`/`Json`), fluent `Logger` builder (`new_logger`, `named`, `.level`, `.format`, `.with_timestamp`, `.to_stdout`, `.to_stderr`, `.to_file`), ISO-8601 UTC timestamps, structured `{str: str}` key-value fields (`debug_kv`, `info_kv`, `warn_kv`, `error_kv`), `parse_level`, and top-level logging helpers

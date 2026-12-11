@@ -1,0 +1,89 @@
+import lib.crypto
+import lib.fs
+import lib.os
+import lib.path
+
+def main() -> int
+  # 1. NIST / RFC SHA-256 test vectors
+  let se = crypto.sha256("")
+  let sa = crypto.sha256("abc")
+  print(f"sha_empty={se}")
+  print(f"sha_abc={sa}")
+
+  # 2. RFC 4231 HMAC-SHA256 test vector
+  let mac = crypto.hmac_sha256("Jefe", "what do ya want for nothing?")
+  print(f"hmac={mac}")
+
+  # 3. CRC32 & FNV-1a & constant_time_eq
+  let c = crypto.crc32("123456789")
+  let f = crypto.fnv1a64("mylang")
+  let eq1 = crypto.constant_time_eq(mac, mac)
+  let eq2 = crypto.constant_time_eq(mac, "0000")
+  print(f"crc32={c} fnv_nonzero={f != i64(0)} eq={eq1},{eq2}")
+
+  # 4. Hex & Base64 / Base64URL round-trips + error handling
+  let hx = crypto.hex_encode("Hello!")
+  print(f"hex={hx}")
+  match crypto.hex_decode(hx)
+    case crypto.CryptoResult.Ok(s):
+      print(f"hex_dec={s}")
+    case crypto.CryptoResult.Err(e):
+      print(f"hex err: {e}")
+      return 1
+  end
+
+  let b64 = crypto.base64_encode("Many hands make light work.")
+  print(f"b64={b64}")
+  match crypto.base64_decode(b64)
+    case crypto.CryptoResult.Ok(s):
+      print(f"b64_dec={s}")
+    case crypto.CryptoResult.Err(e):
+      print(f"b64 err: {e}")
+      return 1
+  end
+
+  let b64u = crypto.base64url_encode("a+b/c=?")
+  print(f"b64u={b64u}")
+  match crypto.base64url_decode(b64u)
+    case crypto.CryptoResult.Ok(s):
+      print(f"b64u_dec={s}")
+    case crypto.CryptoResult.Err(e):
+      print(f"b64u err: {e}")
+      return 1
+  end
+
+  match crypto.hex_decode("xyz")
+    case crypto.CryptoResult.Ok(_):
+      return 1
+    case crypto.CryptoResult.Err(e):
+      print(f"bad_hex={len(e) > 0}")
+  end
+
+  # 5. Streaming sha256_file
+  let tmp = path.join(os.temp_dir(), f"mylang_crypto_{os.pid()}.txt")
+  let wrote = fs.write_text(tmp, "abc")
+  assert(wrote)
+  defer fs.remove(tmp)
+  match crypto.sha256_file(tmp)
+    case crypto.CryptoResult.Ok(fh):
+      let eq_file = fh == sa
+      print(f"file_sha_eq={eq_file}")
+    case crypto.CryptoResult.Err(e):
+      print(f"file err: {e}")
+      return 1
+  end
+
+  # 6. CSPRNG & UUID v4 sanity checks
+  let r1 = crypto.random_hex(16)
+  let r2 = crypto.random_hex(16)
+  let tok = crypto.random_token(16)
+  let u1 = crypto.uuid_v4()
+  let u2 = crypto.uuid_v4()
+  assert(len(r1) == 32 and r1 != r2)
+  assert(len(tok) == 22)
+  assert(len(u1) == 36 and u1 != u2)
+  assert(int(u1[14]) == 52) # '4'
+  print("csprng_ok=1")
+
+  return 0
+end

@@ -1,0 +1,13 @@
+sha_empty=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+sha_abc=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+hmac=5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843
+crc32=3421780262 fnv_nonzero=1 eq=1,0
+hex=48656c6c6f21
+hex_dec=Hello!
+b64=TWFueSBoYW5kcyBtYWtlIGxpZ2h0IHdvcmsu
+b64_dec=Many hands make light work.
+b64u=YStiL2M9Pw
+b64u_dec=a+b/c=?
+bad_hex=1
+file_sha_eq=1
+csprng_ok=1
