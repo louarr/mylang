@@ -171,6 +171,9 @@ extern def raw_canvas_world_x as "mylang_gui_canvas_world_x"(win: ptr, id: int) 
 extern def raw_canvas_world_y as "mylang_gui_canvas_world_y"(win: ptr, id: int) -> float
 extern def raw_canvas_sim_wheel as "mylang_gui_canvas_sim_wheel"(win: ptr, id: int, x: int, y: int, delta: int) -> void
 extern def raw_canvas_set_mouse_handlers as "mylang_gui_canvas_set_mouse_handlers"(win: ptr, id: int, has_move: int, has_up: int) -> void
+extern def raw_canvas_set_view_handler as "mylang_gui_canvas_set_view_handler"(win: ptr, id: int, has_vc: int) -> void
+extern def raw_canvas_set_grid as "mylang_gui_canvas_set_grid"(win: ptr, id: int, spacing: float, color: str, axes: bool) -> void
+extern def raw_canvas_save_bmp as "mylang_gui_canvas_save_bmp"(win: ptr, id: int, path: str) -> bool
 extern def raw_canvas_sim_mouse as "mylang_gui_canvas_sim_mouse"(win: ptr, id: int, x: int, y: int, kind: int) -> void
 extern def raw_canvas_set_line_dash as "mylang_gui_canvas_set_line_dash"(win: ptr, id: int, style: str) -> void
 extern def raw_canvas_round_rect as "mylang_gui_canvas_round_rect"(win: ptr, id: int, x: float, y: float, w: float, h: float, radius: float, color: str, fill: str, width: float) -> void
@@ -217,6 +220,7 @@ struct Window
   drop_handlers: {int: fn([str]) -> void}
   mouse_move_handlers: {int: fn() -> void}
   mouse_up_handlers: {int: fn() -> void}
+  view_change_handlers: {int: fn() -> void}
 end
 
 def window(
@@ -236,7 +240,8 @@ def window(
   let drop_handlers: {int: fn([str]) -> void} = {}
   let mouse_move_handlers: {int: fn() -> void} = {}
   let mouse_up_handlers: {int: fn() -> void} = {}
-  return Window(h, handlers, submit_handlers, dblclick_handlers, timer_handlers, resize_handlers, close_handlers, drop_handlers, mouse_move_handlers, mouse_up_handlers)
+  let view_change_handlers: {int: fn() -> void} = {}
+  return Window(h, handlers, submit_handlers, dblclick_handlers, timer_handlers, resize_handlers, close_handlers, drop_handlers, mouse_move_handlers, mouse_up_handlers, view_change_handlers)
 end
 
 def open_file(title: str = "Open File", filter_desc: str = "All Files", filter_pat: str = "*.*") -> str
@@ -869,6 +874,11 @@ def Window.on_mouse_up(self, w: Widget, cb: fn() -> void) -> void
   raw_canvas_set_mouse_handlers(self.handle, w.id, -1, 1)
 end
 
+def Window.on_view_change(self, w: Widget, cb: fn() -> void) -> void
+  self.view_change_handlers[w.id] = cb
+  raw_canvas_set_view_handler(self.handle, w.id, 1)
+end
+
 def Window.on_resize(self, cb: fn() -> void) -> void
   self.resize_handlers[2] = cb
   raw_win_set_has_resize_handler(self.handle, true)
@@ -991,6 +1001,11 @@ def Window.run(self) -> void
         let cb = self.mouse_up_handlers[ev]
         cb()
       end
+    elif kind == 9
+      if self.view_change_handlers.has(ev)
+        let cb = self.view_change_handlers[ev]
+        cb()
+      end
     elif kind == 1
       if self.submit_handlers.has(ev)
         let cb = self.submit_handlers[ev]
@@ -1033,6 +1048,7 @@ def Window.free(self) -> void
   self.drop_handlers.free()
   self.mouse_move_handlers.free()
   self.mouse_up_handlers.free()
+  self.view_change_handlers.free()
   raw_win_free(self.handle)
 end
 
@@ -1318,6 +1334,14 @@ end
 
 def Widget.simulate_wheel(self, x: int, y: int, delta: int = 120) -> void
   raw_canvas_sim_wheel(self.win, self.id, x, y, delta)
+end
+
+def Widget.set_grid(self, spacing: float = 40.0, color: str = "#E5E7EB", axes: bool = false) -> void
+  raw_canvas_set_grid(self.win, self.id, spacing, color, axes)
+end
+
+def Widget.save_bmp(self, path: str) -> bool
+  return raw_canvas_save_bmp(self.win, self.id, path)
 end
 
 def Widget.simulate_mouse(self, x: int, y: int, kind: int = 0) -> void

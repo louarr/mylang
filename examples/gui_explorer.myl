@@ -153,13 +153,15 @@ def main() -> int
 
   # --- Tab 4: 2D Vector Canvas Demo ---
   win.begin_tab(tabs, 4)
-  win.begin_row(gap: 8)
-  let cv_reset_btn = win.button(text: "Reset Scene", width: 92, height: 26)
-  let cv_view_btn = win.button(text: "Reset View", width: 84, height: 26)
-  let cv_clear_btn = win.button(text: "Clear", width: 60, height: 26)
-  let cv_info_lbl = win.label("Left-drag: draw | Wheel: zoom | Right/Shift-drag: pan", width: 250, height: 26, stretch: true, color: "muted")
+  win.begin_row(gap: 6)
+  let cv_reset_btn = win.button(text: "Reset", width: 58, height: 26)
+  let cv_view_btn = win.button(text: "100%", width: 52, height: 26)
+  let cv_export_btn = win.button(text: "Save BMP", width: 76, height: 26)
+  let cv_clear_btn = win.button(text: "Clear", width: 54, height: 26)
+  let cv_info_lbl = win.label("Left-drag: draw | Wheel: zoom | Right/Shift-drag: pan", width: 220, height: 26, stretch: true, color: "muted")
   win.end_row()
   let canvas = win.canvas(width: 506, height: 342, bg: "#FAFAFC", stretch: true, stretch_h: true, interactive: true)
+  canvas.set_grid(spacing: 40.0, color: "#E5E7EB", axes: true)
   win.end_tab()
 
   # Populate project tree
@@ -372,17 +374,6 @@ def main() -> int
   end)
   let draw_canvas_scene = fn() -> void
     canvas.clear(bg: "#FAFAFC")
-    # Subtle coordinate grid
-    let gx = 40.0
-    while gx < 480.0
-      canvas.draw_line(gx, 0.0, gx, 340.0, color: "#E5E7EB", width: 1.0)
-      gx = gx + 40.0
-    end
-    let gy = 40.0
-    while gy < 340.0
-      canvas.draw_line(0.0, gy, 500.0, gy, color: "#E5E7EB", width: 1.0)
-      gy = gy + 40.0
-    end
     # Title text
     canvas.draw_text(16.0, 10.0, "mylang 2D Canvas — Primitives, Curves & Transforms", color: "#0F172A", size: 12, bold: true)
     # Filled & stroked rounded rect + circle + ellipse
@@ -436,6 +427,20 @@ def main() -> int
     cv_info_lbl.set_text("View reset (100% zoom, pan 0,0)")
     last_msg[0] = "Reset 2D canvas view"
     refresh_status()
+  end)
+  win.on_click(cv_export_btn, fn() -> void
+    let out_p = win.save_file(title: "Export Canvas BMP", filter_desc: "Bitmap Image (*.bmp)", filter_pat: "*.bmp")
+    if out_p != ""
+      if canvas.save_bmp(out_p)
+        last_msg[0] = f"Exported canvas to {path.basename(out_p)}"
+      else
+        last_msg[0] = "Failed to export canvas BMP"
+      end
+      refresh_status()
+    end
+  end)
+  win.on_view_change(canvas, fn() -> void
+    cv_info_lbl.set_text(f"Zoom {int(canvas.zoom() * 100.0 + 0.5)}% | Pan ({int(canvas.pan_x())}, {int(canvas.pan_y())})")
   end)
   win.on_click(cv_clear_btn, fn() -> void
     canvas.clear(bg: "#FAFAFC")

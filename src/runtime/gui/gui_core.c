@@ -46,6 +46,7 @@
 #define GUI_EVK_DROP_FILES 6
 #define GUI_EVK_MOUSE_MOVE 7
 #define GUI_EVK_MOUSE_UP 8
+#define GUI_EVK_VIEW_CHANGE 9
 
 typedef enum {
   GUI_W_LABEL = 1,
@@ -192,6 +193,7 @@ typedef struct {
   void* canvas_state;
   int32_t has_mouse_move_handler;
   int32_t has_mouse_up_handler;
+  int32_t has_view_change_handler;
 #ifdef _WIN32
   HWND hwnd;
   HFONT custom_font;

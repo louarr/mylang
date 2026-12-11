@@ -559,6 +559,14 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.49.0
+
+- Polished `lib.gui` 2D **Canvas** (`src/runtime/gui/gui_canvas.c`, `gui_core.c`, `lib/gui.myl`):
+  - **Infinite world-space grid & origin axes**: Added `Widget.set_grid(spacing: 40.0, color: "#E5E7EB", axes: false)` with automatic 2x step coarsening when zoomed out so grid lines remain crisp at any pan/zoom level
+  - **Live view-change events & keyboard navigation**: Added `Window.on_view_change(canvas, cb)` (`GUI_EVK_VIEW_CHANGE`, coalesced across wheel zoom, drag pan, and reset) plus keyboard shortcuts when focused and interactive (`+`/`-` center zoom, arrow keys pan, `0`/`Home` reset view)
+  - **BMP image export**: Added `Widget.save_bmp(path) -> bool` to export the current rendered canvas to a 24-bit `.bmp` file via `GetDIBits`
+- Upgraded `examples/gui_explorer.myl` Canvas tab (`Ctrl+5`) with the infinite world grid, live Zoom/Pan readout via `on_view_change`, and a **Save BMP** toolbar button, and expanded `tests/golden/gui_demo.myl`
+
 ### 0.48.0
 
 - Added interactive **Mouse Pan & Zoom** (viewport translation and cursor-anchored scaling) to `lib.gui` 2D **Canvas** (`src/runtime/gui/gui_canvas.c`, `lib/gui.myl`):

@@ -255,6 +255,11 @@ def main() -> int
   cv.simulate_mouse(45, 55, kind: 2)
   let cv_md1 = cv.mouse_down()
   cv.set_interactive(true)
+  cv.set_grid(spacing: 40.0, color: "#E5E7EB", axes: true)
+  let cv_vc = [0]
+  win.on_view_change(cv, fn() -> void
+    cv_vc[0] = cv_vc[0] + 1
+  end)
   cv.set_view(20.0, 10.0, zoom: 2.0)
   let cv_wx = int(cv.world_x())
   cv.simulate_wheel(100, 100, delta: 120)
@@ -352,7 +357,7 @@ def main() -> int
   win.request_close()
   win.request_close()
   win.run()
-  print(f"after_reset={lbl.text()} clicks={clicks[0]} en={en_before}->{en_after} dp={dp_init}->{dp_after}({dp_hits[0]}) pick={pc_headless == ""}/{pf_headless.ok} rec={rec_v0}->{rec_v1} cv={cv_before}->{cv_after}({cv_ev[0]},{cv_ev[1]},{cv_ev[2]}:{cv_md0}->{cv_md1},v:{cv_wx},{cv_z1}->{cv_z0}) close_attempts={close_attempts[0]}")
+  print(f"after_reset={lbl.text()} clicks={clicks[0]} en={en_before}->{en_after} dp={dp_init}->{dp_after}({dp_hits[0]}) pick={pc_headless == ""}/{pf_headless.ok} rec={rec_v0}->{rec_v1} cv={cv_before}->{cv_after}({cv_ev[0]},{cv_ev[1]},{cv_ev[2]}:{cv_md0}->{cv_md1},v:{cv_wx},{cv_z1}->{cv_z0}/{cv_vc[0]}) close_attempts={close_attempts[0]}")
 
   return 0
 end

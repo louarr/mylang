@@ -70,6 +70,9 @@ typedef struct {
   int32_t pan_start_y;
   double pan_orig_x;
   double pan_orig_y;
+  double grid_spacing;
+  uint32_t grid_rgb;
+  int32_t grid_axes;
 #ifdef _WIN32
   HDC cache_dc;
   HBITMAP cache_bmp;
@@ -211,6 +214,52 @@ static void gui_canvas_render(MylangGuiWindow* win, GuiWidget* gw,
   double vpx = isfinite(cs->pan_x) ? cs->pan_x : 0.0;
   double vpy = isfinite(cs->pan_y) ? cs->pan_y : 0.0;
   CanvasMat view_mat = {vz, 0.0, 0.0, vz, vpx, vpy};
+
+  if (cs->grid_spacing > 0.0 && isfinite(cs->grid_spacing)) {
+    double step = cs->grid_spacing;
+    while (step * vz < 14.0 && step < 1e6) step *= 2.0;
+    double inv_s = 1.0 / (vz * dpi_s);
+    double min_wx = (-vpx * dpi_s) * inv_s;
+    double max_wx = ((double)w_px - vpx * dpi_s) * inv_s;
+    double min_wy = (-vpy * dpi_s) * inv_s;
+    double max_wy = ((double)h_px - vpy * dpi_s) * inv_s;
+    int gw_px = (int)llround(ss > 0.0 ? ss : 1.0);
+    if (gw_px < 1) gw_px = 1;
+    HPEN gpen = CreatePen(PS_SOLID, gw_px, gui_rgb_to_colorref(cs->grid_rgb));
+    HGDIOBJ ogp = SelectObject(hdc, gpen);
+    int lines = 0;
+    for (double gx = floor(min_wx / step) * step; gx <= max_wx + step * 0.5 && lines < 512;
+         gx += step, ++lines) {
+      int px = (int)llround((gx * vz + vpx) * dpi_s);
+      MoveToEx(hdc, px, 0, NULL);
+      LineTo(hdc, px, h_px);
+    }
+    lines = 0;
+    for (double gy = floor(min_wy / step) * step; gy <= max_wy + step * 0.5 && lines < 512;
+         gy += step, ++lines) {
+      int py = (int)llround((gy * vz + vpy) * dpi_s);
+      MoveToEx(hdc, 0, py, NULL);
+      LineTo(hdc, w_px, py);
+    }
+    SelectObject(hdc, ogp);
+    DeleteObject(gpen);
+    if (cs->grid_axes) {
+      HPEN apen = CreatePen(PS_SOLID, gw_px, gui_rgb_to_colorref(0xCBD5E1u));
+      HGDIOBJ oap = SelectObject(hdc, apen);
+      int ox = (int)llround(vpx * dpi_s);
+      int oy = (int)llround(vpy * dpi_s);
+      if (ox >= 0 && ox <= w_px) {
+        MoveToEx(hdc, ox, 0, NULL);
+        LineTo(hdc, ox, h_px);
+      }
+      if (oy >= 0 && oy <= h_px) {
+        MoveToEx(hdc, 0, oy, NULL);
+        LineTo(hdc, w_px, oy);
+      }
+      SelectObject(hdc, oap);
+      DeleteObject(apen);
+    }
+  }
   CanvasMat stack[GUI_CANVAS_XFORM_STACK_MAX];
   int32_t style_stack[GUI_CANVAS_XFORM_STACK_MAX];
   int32_t sp = 0;
@@ -681,6 +730,9 @@ static LRESULT CALLBACK mylang_gui_canvas_wndproc(HWND hwnd, UINT msg,
     cs->pan_y = 0.0;
     cs->zoom = 1.0;
     gui_canvas_invalidate(gw);
+    if (gw->has_view_change_handler) {
+      gui_ev_push_coalesced_ex(win, gw->id, GUI_EVK_VIEW_CHANGE);
+    }
     return 0;
   }
   if (msg == WM_MOUSEWHEEL && win && gw && cs && cs->interactive) {
@@ -701,8 +753,56 @@ static LRESULT CALLBACK mylang_gui_canvas_wndproc(HWND hwnd, UINT msg,
       cs->pan_x = sx - wx * new_z;
       cs->pan_y = sy - wy * new_z;
       gui_canvas_invalidate(gw);
+      if (gw->has_view_change_handler) {
+        gui_ev_push_coalesced_ex(win, gw->id, GUI_EVK_VIEW_CHANGE);
+      }
     }
     return 0;
+  }
+  if (msg == WM_KEYDOWN && win && gw && cs && cs->interactive) {
+    int handled = 0;
+    if (wp == '0' || wp == VK_HOME) {
+      cs->pan_x = 0.0;
+      cs->pan_y = 0.0;
+      cs->zoom = 1.0;
+      handled = 1;
+    } else if (wp == VK_OEM_PLUS || wp == VK_ADD || wp == VK_OEM_MINUS ||
+               wp == VK_SUBTRACT) {
+      RECT crc;
+      GetClientRect(hwnd, &crc);
+      double cx = 0.5 * (double)gui_unscale(win, crc.right - crc.left);
+      double cy = 0.5 * (double)gui_unscale(win, crc.bottom - crc.top);
+      double old_z = cs->zoom > 0.0 ? cs->zoom : 1.0;
+      double factor = (wp == VK_OEM_PLUS || wp == VK_ADD) ? 1.15 : (1.0 / 1.15);
+      double new_z = old_z * factor;
+      if (new_z < 0.1) new_z = 0.1;
+      if (new_z > 20.0) new_z = 20.0;
+      double wx = (cx - cs->pan_x) / old_z;
+      double wy = (cy - cs->pan_y) / old_z;
+      cs->zoom = new_z;
+      cs->pan_x = cx - wx * new_z;
+      cs->pan_y = cy - wy * new_z;
+      handled = 1;
+    } else if (wp == VK_LEFT) {
+      cs->pan_x += 40.0;
+      handled = 1;
+    } else if (wp == VK_RIGHT) {
+      cs->pan_x -= 40.0;
+      handled = 1;
+    } else if (wp == VK_UP) {
+      cs->pan_y += 40.0;
+      handled = 1;
+    } else if (wp == VK_DOWN) {
+      cs->pan_y -= 40.0;
+      handled = 1;
+    }
+    if (handled) {
+      gui_canvas_invalidate(gw);
+      if (gw->has_view_change_handler) {
+        gui_ev_push_coalesced_ex(win, gw->id, GUI_EVK_VIEW_CHANGE);
+      }
+      return 0;
+    }
   }
   if (msg == WM_CAPTURECHANGED && cs) {
     cs->mouse_down = 0;
@@ -731,6 +831,9 @@ static LRESULT CALLBACK mylang_gui_canvas_wndproc(HWND hwnd, UINT msg,
       cs->pan_x = cs->pan_orig_x + (double)dx;
       cs->pan_y = cs->pan_orig_y + (double)dy;
       gui_canvas_invalidate(gw);
+      if (gw->has_view_change_handler) {
+        gui_ev_push_coalesced_ex(win, gw->id, GUI_EVK_VIEW_CHANGE);
+      }
       return 0;
     }
     if (gw->has_mouse_move_handler) {
@@ -875,6 +978,9 @@ void mylang_gui_canvas_sim_wheel(void* wp, int32_t id, int32_t x, int32_t y,
   cs->pan_x = sx - wx * new_z;
   cs->pan_y = sy - wy * new_z;
   gui_canvas_invalidate(gw);
+  if (gw && gw->has_view_change_handler) {
+    gui_ev_push_ex((MylangGuiWindow*)wp, gw->id, GUI_EVK_VIEW_CHANGE);
+  }
 }
 
 void mylang_gui_canvas_set_mouse_handlers(void* wp, int32_t id,
@@ -883,6 +989,94 @@ void mylang_gui_canvas_set_mouse_handlers(void* wp, int32_t id,
   if (!gw) return;
   if (has_move >= 0) gw->has_mouse_move_handler = has_move ? 1 : 0;
   if (has_up >= 0) gw->has_mouse_up_handler = has_up ? 1 : 0;
+}
+
+void mylang_gui_canvas_set_view_handler(void* wp, int32_t id, int32_t has_vc) {
+  GuiWidget* gw = gui_find_widget((MylangGuiWindow*)wp, id);
+  if (!gw) return;
+  gw->has_view_change_handler = has_vc ? 1 : 0;
+}
+
+void mylang_gui_canvas_set_grid(void* wp, int32_t id, double spacing,
+                                const char* color, int32_t axes) {
+  GuiWidget* gw = NULL;
+  GuiCanvasState* cs = gui_canvas_state((MylangGuiWindow*)wp, id, &gw);
+  if (!cs) return;
+  cs->grid_spacing = (isfinite(spacing) && spacing > 0.0) ? spacing : 0.0;
+  cs->grid_rgb = 0xE5E7EBu;
+  if (color && color[0]) gui_parse_color(color, &cs->grid_rgb);
+  cs->grid_axes = axes ? 1 : 0;
+  gui_canvas_invalidate(gw);
+}
+
+int32_t mylang_gui_canvas_save_bmp(void* wp, int32_t id, const char* path) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = NULL;
+  GuiCanvasState* cs = gui_canvas_state(win, id, &gw);
+  if (!win || !gw || !cs || !path || !path[0]) return 0;
+#ifdef _WIN32
+  int w = gw->w > 0 ? gw->w : 360;
+  int h = gw->h > 0 ? gw->h : 240;
+  if (gw->hwnd) {
+    RECT rc;
+    if (GetClientRect(gw->hwnd, &rc)) {
+      int cw = rc.right - rc.left;
+      int ch = rc.bottom - rc.top;
+      if (cw > 0 && ch > 0) {
+        w = cw;
+        h = ch;
+      }
+    }
+  }
+  HDC scr = GetDC(NULL);
+  HDC mdc = CreateCompatibleDC(scr);
+  HBITMAP bmp = CreateCompatibleBitmap(scr, w, h);
+  int32_t ok = 0;
+  if (mdc && bmp) {
+    HGDIOBJ old = SelectObject(mdc, bmp);
+    gui_canvas_render(win, gw, cs, mdc, w, h, 1.0);
+    SelectObject(mdc, old);
+    int stride = (w * 3 + 3) & ~3;
+    uint32_t img_sz = (uint32_t)stride * (uint32_t)h;
+    unsigned char* bits = (unsigned char*)mylang_calloc(1, img_sz);
+    if (bits) {
+      BITMAPINFO bi;
+      memset(&bi, 0, sizeof(bi));
+      bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+      bi.bmiHeader.biWidth = w;
+      bi.bmiHeader.biHeight = h;
+      bi.bmiHeader.biPlanes = 1;
+      bi.bmiHeader.biBitCount = 24;
+      bi.bmiHeader.biCompression = BI_RGB;
+      if (GetDIBits(mdc, bmp, 0, (UINT)h, bits, &bi, DIB_RGB_COLORS)) {
+        wchar_t* wp_path = gui_utf8_to_wide(path);
+        FILE* f = wp_path ? _wfopen(wp_path, L"wb") : NULL;
+        mylang_free(wp_path);
+        if (f) {
+          BITMAPFILEHEADER bfh;
+          memset(&bfh, 0, sizeof(bfh));
+          bfh.bfType = 0x4D42u;
+          bfh.bfOffBits =
+              (DWORD)(sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER));
+          bfh.bfSize = bfh.bfOffBits + img_sz;
+          if (fwrite(&bfh, sizeof(bfh), 1, f) == 1 &&
+              fwrite(&bi.bmiHeader, sizeof(bi.bmiHeader), 1, f) == 1 &&
+              fwrite(bits, 1, img_sz, f) == img_sz) {
+            ok = 1;
+          }
+          fclose(f);
+        }
+      }
+      mylang_free(bits);
+    }
+  }
+  if (bmp) DeleteObject(bmp);
+  if (mdc) DeleteDC(mdc);
+  if (scr) ReleaseDC(NULL, scr);
+  return ok;
+#else
+  return 0;
+#endif
 }
 
 void mylang_gui_canvas_sim_mouse(void* wp, int32_t id, int32_t x, int32_t y,
