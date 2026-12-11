@@ -287,9 +287,39 @@ static std::string unique_temp_stem(const char* kind) {
          std::to_string(seq);
 }
 
+#ifdef _WIN32
+static bool program_uses_gui(const Program& p) {
+  for (const auto& fn : p.funcs) {
+    if (fn.abi_name.rfind("mylang_gui_", 0) == 0) return true;
+  }
+  return false;
+}
+
+static const char* kWin32CommonControlsManifest =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+    "<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">\n"
+    "  <dependency>\n"
+    "    <dependentAssembly>\n"
+    "      <assemblyIdentity type=\"win32\" name=\"Microsoft.Windows.Common-Controls\"\n"
+    "                        version=\"6.0.0.0\" processorArchitecture=\"*\"\n"
+    "                        publicKeyToken=\"6595b64144ccf1df\" language=\"*\"/>\n"
+    "    </dependentAssembly>\n"
+    "  </dependency>\n"
+    "  <application xmlns=\"urn:schemas-microsoft-com:asm.v3\">\n"
+    "    <windowsSettings>\n"
+    "      <dpiAware xmlns=\"http://schemas.microsoft.com/SMI/2005/WindowsSettings\">true/pm</dpiAware>\n"
+    "      <dpiAwareness xmlns=\"http://schemas.microsoft.com/SMI/2016/WindowsSettings\">PerMonitorV2</dpiAwareness>\n"
+    "    </windowsSettings>\n"
+    "  </application>\n"
+    "</assembly>\n";
+#endif
+
 void build_executable_from_file(const fs::path& entry, const fs::path& output,
                                 const fs::path* emit_ir) {
   Program program = load_program(entry);
+#ifdef _WIN32
+  const bool uses_gui = program_uses_gui(program);
+#endif
   std::string llir = compile_program(program);
   if (emit_ir) {
     std::ofstream out(*emit_ir);
@@ -315,6 +345,18 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
   link_args.push_back("-lws2_32");
   link_args.push_back("-luser32");
   link_args.push_back("-lgdi32");
+  link_args.push_back("-lcomctl32");
+  link_args.push_back("-lcomdlg32");
+  fs::path manifest_path;
+  if (uses_gui) {
+    manifest_path = tmp_dir / (unique_temp_stem("manifest") + ".manifest");
+    {
+      std::ofstream mout(manifest_path, std::ios::binary);
+      mout << kWin32CommonControlsManifest;
+    }
+    link_args.push_back("-Wl,/MANIFEST:EMBED");
+    link_args.push_back("-Wl,/MANIFESTINPUT:" + manifest_path.string());
+  }
 #else
   link_args.push_back("-ldl");
   link_args.push_back("-lm");
@@ -324,6 +366,9 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
   int rc = run_process(clang, link_args);
   std::error_code ec;
   fs::remove(ll_path, ec);
+#ifdef _WIN32
+  if (!manifest_path.empty()) fs::remove(manifest_path, ec);
+#endif
   if (rc != 0)
     diag::fail(0, 0, "clang failed while linking executable (exit " +
                          std::to_string(rc) + ")");

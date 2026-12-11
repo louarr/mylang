@@ -1,31 +1,50 @@
-# Interactive native GUI counter app (Win32 native controls on Windows).
+# Interactive native Win32 GUI demo (Common Controls v6 + PerMonitorV2 DPI manifest).
 # Run with: mylangc run examples/gui_counter.myl
 
 import lib.gui
 
 def main() -> int
   let win = gui.window(
-    title: "mylang Counter",
-    width: 340,
-    height: 220,
+    title: "mylang GUI Demo",
+    width: 380,
+    height: 360,
+    resizable: false,
   )
   defer win.free()
+  win.set_padding(pad: 16, gap: 10)
 
-  let lbl = win.label("Count: 0", width: 280)
-  let name_in = win.input(text: "World", width: 280)
-  let inc_btn = win.button(text: "Increment", width: 130)
-  let reset_btn = win.button(text: "Reset", width: 130)
+  let status = win.label("Hello, World! Count: 0", width: 330)
+  let name_in = win.input(text: "World", placeholder: "Enter your name...", width: 330)
+  let mode_sel = win.select(items: ["Normal", "Excited", "Quiet"], selected: 0, width: 180)
+  let vol = win.slider(min: 0, max: 100, value: 30, width: 330)
+  let bar = win.progress(min: 0, max: 100, value: 30, width: 330)
+  let _sep = win.separator(width: 330)
+
+  win.begin_row(gap: 10)
+  let inc_btn = win.button(text: "Increment", width: 105)
+  let reset_btn = win.button(text: "Reset", width: 85)
+  let about_btn = win.button(text: "About", width: 85)
+  win.end_row()
 
   let count = [0]
 
   win.on_click(inc_btn, fn() -> void
     count[0] = count[0] + 1
-    lbl.set_text(f"Hello, {name_in.text()}! Count: {count[0]}")
+    let tag = mode_sel.selected_text()
+    status.set_text(f"[{tag}] Hello, {name_in.text()}! Count: {count[0]}")
   end)
 
   win.on_click(reset_btn, fn() -> void
     count[0] = 0
-    lbl.set_text("Count: 0")
+    status.set_text("Count: 0")
+  end)
+
+  win.on_click(about_btn, fn() -> void
+    gui.alert("mylang", "Built natively with lib.gui + Common Controls v6!")
+  end)
+
+  win.on_change(vol, fn() -> void
+    bar.set_value(vol.value())
   end)
 
   win.run()

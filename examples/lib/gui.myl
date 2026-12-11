@@ -1,27 +1,50 @@
-# Native GUI toolkit with named arguments, default parameters, and closure callbacks
-# (backed by mylang_gui.c: native Win32 on Windows, headless event loop for testing/Linux).
-# Import qualified: import lib.gui -> let win = gui.window(title: "App", width: 400, height: 260)
+# Native GUI toolkit with Common Controls v6 manifest, named arguments,
+# default parameters, row/stack layout, and closure callbacks (backed by mylang_gui.c).
+# Import qualified: import lib.gui -> let win = gui.window(title: "App", width: 420, height: 320)
 
-extern def raw_win_new as "mylang_gui_window_new"(title: str, width: int, height: int, visible: bool) -> ptr
+extern def raw_win_new as "mylang_gui_window_new"(title: str, width: int, height: int, visible: bool, resizable: bool) -> ptr
 extern def raw_win_free as "mylang_gui_window_free"(win: ptr) -> void
 extern def raw_win_close as "mylang_gui_window_close"(win: ptr) -> void
 extern def raw_win_set_title as "mylang_gui_window_set_title"(win: ptr, title: str) -> void
 extern def raw_win_get_title as "mylang_gui_window_get_title"(win: ptr) -> str
 extern def raw_win_widget_count as "mylang_gui_window_widget_count"(win: ptr) -> int
 extern def raw_poll_event as "mylang_gui_poll_event"(win: ptr) -> int
+extern def raw_set_padding as "mylang_gui_set_padding"(win: ptr, pad: int, gap: int) -> void
+extern def raw_begin_row as "mylang_gui_begin_row"(win: ptr, gap: int) -> void
+extern def raw_end_row as "mylang_gui_end_row"(win: ptr) -> void
 
 extern def raw_add_label as "mylang_gui_add_label"(win: ptr, text: str, x: int, y: int, w: int, h: int) -> int
 extern def raw_add_button as "mylang_gui_add_button"(win: ptr, text: str, x: int, y: int, w: int, h: int) -> int
-extern def raw_add_input as "mylang_gui_add_input"(win: ptr, text: str, x: int, y: int, w: int, h: int) -> int
+extern def raw_add_input as "mylang_gui_add_input"(win: ptr, text: str, placeholder: str, x: int, y: int, w: int, h: int) -> int
+extern def raw_add_textarea as "mylang_gui_add_textarea"(win: ptr, text: str, x: int, y: int, w: int, h: int) -> int
 extern def raw_add_checkbox as "mylang_gui_add_checkbox"(win: ptr, text: str, checked: bool, x: int, y: int, w: int, h: int) -> int
+extern def raw_add_select as "mylang_gui_add_select"(win: ptr, x: int, y: int, w: int, h: int) -> int
+extern def raw_add_listbox as "mylang_gui_add_listbox"(win: ptr, x: int, y: int, w: int, h: int) -> int
+extern def raw_add_slider as "mylang_gui_add_slider"(win: ptr, min_v: int, max_v: int, val: int, x: int, y: int, w: int, h: int) -> int
+extern def raw_add_progress as "mylang_gui_add_progress"(win: ptr, min_v: int, max_v: int, val: int, x: int, y: int, w: int, h: int) -> int
+extern def raw_add_separator as "mylang_gui_add_separator"(win: ptr, x: int, y: int, w: int) -> int
 
 extern def raw_get_text as "mylang_gui_widget_get_text"(win: ptr, id: int) -> str
 extern def raw_set_text as "mylang_gui_widget_set_text"(win: ptr, id: int, text: str) -> void
 extern def raw_get_checked as "mylang_gui_widget_get_checked"(win: ptr, id: int) -> bool
 extern def raw_set_checked as "mylang_gui_widget_set_checked"(win: ptr, id: int, checked: bool) -> void
+extern def raw_get_value as "mylang_gui_widget_get_value"(win: ptr, id: int) -> int
+extern def raw_set_value as "mylang_gui_widget_set_value"(win: ptr, id: int, val: int) -> void
+extern def raw_add_item as "mylang_gui_widget_add_item"(win: ptr, id: int, item: str) -> void
+extern def raw_clear_items as "mylang_gui_widget_clear_items"(win: ptr, id: int) -> void
+extern def raw_item_count as "mylang_gui_widget_item_count"(win: ptr, id: int) -> int
+extern def raw_get_selected as "mylang_gui_widget_get_selected"(win: ptr, id: int) -> int
+extern def raw_set_selected as "mylang_gui_widget_set_selected"(win: ptr, id: int, idx: int, fire: bool) -> void
+extern def raw_selected_text as "mylang_gui_widget_selected_text"(win: ptr, id: int) -> str
 extern def raw_set_enabled as "mylang_gui_widget_set_enabled"(win: ptr, id: int, enabled: bool) -> void
+extern def raw_set_visible as "mylang_gui_widget_set_visible"(win: ptr, id: int, visible: bool) -> void
+extern def raw_focus as "mylang_gui_widget_focus"(win: ptr, id: int) -> void
 extern def raw_click as "mylang_gui_widget_click"(win: ptr, id: int) -> void
+
 extern def alert as "mylang_gui_alert"(title: str, message: str) -> void
+extern def confirm as "mylang_gui_confirm"(title: str, message: str) -> bool
+extern def raw_open_file as "mylang_gui_open_file"(title: str, filter_desc: str, filter_pat: str) -> str
+extern def raw_save_file as "mylang_gui_save_file"(title: str, filter_desc: str, filter_pat: str) -> str
 
 struct Widget
   win: ptr
@@ -33,10 +56,36 @@ struct Window
   handlers: {int: fn() -> void}
 end
 
-def window(title: str = "mylang", width: int = 480, height: int = 320, visible: bool = true) -> Window
-  let h = raw_win_new(title, width, height, visible)
+def window(
+  title: str = "mylang",
+  width: int = 480,
+  height: int = 320,
+  visible: bool = true,
+  resizable: bool = true,
+) -> Window
+  let h = raw_win_new(title, width, height, visible, resizable)
   let handlers: {int: fn() -> void} = {}
   return Window(h, handlers)
+end
+
+def open_file(title: str = "Open File", filter_desc: str = "All Files", filter_pat: str = "*.*") -> str
+  return raw_open_file(title, filter_desc, filter_pat)
+end
+
+def save_file(title: str = "Save File", filter_desc: str = "All Files", filter_pat: str = "*.*") -> str
+  return raw_save_file(title, filter_desc, filter_pat)
+end
+
+def Window.set_padding(self, pad: int = 16, gap: int = 10) -> void
+  raw_set_padding(self.handle, pad, gap)
+end
+
+def Window.begin_row(self, gap: int = 8) -> void
+  raw_begin_row(self.handle, gap)
+end
+
+def Window.end_row(self) -> void
+  raw_end_row(self.handle)
 end
 
 def Window.label(self, text: str, x: int = -1, y: int = -1, width: int = 240, height: int = 24) -> Widget
@@ -49,13 +98,97 @@ def Window.button(self, text: str, x: int = -1, y: int = -1, width: int = 120, h
   return Widget(self.handle, id)
 end
 
-def Window.input(self, text: str = "", x: int = -1, y: int = -1, width: int = 240, height: int = 26) -> Widget
-  let id = raw_add_input(self.handle, text, x, y, width, height)
+def Window.input(
+  self,
+  text: str = "",
+  placeholder: str = "",
+  x: int = -1,
+  y: int = -1,
+  width: int = 240,
+  height: int = 26,
+) -> Widget
+  let id = raw_add_input(self.handle, text, placeholder, x, y, width, height)
+  return Widget(self.handle, id)
+end
+
+def Window.textarea(self, text: str = "", x: int = -1, y: int = -1, width: int = 280, height: int = 96) -> Widget
+  let id = raw_add_textarea(self.handle, text, x, y, width, height)
   return Widget(self.handle, id)
 end
 
 def Window.checkbox(self, text: str, checked: bool = false, x: int = -1, y: int = -1, width: int = 200, height: int = 24) -> Widget
   let id = raw_add_checkbox(self.handle, text, checked, x, y, width, height)
+  return Widget(self.handle, id)
+end
+
+def Window.select(
+  self,
+  items: [str],
+  selected: int = 0,
+  x: int = -1,
+  y: int = -1,
+  width: int = 200,
+  height: int = 28,
+) -> Widget
+  let id = raw_add_select(self.handle, x, y, width, height)
+  for item in items
+    raw_add_item(self.handle, id, item)
+  end
+  if selected >= 0 and selected < items.len()
+    raw_set_selected(self.handle, id, selected, false)
+  end
+  return Widget(self.handle, id)
+end
+
+def Window.listbox(
+  self,
+  items: [str],
+  selected: int = -1,
+  x: int = -1,
+  y: int = -1,
+  width: int = 240,
+  height: int = 110,
+) -> Widget
+  let id = raw_add_listbox(self.handle, x, y, width, height)
+  for item in items
+    raw_add_item(self.handle, id, item)
+  end
+  if selected >= 0 and selected < items.len()
+    raw_set_selected(self.handle, id, selected, false)
+  end
+  return Widget(self.handle, id)
+end
+
+def Window.slider(
+  self,
+  min: int = 0,
+  max: int = 100,
+  value: int = 0,
+  x: int = -1,
+  y: int = -1,
+  width: int = 240,
+  height: int = 28,
+) -> Widget
+  let id = raw_add_slider(self.handle, min, max, value, x, y, width, height)
+  return Widget(self.handle, id)
+end
+
+def Window.progress(
+  self,
+  min: int = 0,
+  max: int = 100,
+  value: int = 0,
+  x: int = -1,
+  y: int = -1,
+  width: int = 240,
+  height: int = 22,
+) -> Widget
+  let id = raw_add_progress(self.handle, min, max, value, x, y, width, height)
+  return Widget(self.handle, id)
+end
+
+def Window.separator(self, x: int = -1, y: int = -1, width: int = 280) -> Widget
+  let id = raw_add_separator(self.handle, x, y, width)
   return Widget(self.handle, id)
 end
 
@@ -117,8 +250,48 @@ def Widget.set_checked(self, v: bool) -> void
   raw_set_checked(self.win, self.id, v)
 end
 
+def Widget.value(self) -> int
+  return raw_get_value(self.win, self.id)
+end
+
+def Widget.set_value(self, v: int) -> void
+  raw_set_value(self.win, self.id, v)
+end
+
+def Widget.add_item(self, item: str) -> void
+  raw_add_item(self.win, self.id, item)
+end
+
+def Widget.clear_items(self) -> void
+  raw_clear_items(self.win, self.id)
+end
+
+def Widget.item_count(self) -> int
+  return raw_item_count(self.win, self.id)
+end
+
+def Widget.selected(self) -> int
+  return raw_get_selected(self.win, self.id)
+end
+
+def Widget.set_selected(self, idx: int) -> void
+  raw_set_selected(self.win, self.id, idx, true)
+end
+
+def Widget.selected_text(self) -> str
+  return raw_selected_text(self.win, self.id)
+end
+
 def Widget.set_enabled(self, v: bool) -> void
   raw_set_enabled(self.win, self.id, v)
+end
+
+def Widget.set_visible(self, v: bool) -> void
+  raw_set_visible(self.win, self.id, v)
+end
+
+def Widget.focus(self) -> void
+  raw_focus(self.win, self.id)
 end
 
 def Widget.click(self) -> void

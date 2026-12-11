@@ -1,17 +1,33 @@
-# Deterministic headless GUI test exercising lib.gui widgets, named args,
-# default parameters, and closure event handlers.
+# Deterministic headless GUI test exercising lib.gui widgets, row layout,
+# named arguments, default parameters, and closure event handlers.
 
 import lib.gui
 
 def main() -> int
-  let win = gui.window(title: "Counter App", width: 360, height: 220, visible: false)
+  let win = gui.window(
+    title: "Counter App",
+    width: 420,
+    height: 360,
+    visible: false,
+    resizable: false,
+  )
   defer win.free()
+  win.set_padding(pad: 16, gap: 8)
 
   let lbl = win.label("Count: 0")
-  let name_in = win.input(text: "Guest", width: 200)
+  let name_in = win.input(text: "Guest", placeholder: "Your name", width: 220)
+  let notes = win.textarea(text: "hi", width: 220, height: 60)
   let loud_cb = win.checkbox("Uppercase", checked: false)
-  let inc_btn = win.button(text: "Increment", width: 120)
-  let reset_btn = win.button("Reset")
+  let theme_sel = win.select(items: ["Light", "Dark", "System"], selected: 1)
+  let tasks = win.listbox(items: ["Build", "Test"])
+  let vol = win.slider(min: 0, max: 100, value: 25)
+  let prog = win.progress(min: 0, max: 100, value: 25)
+  let _sep = win.separator(width: 260)
+
+  win.begin_row(gap: 10)
+  let inc_btn = win.button(text: "Increment", width: 110)
+  let reset_btn = win.button("Reset", width: 90)
+  win.end_row()
 
   let clicks = [0]
   let changes = [0]
@@ -34,16 +50,30 @@ def main() -> int
     changes[0] = changes[0] + 10
   end)
 
+  win.on_change(theme_sel, fn() -> void
+    changes[0] = changes[0] + 100
+  end)
+
+  win.on_change(vol, fn() -> void
+    prog.set_value(vol.value())
+  end)
+
   # Simulate user interactions and run the event loop
   name_in.set_text("Alice")
+  notes.set_text("line1\nline2")
   inc_btn.click()
   inc_btn.click()
   loud_cb.click()
+  theme_sel.set_selected(2)
+  tasks.add_item("Ship")
+  tasks.set_selected(2)
+  vol.set_value(80)
   win.run()
 
   print(f"title={win.title()} widgets={win.widget_count()}")
   print(f"label={lbl.text()}")
-  print(f"checked={loud_cb.checked()} changes={changes[0]}")
+  print(f"checked={loud_cb.checked()} theme={theme_sel.selected_text()} task={tasks.selected_text()}/{tasks.item_count()}")
+  print(f"vol={vol.value()} prog={prog.value()} changes={changes[0]}")
 
   # Disable button: click should be ignored
   inc_btn.set_enabled(false)

@@ -559,6 +559,10 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.27.0
+
+- Polished `lib.gui` (`examples/lib/gui.myl`, `src/runtime/mylang_gui.c`, `src/driver.cpp`): automatic Windows Common Controls v6 (`6.0.0.0`) + `PerMonitorV2` DPI-aware manifest embedding whenever `lib.gui` is used, native Segoe UI system UI font (`SPI_GETNONCLIENTMETRICS`), `InitCommonControlsEx`, `IsDialogMessageA` Tab navigation, horizontal row layout (`.begin_row`, `.end_row`, `.set_padding`), `resizable` window option, `input` placeholder (`EM_SETCUEBANNER`), `textarea`, `select` dropdown, `listbox`, `slider`, `progress`, `separator`, `.set_visible`, `.focus`, and native dialogs (`gui.confirm`, `gui.open_file`, `gui.save_file`)
+
 ### 0.26.0
 
 - Portable native GUI module `lib.gui` (`examples/lib/gui.myl`, `src/runtime/mylang_gui.c`, auto-linking `-luser32 -lgdi32` on Windows): `gui.window`, `gui.alert`, `Window` (`.label`, `.button`, `.input`, `.checkbox`, `.on_click`, `.on_change`, `.set_title`, `.title`, `.widget_count`, `.run`, `.close`, `.free`), and `Widget` (`.text`, `.set_text`, `.checked`, `.set_checked`, `.set_enabled`, `.click`), with named arguments, default parameters, vertical auto-layout, native Win32 controls on Windows, and headless event-loop mode for deterministic testing/Linux (`examples/gui_demo.myl`, `examples/gui_counter.myl`)
