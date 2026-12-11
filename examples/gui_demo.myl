@@ -1,0 +1,56 @@
+# Deterministic headless GUI test exercising lib.gui widgets, named args,
+# default parameters, and closure event handlers.
+
+import lib.gui
+
+def main() -> int
+  let win = gui.window(title: "Counter App", width: 360, height: 220, visible: false)
+  defer win.free()
+
+  let lbl = win.label("Count: 0")
+  let name_in = win.input(text: "Guest", width: 200)
+  let loud_cb = win.checkbox("Uppercase", checked: false)
+  let inc_btn = win.button(text: "Increment", width: 120)
+  let reset_btn = win.button("Reset")
+
+  let clicks = [0]
+  let changes = [0]
+
+  win.on_click(inc_btn, fn() -> void
+    clicks[0] = clicks[0] + 1
+    lbl.set_text(f"Count: {clicks[0]} ({name_in.text()})")
+  end)
+
+  win.on_click(reset_btn, fn() -> void
+    clicks[0] = 0
+    lbl.set_text("Count: 0")
+  end)
+
+  win.on_change(name_in, fn() -> void
+    changes[0] = changes[0] + 1
+  end)
+
+  win.on_change(loud_cb, fn() -> void
+    changes[0] = changes[0] + 10
+  end)
+
+  # Simulate user interactions and run the event loop
+  name_in.set_text("Alice")
+  inc_btn.click()
+  inc_btn.click()
+  loud_cb.click()
+  win.run()
+
+  print(f"title={win.title()} widgets={win.widget_count()}")
+  print(f"label={lbl.text()}")
+  print(f"checked={loud_cb.checked()} changes={changes[0]}")
+
+  # Disable button: click should be ignored
+  inc_btn.set_enabled(false)
+  inc_btn.click()
+  reset_btn.click()
+  win.run()
+  print(f"after_reset={lbl.text()} clicks={clicks[0]}")
+
+  return 0
+end

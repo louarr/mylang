@@ -313,6 +313,8 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
 #ifdef _WIN32
   link_args.push_back("-llegacy_stdio_definitions");
   link_args.push_back("-lws2_32");
+  link_args.push_back("-luser32");
+  link_args.push_back("-lgdi32");
 #else
   link_args.push_back("-ldl");
   link_args.push_back("-lm");

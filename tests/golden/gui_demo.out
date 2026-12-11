@@ -1,0 +1,4 @@
+title=Counter App widgets=5
+label=Count: 2 (Alice)
+checked=1 changes=11
+after_reset=Count: 0 clicks=0

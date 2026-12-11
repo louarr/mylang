@@ -559,6 +559,10 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.26.0
+
+- Portable native GUI module `lib.gui` (`examples/lib/gui.myl`, `src/runtime/mylang_gui.c`, auto-linking `-luser32 -lgdi32` on Windows): `gui.window`, `gui.alert`, `Window` (`.label`, `.button`, `.input`, `.checkbox`, `.on_click`, `.on_change`, `.set_title`, `.title`, `.widget_count`, `.run`, `.close`, `.free`), and `Widget` (`.text`, `.set_text`, `.checked`, `.set_checked`, `.set_enabled`, `.click`), with named arguments, default parameters, vertical auto-layout, native Win32 controls on Windows, and headless event-loop mode for deterministic testing/Linux (`examples/gui_demo.myl`, `examples/gui_counter.myl`)
+
 ### 0.25.0
 
 - Default parameter values (`def f(x: int, step = 1)`) and struct field defaults (`struct WindowOpts` with `width: int = 800`), working with positional omission, selective named-argument overrides, type inference from defaults, methods, generics, and cross-module constants (`examples/default_params_demo.myl`, `examples/bad_default_order.myl`)

@@ -112,6 +112,7 @@ mylang_golden(test_demo examples/test_demo.myl tests/golden/test_demo.out)
 mylang_golden(csv_demo examples/csv_demo.myl tests/golden/csv_demo.out)
 mylang_golden(named_args_demo examples/named_args_demo.myl tests/golden/named_args_demo.out)
 mylang_golden(default_params_demo examples/default_params_demo.myl tests/golden/default_params_demo.out)
+mylang_golden(gui_demo examples/gui_demo.myl tests/golden/gui_demo.out)
 if(WIN32)
   mylang_golden(ffi_kernel32 examples/ffi_kernel32.myl tests/golden/ffi_kernel32.out)
   mylang_golden(ffi_win32_window examples/ffi_win32_window.myl tests/golden/ffi_win32_window.out)
@@ -250,4 +251,9 @@ add_test(
   NAME build_ffi_puts
   COMMAND $<TARGET_FILE:mylangc> build ${CMAKE_SOURCE_DIR}/examples/ffi_puts.myl
           -o ${CMAKE_BINARY_DIR}/ffi_puts_test${CMAKE_EXECUTABLE_SUFFIX}
+)
+add_test(
+  NAME build_gui_counter
+  COMMAND $<TARGET_FILE:mylangc> build ${CMAKE_SOURCE_DIR}/examples/gui_counter.myl
+          -o ${CMAKE_BINARY_DIR}/gui_counter_test${CMAKE_EXECUTABLE_SUFFIX}
 )

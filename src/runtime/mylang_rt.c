@@ -825,3 +825,4 @@ void mylang_map_free(void* mp) {
 #include "mylang_crypto.c"
 #include "mylang_test.c"
 #include "mylang_csv.c"
+#include "mylang_gui.c"

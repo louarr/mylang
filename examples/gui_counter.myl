@@ -1,0 +1,33 @@
+# Interactive native GUI counter app (Win32 native controls on Windows).
+# Run with: mylangc run examples/gui_counter.myl
+
+import lib.gui
+
+def main() -> int
+  let win = gui.window(
+    title: "mylang Counter",
+    width: 340,
+    height: 220,
+  )
+  defer win.free()
+
+  let lbl = win.label("Count: 0", width: 280)
+  let name_in = win.input(text: "World", width: 280)
+  let inc_btn = win.button(text: "Increment", width: 130)
+  let reset_btn = win.button(text: "Reset", width: 130)
+
+  let count = [0]
+
+  win.on_click(inc_btn, fn() -> void
+    count[0] = count[0] + 1
+    lbl.set_text(f"Hello, {name_in.text()}! Count: {count[0]}")
+  end)
+
+  win.on_click(reset_btn, fn() -> void
+    count[0] = 0
+    lbl.set_text("Count: 0")
+  end)
+
+  win.run()
+  return 0
+end

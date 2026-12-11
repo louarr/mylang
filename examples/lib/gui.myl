@@ -1,0 +1,126 @@
+# Native GUI toolkit with named arguments, default parameters, and closure callbacks
+# (backed by mylang_gui.c: native Win32 on Windows, headless event loop for testing/Linux).
+# Import qualified: import lib.gui -> let win = gui.window(title: "App", width: 400, height: 260)
+
+extern def raw_win_new as "mylang_gui_window_new"(title: str, width: int, height: int, visible: bool) -> ptr
+extern def raw_win_free as "mylang_gui_window_free"(win: ptr) -> void
+extern def raw_win_close as "mylang_gui_window_close"(win: ptr) -> void
+extern def raw_win_set_title as "mylang_gui_window_set_title"(win: ptr, title: str) -> void
+extern def raw_win_get_title as "mylang_gui_window_get_title"(win: ptr) -> str
+extern def raw_win_widget_count as "mylang_gui_window_widget_count"(win: ptr) -> int
+extern def raw_poll_event as "mylang_gui_poll_event"(win: ptr) -> int
+
+extern def raw_add_label as "mylang_gui_add_label"(win: ptr, text: str, x: int, y: int, w: int, h: int) -> int
+extern def raw_add_button as "mylang_gui_add_button"(win: ptr, text: str, x: int, y: int, w: int, h: int) -> int
+extern def raw_add_input as "mylang_gui_add_input"(win: ptr, text: str, x: int, y: int, w: int, h: int) -> int
+extern def raw_add_checkbox as "mylang_gui_add_checkbox"(win: ptr, text: str, checked: bool, x: int, y: int, w: int, h: int) -> int
+
+extern def raw_get_text as "mylang_gui_widget_get_text"(win: ptr, id: int) -> str
+extern def raw_set_text as "mylang_gui_widget_set_text"(win: ptr, id: int, text: str) -> void
+extern def raw_get_checked as "mylang_gui_widget_get_checked"(win: ptr, id: int) -> bool
+extern def raw_set_checked as "mylang_gui_widget_set_checked"(win: ptr, id: int, checked: bool) -> void
+extern def raw_set_enabled as "mylang_gui_widget_set_enabled"(win: ptr, id: int, enabled: bool) -> void
+extern def raw_click as "mylang_gui_widget_click"(win: ptr, id: int) -> void
+extern def alert as "mylang_gui_alert"(title: str, message: str) -> void
+
+struct Widget
+  win: ptr
+  id: int
+end
+
+struct Window
+  handle: ptr
+  handlers: {int: fn() -> void}
+end
+
+def window(title: str = "mylang", width: int = 480, height: int = 320, visible: bool = true) -> Window
+  let h = raw_win_new(title, width, height, visible)
+  let handlers: {int: fn() -> void} = {}
+  return Window(h, handlers)
+end
+
+def Window.label(self, text: str, x: int = -1, y: int = -1, width: int = 240, height: int = 24) -> Widget
+  let id = raw_add_label(self.handle, text, x, y, width, height)
+  return Widget(self.handle, id)
+end
+
+def Window.button(self, text: str, x: int = -1, y: int = -1, width: int = 120, height: int = 30) -> Widget
+  let id = raw_add_button(self.handle, text, x, y, width, height)
+  return Widget(self.handle, id)
+end
+
+def Window.input(self, text: str = "", x: int = -1, y: int = -1, width: int = 240, height: int = 26) -> Widget
+  let id = raw_add_input(self.handle, text, x, y, width, height)
+  return Widget(self.handle, id)
+end
+
+def Window.checkbox(self, text: str, checked: bool = false, x: int = -1, y: int = -1, width: int = 200, height: int = 24) -> Widget
+  let id = raw_add_checkbox(self.handle, text, checked, x, y, width, height)
+  return Widget(self.handle, id)
+end
+
+def Window.on_click(self, w: Widget, cb: fn() -> void) -> void
+  self.handlers[w.id] = cb
+end
+
+def Window.on_change(self, w: Widget, cb: fn() -> void) -> void
+  self.handlers[w.id] = cb
+end
+
+def Window.set_title(self, title: str) -> void
+  raw_win_set_title(self.handle, title)
+end
+
+def Window.title(self) -> str
+  return raw_win_get_title(self.handle)
+end
+
+def Window.widget_count(self) -> int
+  return raw_win_widget_count(self.handle)
+end
+
+def Window.run(self) -> void
+  while true
+    let ev = raw_poll_event(self.handle)
+    if ev < 0
+      break
+    end
+    if ev > 0 and self.handlers.has(ev)
+      let cb = self.handlers[ev]
+      cb()
+    end
+  end
+end
+
+def Window.close(self) -> void
+  raw_win_close(self.handle)
+end
+
+def Window.free(self) -> void
+  self.handlers.free()
+  raw_win_free(self.handle)
+end
+
+def Widget.text(self) -> str
+  return raw_get_text(self.win, self.id)
+end
+
+def Widget.set_text(self, s: str) -> void
+  raw_set_text(self.win, self.id, s)
+end
+
+def Widget.checked(self) -> bool
+  return raw_get_checked(self.win, self.id)
+end
+
+def Widget.set_checked(self, v: bool) -> void
+  raw_set_checked(self.win, self.id, v)
+end
+
+def Widget.set_enabled(self, v: bool) -> void
+  raw_set_enabled(self.win, self.id, v)
+end
+
+def Widget.click(self) -> void
+  raw_click(self.win, self.id)
+end
