@@ -559,6 +559,12 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.29.1
+
+- Fixed `lib.gui` edge cases (`src/runtime/mylang_gui.c`, `lib/gui.myl`): `Window.close()` now destroys the Win32 HWND synchronously instead of lingering until `Window.free()`, `Window.add_menu` re-adjusts the initial window outer height with `bMenu = TRUE` so the menu bar never clips client widgets, radio groups now automatically set `WS_GROUP` on the first radio and on the following non-radio control, `gui_relayout_widgets` preserves original widget dimensions when toggling `set_stretch`/`set_stretch_h`, and added `Window.set_min_size(width, height)` (`WM_GETMINMAXINFO`)
+- Fixed `src/codegen.cpp` (`emit_lambda`): isolated `val_types_` and `array_elem_ty_` per closure body to prevent SSA register (`%tN`) type collisions between outer functions and nested closures
+- Added comprehensive native desktop showcase `examples/gui_showcase.myl` ("mylang Workbench") exercising all `lib.gui` controls, menus, status bar, timers, file dialogs, `stretch`/`stretch_h`, `on_resize`, and `on_close` (`build_gui_showcase` CTest)
+
 ### 0.29.0
 
 - Expanded `lib.gui` (`lib/gui.myl`, `src/runtime/mylang_gui.c`) and `mylangc build --gui` (`src/driver.cpp`, `src/main.cpp`): added native menu bar (`add_menu`, `add_menu_item`, `add_menu_separator`, `trigger_menu`), status bar (`set_status`, `status`), interval timers (`set_interval`, `clear_interval`, `tick` via `WM_TIMER`), mutually-exclusive radio buttons (`radio` with `group: bool`), vertical stretch (`stretch_h: bool` / `set_stretch_h` respecting status bar height), dedicated event channels (`on_submit` for Enter in `input`, `on_double_click` for `listbox`, `on_resize` + `width()`/`height()`/`set_size()`), `--gui` flag on `mylangc build` to link Windows GUI executables without a console window (`/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup`), and self-contained binary `.res` (`RT_MANIFEST`) emission plus automatic `llvm-mingw` (`windows-gnu`/UCRT) target detection via `MYLANG_CLANG` so Windows builds work cleanly on both MSVC `clang` and `llvm-mingw` without requiring `mt.exe` on `PATH`

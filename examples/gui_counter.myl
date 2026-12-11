@@ -13,6 +13,7 @@ def main() -> int
   )
   defer win.free()
   win.set_padding(pad: 16, gap: 10)
+  win.set_min_size(340, 280)
   win.set_status("Ready")
 
   let status = win.label("Hello, World! Count: 0", width: 368, stretch: true)

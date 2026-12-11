@@ -94,6 +94,8 @@ typedef struct {
   char* status_text;
   int32_t width;
   int32_t height;
+  int32_t min_width;
+  int32_t min_height;
   int32_t visible;
   int32_t resizable;
   int32_t shown;
@@ -353,12 +355,10 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
     if (gw->stretch) {
       eff_w = client_w - gw->x - win->pad;
       if (eff_w < 40) eff_w = 40;
-      gw->w = eff_w;
     }
     if (gw->stretch_h) {
       eff_h = avail_h - gw->y - win->pad;
       if (eff_h < 32) eff_h = 32;
-      gw->h = eff_h;
     }
     int32_t win32_h = (gw->kind == GUI_W_SELECT) ? (eff_h + 180) : eff_h;
     MoveWindow(gw->hwnd, gui_scale(win, gw->x), gui_scale(win, gw->y),
@@ -435,6 +435,23 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
     if (tm && tm->active) {
       gui_ev_push_ex(win, tid, GUI_EVK_TIMER);
     }
+    return 0;
+  }
+  if (msg == WM_GETMINMAXINFO && win &&
+      (win->min_width > 0 || win->min_height > 0)) {
+    MINMAXINFO* mmi = (MINMAXINFO*)lp;
+    DWORD style = (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE);
+    DWORD ex_style = (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    BOOL has_menu = win->hmenu != NULL ? TRUE : FALSE;
+    RECT wr = {0, 0, gui_scale(win, win->min_width > 0 ? win->min_width : 120),
+               gui_scale(win, win->min_height > 0 ? win->min_height : 80)};
+    if (g_pfn_adjust_rect_for_dpi) {
+      g_pfn_adjust_rect_for_dpi(&wr, style, has_menu, ex_style, win->dpi);
+    } else {
+      AdjustWindowRectEx(&wr, style, has_menu, ex_style);
+    }
+    if (win->min_width > 0) mmi->ptMinTrackSize.x = wr.right - wr.left;
+    if (win->min_height > 0) mmi->ptMinTrackSize.y = wr.bottom - wr.top;
     return 0;
   }
   if (msg == WM_SIZE && win && wp != SIZE_MINIMIZED) {
@@ -654,6 +671,19 @@ void mylang_gui_window_set_size(void* wp, int32_t w, int32_t h) {
   }
 }
 
+void mylang_gui_window_set_min_size(void* wp, int32_t min_w, int32_t min_h) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+  win->min_width = min_w > 0 ? min_w : 0;
+  win->min_height = min_h > 0 ? min_h : 0;
+  if (win->min_width > 0 && win->width < win->min_width) {
+    win->width = win->min_width;
+  }
+  if (win->min_height > 0 && win->height < win->min_height) {
+    win->height = win->min_height;
+  }
+}
+
 void mylang_gui_set_padding(void* wp, int32_t pad, int32_t gap) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   if (!win) return;
@@ -703,7 +733,8 @@ int32_t mylang_gui_add_menu(void* wp, const char* title) {
   m->title = gui_strdup(title ? title : "Menu");
 #ifdef _WIN32
   if (win->hwnd) {
-    if (!win->hmenu) {
+    int first_menu = (win->hmenu == NULL);
+    if (first_menu) {
       win->hmenu = CreateMenu();
       SetMenu(win->hwnd, win->hmenu);
     }
@@ -712,6 +743,18 @@ int32_t mylang_gui_add_menu(void* wp, const char* title) {
     AppendMenuW(win->hmenu, MF_POPUP, (UINT_PTR)m->hpopup, wt);
     mylang_free(wt);
     DrawMenuBar(win->hwnd);
+    if (first_menu && !win->shown) {
+      DWORD style = (DWORD)GetWindowLongPtrW(win->hwnd, GWL_STYLE);
+      DWORD ex_style = (DWORD)GetWindowLongPtrW(win->hwnd, GWL_EXSTYLE);
+      RECT wr = {0, 0, gui_scale(win, win->width), gui_scale(win, win->height)};
+      if (g_pfn_adjust_rect_for_dpi) {
+        g_pfn_adjust_rect_for_dpi(&wr, style, TRUE, ex_style, win->dpi);
+      } else {
+        AdjustWindowRectEx(&wr, style, TRUE, ex_style);
+      }
+      SetWindowPos(win->hwnd, NULL, 0, 0, wr.right - wr.left, wr.bottom - wr.top,
+                   SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
   }
 #endif
   return mid;
@@ -880,6 +923,10 @@ static void gui_create_win32_ctrl(MylangGuiWindow* win, GuiWidget* gw,
                                   const wchar_t* cls, DWORD style,
                                   DWORD ex_style, int32_t win32_h) {
   if (!win->hwnd) return;
+  if (gw->kind != GUI_W_RADIO && win->w_len >= 2 &&
+      win->widgets[win->w_len - 2].kind == GUI_W_RADIO) {
+    style |= WS_GROUP;
+  }
   wchar_t* wtext = gui_utf8_to_wide(gw->text);
   win->suppress_events++;
   gw->hwnd = CreateWindowExW(
@@ -976,7 +1023,8 @@ int32_t mylang_gui_add_radio(void* wp, const char* text, int32_t checked,
                              int32_t h) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   if (!win) return 0;
-  if (new_group || win->current_radio_group == 0) win->current_radio_group++;
+  int32_t is_first_in_group = (new_group || win->current_radio_group == 0) ? 1 : 0;
+  if (is_first_in_group) win->current_radio_group++;
   GuiWidget* gw = gui_alloc_widget(win, GUI_W_RADIO, text, x, y, w, h);
   if (!gw) return 0;
   gw->radio_group = win->current_radio_group;
@@ -984,7 +1032,7 @@ int32_t mylang_gui_add_radio(void* wp, const char* text, int32_t checked,
   if (gw->checked) gui_uncheck_radio_siblings(win, gw->radio_group, gw->id);
 #ifdef _WIN32
   DWORD st = WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON;
-  if (new_group) st |= WS_GROUP;
+  if (is_first_in_group) st |= WS_GROUP;
   gui_create_win32_ctrl(win, gw, L"BUTTON", st, 0, gw->h);
   if (gw->hwnd && gw->checked) {
     SendMessageW(gw->hwnd, BM_SETCHECK, BST_CHECKED, 0);
@@ -1382,7 +1430,7 @@ void mylang_gui_window_close(void* wp) {
   win->force_close = 1;
   win->closed = 1;
 #ifdef _WIN32
-  if (win->hwnd) PostMessageW(win->hwnd, WM_CLOSE, 0, 0);
+  if (win->hwnd) DestroyWindow(win->hwnd);
 #endif
 }
 

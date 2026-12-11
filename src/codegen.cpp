@@ -2835,7 +2835,11 @@ class ModuleGen {
       }
     }
 
-    // Emit the closure body function
+    // Emit the closure body function with isolated per-function SSA type maps
+    auto saved_val_types = std::move(val_types_);
+    auto saved_array_elem_ty = std::move(array_elem_ty_);
+    val_types_.clear();
+    array_elem_ty_.clear();
     FnGen icg;
     icg.name = cg.name;  // preserve module prefix for qualified lookups
     icg.ret_type = ft->ret;
@@ -2889,6 +2893,8 @@ class ModuleGen {
     std::ostringstream body;
     for (auto& l : icg.lines) body << l << "\n";
     functions_.push_back(body.str());
+    val_types_ = std::move(saved_val_types);
+    array_elem_ty_ = std::move(saved_array_elem_ty);
 
     std::string c0 = cg.fresh();
     cg.lines.push_back("  " + c0 + " = insertvalue %Closure undef, ptr " +

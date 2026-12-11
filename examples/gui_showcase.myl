@@ -1,0 +1,348 @@
+# Comprehensive native Win32 GUI showcase for lib.gui (v0.29.1).
+# Exercises: menu bar, status bar, label, separator, input (placeholder + Enter submit),
+# button, select dropdown, radio group, checkboxes, listbox (select + double-click),
+# slider, progress bar, resizable textarea (stretch + stretch_h), interval timer,
+# owned modal dialogs (alert, confirm, open_file, save_file), on_resize, and on_close.
+#
+# Run:       mylangc run examples/gui_showcase.myl
+# Build app: mylangc build --gui examples/gui_showcase.myl -o out/gui_showcase.exe
+
+import lib.fs
+import lib.gui
+import lib.str
+
+def main() -> int
+  let win = gui.window(
+    title: "mylang Workbench — lib.gui Showcase",
+    width: 580,
+    height: 640,
+    resizable: true,
+  )
+  defer win.free()
+  win.set_padding(pad: 16, gap: 8)
+  win.set_min_size(520, 560)
+
+  # State containers (mutable 1-element arrays for closure capture)
+  let dirty = [0]
+  let elapsed = [0]
+  let timer_id = [0]
+  let last_msg = ["Ready"]
+
+  # --- Header ---
+  let _hdr = win.label("Project Control Workbench — Native Win32 Common Controls v6", width: 548, height: 24, stretch: true)
+  let _sep1 = win.separator(width: 548, stretch: true)
+
+  # --- Task entry row (input + Enter submit + action buttons) ---
+  win.begin_row(gap: 8)
+  let task_in = win.input(
+    text: "",
+    placeholder: "Type a new task and press Enter or click Add...",
+    width: 356,
+    height: 26,
+  )
+  let add_btn = win.button(text: "Add Task", width: 92, height: 26)
+  let clear_btn = win.button(text: "Clear All", width: 84, height: 26)
+  win.end_row()
+
+  # --- Priority dropdown + Category radio group ---
+  win.begin_row(gap: 10)
+  let _pri_lbl = win.label("Priority:", width: 56, height: 26)
+  let pri_sel = win.select(items: ["Low", "Medium", "High", "Critical"], selected: 1, width: 120, height: 26)
+  let r_work = win.radio("Feature", checked: true, group: true, width: 80, height: 26)
+  let r_fix = win.radio("Bugfix", width: 74, height: 26)
+  let r_rel = win.radio("Release", width: 80, height: 26)
+  win.end_row()
+
+  # --- Option checkboxes ---
+  win.begin_row(gap: 14)
+  let sync_cb = win.checkbox("Sync slider & progress", checked: true, width: 175, height: 24)
+  let timer_cb = win.checkbox("Live session timer", checked: true, width: 155, height: 24)
+  let notify_cb = win.checkbox("Alert at 100%", checked: false, width: 140, height: 24)
+  win.end_row()
+
+  let _sep2 = win.separator(width: 548, stretch: true)
+
+  # --- Task listbox ---
+  let _list_lbl = win.label("Active Tasks (click to select, double-click to inspect):", width: 548, height: 22, stretch: true)
+  let tasks = win.listbox(
+    items: ["[High | Feature] Embed Common Controls v6 + PerMonitorV2 DPI manifest", "[Medium | Bugfix] Switch Win32 runtime to full UTF-16 (*W) APIs", "[Low | Release] Ship v0.29.1 showcase demo"],
+    selected: 0,
+    width: 548,
+    height: 112,
+    stretch: true,
+  )
+
+  # --- Progress telemetry row + slider + progress bar ---
+  win.begin_row(gap: 8)
+  let prog_lbl = win.label("Milestone Progress: 40%", width: 240, height: 24)
+  let step_btn = win.button(text: "+10%", width: 76, height: 24)
+  let done_btn = win.button(text: "Complete", width: 92, height: 24)
+  let reset_prog_btn = win.button(text: "Reset", width: 76, height: 24)
+  win.end_row()
+
+  let slider = win.slider(min: 0, max: 100, value: 40, width: 548, height: 28, stretch: true)
+  let bar = win.progress(min: 0, max: 100, value: 40, width: 548, height: 20, stretch: true)
+
+  let _sep3 = win.separator(width: 548, stretch: true)
+
+  # --- Release notes editor (stretches horizontally & vertically on resize) ---
+  win.begin_row(gap: 8)
+  let notes_lbl = win.label("Release Notes (resizes with window):", width: 280, height: 24)
+  let open_btn = win.button(text: "Open...", width: 84, height: 24)
+  let save_btn = win.button(text: "Save...", width: 84, height: 24)
+  win.end_row()
+
+  let notes = win.textarea(
+    text: "mylang v0.29.1\r\n- Native Win32 Common Controls v6\r\n- PerMonitorV2 DPI scaling & UTF-16 support\r\n- Menus, status bar, timers, radio groups, and stretch layout",
+    width: 548,
+    height: 136,
+    stretch: true,
+    stretch_h: true,
+  )
+
+  # --- Helper closures ---
+  let refresh_status = fn() -> void
+    let mark = ""
+    if dirty[0] != 0
+      mark = " [modified]"
+    end
+    win.set_status(f"{last_msg[0]}{mark}  |  Tasks: {tasks.item_count()}  |  {win.width()}x{win.height()}  |  Session: {elapsed[0]}s")
+  end
+
+  let current_category = fn() -> str
+    if r_fix.checked()
+      return "Bugfix"
+    end
+    if r_rel.checked()
+      return "Release"
+    end
+    return "Feature"
+  end
+
+  let set_progress = fn(v: int) -> void
+    let clamped = v
+    if clamped < 0
+      clamped = 0
+    end
+    if clamped > 100
+      clamped = 100
+    end
+    slider.set_value(clamped)
+    if sync_cb.checked()
+      bar.set_value(clamped)
+    end
+    prog_lbl.set_text(f"Milestone Progress: {clamped}%")
+    last_msg[0] = f"Progress set to {clamped}%"
+    refresh_status()
+    if clamped == 100 and notify_cb.checked()
+      win.alert("Milestone Complete", "Progress reached 100%!")
+    end
+  end
+
+  let do_add_task = fn() -> void
+    let raw = str.trim(task_in.text())
+    if len(raw) == 0
+      last_msg[0] = "Enter a task description first"
+      refresh_status()
+      task_in.focus()
+      return
+    end
+    let entry = f"[{pri_sel.selected_text()} | {current_category()}] {raw}"
+    tasks.add_item(entry)
+    tasks.set_selected(tasks.item_count() - 1)
+    task_in.set_text("")
+    dirty[0] = 1
+    last_msg[0] = f"Added task #{tasks.item_count()}"
+    refresh_status()
+    task_in.focus()
+  end
+
+  let do_open_notes = fn() -> void
+    let p = win.open_file(title: "Open Release Notes", filter_desc: "Text Files (*.txt;*.md)", filter_pat: "*.txt;*.md")
+    if len(p) == 0
+      return
+    end
+    match fs.try_read_text(p)
+      case fs.TextResult.Ok(content):
+        notes.set_text(content)
+        dirty[0] = 0
+        notes_lbl.set_text("Release Notes (resizes with window):")
+        last_msg[0] = f"Loaded {p}"
+        refresh_status()
+      case fs.TextResult.Err(err):
+        win.alert("Open Failed", f"Could not read file: {err}")
+    end
+  end
+
+  let do_save_notes = fn() -> void
+    let p = win.save_file(title: "Save Release Notes", filter_desc: "Text Files (*.txt)", filter_pat: "*.txt")
+    if len(p) == 0
+      return
+    end
+    if fs.write_text(p, notes.text())
+      dirty[0] = 0
+      last_msg[0] = f"Saved {p}"
+      refresh_status()
+    else
+      win.alert("Save Failed", f"Could not write file: {fs.last_error()}")
+    end
+  end
+
+  let do_clear_tasks = fn() -> void
+    if tasks.item_count() == 0
+      return
+    end
+    if win.confirm("Clear Tasks", f"Remove all {tasks.item_count()} tasks from the list?")
+      tasks.clear_items()
+      dirty[0] = 1
+      last_msg[0] = "Cleared task list"
+      refresh_status()
+    end
+  end
+
+  let do_about = fn() -> void
+    win.alert(
+      "About mylang Workbench",
+      "Built natively in mylang with lib.gui (v0.29.1).\nFeatures Common Controls v6, PerMonitorV2 DPI scaling, UTF-16 Win32 APIs, and closure event handlers.",
+    )
+  end
+
+  # --- Menu bar ---
+  let file_menu = win.add_menu("File")
+  let _m_open = win.add_menu_item(file_menu, "Open Notes...", do_open_notes)
+  let _m_save = win.add_menu_item(file_menu, "Save Notes...", do_save_notes)
+  win.add_menu_separator(file_menu)
+  let _m_exit = win.add_menu_item(file_menu, "Exit", fn() -> void
+    win.request_close()
+  end)
+
+  let edit_menu = win.add_menu("Edit")
+  let _m_clear_tasks = win.add_menu_item(edit_menu, "Clear Tasks", do_clear_tasks)
+  let _m_clear_notes = win.add_menu_item(edit_menu, "Clear Notes", fn() -> void
+    notes.set_text("")
+    dirty[0] = 1
+    last_msg[0] = "Notes cleared"
+    refresh_status()
+  end)
+  win.add_menu_separator(edit_menu)
+  let _m_reset = win.add_menu_item(edit_menu, "Reset Progress", fn() -> void
+    set_progress(0)
+  end)
+
+  let help_menu = win.add_menu("Help")
+  let _m_about = win.add_menu_item(help_menu, "About mylang Workbench", do_about)
+
+  # --- Event wiring ---
+  win.on_click(add_btn, do_add_task)
+  win.on_submit(task_in, do_add_task)
+  win.on_click(clear_btn, do_clear_tasks)
+  win.on_click(open_btn, do_open_notes)
+  win.on_click(save_btn, do_save_notes)
+
+  win.on_change(pri_sel, fn() -> void
+    last_msg[0] = f"Priority: {pri_sel.selected_text()}"
+    refresh_status()
+  end)
+
+  let on_radio = fn() -> void
+    last_msg[0] = f"Category: {current_category()}"
+    refresh_status()
+  end
+  win.on_click(r_work, on_radio)
+  win.on_click(r_fix, on_radio)
+  win.on_click(r_rel, on_radio)
+
+  win.on_change(tasks, fn() -> void
+    let sel = tasks.selected_text()
+    if len(sel) > 0
+      last_msg[0] = f"Selected: {sel}"
+      refresh_status()
+    end
+  end)
+
+  win.on_double_click(tasks, fn() -> void
+    let sel = tasks.selected_text()
+    if len(sel) > 0
+      win.alert("Task Details", sel)
+    end
+  end)
+
+  win.on_change(slider, fn() -> void
+    let v = slider.value()
+    if sync_cb.checked()
+      bar.set_value(v)
+    end
+    prog_lbl.set_text(f"Milestone Progress: {v}%")
+    last_msg[0] = f"Slider: {v}%"
+    refresh_status()
+  end)
+
+  win.on_click(step_btn, fn() -> void
+    set_progress(slider.value() + 10)
+  end)
+
+  win.on_click(done_btn, fn() -> void
+    set_progress(100)
+  end)
+
+  win.on_click(reset_prog_btn, fn() -> void
+    set_progress(0)
+  end)
+
+  win.on_change(sync_cb, fn() -> void
+    if sync_cb.checked()
+      bar.set_value(slider.value())
+      last_msg[0] = "Progress bar synced"
+    else
+      last_msg[0] = "Progress bar decoupled"
+    end
+    refresh_status()
+  end)
+
+  win.on_change(notes, fn() -> void
+    dirty[0] = 1
+    notes_lbl.set_text("Release Notes * (unsaved changes):")
+    refresh_status()
+  end)
+
+  win.on_resize(fn() -> void
+    refresh_status()
+  end)
+
+  win.on_close(fn() -> bool
+    if dirty[0] != 0
+      return win.confirm("Unsaved Changes", "You have unsaved changes. Exit anyway?")
+    end
+    return true
+  end)
+
+  # --- Live 1-second session timer ---
+  let start_timer = fn() -> void
+    if timer_id[0] == 0
+      timer_id[0] = win.set_interval(1000, fn() -> void
+        elapsed[0] = elapsed[0] + 1
+        refresh_status()
+      end)
+    end
+  end
+
+  win.on_change(timer_cb, fn() -> void
+    if timer_cb.checked()
+      start_timer()
+      last_msg[0] = "Timer resumed"
+    else
+      if timer_id[0] != 0
+        win.clear_interval(timer_id[0])
+        timer_id[0] = 0
+      end
+      last_msg[0] = "Timer paused"
+    end
+    refresh_status()
+  end)
+
+  refresh_status()
+  start_timer()
+  task_in.focus()
+  win.run()
+  return 0
+end

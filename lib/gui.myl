@@ -14,6 +14,7 @@ extern def raw_win_set_has_resize_handler as "mylang_gui_set_has_resize_handler"
 extern def raw_win_width as "mylang_gui_window_width"(win: ptr) -> int
 extern def raw_win_height as "mylang_gui_window_height"(win: ptr) -> int
 extern def raw_win_set_size as "mylang_gui_window_set_size"(win: ptr, w: int, h: int) -> void
+extern def raw_win_set_min_size as "mylang_gui_window_set_min_size"(win: ptr, min_w: int, min_h: int) -> void
 extern def raw_win_set_title as "mylang_gui_window_set_title"(win: ptr, title: str) -> void
 extern def raw_win_get_title as "mylang_gui_window_get_title"(win: ptr) -> str
 extern def raw_win_widget_count as "mylang_gui_window_widget_count"(win: ptr) -> int
@@ -129,6 +130,10 @@ end
 
 def Window.set_size(self, width: int, height: int) -> void
   raw_win_set_size(self.handle, width, height)
+end
+
+def Window.set_min_size(self, width: int, height: int) -> void
+  raw_win_set_min_size(self.handle, width, height)
 end
 
 def Window.set_padding(self, pad: int = 16, gap: int = 10) -> void

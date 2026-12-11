@@ -13,6 +13,7 @@ def main() -> int
   )
   defer win.free()
   win.set_padding(pad: 16, gap: 8)
+  win.set_min_size(320, 240)
 
   let lbl = win.label("Count: 0")
   let name_in = win.input(text: "Guest", placeholder: "Your name", width: 220, stretch: true)
