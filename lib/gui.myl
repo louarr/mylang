@@ -77,6 +77,10 @@ extern def raw_tab_attach as "mylang_gui_tab_attach"(win: ptr, tab_id: int, page
 extern def raw_add_splitter as "mylang_gui_add_splitter"(win: ptr, vertical: bool, pos: int, min_first: int, min_second: int, x: int, y: int, w: int, h: int) -> int
 extern def raw_set_stretch as "mylang_gui_widget_set_stretch"(win: ptr, id: int, stretch: bool) -> void
 extern def raw_set_stretch_h as "mylang_gui_widget_set_stretch_h"(win: ptr, id: int, stretch_h: bool) -> void
+extern def raw_set_font as "mylang_gui_widget_set_font"(win: ptr, id: int, size: int, bold: bool, italic: bool) -> void
+extern def raw_set_color as "mylang_gui_widget_set_color"(win: ptr, id: int, color: str) -> void
+extern def raw_font_size as "mylang_gui_widget_font_size"(win: ptr, id: int) -> int
+extern def raw_color as "mylang_gui_widget_color"(win: ptr, id: int) -> str
 
 extern def raw_get_text as "mylang_gui_widget_get_text"(win: ptr, id: int) -> str
 extern def raw_set_text as "mylang_gui_widget_set_text"(win: ptr, id: int, text: str, fire: bool) -> void
@@ -263,10 +267,28 @@ def Window.tick(self, tid: int) -> void
   raw_tick_timer(self.handle, tid)
 end
 
-def Window.label(self, text: str, x: int = -1, y: int = -1, width: int = 240, height: int = 24, stretch: bool = false) -> Widget
+def Window.label(
+  self,
+  text: str,
+  x: int = -1,
+  y: int = -1,
+  width: int = 240,
+  height: int = 24,
+  stretch: bool = false,
+  size: int = 0,
+  bold: bool = false,
+  italic: bool = false,
+  color: str = "",
+) -> Widget
   let id = raw_add_label(self.handle, text, x, y, width, height)
   if stretch
     raw_set_stretch(self.handle, id, true)
+  end
+  if size > 0 or bold or italic
+    raw_set_font(self.handle, id, size, bold, italic)
+  end
+  if color != ""
+    raw_set_color(self.handle, id, color)
   end
   return Widget(self.handle, id)
 end
@@ -844,4 +866,20 @@ end
 
 def Widget.attach(self, page: int, child: Widget) -> void
   raw_tab_attach(self.win, self.id, page, child.id)
+end
+
+def Widget.set_font(self, size: int = 0, bold: bool = false, italic: bool = false) -> void
+  raw_set_font(self.win, self.id, size, bold, italic)
+end
+
+def Widget.set_color(self, color: str) -> void
+  raw_set_color(self.win, self.id, color)
+end
+
+def Widget.font_size(self) -> int
+  return raw_font_size(self.win, self.id)
+end
+
+def Widget.color(self) -> str
+  return raw_color(self.win, self.id)
 end

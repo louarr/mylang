@@ -145,9 +145,15 @@ typedef struct {
   int32_t split_dragging;
   int32_t split_drag_origin;
   int32_t split_drag_start_pos;
+  int32_t font_size;
+  int32_t font_bold;
+  int32_t font_italic;
+  int32_t has_text_color;
+  uint32_t text_color_rgb;
   int32_t x, y, w, h;
 #ifdef _WIN32
   HWND hwnd;
+  HFONT custom_font;
 #endif
 } GuiWidget;
 
@@ -260,6 +266,48 @@ static void gui_ev_push_coalesced(MylangGuiWindow* win, int32_t id) {
     if (last->id == id && last->kind == GUI_EVK_PRIMARY) return;
   }
   gui_ev_push(win, id);
+}
+
+static int gui_parse_hex_nibble(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+  if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+  return -1;
+}
+
+static int gui_parse_color(const char* s, uint32_t* rgb_out) {
+  if (!s || !s[0]) return 0;
+  if (strcmp(s, "default") == 0) return 0;
+  if (strcmp(s, "muted") == 0 || strcmp(s, "secondary") == 0) {
+    *rgb_out = 0x5F6368u;
+    return 1;
+  }
+  if (strcmp(s, "accent") == 0 || strcmp(s, "primary") == 0) {
+    *rgb_out = 0x0067C0u;
+    return 1;
+  }
+  if (strcmp(s, "success") == 0) {
+    *rgb_out = 0x107C10u;
+    return 1;
+  }
+  if (strcmp(s, "warning") == 0) {
+    *rgb_out = 0x9D5D00u;
+    return 1;
+  }
+  if (strcmp(s, "danger") == 0 || strcmp(s, "error") == 0) {
+    *rgb_out = 0xC42B1Cu;
+    return 1;
+  }
+  if (s[0] == '#') s++;
+  if (strlen(s) != 6) return 0;
+  uint32_t val = 0;
+  for (int i = 0; i < 6; ++i) {
+    int n = gui_parse_hex_nibble(s[i]);
+    if (n < 0) return 0;
+    val = (val << 4) | (uint32_t)n;
+  }
+  *rgb_out = val;
+  return 1;
 }
 
 static int32_t gui_clamp_split_pos(const GuiWidget* sw, int32_t pos,
@@ -1079,15 +1127,34 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
       }
       win->font = gui_create_font_for_dpi(win->dpi, &win->font_owned);
       for (int32_t i = 0; i < win->w_len; ++i) {
-        if (win->widgets[i].hwnd && win->font) {
-          SendMessageW(win->widgets[i].hwnd, WM_SETFONT, (WPARAM)win->font,
-                       TRUE);
-          if (win->widgets[i].kind == GUI_W_GRID) {
-            for (int32_t c = 0; c < win->widgets[i].grid_col_len; ++c) {
-              SendMessageW(
-                  win->widgets[i].hwnd, LVM_SETCOLUMNWIDTH, (WPARAM)c,
-                  (LPARAM)gui_scale(win, win->widgets[i].grid_cols[c].width));
-            }
+        GuiWidget* gw = &win->widgets[i];
+        if (!gw->hwnd) continue;
+        if (gw->font_size > 0 || gw->font_bold || gw->font_italic) {
+          LOGFONTW lf;
+          memset(&lf, 0, sizeof(lf));
+          if (!win->font || GetObjectW(win->font, sizeof(lf), &lf) == 0) {
+            lf.lfHeight = -MulDiv(9, (int)win->dpi, 72);
+            lf.lfWeight = FW_NORMAL;
+            wcsncpy(lf.lfFaceName, L"Segoe UI", LF_FACESIZE - 1);
+          }
+          if (gw->font_size > 0) {
+            lf.lfHeight = -MulDiv(gw->font_size, (int)win->dpi, 72);
+          }
+          if (gw->font_bold) lf.lfWeight = FW_BOLD;
+          lf.lfItalic = gw->font_italic ? TRUE : FALSE;
+          HFONT hf = CreateFontIndirectW(&lf);
+          if (hf) {
+            if (gw->custom_font) DeleteObject(gw->custom_font);
+            gw->custom_font = hf;
+            SendMessageW(gw->hwnd, WM_SETFONT, (WPARAM)hf, TRUE);
+          }
+        } else if (win->font) {
+          SendMessageW(gw->hwnd, WM_SETFONT, (WPARAM)win->font, TRUE);
+        }
+        if (gw->kind == GUI_W_GRID) {
+          for (int32_t c = 0; c < gw->grid_col_len; ++c) {
+            SendMessageW(gw->hwnd, LVM_SETCOLUMNWIDTH, (WPARAM)c,
+                         (LPARAM)gui_scale(win, gw->grid_cols[c].width));
           }
         }
       }
@@ -1108,6 +1175,10 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
     SetBkMode(hdc, TRANSPARENT);
     if (win) {
       GuiWidget* cw = gui_find_by_hwnd(win, (HWND)lp);
+      if (cw && cw->has_text_color) {
+        uint32_t c = cw->text_color_rgb;
+        SetTextColor(hdc, RGB((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF));
+      }
       if (cw && cw->tab_owner_id > 0) {
         return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
       }
@@ -2681,6 +2752,81 @@ void mylang_gui_widget_set_stretch_h(void* wp, int32_t id, int32_t stretch_h) {
 #endif
 }
 
+void mylang_gui_widget_set_font(void* wp, int32_t id, int32_t size,
+                                int32_t bold, int32_t italic) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* w = gui_find_widget(win, id);
+  if (!w) return;
+  w->font_size = size > 0 ? size : 0;
+  w->font_bold = bold ? 1 : 0;
+  w->font_italic = italic ? 1 : 0;
+#ifdef _WIN32
+  if (w->hwnd) {
+    if (w->font_size == 0 && !w->font_bold && !w->font_italic) {
+      if (w->custom_font) {
+        DeleteObject(w->custom_font);
+        w->custom_font = NULL;
+      }
+      if (win->font) {
+        SendMessageW(w->hwnd, WM_SETFONT, (WPARAM)win->font, TRUE);
+      }
+    } else {
+      LOGFONTW lf;
+      memset(&lf, 0, sizeof(lf));
+      if (!win->font || GetObjectW(win->font, sizeof(lf), &lf) == 0) {
+        lf.lfHeight = -MulDiv(9, (int)win->dpi, 72);
+        lf.lfWeight = FW_NORMAL;
+        wcsncpy(lf.lfFaceName, L"Segoe UI", LF_FACESIZE - 1);
+      }
+      if (w->font_size > 0) {
+        lf.lfHeight = -MulDiv(w->font_size, (int)win->dpi, 72);
+      }
+      if (w->font_bold) lf.lfWeight = FW_BOLD;
+      lf.lfItalic = w->font_italic ? TRUE : FALSE;
+      HFONT hf = CreateFontIndirectW(&lf);
+      if (hf) {
+        if (w->custom_font) DeleteObject(w->custom_font);
+        w->custom_font = hf;
+        SendMessageW(w->hwnd, WM_SETFONT, (WPARAM)hf, TRUE);
+      }
+    }
+    InvalidateRect(w->hwnd, NULL, TRUE);
+  }
+#endif
+}
+
+void mylang_gui_widget_set_color(void* wp, int32_t id, const char* color) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* w = gui_find_widget(win, id);
+  if (!w) return;
+  uint32_t rgb = 0;
+  if (gui_parse_color(color, &rgb)) {
+    w->has_text_color = 1;
+    w->text_color_rgb = rgb;
+  } else {
+    w->has_text_color = 0;
+    w->text_color_rgb = 0;
+  }
+#ifdef _WIN32
+  if (w->hwnd) {
+    InvalidateRect(w->hwnd, NULL, TRUE);
+  }
+#endif
+}
+
+int32_t mylang_gui_widget_font_size(void* wp, int32_t id) {
+  GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
+  return w ? w->font_size : 0;
+}
+
+char* mylang_gui_widget_color(void* wp, int32_t id) {
+  GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
+  if (!w || !w->has_text_color) return gui_strdup("");
+  char buf[16];
+  snprintf(buf, sizeof(buf), "#%06X", (unsigned)(w->text_color_rgb & 0xFFFFFFu));
+  return gui_strdup(buf);
+}
+
 void mylang_gui_widget_add_item(void* wp, int32_t id, const char* item) {
   GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
   if (!w || (w->kind != GUI_W_SELECT && w->kind != GUI_W_LISTBOX &&
@@ -3221,6 +3367,12 @@ void mylang_gui_window_free(void* wp) {
 #endif
   for (int32_t i = 0; i < win->w_len; ++i) {
     GuiWidget* gw = &win->widgets[i];
+#ifdef _WIN32
+    if (gw->custom_font) {
+      DeleteObject(gw->custom_font);
+      gw->custom_font = NULL;
+    }
+#endif
     mylang_free(gw->text);
     for (int32_t j = 0; j < gw->item_len; ++j) {
       mylang_free(gw->items[j]);

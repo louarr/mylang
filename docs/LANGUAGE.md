@@ -559,6 +559,14 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.34.0
+
+- Added DPI-aware **Label & Widget Typography** to `lib.gui` (`src/runtime/mylang_gui.c`, `lib/gui.myl`):
+  - `Window.label(...)` now accepts optional `size: int = 0` (pt), `bold: bool = false`, `italic: bool = false`, and `color: str = ""` (`"#RRGGBB"` or presets `"muted"`, `"accent"`, `"success"`, `"warning"`, `"danger"`, `"default"`)
+  - Added `Widget.set_font(size, bold, italic)`, `Widget.set_color(color)`, `Widget.font_size()`, and `Widget.color()`
+  - Custom per-widget `HFONT` handles scale automatically on `WM_DPICHANGED` and are cleaned up on `Window.free()`, while `WM_CTLCOLORSTATIC` / `WM_CTLCOLORBTN` applies custom text colors seamlessly over both top-level and tab-owned backgrounds
+- Styled headings and metadata in `examples/gui_explorer.myl` and added typography assertions in `tests/golden/gui_demo.myl`
+
 ### 0.33.1
 
 - Eliminated `TabControl` header flicker during splitter drags and live window resizing (`src/runtime/mylang_gui.c`):
