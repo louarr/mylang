@@ -452,24 +452,16 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
   uint8_t* row_done = (uint8_t*)mylang_calloc((size_t)win->w_len, 1);
   if (!rx || !ry || !rw || !rh || !row_done) exit(1);
 
-  /* Pass 1: base bounds (handles top-level widgets and TabControls first). */
+  /* Pass 1: top-level widgets (tab_owner_id == 0). */
   for (int32_t i = 0; i < win->w_len; ++i) {
     GuiWidget* gw = &win->widgets[i];
     rx[i] = gw->x;
     ry[i] = gw->y;
     rw[i] = gw->w;
     rh[i] = gw->h;
+    if (gw->tab_owner_id > 0) continue;
     int32_t right_edge = client_w - win->pad;
     int32_t bottom_edge = avail_h - win->pad;
-    if (gw->tab_owner_id > 0) {
-      for (int32_t t = 0; t < i; ++t) {
-        if (win->widgets[t].id == gw->tab_owner_id) {
-          right_edge = rx[t] + rw[t] - 12;
-          bottom_edge = ry[t] + rh[t] - 12;
-          break;
-        }
-      }
-    }
     if (gw->stretch && gw->row_id == 0) {
       rw[i] = right_edge - rx[i];
       if (rw[i] < 40) rw[i] = 40;
@@ -480,21 +472,91 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
     }
   }
 
-  /* Pass 2: flex rows (rows with >= 1 stretch widget share remaining width). */
+  /* Pass 2: top-level flex rows (tab_owner_id == 0). */
   for (int32_t i = 0; i < win->w_len; ++i) {
     GuiWidget* first = &win->widgets[i];
-    if (first->row_id <= 0 || row_done[i]) continue;
+    if (first->tab_owner_id > 0 || first->row_id <= 0 || row_done[i]) continue;
     int32_t rid = first->row_id;
     int32_t rgap = first->row_gap;
     int32_t left_edge = win->pad;
     int32_t right_edge = client_w - win->pad;
-    if (first->tab_owner_id > 0) {
-      for (int32_t t = 0; t < win->w_len; ++t) {
-        if (win->widgets[t].id == first->tab_owner_id) {
-          left_edge = rx[t] + 12;
-          right_edge = rx[t] + rw[t] - 12;
-          break;
+    int32_t count = 0;
+    int32_t stretch_count = 0;
+    int32_t fixed_w = 0;
+    for (int32_t j = i; j < win->w_len; ++j) {
+      if (win->widgets[j].row_id == rid) {
+        row_done[j] = 1;
+        count++;
+        if (win->widgets[j].stretch)
+          stretch_count++;
+        else
+          fixed_w += win->widgets[j].w;
+      }
+    }
+    if (stretch_count > 0 && count > 0) {
+      int32_t total_gaps = (count - 1) * rgap;
+      int32_t avail_w = (right_edge - left_edge) - fixed_w - total_gaps;
+      int32_t flex_w = avail_w / stretch_count;
+      int32_t rem = avail_w - flex_w * stretch_count;
+      if (flex_w < 40) {
+        flex_w = 40;
+        rem = 0;
+      }
+      int32_t cur_x = left_edge;
+      int32_t seen_stretch = 0;
+      for (int32_t j = i; j < win->w_len; ++j) {
+        if (win->widgets[j].row_id != rid) continue;
+        rx[j] = cur_x;
+        if (win->widgets[j].stretch) {
+          seen_stretch++;
+          rw[j] = flex_w + (seen_stretch == stretch_count ? rem : 0);
+        } else {
+          rw[j] = win->widgets[j].w;
         }
+        cur_x += rw[j] + rgap;
+      }
+    }
+  }
+
+  /* Pass 3: tab-owned standalone widgets (using final TabControl bounds). */
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* gw = &win->widgets[i];
+    if (gw->tab_owner_id <= 0) continue;
+    int32_t right_edge = client_w - win->pad;
+    int32_t bottom_edge = avail_h - win->pad;
+    int32_t tab_dx = 0;
+    for (int32_t t = 0; t < win->w_len; ++t) {
+      if (win->widgets[t].id == gw->tab_owner_id) {
+        tab_dx = rx[t] - win->widgets[t].x;
+        right_edge = rx[t] + rw[t] - 12;
+        bottom_edge = ry[t] + rh[t] - 12;
+        break;
+      }
+    }
+    rx[i] = gw->x + tab_dx;
+    if (gw->stretch && gw->row_id == 0) {
+      rw[i] = right_edge - rx[i];
+      if (rw[i] < 40) rw[i] = 40;
+    }
+    if (gw->stretch_h) {
+      rh[i] = bottom_edge - ry[i];
+      if (rh[i] < 32) rh[i] = 32;
+    }
+  }
+
+  /* Pass 4: tab-owned flex rows. */
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* first = &win->widgets[i];
+    if (first->tab_owner_id <= 0 || first->row_id <= 0 || row_done[i]) continue;
+    int32_t rid = first->row_id;
+    int32_t rgap = first->row_gap;
+    int32_t left_edge = win->pad;
+    int32_t right_edge = client_w - win->pad;
+    for (int32_t t = 0; t < win->w_len; ++t) {
+      if (win->widgets[t].id == first->tab_owner_id) {
+        left_edge = rx[t] + 12;
+        right_edge = rx[t] + rw[t] - 12;
+        break;
       }
     }
     int32_t count = 0;
@@ -752,6 +814,12 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
   if (msg == WM_CTLCOLORSTATIC) {
     HDC hdc = (HDC)wp;
     SetBkMode(hdc, TRANSPARENT);
+    if (win) {
+      GuiWidget* cw = gui_find_by_hwnd(win, (HWND)lp);
+      if (cw && cw->tab_owner_id > 0) {
+        return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
+      }
+    }
     return (LRESULT)GetSysColorBrush(COLOR_BTNFACE);
   }
   if (msg == WM_CLOSE && win) {
@@ -1182,7 +1250,8 @@ static GuiWidget* gui_alloc_widget(MylangGuiWindow* win, GuiWidgetKind kind,
   }
   int32_t eff_h = h > 0 ? h : 28;
   int32_t eff_w = w > 0 ? w : 120;
-  if (x < 0 && y < 0 && win->in_row) {
+  int32_t in_auto_row = (x < 0 && y < 0 && win->in_row) ? 1 : 0;
+  if (in_auto_row) {
     x = win->row_x;
     y = win->cursor_y;
     win->row_x += eff_w + win->row_gap;
@@ -1203,7 +1272,7 @@ static GuiWidget* gui_alloc_widget(MylangGuiWindow* win, GuiWidgetKind kind,
   gw->enabled = 1;
   gw->visible = 1;
   gw->selected = -1;
-  gw->row_id = (x >= 0 && win->in_row) ? win->current_row_id : 0;
+  gw->row_id = in_auto_row ? win->current_row_id : 0;
   gw->row_gap = (gw->row_id > 0) ? win->row_gap : 0;
   if (win->active_tab_id > 0 && kind != GUI_W_TABS) {
     gw->tab_owner_id = win->active_tab_id;
@@ -1226,6 +1295,7 @@ static void gui_create_win32_ctrl(MylangGuiWindow* win, GuiWidget* gw,
                                   DWORD ex_style, int32_t win32_h) {
   if (!win->hwnd) return;
   if (!gw->visible) style &= ~(DWORD)WS_VISIBLE;
+  if (gw->tab_owner_id > 0) style |= WS_CLIPSIBLINGS;
   if (gw->kind != GUI_W_RADIO && win->w_len >= 2 &&
       win->widgets[win->w_len - 2].kind == GUI_W_RADIO) {
     style |= WS_GROUP;
@@ -1240,6 +1310,10 @@ static void gui_create_win32_ctrl(MylangGuiWindow* win, GuiWidget* gw,
   mylang_free(wtext);
   if (gw->hwnd && win->font) {
     SendMessageW(gw->hwnd, WM_SETFONT, (WPARAM)win->font, TRUE);
+  }
+  if (gw->hwnd && gw->tab_owner_id > 0) {
+    SetWindowPos(gw->hwnd, HWND_TOP, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
   }
 }
 #endif
@@ -2008,7 +2082,11 @@ void mylang_gui_tab_attach(void* wp, int32_t tab_id, int32_t page_idx,
   int32_t vis = (page_idx == tw->selected) ? 1 : 0;
   cw->visible = vis;
 #ifdef _WIN32
-  if (cw->hwnd) ShowWindow(cw->hwnd, vis ? SW_SHOW : SW_HIDE);
+  if (cw->hwnd) {
+    SetWindowPos(cw->hwnd, HWND_TOP, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    ShowWindow(cw->hwnd, vis ? SW_SHOW : SW_HIDE);
+  }
 #endif
 }
 

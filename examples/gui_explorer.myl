@@ -1,8 +1,8 @@
-# Master-detail Project Explorer showcasing lib.gui TreeView & Grid controls (v0.30.0).
-# Exercises: TreeView (hierarchy, expand/collapse, add/rename/remove nodes, select,
-# double-click), Grid (columns, widths, add/remove rows, cell get/set, header click
-# sorting, programmatic sort_by, select, double-click), stretch/stretch_h split layout,
-# menu bar, and live status bar.
+# Master-detail Project Explorer showcasing lib.gui TreeView, TabControl, GroupBox & Grid (v0.31.1).
+# Exercises: TreeView (Explorer theme, hierarchy, expand/collapse, add/remove nodes),
+# TabControl (3 pages with automatic visibility + stretch relayout inside a flex row),
+# Grid (Explorer theme, numeric-aware sorting + native header arrows, cell get/set),
+# GroupBox, flex-row toolbar, menu bar, and live status bar.
 #
 # Run:       mylangc run examples/gui_explorer.myl
 # Build app: mylangc build --gui examples/gui_explorer.myl -o out/gui_explorer.exe
@@ -12,23 +12,23 @@ import lib.str
 
 def main() -> int
   let win = gui.window(
-    title: "mylang Explorer — TreeView & Grid Demo",
-    width: 780,
-    height: 540,
+    title: "mylang Explorer — TreeView, Tabs & Grid Demo",
+    width: 800,
+    height: 560,
     resizable: true,
   )
   defer win.free()
   win.set_padding(pad: 14, gap: 8)
-  win.set_min_size(680, 440)
+  win.set_min_size(700, 460)
 
-  let last_msg = ["Ready — click a tree node or grid column header"]
+  let last_msg = ["Ready — click a tree node, tab, or grid header"]
 
-  # --- Toolbar ---
+  # --- Flex Toolbar ---
   win.begin_row(gap: 8)
   let name_in = win.input(
     text: "",
     placeholder: "Enter node or row name...",
-    width: 250,
+    width: 260,
     height: 26,
     stretch: true,
   )
@@ -38,28 +38,69 @@ def main() -> int
   let del_btn = win.button(text: "Delete Selected", width: 112, height: 26)
   win.end_row()
 
-  let _sep = win.separator(width: 752, stretch: true)
+  let _sep = win.separator(width: 772, stretch: true)
 
   # --- Split headers ---
   win.begin_row(gap: 12)
   let _tree_lbl = win.label("Project Hierarchy (TreeView):", width: 230, height: 22)
-  let grid_lbl = win.label("Files & Artifacts (Grid — click headers to sort):", width: 510, height: 22, stretch: true)
+  let grid_lbl = win.label("Workspace View (TabControl + Grid):", width: 530, height: 22, stretch: true)
   win.end_row()
 
-  # --- Main split pane: TreeView (left) + Grid (right) ---
+  # --- Main split pane: TreeView (left) + TabControl (right, stretching) ---
   win.begin_row(gap: 12)
-  let tree = win.treeview(width: 230, height: 400, stretch_h: true)
-  let grid = win.grid(
-    columns: ["Name", "Kind", "Lines", "Status"],
-    col_widths: [180, 95, 75, 130],
-    width: 510,
-    height: 400,
+  let tree = win.treeview(width: 230, height: 420, stretch_h: true)
+  let tabs = win.tabs(
+    items: ["Files Grid", "Inspector", "Notes"],
+    selected: 0,
+    width: 530,
+    height: 420,
     stretch: true,
     stretch_h: true,
   )
   win.end_row()
 
-  # Track root folder node IDs for expand/collapse helpers & filtering
+  # --- Tab 0: Sortable Data Grid ---
+  win.begin_tab(tabs, 0)
+  let grid = win.grid(
+    columns: ["Name", "Kind", "Lines", "Status"],
+    col_widths: [180, 90, 75, 130],
+    width: 506,
+    height: 376,
+    stretch: true,
+    stretch_h: true,
+  )
+  win.end_tab()
+
+  # --- Tab 1: Live Selection Inspector ---
+  win.begin_tab(tabs, 1)
+  let insp_node_lbl = win.label("Selected Tree Node: mylang", width: 480, height: 24, stretch: true)
+  let insp_row_lbl = win.label("Selected Grid Row: (none)", width: 480, height: 24, stretch: true)
+  let insp_meta_lbl = win.label("Kind: —  |  Lines: —  |  Status: —", width: 480, height: 24, stretch: true)
+  let _insp_sep = win.separator(width: 480, stretch: true)
+  let lock_cb = win.checkbox("Read-only mode (disable Delete & Toggle Status)", checked: false, width: 360, height: 24)
+  let _cov_lbl = win.label("Folder Verification Progress:", width: 320, height: 22)
+  let cov_bar = win.progress(min: 0, max: 100, value: 85, width: 480, height: 20, stretch: true)
+  let _insp_sep2 = win.separator(width: 480, stretch: true)
+  let _nav_lbl = win.label("Quick Navigation:", width: 320, height: 22)
+  win.begin_row(gap: 8)
+  let jump_grid_btn = win.button(text: "Open Files Grid", width: 120, height: 26)
+  let jump_notes_btn = win.button(text: "Open Notes", width: 110, height: 26)
+  win.end_row()
+  win.end_tab()
+
+  # --- Tab 2: Scratch Notes ---
+  win.begin_tab(tabs, 2)
+  let _notes_lbl = win.label("Workspace Notes (Ctrl+A to select all):", width: 480, height: 22, stretch: true)
+  let notes = win.textarea(
+    text: "mylang v0.31.1 Explorer Notes\r\n- TreeView & Grid use native Windows Explorer theme\r\n- Click any Grid column header for numeric-aware sorting\r\n- Resize the window to test flex rows & tab inner margins",
+    width: 506,
+    height: 340,
+    stretch: true,
+    stretch_h: true,
+  )
+  win.end_tab()
+
+  # Populate project tree
   let n_root = tree.add_node("mylang")
   let n_src = tree.add_node("src", parent: n_root)
   let n_rt = tree.add_node("runtime", parent: n_src)
@@ -85,7 +126,24 @@ def main() -> int
   tree.set_selected(n_root)
 
   let refresh_status = fn() -> void
-    win.set_status(f"{last_msg[0]}  |  Nodes: {tree.item_count()}  |  Rows: {grid.row_count()}  |  {win.width()}x{win.height()}")
+    win.set_status(f"{last_msg[0]}  |  Tab: {tabs.selected_text()}  |  Nodes: {tree.item_count()}  |  Rows: {grid.row_count()}  |  {win.width()}x{win.height()}")
+  end
+
+  let refresh_inspector = fn() -> void
+    let nid = tree.selected()
+    if nid > 0
+      insp_node_lbl.set_text(f"Selected Tree Node: {tree.node_text(nid)} (children: {tree.node_child_count(nid)})")
+    else
+      insp_node_lbl.set_text("Selected Tree Node: (none)")
+    end
+    let r = grid.selected()
+    if r >= 0
+      insp_row_lbl.set_text(f"Selected Grid Row: {grid.cell(r, 0)}")
+      insp_meta_lbl.set_text(f"Kind: {grid.cell(r, 1)}  |  Lines: {grid.cell(r, 2)}  |  Status: {grid.cell(r, 3)}")
+    else
+      insp_row_lbl.set_text("Selected Grid Row: (none)")
+      insp_meta_lbl.set_text("Kind: —  |  Lines: —  |  Status: —")
+    end
   end
 
   let populate_for_node = fn(nid: int) -> void
@@ -96,37 +154,44 @@ def main() -> int
       let _r3 = grid.add_row(["sema.cpp", "C++20", "2410", "Verified"])
       let _r4 = grid.add_row(["parser.cpp", "C++20", "1890", "Verified"])
       grid_lbl.set_text("src/ — Compiler Frontend & Codegen:")
+      cov_bar.set_value(95)
     elif nid == n_rt
-      let _r = grid.add_row(["mylang_gui.c", "C11", "2050", "Updated v0.30.0"])
+      let _r = grid.add_row(["mylang_gui.c", "C11", "2750", "Updated v0.31.1"])
       let _r2 = grid.add_row(["mylang_rt.c", "C11", "1640", "Verified"])
       let _r3 = grid.add_row(["mylang_net.c", "C11", "520", "Verified"])
       grid_lbl.set_text("src/runtime/ — Native C Runtime:")
+      cov_bar.set_value(90)
     elif nid == n_lib
-      let _r = grid.add_row(["gui.myl", "Stdlib", "690", "Updated v0.30.0"])
+      let _r = grid.add_row(["gui.myl", "Stdlib", "740", "Updated v0.31.1"])
       let _r2 = grid.add_row(["fs.myl", "Stdlib", "210", "Verified"])
       let _r3 = grid.add_row(["str.myl", "Stdlib", "380", "Verified"])
-      let _r4 = grid.add_row(["sys.myl", "Stdlib", "55", "v0.30.0"])
+      let _r4 = grid.add_row(["sys.myl", "Stdlib", "55", "v0.31.1"])
       grid_lbl.set_text("lib/ — Standard Library Modules:")
+      cov_bar.set_value(100)
     elif nid == n_ex
-      let _r = grid.add_row(["gui_explorer.myl", "Example", "230", "New v0.30.0"])
-      let _r2 = grid.add_row(["gui_showcase.myl", "Example", "348", "Verified"])
+      let _r = grid.add_row(["gui_explorer.myl", "Example", "285", "Updated v0.31.1"])
+      let _r2 = grid.add_row(["gui_showcase.myl", "Example", "349", "Verified"])
       let _r3 = grid.add_row(["gui_counter.myl", "Example", "95", "Verified"])
       grid_lbl.set_text("examples/ — Native GUI Demos:")
+      cov_bar.set_value(100)
     elif nid == n_docs
-      let _r = grid.add_row(["LANGUAGE.md", "Docs", "580", "v0.30.0"])
+      let _r = grid.add_row(["LANGUAGE.md", "Docs", "595", "v0.31.1"])
       grid_lbl.set_text("docs/ — Language Reference:")
+      cov_bar.set_value(80)
     else
-      let _r = grid.add_row(["mylang_gui.c", "C11", "2050", "Updated v0.30.0"])
-      let _r2 = grid.add_row(["gui.myl", "Stdlib", "690", "Updated v0.30.0"])
-      let _r3 = grid.add_row(["gui_explorer.myl", "Example", "230", "New v0.30.0"])
-      let _r4 = grid.add_row(["gui_showcase.myl", "Example", "348", "Verified"])
+      let _r = grid.add_row(["mylang_gui.c", "C11", "2750", "Updated v0.31.1"])
+      let _r2 = grid.add_row(["gui.myl", "Stdlib", "740", "Updated v0.31.1"])
+      let _r3 = grid.add_row(["gui_explorer.myl", "Example", "285", "Updated v0.31.1"])
+      let _r4 = grid.add_row(["gui_showcase.myl", "Example", "349", "Verified"])
       let _r5 = grid.add_row(["codegen.cpp", "C++20", "3240", "Verified"])
       let _r6 = grid.add_row(["driver.cpp", "C++20", "1180", "Verified"])
       grid_lbl.set_text(f"All Project Highlights ({tree.node_text(nid)}):")
+      cov_bar.set_value(85)
     end
     if grid.row_count() > 0
       grid.set_selected(0)
     end
+    refresh_inspector()
   end
 
   populate_for_node(n_root)
@@ -171,19 +236,26 @@ def main() -> int
     last_msg[0] = "Sorted grid by Name (ascending)"
     refresh_status()
   end)
-  let _m_s2 = win.add_menu_item(grid_menu, "Sort by Kind (A-Z)", fn() -> void
-    grid.sort_by(1, ascending: true)
-    last_msg[0] = "Sorted grid by Kind (ascending)"
+  let _m_s2 = win.add_menu_item(grid_menu, "Sort by Lines (Low-High)", fn() -> void
+    grid.sort_by(2, ascending: true)
+    last_msg[0] = "Sorted grid by Lines (numeric)"
     refresh_status()
   end)
   win.add_menu_separator(grid_menu)
   let _m_clr = win.add_menu_item(grid_menu, "Clear Grid Rows", fn() -> void
     grid.clear_items()
+    refresh_inspector()
     last_msg[0] = "Cleared grid rows"
     refresh_status()
   end)
 
   # --- Event wiring ---
+  win.on_change(tabs, fn() -> void
+    refresh_inspector()
+    last_msg[0] = f"Switched to {tabs.selected_text()} tab"
+    refresh_status()
+  end)
+
   win.on_change(tree, fn() -> void
     let nid = tree.selected()
     if nid > 0
@@ -201,12 +273,13 @@ def main() -> int
       if pid > 0
         pname = tree.node_text(pid)
       end
-      win.alert("TreeView Node", f"Node: {tree.node_text(nid)}\nID: {nid}\nParent: {pname}")
+      win.alert("TreeView Node", f"Node: {tree.node_text(nid)}\nID: {nid}\nParent: {pname}\nChildren: {tree.node_child_count(nid)}")
     end
   end)
 
   win.on_change(grid, fn() -> void
     let r = grid.selected()
+    refresh_inspector()
     if r >= 0
       last_msg[0] = f"Row {r + 1}: {grid.cell(r, 0)} ({grid.cell(r, 1)}, {grid.cell(r, 3)})"
       refresh_status()
@@ -221,6 +294,27 @@ def main() -> int
         f"Name: {grid.cell(r, 0)}\nKind: {grid.cell(r, 1)}\nLines: {grid.cell(r, 2)}\nStatus: {grid.cell(r, 3)}",
       )
     end
+  end)
+
+  win.on_change(lock_cb, fn() -> void
+    let editable = not lock_cb.checked()
+    status_btn.set_enabled(editable)
+    del_btn.set_enabled(editable)
+    if editable
+      last_msg[0] = "Read-only mode disabled"
+    else
+      last_msg[0] = "Read-only mode enabled"
+    end
+    refresh_status()
+  end)
+
+  win.on_click(jump_grid_btn, fn() -> void
+    tabs.set_selected(0, fire: true)
+  end)
+
+  win.on_click(jump_notes_btn, fn() -> void
+    tabs.set_selected(2, fire: true)
+    notes.focus()
   end)
 
   let do_add_node = fn() -> void
@@ -239,6 +333,7 @@ def main() -> int
     tree.expand(parent, true)
     tree.set_selected(nid)
     name_in.set_text("")
+    refresh_inspector()
     last_msg[0] = f"Added node '{label}' under '{tree.node_text(parent)}'"
     refresh_status()
   end
@@ -251,9 +346,10 @@ def main() -> int
       name_in.focus()
       return
     end
-    let r = grid.add_row([label, "Custom", "0", "Pending"])
+    let r = grid.add_row([label, "Custom", "42", "Pending"])
     grid.set_selected(r)
     name_in.set_text("")
+    refresh_inspector()
     last_msg[0] = f"Added row '{label}'"
     refresh_status()
   end
@@ -275,6 +371,7 @@ def main() -> int
     else
       grid.set_cell(r, 3, "Done")
     end
+    refresh_inspector()
     last_msg[0] = f"Updated '{grid.cell(r, 0)}' -> {grid.cell(r, 3)}"
     refresh_status()
   end)
@@ -284,6 +381,7 @@ def main() -> int
     if r >= 0
       let rname = grid.cell(r, 0)
       grid.remove_row(r)
+      refresh_inspector()
       last_msg[0] = f"Removed row '{rname}'"
       refresh_status()
       return
@@ -292,6 +390,7 @@ def main() -> int
     if nid > 0 and nid != n_root
       let nname = tree.node_text(nid)
       tree.remove_node(nid)
+      refresh_inspector()
       last_msg[0] = f"Removed node '{nname}'"
       refresh_status()
     else

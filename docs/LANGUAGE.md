@@ -559,6 +559,14 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.31.1
+
+- Fixed 3 Win32/layout bugs in `lib.gui` (`src/runtime/mylang_gui.c`):
+  - Tab-owned children now receive `WS_CLIPSIBLINGS` and `HWND_TOP` Z-order (at creation and in `tab_attach`), and `WM_CTLCOLORSTATIC` returns `COLOR_WINDOW` for tab-owned static/checkbox/radio/groupbox controls so they blend cleanly with the white Common Controls v6 tab surface
+  - `gui_relayout_widgets` now resolves top-level widgets and top-level flex rows before laying out tab-owned children and tab-owned flex rows, so a `TabControl` inside a flex row propagates its final stretched width and horizontal offset to its page children
+  - `gui_alloc_widget` now captures `in_auto_row` before mutating `x`/`y` so explicit-coordinate widgets created inside `begin_row` are not absorbed into flex-row layout
+- Upgraded `examples/gui_explorer.myl` to showcase `TabControl` (Files Grid, Inspector with `GroupBox`, and Notes) paired with `TreeView` in a live flex-row split layout
+
 ### 0.31.0
 
 - Upgraded `lib.gui` layout & containers (`src/runtime/mylang_gui.c`, `lib/gui.myl`):
