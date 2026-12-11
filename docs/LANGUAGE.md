@@ -559,6 +559,11 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.23.0
+
+- RFC 4180 CSV/TSV parser and serializer `lib.csv` (`examples/lib/csv.myl`, `src/runtime/mylang_csv.c`): `parse`, `parse_with`, `parse_tsv`, `parse_file`, `parse_file_with`, `new_doc`, `new_doc_with`, `CsvResult` (`Ok`/`Err`), and `CsvDoc` (`.rows`, `.cols`, `.get`, `.row`, `.headers`, `.row_map`, `.add_row`, `.stringify`, `.free`)
+- Compiler fix (`src/codegen.cpp`): clear per-function `val_types_` and `array_elem_ty_` tables in `emit_function` to prevent cross-function SSA register name collisions
+
 ### 0.22.0
 
 - Closure-driven unit test runner `lib.test` (`examples/lib/test.myl`, `src/runtime/mylang_test.c`): `Suite` (`suite`, `.it`, `.skip`, `.passed`, `.failed`, `.finish`), `T` assertion context (`.ok`, `.fail`, `.eq_int`, `.ne_int`, `.eq_i64`, `.eq_bool`, `.eq_str`, `.ne_str`, `.near`, `.contains`)

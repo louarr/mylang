@@ -1,0 +1,7 @@
+rows=3 cols0=3
+r1=Alice|likes "quotes", commas
+r2_note=line1
+line2
+tsv=x:42
+rt=3 a, b | say "hi"
+err_ok=1

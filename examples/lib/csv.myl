@@ -1,0 +1,121 @@
+# RFC 4180 CSV/TSV parser, header-mapped row reader, and serializer (backed by mylang_csv.c).
+# Import qualified: import lib.csv -> csv.parse(...), doc.row_map(...), doc.stringify(), etc.
+
+extern def last_error as "mylang_csv_last_error"() -> str
+extern def raw_new as "mylang_csv_new"(delim: int) -> ptr
+extern def raw_free as "mylang_csv_free"(doc: ptr) -> void
+extern def raw_parse as "mylang_csv_parse"(text: str, delim: int) -> ptr
+extern def raw_parse_file as "mylang_csv_parse_file"(path: str, delim: int) -> ptr
+extern def raw_add_row as "mylang_csv_add_row"(doc: ptr) -> int
+extern def raw_push_cell as "mylang_csv_push_cell"(doc: ptr, row: int, val: str) -> void
+extern def raw_row_count as "mylang_csv_row_count"(doc: ptr) -> int
+extern def raw_col_count as "mylang_csv_col_count"(doc: ptr, row: int) -> int
+extern def raw_cell as "mylang_csv_cell"(doc: ptr, row: int, col: int) -> str
+extern def raw_stringify as "mylang_csv_stringify"(doc: ptr) -> str
+
+struct CsvDoc
+  handle: ptr
+end
+
+enum CsvResult
+  Ok(CsvDoc)
+  Err(str)
+end
+
+def delim_code(delim: str) -> int
+  if len(delim) == 0
+    return 44
+  end
+  return int(delim[0])
+end
+
+def parse_with(text: str, delim: str) -> CsvResult
+  let d = raw_parse(text, delim_code(delim))
+  if is_null(d)
+    return CsvResult.Err(last_error())
+  end
+  return CsvResult.Ok(CsvDoc(d))
+end
+
+def parse(text: str) -> CsvResult
+  return parse_with(text, ",")
+end
+
+def parse_tsv(text: str) -> CsvResult
+  return parse_with(text, "\t")
+end
+
+def parse_file_with(path: str, delim: str) -> CsvResult
+  let d = raw_parse_file(path, delim_code(delim))
+  if is_null(d)
+    return CsvResult.Err(last_error())
+  end
+  return CsvResult.Ok(CsvDoc(d))
+end
+
+def parse_file(path: str) -> CsvResult
+  return parse_file_with(path, ",")
+end
+
+def new_doc_with(delim: str) -> CsvDoc
+  return CsvDoc(raw_new(delim_code(delim)))
+end
+
+def new_doc() -> CsvDoc
+  return CsvDoc(raw_new(44))
+end
+
+def CsvDoc.free(self) -> void
+  raw_free(self.handle)
+end
+
+def CsvDoc.rows(self) -> int
+  return raw_row_count(self.handle)
+end
+
+def CsvDoc.cols(self, row: int) -> int
+  return raw_col_count(self.handle, row)
+end
+
+def CsvDoc.get(self, row: int, col: int) -> str
+  return raw_cell(self.handle, row, col)
+end
+
+def CsvDoc.row(self, r: int) -> [str]
+  let out: [str] = []
+  let nc = raw_col_count(self.handle, r)
+  for c in 0..nc
+    out.push(raw_cell(self.handle, r, c))
+  end
+  return out
+end
+
+def CsvDoc.headers(self) -> [str]
+  return self.row(0)
+end
+
+def CsvDoc.row_map(self, r: int) -> {str: str}
+  let out: {str: str} = {}
+  let nh = raw_col_count(self.handle, 0)
+  let nc = raw_col_count(self.handle, r)
+  for c in 0..nh
+    let key = raw_cell(self.handle, 0, c)
+    let val = ""
+    if c < nc
+      val = raw_cell(self.handle, r, c)
+    end
+    out[key] = val
+  end
+  return out
+end
+
+def CsvDoc.add_row(self, cells: [str]) -> void
+  let r = raw_add_row(self.handle)
+  for c in cells
+    raw_push_cell(self.handle, r, c)
+  end
+end
+
+def CsvDoc.stringify(self) -> str
+  return raw_stringify(self.handle)
+end

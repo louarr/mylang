@@ -474,6 +474,8 @@ class ModuleGen {
   }
 
   void emit_function(FunctionDef& fn, TypePtr ft) {
+    val_types_.clear();
+    array_elem_ty_.clear();
     FnGen cg;
     cg.name = fn.name;
     cg.ret_type = ft->ret;

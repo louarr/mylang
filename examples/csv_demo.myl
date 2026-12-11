@@ -1,0 +1,72 @@
+import lib.csv
+import lib.fs
+import lib.os
+import lib.path
+
+def main() -> int
+  # 1. RFC 4180 CSV with quoted fields, escaped quotes, embedded commas & newlines
+  let raw = "name,role,note\n"
+  raw = raw + "Alice,admin,\"likes \"\"quotes\"\", commas\"\n"
+  raw = raw + "Bob,dev,\"line1\nline2\"\n"
+
+  match csv.parse(raw)
+    case csv.CsvResult.Err(e):
+      print(f"parse err: {e}")
+      return 1
+    case csv.CsvResult.Ok(doc):
+      defer doc.free()
+      print(f"rows={doc.rows()} cols0={doc.cols(0)}")
+      let m1 = doc.row_map(1)
+      let m2 = doc.row_map(2)
+      let a_name = m1["name"]
+      let a_note = m1["note"]
+      let b_note = m2["note"]
+      m1.free()
+      m2.free()
+      print(f"r1={a_name}|{a_note}")
+      print(f"r2_note={b_note}")
+  end
+
+  # 2. TSV parsing
+  match csv.parse_tsv("k\tv\nx\t42\n")
+    case csv.CsvResult.Err(e):
+      print(f"tsv err: {e}")
+      return 1
+    case csv.CsvResult.Ok(tsv):
+      defer tsv.free()
+      print(f"tsv={tsv.get(1, 0)}:{tsv.get(1, 1)}")
+  end
+
+  # 3. Build, stringify, and parse_file round-trip
+  let out_doc = csv.new_doc()
+  defer out_doc.free()
+  out_doc.add_row(["id", "label"])
+  out_doc.add_row(["1", "a, b"])
+  out_doc.add_row(["2", "say \"hi\""])
+
+  let serialized = out_doc.stringify()
+  let tmp = path.join(os.temp_dir(), f"mylang_csv_demo_{os.pid()}.csv")
+  let wrote = fs.write_text(tmp, serialized)
+  assert(wrote)
+  defer fs.remove(tmp)
+
+  match csv.parse_file(tmp)
+    case csv.CsvResult.Err(e):
+      print(f"file err: {e}")
+      return 1
+    case csv.CsvResult.Ok(fdoc):
+      defer fdoc.free()
+      print(f"rt={fdoc.rows()} {fdoc.get(1, 1)} | {fdoc.get(2, 1)}")
+  end
+
+  # 4. Unclosed quote error reporting
+  match csv.parse("a,b\n1,\"unclosed\n")
+    case csv.CsvResult.Ok(d):
+      d.free()
+      return 1
+    case csv.CsvResult.Err(e):
+      print(f"err_ok={len(e) > 0}")
+  end
+
+  return 0
+end
