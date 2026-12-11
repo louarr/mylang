@@ -199,6 +199,15 @@ def main() -> int
   win.tick(tid)
   win.clear_interval(tid)
   win.tick(tid)
+  let drop_log = [""]
+  let drop_count = [0]
+  win.on_drop_files(fn(files: [str]) -> void
+    drop_count[0] = files.len()
+    if files.len() >= 2
+      drop_log[0] = f"{files[0]},{files[1]}"
+    end
+  end)
+  win.simulate_drop_files(["C:/tmp/a.myl", "C:/tmp/b.txt"])
   win.set_size(640, 480)
   win.run()
 
@@ -206,7 +215,7 @@ def main() -> int
   print(f"label={lbl.text()} font={lbl.font_size()}/{lbl.color()} tip={inc_btn.tooltip()}({inc_btn.tooltip_fg()}/{inc_btn.tooltip_bg()})")
   print(f"checked={loud_cb.checked()} radio={r_opt1.checked()}/{r_opt2.checked()} theme={theme_sel.selected_text()} task={tasks.selected_text()}/{tasks.item_count()}")
   print(f"vol={vol.value()} prog={prog.value()} changes={changes[0]}")
-  print(f"status={win.status()} size={win.width()}x{win.height()} ticks={ticks[0]} extra={extra[0]},{extra[1]},{extra[2]},{extra[3]} sc={sc_hits[0]}")
+  print(f"status={win.status()} size={win.width()}x{win.height()} ticks={ticks[0]} extra={extra[0]},{extra[1]},{extra[2]},{extra[3]} sc={sc_hits[0]} drop={drop_count[0]}:{drop_log[0]}")
   print(f"tree=nodes:{tree.item_count()} sel:{tree.selected_text()} parent:{tree.node_parent(n_gui)} children:{tree.node_child_count(n_root)} exp:{tree.is_expanded(n_root)} ev:{tree_ev[0]},{tree_ev[1]}")
   print(f"grid=cols:{grid.column_count()} rows:{grid.row_count()} sel:{grid.selected()}/{grid.selected_text()} cell:{grid.cell(1, 2)} num:{num_order} ev:{grid_ev[0]},{grid_ev[1]}")
   print(f"tabs=sel:{tabs.selected()}/{tabs.selected_text()} vis:{tab_vis_before}->{tab_vis_after} ev:{tab_changes[0]} split:{split_clamped}->{split.value()}({split_changes[0]})")

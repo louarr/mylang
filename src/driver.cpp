@@ -455,6 +455,7 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
   link_args.push_back("-lgdi32");
   link_args.push_back("-lcomctl32");
   link_args.push_back("-lcomdlg32");
+  link_args.push_back("-lshell32");
   fs::path manifest_res_path;
   if (uses_gui) {
     manifest_res_path = tmp_dir / (unique_temp_stem("manifest") + ".res");

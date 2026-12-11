@@ -1,13 +1,14 @@
-# Master-detail Project Explorer showcasing lib.gui Splitter, TreeView, TabControl, GroupBox & Grid (v0.38.0).
+# Master-detail Project Explorer showcasing lib.gui Splitter, TreeView, TabControl, GroupBox & Grid (v0.39.0).
 # Exercises: TreeView (Explorer theme, hierarchy, expand/collapse, add/remove nodes),
 # TabControl (3 pages with automatic visibility + stretch relayout inside a flex row),
 # Grid (Explorer theme, numeric-aware sorting + native header arrows, cell get/set),
-# GroupBox, flex-row toolbar, menu bar, and live status bar.
+# GroupBox, flex-row toolbar, menu bar, drag-and-drop file import, and live status bar.
 #
 # Run:       mylangc run examples/gui_explorer.myl
 # Build app: mylangc build --gui examples/gui_explorer.myl -o out/gui_explorer.exe
 
 import lib.gui
+import lib.path
 import lib.str
 
 def main() -> int
@@ -21,7 +22,7 @@ def main() -> int
   win.set_padding(pad: 14, gap: 8)
   win.set_min_size(700, 460)
 
-  let last_msg = ["Ready — click a tree node, tab, or grid header"]
+  let last_msg = ["Ready — click a node, tab, grid header, or drop files here"]
 
   # --- Flex Toolbar ---
   win.begin_row(gap: 8)
@@ -497,6 +498,39 @@ def main() -> int
   end)
 
   win.on_resize(fn() -> void
+    refresh_status()
+  end)
+
+  win.on_drop_files(fn(files: [str]) -> void
+    let parent_id = tree.selected()
+    if parent_id <= 0
+      parent_id = n_root
+    end
+    let first_name = ""
+    for p in files
+      let bname = path.basename(p)
+      if bname == ""
+        bname = p
+      end
+      if first_name == ""
+        first_name = bname
+      end
+      let _nid = tree.add_node(bname, parent: parent_id)
+      let ext_s = path.ext(bname)
+      let kind_s = "Dropped"
+      if ext_s != ""
+        kind_s = ext_s
+      end
+      let r = grid.add_row([bname, kind_s, "-", "Imported"])
+      grid.set_selected(r)
+    end
+    tree.expand(parent_id, true)
+    refresh_inspector()
+    if files.len() == 1
+      last_msg[0] = f"Dropped file: {first_name}"
+    else
+      last_msg[0] = f"Dropped {files.len()} files (first: {first_name})"
+    end
     refresh_status()
   end)
 

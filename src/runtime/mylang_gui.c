@@ -15,6 +15,7 @@
 #ifdef _WIN32
 #include <commctrl.h>
 #include <commdlg.h>
+#include <shellapi.h>
 #ifndef EM_SETCUEBANNER
 #define EM_SETCUEBANNER 0x1501
 #endif
@@ -34,6 +35,7 @@
 
 #define GUI_EV_CLOSE 1
 #define GUI_EV_RESIZE 2
+#define GUI_EV_DROP_FILES 3
 
 #define GUI_EVK_PRIMARY 0
 #define GUI_EVK_SUBMIT 1
@@ -41,6 +43,7 @@
 #define GUI_EVK_TIMER 3
 #define GUI_EVK_CLOSE 4
 #define GUI_EVK_RESIZE 5
+#define GUI_EVK_DROP_FILES 6
 
 typedef enum {
   GUI_W_LABEL = 1,
@@ -189,6 +192,7 @@ typedef struct {
   int32_t force_close;
   int32_t has_close_handler;
   int32_t has_resize_handler;
+  int32_t has_drop_handler;
   int32_t suppress_events;
   int32_t last_ev_kind;
   int32_t next_id;
@@ -230,6 +234,9 @@ typedef struct {
   int32_t ev_head;
   int32_t ev_tail;
   int32_t ev_cap;
+  char** drop_files;
+  int32_t drop_len;
+  int32_t drop_cap;
 #ifdef _WIN32
   HWND hwnd;
   HWND status_hwnd;
@@ -249,6 +256,28 @@ static char* gui_strdup(const char* s) {
   if (!out) exit(1);
   memcpy(out, s, n + 1);
   return out;
+}
+
+static void gui_clear_drop_files(MylangGuiWindow* win) {
+  if (!win) return;
+  for (int32_t i = 0; i < win->drop_len; ++i) {
+    mylang_free(win->drop_files[i]);
+  }
+  win->drop_len = 0;
+}
+
+static void gui_add_drop_file(MylangGuiWindow* win, const char* path) {
+  if (!win || !path || !path[0]) return;
+  if (win->drop_len >= win->drop_cap) {
+    int32_t ncap = win->drop_cap == 0 ? 4 : (win->drop_cap * 1618 + 999) / 1000;
+    if (ncap <= win->drop_cap) ncap = win->drop_cap + 2;
+    char** nf = (char**)mylang_realloc(win->drop_files,
+                                       (size_t)ncap * sizeof(char*));
+    if (!nf) exit(1);
+    win->drop_files = nf;
+    win->drop_cap = ncap;
+  }
+  win->drop_files[win->drop_len++] = gui_strdup(path);
 }
 
 static void gui_ev_push_ex(MylangGuiWindow* win, int32_t id, int32_t kind) {
@@ -1292,6 +1321,29 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
     }
     return (LRESULT)GetSysColorBrush(COLOR_BTNFACE);
   }
+  if (msg == WM_DROPFILES && win) {
+    HDROP hdrop = (HDROP)wp;
+    UINT count = DragQueryFileW(hdrop, 0xFFFFFFFFu, NULL, 0);
+    gui_clear_drop_files(win);
+    for (UINT i = 0; i < count; ++i) {
+      UINT need = DragQueryFileW(hdrop, i, NULL, 0);
+      if (need > 0) {
+        wchar_t* wbuf =
+            (wchar_t*)mylang_alloc(((size_t)need + 1) * sizeof(wchar_t));
+        if (!wbuf) exit(1);
+        DragQueryFileW(hdrop, i, wbuf, need + 1);
+        char* u8 = gui_wide_to_utf8(wbuf);
+        mylang_free(wbuf);
+        gui_add_drop_file(win, u8);
+        mylang_free(u8);
+      }
+    }
+    DragFinish(hdrop);
+    if (win->has_drop_handler && win->drop_len > 0) {
+      gui_ev_push_ex(win, GUI_EV_DROP_FILES, GUI_EVK_DROP_FILES);
+    }
+    return 0;
+  }
   if (msg == WM_CLOSE && win) {
     if (win->has_close_handler && !win->force_close) {
       gui_ev_push_ex(win, GUI_EV_CLOSE, GUI_EVK_CLOSE);
@@ -1588,6 +1640,44 @@ void mylang_gui_set_has_resize_handler(void* wp, int32_t enabled) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   if (!win) return;
   win->has_resize_handler = enabled ? 1 : 0;
+}
+
+void mylang_gui_set_has_drop_handler(void* wp, int32_t enabled) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+  win->has_drop_handler = enabled ? 1 : 0;
+#ifdef _WIN32
+  if (win->hwnd) {
+    DragAcceptFiles(win->hwnd, win->has_drop_handler ? TRUE : FALSE);
+  }
+#endif
+}
+
+int32_t mylang_gui_drop_file_count(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  return win ? win->drop_len : 0;
+}
+
+char* mylang_gui_drop_file_get(void* wp, int32_t idx) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || idx < 0 || idx >= win->drop_len) return gui_strdup("");
+  return gui_strdup(win->drop_files[idx]);
+}
+
+void mylang_gui_drop_files_begin(void* wp) {
+  gui_clear_drop_files((MylangGuiWindow*)wp);
+}
+
+void mylang_gui_drop_files_push(void* wp, const char* path) {
+  gui_add_drop_file((MylangGuiWindow*)wp, path);
+}
+
+void mylang_gui_drop_files_commit(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+  if (win->has_drop_handler && win->drop_len > 0) {
+    gui_ev_push_ex(win, GUI_EV_DROP_FILES, GUI_EVK_DROP_FILES);
+  }
 }
 
 int32_t mylang_gui_window_width(void* wp) {
@@ -3757,6 +3847,8 @@ void mylang_gui_window_free(void* wp) {
   for (int32_t i = 0; i < win->m_len; ++i) {
     mylang_free(win->menus[i].title);
   }
+  gui_clear_drop_files(win);
+  mylang_free(win->drop_files);
   mylang_free(win->widgets);
   mylang_free(win->timers);
   mylang_free(win->menus);

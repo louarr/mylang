@@ -11,6 +11,12 @@ extern def raw_win_close as "mylang_gui_window_close"(win: ptr) -> void
 extern def raw_win_request_close as "mylang_gui_window_request_close"(win: ptr) -> void
 extern def raw_win_set_has_close_handler as "mylang_gui_set_has_close_handler"(win: ptr, enabled: bool) -> void
 extern def raw_win_set_has_resize_handler as "mylang_gui_set_has_resize_handler"(win: ptr, enabled: bool) -> void
+extern def raw_win_set_has_drop_handler as "mylang_gui_set_has_drop_handler"(win: ptr, enabled: bool) -> void
+extern def raw_drop_file_count as "mylang_gui_drop_file_count"(win: ptr) -> int
+extern def raw_drop_file_get as "mylang_gui_drop_file_get"(win: ptr, idx: int) -> str
+extern def raw_drop_files_begin as "mylang_gui_drop_files_begin"(win: ptr) -> void
+extern def raw_drop_files_push as "mylang_gui_drop_files_push"(win: ptr, path: str) -> void
+extern def raw_drop_files_commit as "mylang_gui_drop_files_commit"(win: ptr) -> void
 extern def raw_win_width as "mylang_gui_window_width"(win: ptr) -> int
 extern def raw_win_height as "mylang_gui_window_height"(win: ptr) -> int
 extern def raw_win_set_size as "mylang_gui_window_set_size"(win: ptr, w: int, h: int) -> void
@@ -136,6 +142,7 @@ struct Window
   timer_handlers: {int: fn() -> void}
   resize_handlers: {int: fn() -> void}
   close_handlers: {int: fn() -> bool}
+  drop_handlers: {int: fn([str]) -> void}
 end
 
 def window(
@@ -152,7 +159,8 @@ def window(
   let timer_handlers: {int: fn() -> void} = {}
   let resize_handlers: {int: fn() -> void} = {}
   let close_handlers: {int: fn() -> bool} = {}
-  return Window(h, handlers, submit_handlers, dblclick_handlers, timer_handlers, resize_handlers, close_handlers)
+  let drop_handlers: {int: fn([str]) -> void} = {}
+  return Window(h, handlers, submit_handlers, dblclick_handlers, timer_handlers, resize_handlers, close_handlers, drop_handlers)
 end
 
 def open_file(title: str = "Open File", filter_desc: str = "All Files", filter_pat: str = "*.*") -> str
@@ -656,6 +664,30 @@ def Window.on_close(self, cb: fn() -> bool) -> void
   raw_win_set_has_close_handler(self.handle, true)
 end
 
+def Window.dropped_files(self) -> [str]
+  let n = raw_drop_file_count(self.handle)
+  let out: [str] = []
+  let i = 0
+  while i < n
+    out.push(raw_drop_file_get(self.handle, i))
+    i += 1
+  end
+  return out
+end
+
+def Window.on_drop_files(self, cb: fn([str]) -> void) -> void
+  self.drop_handlers[3] = cb
+  raw_win_set_has_drop_handler(self.handle, true)
+end
+
+def Window.simulate_drop_files(self, paths: [str]) -> void
+  raw_drop_files_begin(self.handle)
+  for p in paths
+    raw_drop_files_push(self.handle, p)
+  end
+  raw_drop_files_commit(self.handle)
+end
+
 def Window.alert(self, title: str, message: str) -> void
   raw_win_alert(self.handle, title, message)
 end
@@ -708,6 +740,11 @@ def Window.run(self) -> void
         let cb = self.resize_handlers[2]
         cb()
       end
+    elif kind == 6
+      if self.drop_handlers.has(3)
+        let cb = self.drop_handlers[3]
+        cb(self.dropped_files())
+      end
     elif kind == 1
       if self.submit_handlers.has(ev)
         let cb = self.submit_handlers[ev]
@@ -747,6 +784,7 @@ def Window.free(self) -> void
   self.timer_handlers.free()
   self.resize_handlers.free()
   self.close_handlers.free()
+  self.drop_handlers.free()
   raw_win_free(self.handle)
 end
 

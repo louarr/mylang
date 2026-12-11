@@ -559,6 +559,13 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.39.0
+
+- Added native **File Drag-and-Drop** to `lib.gui` (`src/runtime/mylang_gui.c`, `lib/gui.myl`, `src/driver.cpp`):
+  - `Window.on_drop_files(cb: fn([str]) -> void)`, `Window.dropped_files() -> [str]`, and `Window.simulate_drop_files(paths: [str])` (for headless tests)
+  - Enables Win32 `DragAcceptFiles` when a drop handler is registered, handles `WM_DROPFILES` with dynamic UTF-16 `DragQueryFileW` buffers (supporting paths longer than `MAX_PATH`) + `DragFinish`, and links `-lshell32` on Windows
+- Wired live file drag-and-drop import into `examples/gui_explorer.myl` (drops add files to both `TreeView` and `Grid`) and added headless drop coverage in `tests/golden/gui_demo.myl`
+
 ### 0.38.1
 
 - Hardened `lib.gui` Win32 runtime (`src/runtime/mylang_gui.c`):
