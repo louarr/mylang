@@ -25,6 +25,8 @@ extern def raw_begin_row as "mylang_gui_begin_row"(win: ptr, gap: int) -> void
 extern def raw_end_row as "mylang_gui_end_row"(win: ptr) -> void
 extern def raw_begin_tab as "mylang_gui_begin_tab"(win: ptr, tab_id: int, page: int) -> void
 extern def raw_end_tab as "mylang_gui_end_tab"(win: ptr) -> void
+extern def raw_begin_group as "mylang_gui_begin_group"(win: ptr, title: str, x: int, y: int, w: int, h: int) -> int
+extern def raw_end_group as "mylang_gui_end_group"(win: ptr) -> void
 
 extern def raw_add_menu as "mylang_gui_add_menu"(win: ptr, title: str) -> int
 extern def raw_add_menu_item as "mylang_gui_add_menu_item"(win: ptr, menu_id: int, label: str) -> int
@@ -180,6 +182,30 @@ end
 
 def Window.end_tab(self) -> void
   raw_end_tab(self.handle)
+end
+
+def Window.begin_group(
+  self,
+  title: str,
+  x: int = -1,
+  y: int = -1,
+  width: int = 320,
+  height: int = 0,
+  stretch: bool = false,
+  stretch_h: bool = false,
+) -> Widget
+  let id = raw_begin_group(self.handle, title, x, y, width, height)
+  if stretch
+    raw_set_stretch(self.handle, id, true)
+  end
+  if stretch_h
+    raw_set_stretch_h(self.handle, id, true)
+  end
+  return Widget(self.handle, id)
+end
+
+def Window.end_group(self) -> void
+  raw_end_group(self.handle)
 end
 
 def Window.add_menu(self, title: str) -> int

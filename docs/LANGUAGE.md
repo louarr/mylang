@@ -559,6 +559,14 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.32.0
+
+- Polished `lib.gui` layout, repainting, and container ergonomics (`src/runtime/mylang_gui.c`, `lib/gui.myl`):
+  - **Ergonomic `GroupBox` nesting**: Added `Window.begin_group(title, ...)` / `Window.end_group()` with automatic inner padding (`12px` horizontal, `22px` caption clearance), auto-sizing height on `end_group()` when `height <= 0`, `WS_CLIPSIBLINGS` + `HWND_TOP` Z-order for grouped children, and 6-pass `gui_relayout_widgets` support so stretching widgets and flex rows inside a `GroupBox` (top-level or inside a `TabControl`) stay aligned to the group's inner bounds
+  - **Atomic resize batching**: `gui_relayout_widgets` now batches child `HWND` moves via `BeginDeferWindowPos` / `DeferWindowPos` / `EndDeferWindowPos` (with `MoveWindow` fallback), eliminating live-resize flicker
+  - **Tab-owned button background**: `WM_CTLCOLORBTN` now returns `COLOR_WINDOW` for tab-owned buttons so pushbuttons blend cleanly onto the white Common Controls v6 tab surface
+- Upgraded `examples/gui_explorer.myl` Inspector tab to group controls with `begin_group` / `end_group` and updated `tests/golden/gui_demo.myl`
+
 ### 0.31.1
 
 - Fixed 3 Win32/layout bugs in `lib.gui` (`src/runtime/mylang_gui.c`):

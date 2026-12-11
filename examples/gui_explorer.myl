@@ -1,4 +1,4 @@
-# Master-detail Project Explorer showcasing lib.gui TreeView, TabControl, GroupBox & Grid (v0.31.1).
+# Master-detail Project Explorer showcasing lib.gui TreeView, TabControl, GroupBox & Grid (v0.32.0).
 # Exercises: TreeView (Explorer theme, hierarchy, expand/collapse, add/remove nodes),
 # TabControl (3 pages with automatic visibility + stretch relayout inside a flex row),
 # Grid (Explorer theme, numeric-aware sorting + native header arrows, cell get/set),
@@ -73,26 +73,31 @@ def main() -> int
 
   # --- Tab 1: Live Selection Inspector ---
   win.begin_tab(tabs, 1)
-  let insp_node_lbl = win.label("Selected Tree Node: mylang", width: 480, height: 24, stretch: true)
-  let insp_row_lbl = win.label("Selected Grid Row: (none)", width: 480, height: 24, stretch: true)
-  let insp_meta_lbl = win.label("Kind: —  |  Lines: —  |  Status: —", width: 480, height: 24, stretch: true)
-  let _insp_sep = win.separator(width: 480, stretch: true)
+  let _sel_grp = win.begin_group("Selection Details", width: 480, stretch: true)
+  let insp_node_lbl = win.label("Selected Tree Node: mylang", width: 456, height: 22, stretch: true)
+  let insp_row_lbl = win.label("Selected Grid Row: (none)", width: 456, height: 22, stretch: true)
+  let insp_meta_lbl = win.label("Kind: —  |  Lines: —  |  Status: —", width: 456, height: 22, stretch: true)
+  win.end_group()
+
+  let _opt_grp = win.begin_group("Options & Progress", width: 480, stretch: true)
   let lock_cb = win.checkbox("Read-only mode (disable Delete & Toggle Status)", checked: false, width: 360, height: 24)
-  let _cov_lbl = win.label("Folder Verification Progress:", width: 320, height: 22)
-  let cov_bar = win.progress(min: 0, max: 100, value: 85, width: 480, height: 20, stretch: true)
-  let _insp_sep2 = win.separator(width: 480, stretch: true)
-  let _nav_lbl = win.label("Quick Navigation:", width: 320, height: 22)
+  let _cov_lbl = win.label("Folder Verification Progress:", width: 320, height: 20)
+  let cov_bar = win.progress(min: 0, max: 100, value: 85, width: 456, height: 20, stretch: true)
+  win.end_group()
+
+  let _nav_grp = win.begin_group("Quick Navigation", width: 480, stretch: true)
   win.begin_row(gap: 8)
   let jump_grid_btn = win.button(text: "Open Files Grid", width: 120, height: 26)
   let jump_notes_btn = win.button(text: "Open Notes", width: 110, height: 26)
   win.end_row()
+  win.end_group()
   win.end_tab()
 
   # --- Tab 2: Scratch Notes ---
   win.begin_tab(tabs, 2)
   let _notes_lbl = win.label("Workspace Notes (Ctrl+A to select all):", width: 480, height: 22, stretch: true)
   let notes = win.textarea(
-    text: "mylang v0.31.1 Explorer Notes\r\n- TreeView & Grid use native Windows Explorer theme\r\n- Click any Grid column header for numeric-aware sorting\r\n- Resize the window to test flex rows & tab inner margins",
+    text: "mylang v0.32.0 Explorer Notes\r\n- TreeView & Grid use native Windows Explorer theme\r\n- Click any Grid column header for numeric-aware sorting\r\n- Resize the window to test DeferWindowPos batching, flex rows & nested GroupBoxes",
     width: 506,
     height: 340,
     stretch: true,
