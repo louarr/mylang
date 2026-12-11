@@ -124,6 +124,7 @@ extern def raw_get_selected as "mylang_gui_widget_get_selected"(win: ptr, id: in
 extern def raw_set_selected as "mylang_gui_widget_set_selected"(win: ptr, id: int, idx: int, fire: bool) -> void
 extern def raw_selected_text as "mylang_gui_widget_selected_text"(win: ptr, id: int) -> str
 extern def raw_set_enabled as "mylang_gui_widget_set_enabled"(win: ptr, id: int, enabled: bool) -> void
+extern def raw_is_enabled as "mylang_gui_widget_is_enabled"(win: ptr, id: int) -> bool
 extern def raw_set_visible as "mylang_gui_widget_set_visible"(win: ptr, id: int, visible: bool) -> void
 extern def raw_is_visible as "mylang_gui_widget_is_visible"(win: ptr, id: int) -> bool
 extern def raw_focus as "mylang_gui_widget_focus"(win: ptr, id: int) -> void
@@ -947,6 +948,10 @@ end
 
 def Widget.set_enabled(self, v: bool) -> void
   raw_set_enabled(self.win, self.id, v)
+end
+
+def Widget.is_enabled(self) -> bool
+  return raw_is_enabled(self.win, self.id)
 end
 
 def Widget.set_visible(self, v: bool) -> void

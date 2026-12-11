@@ -559,6 +559,12 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.44.0
+
+- Added `Widget.is_enabled() -> bool` getter to `lib.gui` (`lib/gui.myl`, `src/runtime/gui/gui_props.c`) to pair with `Widget.set_enabled(v)`
+- Enabled full nested container support (`Tabs` and `Splitter`, in addition to `GroupBox`) inside `Window.begin_scroll` (`src/runtime/gui/gui_widgets.c`, `gui_window.c`, `gui_layout.c`, `gui_win32.c`): scroll-scoped container ownership matching, `MylangScrollPane` parenting and ancestor lookup for `MylangSplitterBar`, and 4-tier scroll layout (`direct -> splitter -> tabs -> groupbox`)
+- Added headless assertions for `Widget.is_enabled()` and `Tabs` + `Splitter` inside `begin_scroll` to `tests/golden/gui_demo.myl`
+
 ### 0.43.0
 
 - Modularized the 4,734-line `src/runtime/mylang_gui.c` monolith into 7 focused modules under `src/runtime/gui/` (`gui_core.c`, `gui_layout.c`, `gui_win32.c`, `gui_window.c`, `gui_widgets.c`, `gui_props.c`, `gui_dialogs.c`) included via the `src/runtime/mylang_gui.c` umbrella with zero C ABI or build-system changes

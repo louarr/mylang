@@ -41,24 +41,28 @@ static GuiWidget* gui_alloc_widget(MylangGuiWindow* win, GuiWidgetKind kind,
   gw->row_gap = (gw->row_id > 0) ? win->row_gap : 0;
   if (win->active_scroll_id > 0 && kind != GUI_W_SCROLL) {
     gw->scroll_owner_id = win->active_scroll_id;
-    if (win->active_group_id > 0 && kind != GUI_W_GROUPBOX) {
-      gw->group_owner_id = win->active_group_id;
-    }
-  } else {
-    if (win->active_tab_id > 0 && kind != GUI_W_TABS) {
+  }
+  if (win->active_tab_id > 0 && kind != GUI_W_TABS) {
+    GuiWidget* tw = gui_find_widget(win, win->active_tab_id);
+    if (tw && tw->scroll_owner_id == gw->scroll_owner_id) {
       gw->tab_owner_id = win->active_tab_id;
       gw->tab_page = win->active_tab_page;
-      GuiWidget* tw = gui_find_widget(win, win->active_tab_id);
-      if (tw && gw->tab_page != tw->selected) {
+      if (gw->tab_page != tw->selected) {
         gw->visible = 0;
       }
     }
-    if (win->active_split_id > 0 && kind != GUI_W_SPLITTER &&
-        win->active_tab_id == 0) {
+  }
+  if (win->active_split_id > 0 && kind != GUI_W_SPLITTER &&
+      gw->tab_owner_id == 0) {
+    GuiWidget* sp = gui_find_widget(win, win->active_split_id);
+    if (sp && sp->scroll_owner_id == gw->scroll_owner_id) {
       gw->split_owner_id = win->active_split_id;
       gw->split_pane = win->active_split_pane;
     }
-    if (win->active_group_id > 0 && kind != GUI_W_GROUPBOX) {
+  }
+  if (win->active_group_id > 0 && kind != GUI_W_GROUPBOX) {
+    GuiWidget* grp = gui_find_widget(win, win->active_group_id);
+    if (grp && grp->scroll_owner_id == gw->scroll_owner_id) {
       gw->group_owner_id = win->active_group_id;
     }
   }
@@ -973,14 +977,21 @@ int32_t mylang_gui_add_splitter(void* wp, int32_t vertical, int32_t pos,
   gw->split_init_pos = init_pos;
 #ifdef _WIN32
   if (win->hwnd) {
+    HWND parent_hwnd = win->hwnd;
+    if (gw->scroll_owner_id > 0) {
+      GuiWidget* sp_owner = gui_find_widget(win, gw->scroll_owner_id);
+      if (sp_owner && sp_owner->hwnd) parent_hwnd = sp_owner->hwnd;
+    }
+    DWORD st = WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS;
+    if (!gw->visible) st &= ~(DWORD)WS_VISIBLE;
     int32_t bx = gw->split_vertical ? (gw->x + init_pos) : gw->x;
     int32_t by = gw->split_vertical ? gw->y : (gw->y + init_pos);
     int32_t bw = gw->split_vertical ? GUI_SPLIT_BAR : gw->w;
     int32_t bh = gw->split_vertical ? gw->h : GUI_SPLIT_BAR;
     gw->hwnd = CreateWindowExW(
-        0, L"MylangSplitterBar", L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+        0, L"MylangSplitterBar", L"", st,
         gui_scale(win, bx), gui_scale(win, by), gui_scale(win, bw),
-        gui_scale(win, bh), win->hwnd, (HMENU)(intptr_t)gw->id,
+        gui_scale(win, bh), parent_hwnd, (HMENU)(intptr_t)gw->id,
         GetModuleHandleW(NULL), NULL);
   }
 #endif

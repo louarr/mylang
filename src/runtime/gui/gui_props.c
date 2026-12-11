@@ -510,6 +510,11 @@ void mylang_gui_widget_set_enabled(void* wp, int32_t id, int32_t enabled) {
 #endif
 }
 
+int32_t mylang_gui_widget_is_enabled(void* wp, int32_t id) {
+  GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
+  return w ? w->enabled : 0;
+}
+
 void mylang_gui_widget_set_visible(void* wp, int32_t id, int32_t visible) {
   GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
   if (!w) return;

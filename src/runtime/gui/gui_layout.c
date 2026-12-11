@@ -184,7 +184,8 @@ static void gui_layout_scroll_pass(MylangGuiWindow* win, GuiWidget* sw,
     rh[i] = gw->h;
     if (gw->scroll_owner_id != sw->id) continue;
     child_count++;
-    if (gw->group_owner_id == 0 && gw->stretch && gw->row_id == 0) {
+    if (gw->split_owner_id == 0 && gw->tab_owner_id == 0 &&
+        gw->group_owner_id == 0 && gw->stretch && gw->row_id == 0) {
       rw[i] = right_edge - rx[i];
       if (rw[i] < 40) rw[i] = 40;
     }
@@ -193,11 +194,112 @@ static void gui_layout_scroll_pass(MylangGuiWindow* win, GuiWidget* sw,
   }
   for (int32_t i = 0; i < win->w_len; ++i) {
     GuiWidget* first = &win->widgets[i];
-    if (first->scroll_owner_id != sw->id || first->group_owner_id != 0 ||
+    if (first->scroll_owner_id != sw->id || first->split_owner_id != 0 ||
+        first->tab_owner_id != 0 || first->group_owner_id != 0 ||
         first->row_id <= 0 || row_done[i]) {
       continue;
     }
     gui_layout_flex_row(win, i, pad, right_edge, rx, rw, row_done);
+  }
+  /* Split-pane children inside the scroll pane. */
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* gw = &win->widgets[i];
+    if (gw->scroll_owner_id != sw->id || gw->split_owner_id <= 0 ||
+        gw->tab_owner_id > 0 || gw->group_owner_id > 0) {
+      continue;
+    }
+    GuiWidget* sp = gui_find_widget(win, gw->split_owner_id);
+    if (!sp) continue;
+    int32_t s = (int32_t)(sp - win->widgets);
+    int32_t span = sp->split_vertical ? rw[s] : rh[s];
+    int32_t eff_pos = gui_clamp_split_pos(sp, sp->value, span);
+    int32_t dx = 0, dy = 0, s_right = right_edge, s_bottom = ry[s] + rh[s];
+    if (gw->split_pane == 0) {
+      dx = rx[s] - sp->x;
+      dy = ry[s] - sp->y;
+      if (sp->split_vertical) {
+        s_right = rx[s] + eff_pos - GUI_SPLIT_GAP;
+      } else {
+        s_right = rx[s] + rw[s];
+        s_bottom = ry[s] + eff_pos - GUI_SPLIT_GAP;
+      }
+    } else {
+      if (sp->split_vertical) {
+        dx = (rx[s] - sp->x) + (eff_pos - sp->split_init_pos);
+        dy = ry[s] - sp->y;
+      } else {
+        dx = rx[s] - sp->x;
+        dy = (ry[s] - sp->y) + (eff_pos - sp->split_init_pos);
+      }
+      s_right = rx[s] + rw[s];
+    }
+    rx[i] = gw->x + dx;
+    ry[i] = gw->y + dy;
+    if (gw->stretch && gw->row_id == 0) {
+      rw[i] = s_right - rx[i];
+      if (rw[i] < 40) rw[i] = 40;
+    }
+    if (gw->stretch_h) {
+      rh[i] = s_bottom - ry[i];
+      if (rh[i] < 32) rh[i] = 32;
+    }
+  }
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* first = &win->widgets[i];
+    if (first->scroll_owner_id != sw->id || first->split_owner_id <= 0 ||
+        first->tab_owner_id > 0 || first->group_owner_id > 0 ||
+        first->row_id <= 0 || row_done[i]) {
+      continue;
+    }
+    GuiWidget* sp = gui_find_widget(win, first->split_owner_id);
+    if (!sp) continue;
+    int32_t s = (int32_t)(sp - win->widgets);
+    int32_t span = sp->split_vertical ? rw[s] : rh[s];
+    int32_t eff_pos = gui_clamp_split_pos(sp, sp->value, span);
+    int32_t s_left = rx[s], s_right = rx[s] + rw[s];
+    if (sp->split_vertical) {
+      if (first->split_pane == 0) {
+        s_right = rx[s] + eff_pos - GUI_SPLIT_GAP;
+      } else {
+        s_left = rx[s] + eff_pos + GUI_SPLIT_BAR + GUI_SPLIT_GAP;
+      }
+    }
+    gui_layout_flex_row(win, i, s_left, s_right, rx, rw, row_done);
+  }
+  /* Tab-owned children inside the scroll pane. */
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* gw = &win->widgets[i];
+    if (gw->scroll_owner_id != sw->id || gw->tab_owner_id <= 0 ||
+        gw->group_owner_id > 0) {
+      continue;
+    }
+    GuiWidget* tw = gui_find_widget(win, gw->tab_owner_id);
+    if (!tw) continue;
+    int32_t t = (int32_t)(tw - win->widgets);
+    rx[i] = gw->x + (rx[t] - tw->x);
+    ry[i] = gw->y + (ry[t] - tw->y);
+    int32_t t_right = rx[t] + rw[t] - 12;
+    int32_t t_bottom = ry[t] + rh[t] - 12;
+    if (gw->stretch && gw->row_id == 0) {
+      rw[i] = t_right - rx[i];
+      if (rw[i] < 40) rw[i] = 40;
+    }
+    if (gw->stretch_h) {
+      rh[i] = t_bottom - ry[i];
+      if (rh[i] < 32) rh[i] = 32;
+    }
+  }
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* first = &win->widgets[i];
+    if (first->scroll_owner_id != sw->id || first->tab_owner_id <= 0 ||
+        first->group_owner_id > 0 || first->row_id <= 0 || row_done[i]) {
+      continue;
+    }
+    GuiWidget* tw = gui_find_widget(win, first->tab_owner_id);
+    if (!tw) continue;
+    int32_t t = (int32_t)(tw - win->widgets);
+    gui_layout_flex_row(win, i, rx[t] + 12, rx[t] + rw[t] - 12, rx, rw,
+                        row_done);
   }
   /* Grouped children inside the scroll pane stretch/flex within their group. */
   for (int32_t i = 0; i < win->w_len; ++i) {
@@ -206,6 +308,8 @@ static void gui_layout_scroll_pass(MylangGuiWindow* win, GuiWidget* sw,
     GuiWidget* grp = gui_find_widget(win, gw->group_owner_id);
     if (!grp) continue;
     int32_t gi = (int32_t)(grp - win->widgets);
+    rx[i] = gw->x + (rx[gi] - grp->x);
+    ry[i] = gw->y + (ry[gi] - grp->y);
     int32_t g_right = rx[gi] + rw[gi] - 12;
     if (gw->stretch && gw->row_id == 0) {
       rw[i] = g_right - rx[i];
@@ -285,11 +389,23 @@ static void gui_relayout_scroll_children(MylangGuiWindow* win, GuiWidget* sw) {
     for (int32_t i = 0; i < win->w_len; ++i) {
       GuiWidget* gw = &win->widgets[i];
       if (gw->scroll_owner_id != sw->id || !gw->hwnd) continue;
-      int32_t win32_h = (gw->kind == GUI_W_SELECT) ? (rh[i] + 180) : rh[i];
-      int sx = gui_scale(win, rx[i]);
-      int sy = gui_scale(win, ry[i] - sw->scroll_y);
-      int sw_px = gui_scale(win, rw[i]);
-      int sh_px = gui_scale(win, win32_h);
+      int sx, sy, sw_px, sh_px;
+      if (gw->kind == GUI_W_SPLITTER) {
+        int32_t span = gw->split_vertical ? rw[i] : rh[i];
+        gw->split_last_span = span;
+        int32_t eff_pos = gui_clamp_split_pos(gw, gw->value, span);
+        sx = gui_scale(win, gw->split_vertical ? (rx[i] + eff_pos) : rx[i]);
+        sy = gui_scale(win, (gw->split_vertical ? ry[i] : (ry[i] + eff_pos)) -
+                                sw->scroll_y);
+        sw_px = gui_scale(win, gw->split_vertical ? GUI_SPLIT_BAR : rw[i]);
+        sh_px = gui_scale(win, gw->split_vertical ? rh[i] : GUI_SPLIT_BAR);
+      } else {
+        int32_t win32_h = (gw->kind == GUI_W_SELECT) ? (rh[i] + 180) : rh[i];
+        sx = gui_scale(win, rx[i]);
+        sy = gui_scale(win, ry[i] - sw->scroll_y);
+        sw_px = gui_scale(win, rw[i]);
+        sh_px = gui_scale(win, win32_h);
+      }
       if (hdwp) {
         hdwp = DeferWindowPos(hdwp, gw->hwnd, NULL, sx, sy, sw_px, sh_px,
                               SWP_NOZORDER | SWP_NOACTIVATE);
@@ -378,8 +494,8 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
   /* Pass 3: split-pane standalone widgets (using final Splitter bounds). */
   for (int32_t i = 0; i < win->w_len; ++i) {
     GuiWidget* gw = &win->widgets[i];
-    if (gw->split_owner_id <= 0 || gw->tab_owner_id > 0 ||
-        gw->group_owner_id > 0) {
+    if (gw->scroll_owner_id > 0 || gw->split_owner_id <= 0 ||
+        gw->tab_owner_id > 0 || gw->group_owner_id > 0) {
       continue;
     }
     int32_t right_edge = client_w - win->pad;
@@ -430,8 +546,9 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
   /* Pass 4: split-pane flex rows. */
   for (int32_t i = 0; i < win->w_len; ++i) {
     GuiWidget* first = &win->widgets[i];
-    if (first->split_owner_id <= 0 || first->tab_owner_id > 0 ||
-        first->group_owner_id > 0 || first->row_id <= 0 || row_done[i]) {
+    if (first->scroll_owner_id > 0 || first->split_owner_id <= 0 ||
+        first->tab_owner_id > 0 || first->group_owner_id > 0 ||
+        first->row_id <= 0 || row_done[i]) {
       continue;
     }
     int32_t left_edge = win->pad;
@@ -462,7 +579,10 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
   /* Pass 5: tab-owned non-group standalone widgets (using final TabControl bounds). */
   for (int32_t i = 0; i < win->w_len; ++i) {
     GuiWidget* gw = &win->widgets[i];
-    if (gw->tab_owner_id <= 0 || gw->group_owner_id > 0) continue;
+    if (gw->scroll_owner_id > 0 || gw->tab_owner_id <= 0 ||
+        gw->group_owner_id > 0) {
+      continue;
+    }
     int32_t right_edge = client_w - win->pad;
     int32_t bottom_edge = avail_h - win->pad;
     int32_t tab_dx = 0;
@@ -491,8 +611,8 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
   /* Pass 6: tab-owned non-group flex rows. */
   for (int32_t i = 0; i < win->w_len; ++i) {
     GuiWidget* first = &win->widgets[i];
-    if (first->tab_owner_id <= 0 || first->group_owner_id > 0 ||
-        first->row_id <= 0 || row_done[i]) {
+    if (first->scroll_owner_id > 0 || first->tab_owner_id <= 0 ||
+        first->group_owner_id > 0 || first->row_id <= 0 || row_done[i]) {
       continue;
     }
     int32_t left_edge = win->pad;
@@ -510,7 +630,7 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
   /* Pass 7: group-owned standalone widgets (using final GroupBox bounds). */
   for (int32_t i = 0; i < win->w_len; ++i) {
     GuiWidget* gw = &win->widgets[i];
-    if (gw->group_owner_id <= 0) continue;
+    if (gw->scroll_owner_id > 0 || gw->group_owner_id <= 0) continue;
     int32_t right_edge = client_w - win->pad;
     int32_t bottom_edge = avail_h - win->pad;
     int32_t grp_dx = 0;
@@ -539,7 +659,10 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
   /* Pass 8: group-owned flex rows. */
   for (int32_t i = 0; i < win->w_len; ++i) {
     GuiWidget* first = &win->widgets[i];
-    if (first->group_owner_id <= 0 || first->row_id <= 0 || row_done[i]) continue;
+    if (first->scroll_owner_id > 0 || first->group_owner_id <= 0 ||
+        first->row_id <= 0 || row_done[i]) {
+      continue;
+    }
     int32_t left_edge = win->pad;
     int32_t right_edge = client_w - win->pad;
     for (int32_t g = 0; g < win->w_len; ++g) {

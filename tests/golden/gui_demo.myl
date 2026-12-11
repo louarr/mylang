@@ -171,7 +171,24 @@ def main() -> int
   let _sc2 = win.label("Row 2", width: 170, height: 36)
   let _sc3 = win.label("Row 3", width: 170, height: 36)
   win.end_group()
+  let sc_tabs = win.tabs(["S0", "S1"], width: 200, height: 70, stretch: true)
+  win.begin_tab(sc_tabs, 0)
+  let sc_t0 = win.label("Tab 0", width: 120, height: 20)
+  win.end_tab()
+  win.begin_tab(sc_tabs, 1)
+  let sc_t1 = win.label("Tab 1", width: 120, height: 20)
+  win.end_tab()
+  let sc_sp = win.splitter(vertical: true, pos: 90, min_first: 40, min_second: 40, width: 200, height: 44, stretch: true)
+  win.begin_pane(sc_sp, 0)
+  let _sc_p0 = win.label("P0", width: 60, height: 20)
+  win.end_pane()
+  win.begin_pane(sc_sp, 1)
+  let _sc_p1 = win.label("P1", width: 60, height: 20)
+  win.end_pane()
   win.end_scroll()
+  let sc_tab_vis = f"{sc_t0.is_visible()}/{sc_t1.is_visible()}"
+  sc_tabs.set_selected(1)
+  let sc_tab_vis2 = f"{sc_t0.is_visible()}/{sc_t1.is_visible()}"
   let sc_h = sc_pane.scroll_content_height()
   sc_pane.set_scroll_y(9999)
   let sc_y = sc_pane.scroll_y()
@@ -243,7 +260,7 @@ def main() -> int
   print(f"status={win.status()} size={win.width()}x{win.height()} ticks={ticks[0]} extra={extra[0]},{extra[1]},{extra[2]},{extra[3]} sc={sc_hits[0]} drop={drop_count[0]}:{drop_log[0]} clip={clip_ok}:{clip_val}/{clip_after} mi={m_en_off}/{m_chk}/{m_lbl}")
   print(f"tree=nodes:{tree.item_count()} sel:{tree.selected_text()} parent:{tree.node_parent(n_gui)} children:{tree.node_child_count(n_root)} exp:{tree.is_expanded(n_root)} ev:{tree_ev[0]},{tree_ev[1]}")
   print(f"grid=cols:{grid.column_count()} rows:{grid.row_count()} sel:{grid.selected()}/{grid.selected_text()} cell:{grid.cell(1, 2)} num:{num_order} ev:{grid_ev[0]},{grid_ev[1]}")
-  print(f"tabs=sel:{tabs.selected()}/{tabs.selected_text()} vis:{tab_vis_before}->{tab_vis_after} ev:{tab_changes[0]} split:{split_clamped}->{split.value()}({split_changes[0]}) scroll:{sc_y}/{sc_h}")
+  print(f"tabs=sel:{tabs.selected()}/{tabs.selected_text()} vis:{tab_vis_before}->{tab_vis_after} ev:{tab_changes[0]} split:{split_clamped}->{split.value()}({split_changes[0]}) scroll:{sc_y}/{sc_h}({sc_tab_vis}->{sc_tab_vis2})")
   grid.remove_row(0)
   let after_rm = grid.row_count()
   grid.clear_items()
@@ -251,7 +268,9 @@ def main() -> int
   print(f"cleared=tree:{tree.item_count()} grid_rm:{after_rm} grid:{grid.row_count()}")
 
   # Disable button: click should be ignored
+  let en_before = inc_btn.is_enabled()
   inc_btn.set_enabled(false)
+  let en_after = inc_btn.is_enabled()
   inc_btn.click()
   reset_btn.click()
 
@@ -264,7 +283,7 @@ def main() -> int
   win.request_close()
   win.request_close()
   win.run()
-  print(f"after_reset={lbl.text()} clicks={clicks[0]} close_attempts={close_attempts[0]}")
+  print(f"after_reset={lbl.text()} clicks={clicks[0]} en={en_before}->{en_after} close_attempts={close_attempts[0]}")
 
   return 0
 end

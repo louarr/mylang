@@ -479,6 +479,10 @@ static LRESULT CALLBACK mylang_gui_splitter_wndproc(HWND hwnd, UINT msg,
   MylangGuiWindow* win =
       parent ? (MylangGuiWindow*)GetWindowLongPtrW(parent, GWLP_USERDATA)
              : NULL;
+  if (!win && parent) {
+    HWND gp = GetParent(parent);
+    if (gp) win = (MylangGuiWindow*)GetWindowLongPtrW(gp, GWLP_USERDATA);
+  }
   GuiWidget* sw = win ? gui_find_by_hwnd(win, hwnd) : NULL;
 
   if (msg == WM_SETCURSOR && sw) {

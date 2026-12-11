@@ -292,7 +292,11 @@ void mylang_gui_begin_tab(void* wp, int32_t tab_id, int32_t page_idx) {
   GuiWidget* tw = gui_find_widget(win, tab_id);
   if (!win || !tw || tw->kind != GUI_W_TABS) return;
   if (win->in_row) mylang_gui_end_row(wp);
-  if (win->active_scroll_id > 0) mylang_gui_end_scroll(wp);
+  if (win->active_scroll_id > 0 && tw->scroll_owner_id != win->active_scroll_id) {
+    mylang_gui_end_scroll(wp);
+    tw = gui_find_widget(win, tab_id);
+    if (!tw) return;
+  }
   if (win->active_group_id > 0) mylang_gui_end_group(wp);
   if (win->active_tab_id == 0) {
     win->saved_pad = win->pad;
@@ -308,7 +312,11 @@ void mylang_gui_end_tab(void* wp) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   if (!win || win->active_tab_id == 0) return;
   if (win->in_row) mylang_gui_end_row(wp);
-  if (win->active_scroll_id > 0) mylang_gui_end_scroll(wp);
+  GuiWidget* tw = gui_find_widget(win, win->active_tab_id);
+  if (win->active_scroll_id > 0 &&
+      (!tw || tw->scroll_owner_id != win->active_scroll_id)) {
+    mylang_gui_end_scroll(wp);
+  }
   if (win->active_group_id > 0) mylang_gui_end_group(wp);
   win->pad = win->saved_pad;
   win->cursor_y = win->saved_cursor_y;
@@ -322,9 +330,18 @@ void mylang_gui_begin_pane(void* wp, int32_t split_id, int32_t pane_idx) {
   if (!win || !sw || sw->kind != GUI_W_SPLITTER) return;
   if (pane_idx != 0 && pane_idx != 1) return;
   if (win->in_row) mylang_gui_end_row(wp);
-  if (win->active_scroll_id > 0) mylang_gui_end_scroll(wp);
+  if (win->active_scroll_id > 0 && sw->scroll_owner_id != win->active_scroll_id) {
+    mylang_gui_end_scroll(wp);
+    sw = gui_find_widget(win, split_id);
+    if (!sw) return;
+  }
   if (win->active_group_id > 0) mylang_gui_end_group(wp);
-  if (win->active_tab_id > 0) mylang_gui_end_tab(wp);
+  if (win->active_tab_id > 0) {
+    GuiWidget* tw = gui_find_widget(win, win->active_tab_id);
+    if (!tw || tw->scroll_owner_id == sw->scroll_owner_id) {
+      mylang_gui_end_tab(wp);
+    }
+  }
   if (win->active_split_id == 0) {
     win->split_saved_pad = win->pad;
     win->split_saved_cursor_y = win->cursor_y;
@@ -347,9 +364,18 @@ void mylang_gui_end_pane(void* wp) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   if (!win || win->active_split_id == 0) return;
   if (win->in_row) mylang_gui_end_row(wp);
-  if (win->active_scroll_id > 0) mylang_gui_end_scroll(wp);
+  GuiWidget* sw = gui_find_widget(win, win->active_split_id);
+  if (win->active_scroll_id > 0 &&
+      (!sw || sw->scroll_owner_id != win->active_scroll_id)) {
+    mylang_gui_end_scroll(wp);
+  }
   if (win->active_group_id > 0) mylang_gui_end_group(wp);
-  if (win->active_tab_id > 0) mylang_gui_end_tab(wp);
+  if (win->active_tab_id > 0) {
+    GuiWidget* tw = gui_find_widget(win, win->active_tab_id);
+    if (!tw || !sw || tw->scroll_owner_id == sw->scroll_owner_id) {
+      mylang_gui_end_tab(wp);
+    }
+  }
   win->pad = win->split_saved_pad;
   win->cursor_y = win->split_saved_cursor_y;
   win->active_split_id = 0;
@@ -364,6 +390,18 @@ void mylang_gui_end_scroll(void* wp) {
     GuiWidget* grp = gui_find_widget(win, win->active_group_id);
     if (grp && grp->scroll_owner_id == win->active_scroll_id) {
       mylang_gui_end_group(wp);
+    }
+  }
+  if (win->active_tab_id > 0) {
+    GuiWidget* tw = gui_find_widget(win, win->active_tab_id);
+    if (tw && tw->scroll_owner_id == win->active_scroll_id) {
+      mylang_gui_end_tab(wp);
+    }
+  }
+  if (win->active_split_id > 0) {
+    GuiWidget* sp = gui_find_widget(win, win->active_split_id);
+    if (sp && sp->scroll_owner_id == win->active_scroll_id) {
+      mylang_gui_end_pane(wp);
     }
   }
   GuiWidget* sw = gui_find_widget(win, win->active_scroll_id);
