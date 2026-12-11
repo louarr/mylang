@@ -234,6 +234,7 @@ typedef struct {
   HWND hwnd;
   HWND status_hwnd;
   HWND tooltip_hwnd;
+  UINT tooltip_cbsize;
   HMENU hmenu;
   HFONT font;
   int font_owned;
@@ -647,6 +648,49 @@ static HFONT gui_create_font_for_dpi(UINT dpi, int* owned_out) {
   return (HFONT)GetStockObject(DEFAULT_GUI_FONT);
 }
 
+static void gui_layout_flex_row(MylangGuiWindow* win, int32_t start_idx,
+                                int32_t left_edge, int32_t right_edge,
+                                int32_t* rx, int32_t* rw, uint8_t* row_done) {
+  int32_t rid = win->widgets[start_idx].row_id;
+  int32_t rgap = win->widgets[start_idx].row_gap;
+  int32_t count = 0;
+  int32_t stretch_count = 0;
+  int32_t fixed_w = 0;
+  for (int32_t j = start_idx; j < win->w_len; ++j) {
+    if (win->widgets[j].row_id == rid) {
+      row_done[j] = 1;
+      count++;
+      if (win->widgets[j].stretch)
+        stretch_count++;
+      else
+        fixed_w += win->widgets[j].w;
+    }
+  }
+  if (stretch_count > 0 && count > 0) {
+    int32_t total_gaps = (count - 1) * rgap;
+    int32_t avail_w = (right_edge - left_edge) - fixed_w - total_gaps;
+    int32_t flex_w = avail_w / stretch_count;
+    int32_t rem = avail_w - flex_w * stretch_count;
+    if (flex_w < 40) {
+      flex_w = 40;
+      rem = 0;
+    }
+    int32_t cur_x = left_edge;
+    int32_t seen_stretch = 0;
+    for (int32_t j = start_idx; j < win->w_len; ++j) {
+      if (win->widgets[j].row_id != rid) continue;
+      rx[j] = cur_x;
+      if (win->widgets[j].stretch) {
+        seen_stretch++;
+        rw[j] = flex_w + (seen_stretch == stretch_count ? rem : 0);
+      } else {
+        rw[j] = win->widgets[j].w;
+      }
+      cur_x += rw[j] + rgap;
+    }
+  }
+}
+
 static void gui_relayout_widgets(MylangGuiWindow* win) {
   if (!win || !win->hwnd) return;
   if (win->status_hwnd) {
@@ -708,46 +752,8 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
         first->group_owner_id > 0 || first->row_id <= 0 || row_done[i]) {
       continue;
     }
-    int32_t rid = first->row_id;
-    int32_t rgap = first->row_gap;
-    int32_t left_edge = win->pad;
-    int32_t right_edge = client_w - win->pad;
-    int32_t count = 0;
-    int32_t stretch_count = 0;
-    int32_t fixed_w = 0;
-    for (int32_t j = i; j < win->w_len; ++j) {
-      if (win->widgets[j].row_id == rid) {
-        row_done[j] = 1;
-        count++;
-        if (win->widgets[j].stretch)
-          stretch_count++;
-        else
-          fixed_w += win->widgets[j].w;
-      }
-    }
-    if (stretch_count > 0 && count > 0) {
-      int32_t total_gaps = (count - 1) * rgap;
-      int32_t avail_w = (right_edge - left_edge) - fixed_w - total_gaps;
-      int32_t flex_w = avail_w / stretch_count;
-      int32_t rem = avail_w - flex_w * stretch_count;
-      if (flex_w < 40) {
-        flex_w = 40;
-        rem = 0;
-      }
-      int32_t cur_x = left_edge;
-      int32_t seen_stretch = 0;
-      for (int32_t j = i; j < win->w_len; ++j) {
-        if (win->widgets[j].row_id != rid) continue;
-        rx[j] = cur_x;
-        if (win->widgets[j].stretch) {
-          seen_stretch++;
-          rw[j] = flex_w + (seen_stretch == stretch_count ? rem : 0);
-        } else {
-          rw[j] = win->widgets[j].w;
-        }
-        cur_x += rw[j] + rgap;
-      }
-    }
+    gui_layout_flex_row(win, i, win->pad, client_w - win->pad, rx, rw,
+                        row_done);
   }
 
   /* Pass 3: split-pane standalone widgets (using final Splitter bounds). */
@@ -809,8 +815,6 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
         first->group_owner_id > 0 || first->row_id <= 0 || row_done[i]) {
       continue;
     }
-    int32_t rid = first->row_id;
-    int32_t rgap = first->row_gap;
     int32_t left_edge = win->pad;
     int32_t right_edge = client_w - win->pad;
     for (int32_t s = 0; s < win->w_len; ++s) {
@@ -833,42 +837,7 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
         break;
       }
     }
-    int32_t count = 0;
-    int32_t stretch_count = 0;
-    int32_t fixed_w = 0;
-    for (int32_t j = i; j < win->w_len; ++j) {
-      if (win->widgets[j].row_id == rid) {
-        row_done[j] = 1;
-        count++;
-        if (win->widgets[j].stretch)
-          stretch_count++;
-        else
-          fixed_w += win->widgets[j].w;
-      }
-    }
-    if (stretch_count > 0 && count > 0) {
-      int32_t total_gaps = (count - 1) * rgap;
-      int32_t avail_w = (right_edge - left_edge) - fixed_w - total_gaps;
-      int32_t flex_w = avail_w / stretch_count;
-      int32_t rem = avail_w - flex_w * stretch_count;
-      if (flex_w < 40) {
-        flex_w = 40;
-        rem = 0;
-      }
-      int32_t cur_x = left_edge;
-      int32_t seen_stretch = 0;
-      for (int32_t j = i; j < win->w_len; ++j) {
-        if (win->widgets[j].row_id != rid) continue;
-        rx[j] = cur_x;
-        if (win->widgets[j].stretch) {
-          seen_stretch++;
-          rw[j] = flex_w + (seen_stretch == stretch_count ? rem : 0);
-        } else {
-          rw[j] = win->widgets[j].w;
-        }
-        cur_x += rw[j] + rgap;
-      }
-    }
+    gui_layout_flex_row(win, i, left_edge, right_edge, rx, rw, row_done);
   }
 
   /* Pass 5: tab-owned non-group standalone widgets (using final TabControl bounds). */
@@ -907,8 +876,6 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
         first->row_id <= 0 || row_done[i]) {
       continue;
     }
-    int32_t rid = first->row_id;
-    int32_t rgap = first->row_gap;
     int32_t left_edge = win->pad;
     int32_t right_edge = client_w - win->pad;
     for (int32_t t = 0; t < win->w_len; ++t) {
@@ -918,42 +885,7 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
         break;
       }
     }
-    int32_t count = 0;
-    int32_t stretch_count = 0;
-    int32_t fixed_w = 0;
-    for (int32_t j = i; j < win->w_len; ++j) {
-      if (win->widgets[j].row_id == rid) {
-        row_done[j] = 1;
-        count++;
-        if (win->widgets[j].stretch)
-          stretch_count++;
-        else
-          fixed_w += win->widgets[j].w;
-      }
-    }
-    if (stretch_count > 0 && count > 0) {
-      int32_t total_gaps = (count - 1) * rgap;
-      int32_t avail_w = (right_edge - left_edge) - fixed_w - total_gaps;
-      int32_t flex_w = avail_w / stretch_count;
-      int32_t rem = avail_w - flex_w * stretch_count;
-      if (flex_w < 40) {
-        flex_w = 40;
-        rem = 0;
-      }
-      int32_t cur_x = left_edge;
-      int32_t seen_stretch = 0;
-      for (int32_t j = i; j < win->w_len; ++j) {
-        if (win->widgets[j].row_id != rid) continue;
-        rx[j] = cur_x;
-        if (win->widgets[j].stretch) {
-          seen_stretch++;
-          rw[j] = flex_w + (seen_stretch == stretch_count ? rem : 0);
-        } else {
-          rw[j] = win->widgets[j].w;
-        }
-        cur_x += rw[j] + rgap;
-      }
-    }
+    gui_layout_flex_row(win, i, left_edge, right_edge, rx, rw, row_done);
   }
 
   /* Pass 7: group-owned standalone widgets (using final GroupBox bounds). */
@@ -989,8 +921,6 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
   for (int32_t i = 0; i < win->w_len; ++i) {
     GuiWidget* first = &win->widgets[i];
     if (first->group_owner_id <= 0 || first->row_id <= 0 || row_done[i]) continue;
-    int32_t rid = first->row_id;
-    int32_t rgap = first->row_gap;
     int32_t left_edge = win->pad;
     int32_t right_edge = client_w - win->pad;
     for (int32_t g = 0; g < win->w_len; ++g) {
@@ -1000,42 +930,7 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
         break;
       }
     }
-    int32_t count = 0;
-    int32_t stretch_count = 0;
-    int32_t fixed_w = 0;
-    for (int32_t j = i; j < win->w_len; ++j) {
-      if (win->widgets[j].row_id == rid) {
-        row_done[j] = 1;
-        count++;
-        if (win->widgets[j].stretch)
-          stretch_count++;
-        else
-          fixed_w += win->widgets[j].w;
-      }
-    }
-    if (stretch_count > 0 && count > 0) {
-      int32_t total_gaps = (count - 1) * rgap;
-      int32_t avail_w = (right_edge - left_edge) - fixed_w - total_gaps;
-      int32_t flex_w = avail_w / stretch_count;
-      int32_t rem = avail_w - flex_w * stretch_count;
-      if (flex_w < 40) {
-        flex_w = 40;
-        rem = 0;
-      }
-      int32_t cur_x = left_edge;
-      int32_t seen_stretch = 0;
-      for (int32_t j = i; j < win->w_len; ++j) {
-        if (win->widgets[j].row_id != rid) continue;
-        rx[j] = cur_x;
-        if (win->widgets[j].stretch) {
-          seen_stretch++;
-          rw[j] = flex_w + (seen_stretch == stretch_count ? rem : 0);
-        } else {
-          rw[j] = win->widgets[j].w;
-        }
-        cur_x += rw[j] + rgap;
-      }
-    }
+    gui_layout_flex_row(win, i, left_edge, right_edge, rx, rw, row_done);
   }
 
   int32_t hwnd_count = 0;
@@ -1417,6 +1312,8 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
       win->closed = 1;
       win->hwnd = NULL;
       win->status_hwnd = NULL;
+      win->tooltip_hwnd = NULL;
+      win->tooltip_cbsize = 0;
     }
     if (g_gui_open_windows > 0) g_gui_open_windows--;
     if (g_gui_open_windows == 0) PostQuitMessage(0);
@@ -1964,6 +1861,12 @@ int32_t mylang_gui_add_context_item(void* wp, int32_t widget_id,
   int32_t item_id = win->next_id++;
 #ifdef _WIN32
   if (win->hwnd) {
+    if (gw->kind == GUI_W_LABEL && gw->hwnd) {
+      LONG_PTR st = GetWindowLongPtrW(gw->hwnd, GWL_STYLE);
+      if (!(st & SS_NOTIFY)) {
+        SetWindowLongPtrW(gw->hwnd, GWL_STYLE, st | SS_NOTIFY);
+      }
+    }
     if (!gw->hctx_menu) gw->hctx_menu = CreatePopupMenu();
     if (gw->hctx_menu) {
       wchar_t* wl = gui_utf8_to_wide(label ? label : "");
@@ -3154,7 +3057,7 @@ void mylang_gui_widget_set_tooltip(void* wp, int32_t id, const char* text) {
     if (w->has_tooltip && win->tooltip_hwnd) {
       TOOLINFOW ti;
       memset(&ti, 0, sizeof(ti));
-      ti.cbSize = sizeof(ti);
+      ti.cbSize = win->tooltip_cbsize ? win->tooltip_cbsize : (UINT)sizeof(ti);
       ti.hwnd = win->hwnd;
       ti.uId = (UINT_PTR)w->hwnd;
       SendMessageW(win->tooltip_hwnd, TTM_DELTOOLW, 0, (LPARAM)&ti);
@@ -3182,7 +3085,7 @@ void mylang_gui_widget_set_tooltip(void* wp, int32_t id, const char* text) {
   wchar_t* wt = gui_utf8_to_wide(w->tooltip);
   TOOLINFOW ti;
   memset(&ti, 0, sizeof(ti));
-  ti.cbSize = sizeof(ti);
+  ti.cbSize = win->tooltip_cbsize ? win->tooltip_cbsize : (UINT)sizeof(ti);
   ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
   ti.hwnd = win->hwnd;
   ti.uId = (UINT_PTR)w->hwnd;
@@ -3190,11 +3093,16 @@ void mylang_gui_widget_set_tooltip(void* wp, int32_t id, const char* text) {
   if (w->has_tooltip) {
     SendMessageW(win->tooltip_hwnd, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti);
   } else {
-    if (!SendMessageW(win->tooltip_hwnd, TTM_ADDTOOLW, 0, (LPARAM)&ti)) {
+    if (SendMessageW(win->tooltip_hwnd, TTM_ADDTOOLW, 0, (LPARAM)&ti)) {
+      win->tooltip_cbsize = ti.cbSize;
+      w->has_tooltip = 1;
+    } else if (ti.cbSize == (UINT)sizeof(ti)) {
       ti.cbSize = (UINT)(sizeof(ti) - sizeof(void*));
-      SendMessageW(win->tooltip_hwnd, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+      if (SendMessageW(win->tooltip_hwnd, TTM_ADDTOOLW, 0, (LPARAM)&ti)) {
+        win->tooltip_cbsize = ti.cbSize;
+        w->has_tooltip = 1;
+      }
     }
-    w->has_tooltip = 1;
   }
   mylang_free(wt);
 #endif

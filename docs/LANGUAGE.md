@@ -559,6 +559,14 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.38.1
+
+- Hardened `lib.gui` Win32 runtime (`src/runtime/mylang_gui.c`):
+  - Cleared `win->tooltip_hwnd` and `win->tooltip_cbsize` in `WM_DESTROY` to prevent dangling handle access after window teardown
+  - Cached the accepted `TOOLINFOW.cbSize` (`win->tooltip_cbsize`) so `TTM_ADDTOOLW`, `TTM_UPDATETIPTEXTW`, and `TTM_DELTOOLW` work reliably under both ComCtl32 v5 (`mylangc run`) and v6 (`mylangc build --gui`)
+  - Enabled `SS_NOTIFY` automatically when attaching right-click context menus to `Label` widgets
+  - Deduplicated Passes 2, 4, 6, and 8 in `gui_relayout_widgets` via `gui_layout_flex_row(...)`
+
 ### 0.38.0
 
 - Added **per-widget Tooltip Colors** to `lib.gui` (`src/runtime/mylang_gui.c`, `lib/gui.myl`):
