@@ -161,6 +161,15 @@ extern def raw_canvas_count as "mylang_gui_canvas_count"(win: ptr, id: int) -> i
 extern def raw_canvas_mouse_x as "mylang_gui_canvas_mouse_x"(win: ptr, id: int) -> int
 extern def raw_canvas_mouse_y as "mylang_gui_canvas_mouse_y"(win: ptr, id: int) -> int
 extern def raw_canvas_mouse_down as "mylang_gui_canvas_mouse_down"(win: ptr, id: int) -> bool
+extern def raw_canvas_set_interactive as "mylang_gui_canvas_set_interactive"(win: ptr, id: int, enabled: bool) -> void
+extern def raw_canvas_set_view as "mylang_gui_canvas_set_view"(win: ptr, id: int, pan_x: float, pan_y: float, zoom: float) -> void
+extern def raw_canvas_reset_view as "mylang_gui_canvas_reset_view"(win: ptr, id: int) -> void
+extern def raw_canvas_pan_x as "mylang_gui_canvas_pan_x"(win: ptr, id: int) -> float
+extern def raw_canvas_pan_y as "mylang_gui_canvas_pan_y"(win: ptr, id: int) -> float
+extern def raw_canvas_zoom as "mylang_gui_canvas_zoom"(win: ptr, id: int) -> float
+extern def raw_canvas_world_x as "mylang_gui_canvas_world_x"(win: ptr, id: int) -> float
+extern def raw_canvas_world_y as "mylang_gui_canvas_world_y"(win: ptr, id: int) -> float
+extern def raw_canvas_sim_wheel as "mylang_gui_canvas_sim_wheel"(win: ptr, id: int, x: int, y: int, delta: int) -> void
 extern def raw_canvas_set_mouse_handlers as "mylang_gui_canvas_set_mouse_handlers"(win: ptr, id: int, has_move: int, has_up: int) -> void
 extern def raw_canvas_sim_mouse as "mylang_gui_canvas_sim_mouse"(win: ptr, id: int, x: int, y: int, kind: int) -> void
 extern def raw_canvas_set_line_dash as "mylang_gui_canvas_set_line_dash"(win: ptr, id: int, style: str) -> void
@@ -792,6 +801,7 @@ def Window.canvas(
   y: int = -1,
   stretch: bool = false,
   stretch_h: bool = false,
+  interactive: bool = false,
 ) -> Widget
   let id = raw_add_canvas(self.handle, bg, x, y, width, height)
   if stretch
@@ -799,6 +809,9 @@ def Window.canvas(
   end
   if stretch_h
     raw_set_stretch_h(self.handle, id, true)
+  end
+  if interactive
+    raw_canvas_set_interactive(self.handle, id, true)
   end
   return Widget(self.handle, id)
 end
@@ -1269,6 +1282,42 @@ end
 
 def Widget.mouse_down(self) -> bool
   return raw_canvas_mouse_down(self.win, self.id)
+end
+
+def Widget.set_interactive(self, enabled: bool = true) -> void
+  raw_canvas_set_interactive(self.win, self.id, enabled)
+end
+
+def Widget.set_view(self, pan_x: float, pan_y: float, zoom: float = 1.0) -> void
+  raw_canvas_set_view(self.win, self.id, pan_x, pan_y, zoom)
+end
+
+def Widget.reset_view(self) -> void
+  raw_canvas_reset_view(self.win, self.id)
+end
+
+def Widget.pan_x(self) -> float
+  return raw_canvas_pan_x(self.win, self.id)
+end
+
+def Widget.pan_y(self) -> float
+  return raw_canvas_pan_y(self.win, self.id)
+end
+
+def Widget.zoom(self) -> float
+  return raw_canvas_zoom(self.win, self.id)
+end
+
+def Widget.world_x(self) -> float
+  return raw_canvas_world_x(self.win, self.id)
+end
+
+def Widget.world_y(self) -> float
+  return raw_canvas_world_y(self.win, self.id)
+end
+
+def Widget.simulate_wheel(self, x: int, y: int, delta: int = 120) -> void
+  raw_canvas_sim_wheel(self.win, self.id, x, y, delta)
 end
 
 def Widget.simulate_mouse(self, x: int, y: int, kind: int = 0) -> void

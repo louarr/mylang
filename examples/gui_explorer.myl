@@ -154,11 +154,12 @@ def main() -> int
   # --- Tab 4: 2D Vector Canvas Demo ---
   win.begin_tab(tabs, 4)
   win.begin_row(gap: 8)
-  let cv_reset_btn = win.button(text: "Reset Scene", width: 96, height: 26)
-  let cv_clear_btn = win.button(text: "Clear", width: 68, height: 26)
-  let cv_info_lbl = win.label("Click & drag on canvas to draw freehand (or Reset Scene)", width: 320, height: 26, stretch: true, color: "muted")
+  let cv_reset_btn = win.button(text: "Reset Scene", width: 92, height: 26)
+  let cv_view_btn = win.button(text: "Reset View", width: 84, height: 26)
+  let cv_clear_btn = win.button(text: "Clear", width: 60, height: 26)
+  let cv_info_lbl = win.label("Left-drag: draw | Wheel: zoom | Right/Shift-drag: pan", width: 250, height: 26, stretch: true, color: "muted")
   win.end_row()
-  let canvas = win.canvas(width: 506, height: 342, bg: "#FAFAFC", stretch: true, stretch_h: true)
+  let canvas = win.canvas(width: 506, height: 342, bg: "#FAFAFC", stretch: true, stretch_h: true, interactive: true)
   win.end_tab()
 
   # Populate project tree
@@ -421,42 +422,50 @@ def main() -> int
     canvas.draw_text(258.0, 257.0, "Circle, Arc & Points — drag to sketch", color: "#475569", size: 9, italic: true)
   end
   draw_canvas_scene()
-  let cv_last = [-1, -1]
+  let cv_last = [0.0, 0.0]
+  let cv_drawing = [false]
   win.on_click(cv_reset_btn, fn() -> void
+    canvas.reset_view()
     draw_canvas_scene()
-    cv_info_lbl.set_text(f"Scene reset ({canvas.canvas_count()} commands)")
+    cv_info_lbl.set_text(f"Scene & view reset ({canvas.canvas_count()} cmds)")
     last_msg[0] = "Reset 2D canvas demo scene"
+    refresh_status()
+  end)
+  win.on_click(cv_view_btn, fn() -> void
+    canvas.reset_view()
+    cv_info_lbl.set_text("View reset (100% zoom, pan 0,0)")
+    last_msg[0] = "Reset 2D canvas view"
     refresh_status()
   end)
   win.on_click(cv_clear_btn, fn() -> void
     canvas.clear(bg: "#FAFAFC")
-    cv_info_lbl.set_text("Canvas cleared — click & drag to draw")
+    cv_info_lbl.set_text("Canvas cleared — Left-drag to draw, Wheel to zoom, Right-drag to pan")
     last_msg[0] = "Cleared 2D canvas"
     refresh_status()
   end)
   win.on_click(canvas, fn() -> void
-    let mx = canvas.mouse_x()
-    let my = canvas.mouse_y()
-    cv_last[0] = mx
-    cv_last[1] = my
-    canvas.draw_point(float(mx), float(my), color: "#E11D48", size: 4.0)
-    cv_info_lbl.set_text(f"Drawing at ({mx}, {my}) — {canvas.canvas_count()} cmds")
+    let wx = canvas.world_x()
+    let wy = canvas.world_y()
+    cv_last[0] = wx
+    cv_last[1] = wy
+    cv_drawing[0] = true
+    canvas.draw_point(wx, wy, color: "#E11D48", size: 4.0)
+    cv_info_lbl.set_text(f"Drawing ({int(wx)}, {int(wy)}) | Zoom {int(canvas.zoom() * 100.0 + 0.5)}%")
   end)
   win.on_mouse_move(canvas, fn() -> void
-    let mx = canvas.mouse_x()
-    let my = canvas.mouse_y()
-    if canvas.mouse_down() and cv_last[0] >= 0
-      canvas.draw_line(float(cv_last[0]), float(cv_last[1]), float(mx), float(my), color: "#E11D48", width: 2.5)
-      cv_last[0] = mx
-      cv_last[1] = my
-      cv_info_lbl.set_text(f"Drawing ({mx}, {my}) — {canvas.canvas_count()} cmds")
+    let wx = canvas.world_x()
+    let wy = canvas.world_y()
+    if canvas.mouse_down() and cv_drawing[0]
+      canvas.draw_line(cv_last[0], cv_last[1], wx, wy, color: "#E11D48", width: 2.5)
+      cv_last[0] = wx
+      cv_last[1] = wy
+      cv_info_lbl.set_text(f"Drawing ({int(wx)}, {int(wy)}) | Zoom {int(canvas.zoom() * 100.0 + 0.5)}%")
     else
-      cv_info_lbl.set_text(f"Cursor ({mx}, {my}) — drag to sketch")
+      cv_info_lbl.set_text(f"World ({int(wx)}, {int(wy)}) | Zoom {int(canvas.zoom() * 100.0 + 0.5)}%")
     end
   end)
   win.on_mouse_up(canvas, fn() -> void
-    cv_last[0] = -1
-    cv_last[1] = -1
+    cv_drawing[0] = false
     last_msg[0] = f"Stroke finished ({canvas.canvas_count()} cmds)"
     refresh_status()
   end)

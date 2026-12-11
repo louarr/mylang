@@ -59,14 +59,27 @@ typedef struct {
   int32_t mouse_x;
   int32_t mouse_y;
   int32_t mouse_down;
+  int32_t interactive;
+  double pan_x;
+  double pan_y;
+  double zoom;
+  int32_t panning;
+  int32_t pan_moved;
+  int32_t suppress_ctx;
+  int32_t pan_start_x;
+  int32_t pan_start_y;
+  double pan_orig_x;
+  double pan_orig_y;
+#ifdef _WIN32
+  HDC cache_dc;
+  HBITMAP cache_bmp;
+  HGDIOBJ cache_old;
+  int cache_w;
+  int cache_h;
+#endif
 } GuiCanvasState;
 
 #ifdef _WIN32
-static CanvasMat gui_mat_identity(void) {
-  CanvasMat m = {1.0, 0.0, 0.0, 1.0, 0.0, 0.0};
-  return m;
-}
-
 static CanvasMat gui_mat_mul(CanvasMat m, CanvasMat r) {
   CanvasMat o;
   o.a = m.a * r.a + m.c * r.b;
@@ -92,6 +105,20 @@ static void gui_canvas_clear_cmds(GuiCanvasState* cs) {
 void gui_canvas_free(void* ptr) {
   GuiCanvasState* cs = (GuiCanvasState*)ptr;
   if (!cs) return;
+#ifdef _WIN32
+  if (cs->cache_dc && cs->cache_old) {
+    SelectObject(cs->cache_dc, cs->cache_old);
+    cs->cache_old = NULL;
+  }
+  if (cs->cache_bmp) {
+    DeleteObject(cs->cache_bmp);
+    cs->cache_bmp = NULL;
+  }
+  if (cs->cache_dc) {
+    DeleteDC(cs->cache_dc);
+    cs->cache_dc = NULL;
+  }
+#endif
   gui_canvas_clear_cmds(cs);
   mylang_free(cs->cmds);
   mylang_free(cs->staged_x);
@@ -176,13 +203,18 @@ static void gui_canvas_render(MylangGuiWindow* win, GuiWidget* gw,
   HBRUSH bg_br = CreateSolidBrush(gui_rgb_to_colorref(cs->bg_rgb));
   FillRect(hdc, &rc, bg_br);
   DeleteObject(bg_br);
+  SetBkMode(hdc, TRANSPARENT);
 
   double dpi_s = ((win && win->dpi >= 48) ? ((double)win->dpi / 96.0) : 1.0) *
                  (ss > 0.0 ? ss : 1.0);
+  double vz = (cs->zoom > 0.0 && isfinite(cs->zoom)) ? cs->zoom : 1.0;
+  double vpx = isfinite(cs->pan_x) ? cs->pan_x : 0.0;
+  double vpy = isfinite(cs->pan_y) ? cs->pan_y : 0.0;
+  CanvasMat view_mat = {vz, 0.0, 0.0, vz, vpx, vpy};
   CanvasMat stack[GUI_CANVAS_XFORM_STACK_MAX];
   int32_t style_stack[GUI_CANVAS_XFORM_STACK_MAX];
   int32_t sp = 0;
-  CanvasMat cur = gui_mat_identity();
+  CanvasMat cur = view_mat;
   int32_t cur_style = 0;
 
   for (int32_t i = 0; i < cs->cmd_len; ++i) {
@@ -208,7 +240,7 @@ static void gui_canvas_render(MylangGuiWindow* win, GuiWidget* gw,
       continue;
     }
     if (c->kind == CANVAS_CMD_RESET_XFORM) {
-      cur = gui_mat_identity();
+      cur = view_mat;
       continue;
     }
     if (c->kind == CANVAS_CMD_TRANSLATE) {
@@ -231,13 +263,19 @@ static void gui_canvas_render(MylangGuiWindow* win, GuiWidget* gw,
     }
 
     double scale_est = 0.5 * (hypot(cur.a, cur.b) + hypot(cur.c, cur.d));
-    if (scale_est < 0.05) scale_est = 0.05;
-    int pen_w = (int)llround(c->size * scale_est * dpi_s);
+    if (!isfinite(scale_est) || scale_est < 0.05) scale_est = 0.05;
+    if (scale_est > 1000.0) scale_est = 1000.0;
+    double raw_pw = c->size * scale_est * dpi_s;
+    if (!isfinite(raw_pw) || raw_pw < 1.0) raw_pw = 1.0;
+    if (raw_pw > 2000.0) raw_pw = 2000.0;
+    int pen_w = (int)llround(raw_pw);
     if (pen_w < 1) pen_w = 1;
 
     if (c->kind == CANVAS_CMD_POINT) {
       POINT pt = gui_canvas_xform_pt(cur, dpi_s, c->p[0], c->p[1]);
-      int rad = (int)llround(0.5 * c->size * scale_est * dpi_s);
+      double raw_rad = 0.5 * raw_pw;
+      if (raw_rad > 2000.0) raw_rad = 2000.0;
+      int rad = (int)llround(raw_rad);
       COLORREF cr = gui_rgb_to_colorref(c->stroke_rgb);
       if (rad <= 0) {
         SetPixel(hdc, pt.x, pt.y, cr);
@@ -303,15 +341,23 @@ static void gui_canvas_render(MylangGuiWindow* win, GuiWidget* gw,
       enum { CSEG = 8 };
       POINT pts[4 * (CSEG + 1)];
       int npts = 0;
-      double cx_arr[4] = {x + w - rad, x + w - rad, x + rad, x + rad};
-      double cy_arr[4] = {y + rad, y + h - rad, y + h - rad, y + rad};
-      double a0_arr[4] = {-0.5 * GUI_CANVAS_PI, 0.0, 0.5 * GUI_CANVAS_PI, GUI_CANVAS_PI};
-      for (int corner = 0; corner < 4; ++corner) {
-        for (int s = 0; s <= CSEG; ++s) {
-          double ang = a0_arr[corner] + (0.5 * GUI_CANVAS_PI * (double)s) / (double)CSEG;
-          pts[npts++] = gui_canvas_xform_pt(cur, dpi_s,
-                                            cx_arr[corner] + rad * cos(ang),
-                                            cy_arr[corner] + rad * sin(ang));
+      if (rad <= 0.0) {
+        pts[0] = gui_canvas_xform_pt(cur, dpi_s, x, y);
+        pts[1] = gui_canvas_xform_pt(cur, dpi_s, x + w, y);
+        pts[2] = gui_canvas_xform_pt(cur, dpi_s, x + w, y + h);
+        pts[3] = gui_canvas_xform_pt(cur, dpi_s, x, y + h);
+        npts = 4;
+      } else {
+        double cx_arr[4] = {x + w - rad, x + w - rad, x + rad, x + rad};
+        double cy_arr[4] = {y + rad, y + h - rad, y + h - rad, y + rad};
+        double a0_arr[4] = {-0.5 * GUI_CANVAS_PI, 0.0, 0.5 * GUI_CANVAS_PI, GUI_CANVAS_PI};
+        for (int corner = 0; corner < 4; ++corner) {
+          for (int s = 0; s <= CSEG; ++s) {
+            double ang = a0_arr[corner] + (0.5 * GUI_CANVAS_PI * (double)s) / (double)CSEG;
+            pts[npts++] = gui_canvas_xform_pt(cur, dpi_s,
+                                              cx_arr[corner] + rad * cos(ang),
+                                              cy_arr[corner] + rad * sin(ang));
+          }
         }
       }
       HPEN pn = c->has_stroke
@@ -372,6 +418,9 @@ static void gui_canvas_render(MylangGuiWindow* win, GuiWidget* gw,
       if (br) DeleteObject(br);
     } else if (c->kind == CANVAS_CMD_ARC) {
       double cx = c->p[0], cy = c->p[1], rx = c->p[2], ry = c->p[3];
+      if (!isfinite(c->p[5]) || fabs(c->p[5]) < 1e-6 || rx <= 0.0 || ry <= 0.0) {
+        continue;
+      }
       double a0 = c->p[4] * GUI_CANVAS_PI / 180.0;
       double sw = c->p[5] * GUI_CANVAS_PI / 180.0;
       double r1 = hypot(cur.a * rx, cur.b * rx) * dpi_s;
@@ -522,23 +571,37 @@ static LRESULT CALLBACK mylang_gui_canvas_wndproc(HWND hwnd, UINT msg,
       int ss = (w <= 2048 && h <= 2048) ? 2 : 1;
       int bw = w * ss;
       int bh = h * ss;
-      HDC memdc = CreateCompatibleDC(hdc);
-      HBITMAP membmp = CreateCompatibleBitmap(hdc, bw, bh);
-      if (memdc && membmp) {
-        HGDIOBJ old = SelectObject(memdc, membmp);
-        gui_canvas_render(win, gw, cs, memdc, bw, bh, (double)ss);
+      if (!cs->cache_dc || !cs->cache_bmp || cs->cache_w != bw ||
+          cs->cache_h != bh) {
+        if (cs->cache_dc && cs->cache_old) {
+          SelectObject(cs->cache_dc, cs->cache_old);
+          cs->cache_old = NULL;
+        }
+        if (cs->cache_bmp) {
+          DeleteObject(cs->cache_bmp);
+          cs->cache_bmp = NULL;
+        }
+        if (!cs->cache_dc) cs->cache_dc = CreateCompatibleDC(hdc);
+        if (cs->cache_dc) {
+          cs->cache_bmp = CreateCompatibleBitmap(hdc, bw, bh);
+          if (cs->cache_bmp) {
+            cs->cache_old = SelectObject(cs->cache_dc, cs->cache_bmp);
+            cs->cache_w = bw;
+            cs->cache_h = bh;
+          }
+        }
+      }
+      if (cs->cache_dc && cs->cache_bmp) {
+        gui_canvas_render(win, gw, cs, cs->cache_dc, bw, bh, (double)ss);
         if (ss == 1) {
-          BitBlt(hdc, 0, 0, w, h, memdc, 0, 0, SRCCOPY);
+          BitBlt(hdc, 0, 0, w, h, cs->cache_dc, 0, 0, SRCCOPY);
         } else {
           int prev_mode = SetStretchBltMode(hdc, HALFTONE);
           SetBrushOrgEx(hdc, 0, 0, NULL);
-          StretchBlt(hdc, 0, 0, w, h, memdc, 0, 0, bw, bh, SRCCOPY);
+          StretchBlt(hdc, 0, 0, w, h, cs->cache_dc, 0, 0, bw, bh, SRCCOPY);
           SetStretchBltMode(hdc, prev_mode);
         }
-        SelectObject(memdc, old);
       }
-      if (membmp) DeleteObject(membmp);
-      if (memdc) DeleteDC(memdc);
     }
     EndPaint(hwnd, &ps);
     return 0;
@@ -546,10 +609,22 @@ static LRESULT CALLBACK mylang_gui_canvas_wndproc(HWND hwnd, UINT msg,
   if (msg == WM_LBUTTONDOWN && win && gw && cs) {
     int mx = (int)(short)LOWORD(lp);
     int my = (int)(short)HIWORD(lp);
-    cs->mouse_x = gui_unscale(win, mx);
-    cs->mouse_y = gui_unscale(win, my);
-    cs->mouse_down = 1;
+    int lx = gui_unscale(win, mx);
+    int ly = gui_unscale(win, my);
+    cs->mouse_x = lx;
+    cs->mouse_y = ly;
     SetFocus(hwnd);
+    if (cs->interactive && (wp & MK_SHIFT)) {
+      cs->panning = 1;
+      cs->pan_moved = 0;
+      cs->pan_start_x = lx;
+      cs->pan_start_y = ly;
+      cs->pan_orig_x = cs->pan_x;
+      cs->pan_orig_y = cs->pan_y;
+      SetCapture(hwnd);
+      return 0;
+    }
+    cs->mouse_down = 1;
     if (gw->has_mouse_move_handler || gw->has_mouse_up_handler) {
       SetCapture(hwnd);
     }
@@ -561,6 +636,11 @@ static LRESULT CALLBACK mylang_gui_canvas_wndproc(HWND hwnd, UINT msg,
     int my = (int)(short)HIWORD(lp);
     cs->mouse_x = gui_unscale(win, mx);
     cs->mouse_y = gui_unscale(win, my);
+    if (cs->panning) {
+      cs->panning = 0;
+      if (GetCapture() == hwnd) ReleaseCapture();
+      return 0;
+    }
     cs->mouse_down = 0;
     if (GetCapture() == hwnd) ReleaseCapture();
     if (gw->has_mouse_up_handler) {
@@ -568,8 +648,65 @@ static LRESULT CALLBACK mylang_gui_canvas_wndproc(HWND hwnd, UINT msg,
     }
     return 0;
   }
+  if ((msg == WM_MBUTTONDOWN || msg == WM_RBUTTONDOWN) && win && gw && cs &&
+      cs->interactive) {
+    int mx = (int)(short)LOWORD(lp);
+    int my = (int)(short)HIWORD(lp);
+    int lx = gui_unscale(win, mx);
+    int ly = gui_unscale(win, my);
+    cs->mouse_x = lx;
+    cs->mouse_y = ly;
+    cs->panning = 1;
+    cs->pan_moved = 0;
+    cs->pan_start_x = lx;
+    cs->pan_start_y = ly;
+    cs->pan_orig_x = cs->pan_x;
+    cs->pan_orig_y = cs->pan_y;
+    SetFocus(hwnd);
+    SetCapture(hwnd);
+    return 0;
+  }
+  if ((msg == WM_MBUTTONUP || msg == WM_RBUTTONUP) && win && gw && cs) {
+    if (cs->panning) {
+      cs->panning = 0;
+      if (GetCapture() == hwnd) ReleaseCapture();
+      if (msg == WM_RBUTTONUP && cs->pan_moved) {
+        cs->suppress_ctx = 1;
+      }
+      return 0;
+    }
+  }
+  if (msg == WM_MBUTTONDBLCLK && win && gw && cs && cs->interactive) {
+    cs->pan_x = 0.0;
+    cs->pan_y = 0.0;
+    cs->zoom = 1.0;
+    gui_canvas_invalidate(gw);
+    return 0;
+  }
+  if (msg == WM_MOUSEWHEEL && win && gw && cs && cs->interactive) {
+    int delta = (int)(short)HIWORD(wp);
+    if (delta != 0) {
+      POINT pt = {(int)(short)LOWORD(lp), (int)(short)HIWORD(lp)};
+      ScreenToClient(hwnd, &pt);
+      double sx = (double)gui_unscale(win, pt.x);
+      double sy = (double)gui_unscale(win, pt.y);
+      double old_z = cs->zoom > 0.0 ? cs->zoom : 1.0;
+      double steps = (double)delta / 120.0;
+      double new_z = old_z * pow(1.15, steps);
+      if (new_z < 0.1) new_z = 0.1;
+      if (new_z > 20.0) new_z = 20.0;
+      double wx = (sx - cs->pan_x) / old_z;
+      double wy = (sy - cs->pan_y) / old_z;
+      cs->zoom = new_z;
+      cs->pan_x = sx - wx * new_z;
+      cs->pan_y = sy - wy * new_z;
+      gui_canvas_invalidate(gw);
+    }
+    return 0;
+  }
   if (msg == WM_CAPTURECHANGED && cs) {
     cs->mouse_down = 0;
+    cs->panning = 0;
     return 0;
   }
   if (msg == WM_LBUTTONDBLCLK && win && gw && cs) {
@@ -583,14 +720,33 @@ static LRESULT CALLBACK mylang_gui_canvas_wndproc(HWND hwnd, UINT msg,
   if (msg == WM_MOUSEMOVE && win && gw && cs) {
     int mx = (int)(short)LOWORD(lp);
     int my = (int)(short)HIWORD(lp);
-    cs->mouse_x = gui_unscale(win, mx);
-    cs->mouse_y = gui_unscale(win, my);
+    int lx = gui_unscale(win, mx);
+    int ly = gui_unscale(win, my);
+    cs->mouse_x = lx;
+    cs->mouse_y = ly;
+    if (cs->panning) {
+      int dx = lx - cs->pan_start_x;
+      int dy = ly - cs->pan_start_y;
+      if (dx * dx + dy * dy > 9) cs->pan_moved = 1;
+      cs->pan_x = cs->pan_orig_x + (double)dx;
+      cs->pan_y = cs->pan_orig_y + (double)dy;
+      gui_canvas_invalidate(gw);
+      return 0;
+    }
     if (gw->has_mouse_move_handler) {
       gui_ev_push_coalesced_ex(win, gw->id, GUI_EVK_MOUSE_MOVE);
     }
     return 0;
   }
+  if (msg == WM_SETCURSOR && cs && cs->panning) {
+    SetCursor(LoadCursorW(NULL, MAKEINTRESOURCEW(32646)));
+    return TRUE;
+  }
   if (msg == WM_CONTEXTMENU && win && win->hwnd) {
+    if (cs && cs->suppress_ctx) {
+      cs->suppress_ctx = 0;
+      return 0;
+    }
     return SendMessageW(win->hwnd, msg, (WPARAM)hwnd, lp);
   }
   return DefWindowProcW(hwnd, msg, wp, lp);
@@ -608,6 +764,7 @@ int32_t mylang_gui_add_canvas(void* wp, const char* bg, int32_t x, int32_t y,
   GuiCanvasState* cs = (GuiCanvasState*)mylang_calloc(1, sizeof(GuiCanvasState));
   if (!cs) exit(1);
   cs->bg_rgb = 0xFFFFFFu;
+  cs->zoom = 1.0;
   if (bg && bg[0]) gui_parse_color(bg, &cs->bg_rgb);
   gw->canvas_state = cs;
 #ifdef _WIN32
@@ -646,6 +803,78 @@ int32_t mylang_gui_canvas_mouse_y(void* wp, int32_t id) {
 int32_t mylang_gui_canvas_mouse_down(void* wp, int32_t id) {
   GuiCanvasState* cs = gui_canvas_state((MylangGuiWindow*)wp, id, NULL);
   return cs ? cs->mouse_down : 0;
+}
+
+void mylang_gui_canvas_set_interactive(void* wp, int32_t id, int32_t enabled) {
+  GuiCanvasState* cs = gui_canvas_state((MylangGuiWindow*)wp, id, NULL);
+  if (cs) cs->interactive = enabled ? 1 : 0;
+}
+
+void mylang_gui_canvas_set_view(void* wp, int32_t id, double pan_x,
+                                double pan_y, double zoom) {
+  GuiWidget* gw = NULL;
+  GuiCanvasState* cs = gui_canvas_state((MylangGuiWindow*)wp, id, &gw);
+  if (!cs) return;
+  if (!isfinite(pan_x)) pan_x = 0.0;
+  if (!isfinite(pan_y)) pan_y = 0.0;
+  if (!isfinite(zoom) || zoom < 0.1) zoom = 0.1;
+  if (zoom > 20.0) zoom = 20.0;
+  cs->pan_x = pan_x;
+  cs->pan_y = pan_y;
+  cs->zoom = zoom;
+  gui_canvas_invalidate(gw);
+}
+
+void mylang_gui_canvas_reset_view(void* wp, int32_t id) {
+  mylang_gui_canvas_set_view(wp, id, 0.0, 0.0, 1.0);
+}
+
+double mylang_gui_canvas_pan_x(void* wp, int32_t id) {
+  GuiCanvasState* cs = gui_canvas_state((MylangGuiWindow*)wp, id, NULL);
+  return cs ? cs->pan_x : 0.0;
+}
+
+double mylang_gui_canvas_pan_y(void* wp, int32_t id) {
+  GuiCanvasState* cs = gui_canvas_state((MylangGuiWindow*)wp, id, NULL);
+  return cs ? cs->pan_y : 0.0;
+}
+
+double mylang_gui_canvas_zoom(void* wp, int32_t id) {
+  GuiCanvasState* cs = gui_canvas_state((MylangGuiWindow*)wp, id, NULL);
+  return (cs && cs->zoom > 0.0) ? cs->zoom : 1.0;
+}
+
+double mylang_gui_canvas_world_x(void* wp, int32_t id) {
+  GuiCanvasState* cs = gui_canvas_state((MylangGuiWindow*)wp, id, NULL);
+  if (!cs) return 0.0;
+  double z = cs->zoom > 0.0 ? cs->zoom : 1.0;
+  return ((double)cs->mouse_x - cs->pan_x) / z;
+}
+
+double mylang_gui_canvas_world_y(void* wp, int32_t id) {
+  GuiCanvasState* cs = gui_canvas_state((MylangGuiWindow*)wp, id, NULL);
+  if (!cs) return 0.0;
+  double z = cs->zoom > 0.0 ? cs->zoom : 1.0;
+  return ((double)cs->mouse_y - cs->pan_y) / z;
+}
+
+void mylang_gui_canvas_sim_wheel(void* wp, int32_t id, int32_t x, int32_t y,
+                                 int32_t delta) {
+  GuiWidget* gw = NULL;
+  GuiCanvasState* cs = gui_canvas_state((MylangGuiWindow*)wp, id, &gw);
+  if (!cs || !cs->interactive || delta == 0) return;
+  double sx = (double)x;
+  double sy = (double)y;
+  double old_z = cs->zoom > 0.0 ? cs->zoom : 1.0;
+  double new_z = old_z * pow(1.15, (double)delta / 120.0);
+  if (new_z < 0.1) new_z = 0.1;
+  if (new_z > 20.0) new_z = 20.0;
+  double wx = (sx - cs->pan_x) / old_z;
+  double wy = (sy - cs->pan_y) / old_z;
+  cs->zoom = new_z;
+  cs->pan_x = sx - wx * new_z;
+  cs->pan_y = sy - wy * new_z;
+  gui_canvas_invalidate(gw);
 }
 
 void mylang_gui_canvas_set_mouse_handlers(void* wp, int32_t id,

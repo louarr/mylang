@@ -559,6 +559,17 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.48.0
+
+- Added interactive **Mouse Pan & Zoom** (viewport translation and cursor-anchored scaling) to `lib.gui` 2D **Canvas** (`src/runtime/gui/gui_canvas.c`, `lib/gui.myl`):
+  - `Window.canvas(..., interactive: bool = false)` and `Widget.set_interactive(enabled)` enabling mouse-wheel cursor-anchored zoom (`0.1x..20x`), right-drag / middle-drag / `Shift+Left-drag` panning (`IDC_SIZEALL` cursor + `SetCapture`), and middle double-click to reset view
+  - Added `Widget.set_view(pan_x, pan_y, zoom)`, `Widget.reset_view()`, `Widget.pan_x()`, `Widget.pan_y()`, `Widget.zoom()`, `Widget.world_x()`, `Widget.world_y()`, and `Widget.simulate_wheel(x, y, delta)` for headless testing
+- Polished `gui_canvas.c` rendering & performance:
+  - Set `SetBkMode(hdc, TRANSPARENT)` at the start of `gui_canvas_render` for transparent dash/dot gaps over any background or fill
+  - Guarded `scale_est`, `pen_w`, and point radius against `NaN`/`Inf` and clamped to `[1, 2000]`, skipped degenerate `draw_arc`, and emitted 4 corners directly for `draw_rounded_rect` when `radius <= 0`
+  - Cached the 2x offscreen `HDC`/`HBITMAP` on `GuiCanvasState` across repaints (recreating only on resize and freeing in `gui_canvas_free`)
+- Enabled interactive pan/zoom + world-space sketching and a **Reset View** button in `examples/gui_explorer.myl`, and expanded `tests/golden/gui_demo.myl`
+
 ### 0.47.0
 
 - Upgraded and hardened `lib.gui` 2D **Canvas** (`src/runtime/gui/gui_canvas.c`, `gui_core.c`, `gui_window.c`, `gui_win32.c`, `lib/gui.myl`):

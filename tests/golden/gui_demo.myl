@@ -254,6 +254,13 @@ def main() -> int
   cv.simulate_mouse(45, 55, kind: 1)
   cv.simulate_mouse(45, 55, kind: 2)
   let cv_md1 = cv.mouse_down()
+  cv.set_interactive(true)
+  cv.set_view(20.0, 10.0, zoom: 2.0)
+  let cv_wx = int(cv.world_x())
+  cv.simulate_wheel(100, 100, delta: 120)
+  let cv_z1 = int(cv.zoom() * 100.0 + 0.5)
+  cv.reset_view()
+  let cv_z0 = int(cv.zoom() * 100.0 + 0.5)
 
   let ticks = [0]
   let tid = win.set_interval(250, fn() -> void
@@ -345,7 +352,7 @@ def main() -> int
   win.request_close()
   win.request_close()
   win.run()
-  print(f"after_reset={lbl.text()} clicks={clicks[0]} en={en_before}->{en_after} dp={dp_init}->{dp_after}({dp_hits[0]}) pick={pc_headless == ""}/{pf_headless.ok} rec={rec_v0}->{rec_v1} cv={cv_before}->{cv_after}({cv_ev[0]},{cv_ev[1]},{cv_ev[2]}:{cv_md0}->{cv_md1}) close_attempts={close_attempts[0]}")
+  print(f"after_reset={lbl.text()} clicks={clicks[0]} en={en_before}->{en_after} dp={dp_init}->{dp_after}({dp_hits[0]}) pick={pc_headless == ""}/{pf_headless.ok} rec={rec_v0}->{rec_v1} cv={cv_before}->{cv_after}({cv_ev[0]},{cv_ev[1]},{cv_ev[2]}:{cv_md0}->{cv_md1},v:{cv_wx},{cv_z1}->{cv_z0}) close_attempts={close_attempts[0]}")
 
   return 0
 end
