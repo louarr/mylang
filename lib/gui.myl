@@ -198,6 +198,14 @@ extern def raw_canvas_quad as "mylang_gui_canvas_quad"(win: ptr, id: int, x0: fl
 extern def raw_canvas_bezier as "mylang_gui_canvas_bezier"(win: ptr, id: int, x0: float, y0: float, cx1: float, cy1: float, cx2: float, cy2: float, x1: float, y1: float, color: str, width: float) -> void
 extern def raw_canvas_text as "mylang_gui_canvas_text"(win: ptr, id: int, x: float, y: float, text: str, color: str, size: int, bold: bool, italic: bool) -> void
 extern def raw_canvas_image as "mylang_gui_canvas_image"(win: ptr, id: int, path: str, x: float, y: float, w: float, h: float) -> void
+extern def raw_add_html as "mylang_gui_add_html"(win: ptr, html: str, bg: str, x: int, y: int, w: int, h: int) -> int
+extern def raw_html_set as "mylang_gui_html_set"(win: ptr, id: int, html: str) -> void
+extern def raw_html_get as "mylang_gui_html_get"(win: ptr, id: int) -> str
+extern def raw_html_last_link as "mylang_gui_html_last_link"(win: ptr, id: int) -> str
+extern def raw_html_scroll_to as "mylang_gui_html_scroll_to"(win: ptr, id: int, y: int) -> void
+extern def raw_html_content_height as "mylang_gui_html_content_height"(win: ptr, id: int) -> int
+extern def raw_html_stats as "mylang_gui_html_stats"(win: ptr, id: int, which: int) -> int
+extern def raw_html_sim_link as "mylang_gui_html_sim_link"(win: ptr, id: int, idx: int) -> bool
 
 struct FontChoice
   family: str
@@ -238,6 +246,11 @@ struct ScrollPane
 end
 
 struct Splitter
+  win: ptr
+  id: int
+end
+
+struct HtmlView
   win: ptr
   id: int
 end
@@ -852,6 +865,27 @@ def Window.canvas(
     raw_canvas_set_interactive(self.handle, id, true)
   end
   return Canvas(self.handle, id)
+end
+
+def Window.html_view(
+  self,
+  html: str = "",
+  width: int = 420,
+  height: int = 300,
+  bg: str = "#FFFFFF",
+  x: int = -1,
+  y: int = -1,
+  stretch: bool = false,
+  stretch_h: bool = false,
+) -> HtmlView
+  let id = raw_add_html(self.handle, html, bg, x, y, width, height)
+  if stretch
+    raw_set_stretch(self.handle, id, true)
+  end
+  if stretch_h
+    raw_set_stretch_h(self.handle, id, true)
+  end
+  return HtmlView(self.handle, id)
 end
 
 def Window.tabs(
@@ -1828,4 +1862,68 @@ end
 
 def Canvas.draw_image(self, path: str, x: float, y: float, w: float = 0.0, h: float = 0.0) -> void
   raw_canvas_image(self.win, self.id, path, x, y, w, h)
+end
+
+def HtmlView.widget(self) -> Widget
+  return Widget(self.win, self.id)
+end
+
+def HtmlView.set_enabled(self, v: bool) -> void
+  raw_set_enabled(self.win, self.id, v)
+end
+
+def HtmlView.is_enabled(self) -> bool
+  return raw_is_enabled(self.win, self.id)
+end
+
+def HtmlView.set_visible(self, v: bool) -> void
+  raw_set_visible(self.win, self.id, v)
+end
+
+def HtmlView.is_visible(self) -> bool
+  return raw_is_visible(self.win, self.id)
+end
+
+def HtmlView.set_stretch(self, v: bool) -> void
+  raw_set_stretch(self.win, self.id, v)
+end
+
+def HtmlView.set_stretch_h(self, v: bool) -> void
+  raw_set_stretch_h(self.win, self.id, v)
+end
+
+def HtmlView.set_html(self, html: str) -> void
+  raw_html_set(self.win, self.id, html)
+end
+
+def HtmlView.html(self) -> str
+  return raw_html_get(self.win, self.id)
+end
+
+def HtmlView.last_link(self) -> str
+  return raw_html_last_link(self.win, self.id)
+end
+
+def HtmlView.scroll_to(self, y: int) -> void
+  raw_html_scroll_to(self.win, self.id, y)
+end
+
+def HtmlView.content_height(self) -> int
+  return raw_html_content_height(self.win, self.id)
+end
+
+def HtmlView.block_count(self) -> int
+  return raw_html_stats(self.win, self.id, 0)
+end
+
+def HtmlView.table_count(self) -> int
+  return raw_html_stats(self.win, self.id, 1)
+end
+
+def HtmlView.link_count(self) -> int
+  return raw_html_stats(self.win, self.id, 2)
+end
+
+def HtmlView.sim_link(self, idx: int = 0) -> bool
+  return raw_html_sim_link(self.win, self.id, idx)
 end

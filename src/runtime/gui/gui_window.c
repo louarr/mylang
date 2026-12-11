@@ -65,6 +65,15 @@ void* mylang_gui_window_new(const char* title, int32_t width, int32_t height,
       cwc.hbrBackground = NULL;
       cwc.lpszClassName = L"MylangCanvas";
       RegisterClassW(&cwc);
+      WNDCLASSW hwc;
+      memset(&hwc, 0, sizeof(hwc));
+      hwc.style = CS_HREDRAW | CS_VREDRAW;
+      hwc.lpfnWndProc = mylang_gui_html_wndproc;
+      hwc.hInstance = hinst;
+      hwc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
+      hwc.hbrBackground = NULL;
+      hwc.lpszClassName = L"MylangHtmlView";
+      RegisterClassW(&hwc);
       g_gui_class_registered = 1;
     }
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX |

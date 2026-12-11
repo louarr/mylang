@@ -558,6 +558,15 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.53.0
+
+- Added **HTML Lite Control** (`HtmlView` in `lib/gui.myl`, `src/runtime/gui/gui_html.c`):
+  - `Window.html_view(html, width, height, bg, stretch, stretch_h) -> HtmlView` with double-buffered GDI rendering, vertical scrolling (`WS_VSCROLL`, mouse wheel, arrow/page keys), DPI-aware fonts, and clickable `<a href="...">` links firing `Window.on_click(hv.widget(), ...)` with `hv.last_link()`
+  - Supports headings (`<h1>`–`<h6>`), paragraphs/containers (`<p>`, `<div>`, `<section>`, `<article>`), `<blockquote>`, `<pre>`, `<code>`, `<mark>`, `<hr>`, `<br>`, `<ul>`/`<ol>`/`<li>`, inline formatting (`<b>`/`<strong>`, `<i>`/`<em>`, `<u>`, `<s>`/`<del>`, `<small>`, `<font>`), HTML entities, and `<table>`/`<tr>`/`<th>`/`<td>` (auto-sized & percentage/pixel column widths, `colspan`, `border`, `cellpadding`, cell text wrapping)
+  - Inline CSS (`style="..."`): `color`, `background-color`/`background`, `font-size`, `font-weight`, `font-style`, `text-decoration`, `font-family`, `text-align`, `padding*`, `margin*`, `border*`, `width`
+  - Methods: `set_html`, `html`, `last_link`, `scroll_to`, `content_height`, `block_count`, `table_count`, `link_count`, `widget`
+- Wired an **HTML Lite** tab (`Ctrl+6`) into `examples/gui_explorer.myl` and added `tests/golden/html_demo.myl`
+
 ### 0.52.0
 
 - Added **Canvas Image Drawing & PNG Export** via Win32 GDI+ (`src/runtime/gui/gui_canvas.c`, `lib/gui.myl`):

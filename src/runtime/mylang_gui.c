@@ -8,5 +8,6 @@
 #include "gui/gui_window.c"
 #include "gui/gui_widgets.c"
 #include "gui/gui_canvas.c"
+#include "gui/gui_html.c"
 #include "gui/gui_props.c"
 #include "gui/gui_dialogs.c"

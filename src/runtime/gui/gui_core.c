@@ -67,7 +67,8 @@ typedef enum {
   GUI_W_SPLITTER = 16,
   GUI_W_SCROLL = 17,
   GUI_W_DATEPICKER = 18,
-  GUI_W_CANVAS = 19
+  GUI_W_CANVAS = 19,
+  GUI_W_HTML = 20
 } GuiWidgetKind;
 
 #define GUI_SPLIT_BAR 6
@@ -191,6 +192,7 @@ typedef struct {
   uint32_t tip_bg_rgb;
   int32_t x, y, w, h;
   void* canvas_state;
+  void* html_state;
   int32_t has_mouse_move_handler;
   int32_t has_mouse_up_handler;
   int32_t has_view_change_handler;
@@ -700,8 +702,11 @@ static void gui_scroll_recompute_content(MylangGuiWindow* win, GuiWidget* sw) {
 }
 
 void gui_canvas_free(void* ptr);
+void gui_html_free(void* ptr);
 #ifdef _WIN32
 static LRESULT CALLBACK mylang_gui_canvas_wndproc(HWND hwnd, UINT msg,
                                                   WPARAM wp, LPARAM lp);
+static LRESULT CALLBACK mylang_gui_html_wndproc(HWND hwnd, UINT msg,
+                                                WPARAM wp, LPARAM lp);
 #endif
 

@@ -1,0 +1,2175 @@
+/* HTML Lite rich text & table viewer control (included by mylang_gui.c). */
+
+#define HTML_MAX_DEPTH 64
+#define HTML_ALIGN_LEFT 0
+#define HTML_ALIGN_CENTER 1
+#define HTML_ALIGN_RIGHT 2
+
+typedef struct {
+  uint32_t fg_rgb;
+  uint32_t bg_rgb;
+  int32_t has_bg;
+  int32_t font_size;
+  int32_t bold;
+  int32_t italic;
+  int32_t underline;
+  int32_t strike;
+  int32_t mono;
+  int32_t align;
+  int32_t pad_t, pad_r, pad_b, pad_l;
+  int32_t mar_t, mar_r, mar_b, mar_l;
+  uint32_t border_rgb;
+  int32_t border_w;
+  int32_t border_l_w;
+  int32_t border_b_w;
+  int32_t width_px;
+  int32_t width_pct;
+  char* href;
+} HtmlStyle;
+
+typedef struct {
+  char* text;
+  HtmlStyle style;
+  int32_t is_br;
+} HtmlSpan;
+
+typedef struct {
+  int32_t is_header;
+  int32_t colspan;
+  HtmlStyle style;
+  HtmlSpan* spans;
+  int32_t span_len;
+  int32_t span_cap;
+} HtmlTableCell;
+
+typedef struct {
+  HtmlStyle style;
+  HtmlTableCell* cells;
+  int32_t cell_len;
+  int32_t cell_cap;
+} HtmlTableRow;
+
+typedef enum {
+  HTML_BLK_TEXT = 1,
+  HTML_BLK_HR = 2,
+  HTML_BLK_TABLE = 3
+} HtmlBlockKind;
+
+typedef struct {
+  HtmlBlockKind kind;
+  HtmlStyle style;
+  char* list_marker;
+  int32_t is_pre;
+  int32_t indent_px;
+  HtmlSpan* spans;
+  int32_t span_len;
+  int32_t span_cap;
+  HtmlTableRow* rows;
+  int32_t row_len;
+  int32_t row_cap;
+  int32_t cellpadding;
+} HtmlBlock;
+
+typedef struct {
+  int32_t x, y, w, h;
+  uint32_t bg_rgb;
+  int32_t has_bg;
+  uint32_t border_rgb;
+  int32_t border_w;
+  int32_t border_l_w;
+  int32_t border_b_w;
+} HtmlDrawBox;
+
+typedef struct {
+  int32_t x, y, w, h;
+  char* text;
+  uint32_t fg_rgb;
+  uint32_t bg_rgb;
+  int32_t has_bg;
+  int32_t font_size;
+  int32_t bold;
+  int32_t italic;
+  int32_t underline;
+  int32_t strike;
+  int32_t mono;
+} HtmlDrawText;
+
+typedef struct {
+  int32_t x, y, w, h;
+  char* href;
+} HtmlLinkHit;
+
+typedef struct {
+  char* raw_html;
+  char* last_link;
+  uint32_t bg_rgb;
+  HtmlBlock* blocks;
+  int32_t block_len;
+  int32_t block_cap;
+  HtmlDrawBox* boxes;
+  int32_t box_len;
+  int32_t box_cap;
+  HtmlDrawText* texts;
+  int32_t text_len;
+  int32_t text_cap;
+  HtmlLinkHit* links;
+  int32_t link_len;
+  int32_t link_cap;
+  int32_t table_count;
+  int32_t doc_link_count;
+  int32_t content_h;
+  int32_t scroll_y;
+  int32_t layout_w;
+  int32_t layout_dpi;
+  int32_t dirty_layout;
+#ifdef _WIN32
+  HDC cache_dc;
+  HBITMAP cache_bmp;
+  HGDIOBJ cache_old;
+  int32_t cache_w;
+  int32_t cache_h;
+#endif
+} GuiHtmlState;
+
+static int html_tolower(int c) {
+  return (c >= 'A' && c <= 'Z') ? (c + ('a' - 'A')) : c;
+}
+
+static int html_stricmp_n(const char* a, const char* b, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    int ca = html_tolower((unsigned char)a[i]);
+    int cb = html_tolower((unsigned char)b[i]);
+    if (ca != cb) return ca - cb;
+    if (ca == 0) return 0;
+  }
+  return 0;
+}
+
+static int html_streq_ci(const char* a, const char* b) {
+  if (!a || !b) return 0;
+  while (*a && *b) {
+    if (html_tolower((unsigned char)*a) != html_tolower((unsigned char)*b))
+      return 0;
+    a++;
+    b++;
+  }
+  return *a == 0 && *b == 0;
+}
+
+static const char* html_skip_ws(const char* p) {
+  while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+  return p;
+}
+
+static int html_parse_color(const char* s, uint32_t* out) {
+  if (!s || !s[0]) return 0;
+  while (*s == ' ' || *s == '\t') s++;
+  size_t len = strlen(s);
+  while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t')) len--;
+  if (len == 0) return 0;
+  char buf[64];
+  if (len >= sizeof(buf)) len = sizeof(buf) - 1;
+  memcpy(buf, s, len);
+  buf[len] = 0;
+  if (html_streq_ci(buf, "transparent")) return 0;
+  if (gui_parse_color(buf, out)) return 1;
+  struct {
+    const char* name;
+    uint32_t rgb;
+  } extra[] = {
+      {"navy", 0x000080u},      {"teal", 0x008080u},
+      {"maroon", 0x800000u},    {"olive", 0x808000u},
+      {"silver", 0xC0C0C0u},    {"gray", 0x808080u},
+      {"grey", 0x808080u},      {"slate", 0x475569u},
+      {"crimson", 0xDC143Cu},   {"orange", 0xEA580Cu},
+      {"gold", 0xD97706u},      {"purple", 0x7C3AEDu},
+      {"indigo", 0x4F46E5u},    {"cyan", 0x0891B2u},
+      {"magenta", 0xC026D3u},   {"coral", 0xFF7F50u},
+      {"tomato", 0xFF6347u},    {"steelblue", 0x4682B4u},
+      {"whitesmoke", 0xF5F5F5u},{"lightgray", 0xD3D3D3u},
+      {"lightgrey", 0xD3D3D3u}, {"lightblue", 0xDBEAFEu},
+      {"lightgreen", 0xDCFCE7u},{"lightyellow", 0xFEF9C3u},
+  };
+  for (size_t i = 0; i < sizeof(extra) / sizeof(extra[0]); i++) {
+    if (html_streq_ci(buf, extra[i].name)) {
+      *out = extra[i].rgb;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static void html_style_init(HtmlStyle* st) {
+  memset(st, 0, sizeof(*st));
+  st->fg_rgb = 0x1E293Bu;
+  st->bg_rgb = 0xFFFFFFu;
+  st->font_size = 14;
+  st->border_rgb = 0xCBD5E1u;
+}
+
+static HtmlStyle html_style_clone(const HtmlStyle* src) {
+  HtmlStyle out = *src;
+  out.href = src->href ? gui_strdup(src->href) : NULL;
+  return out;
+}
+
+static HtmlStyle html_style_inherit(const HtmlStyle* src) {
+  HtmlStyle out;
+  html_style_init(&out);
+  out.fg_rgb = src->fg_rgb;
+  out.font_size = src->font_size;
+  out.bold = src->bold;
+  out.italic = src->italic;
+  out.underline = src->underline;
+  out.strike = src->strike;
+  out.mono = src->mono;
+  out.align = src->align;
+  out.href = src->href ? gui_strdup(src->href) : NULL;
+  return out;
+}
+
+static void html_style_free(HtmlStyle* st) {
+  if (st && st->href) {
+    mylang_free(st->href);
+    st->href = NULL;
+  }
+}
+
+static int html_parse_px(const char* s) {
+  if (!s) return 0;
+  s = html_skip_ws(s);
+  int neg = 0;
+  if (*s == '-') {
+    neg = 1;
+    s++;
+  }
+  int v = 0;
+  while (*s >= '0' && *s <= '9') {
+    v = v * 10 + (*s - '0');
+    s++;
+  }
+  if (s[0] == 'p' && s[1] == 't') v = (v * 4 + 1) / 3;
+  return neg ? -v : v;
+}
+
+static void html_parse_4px(const char* val, int32_t* t, int32_t* r, int32_t* b,
+                           int32_t* l) {
+  int32_t nums[4] = {0, 0, 0, 0};
+  int count = 0;
+  const char* p = val;
+  while (*p && count < 4) {
+    p = html_skip_ws(p);
+    if (!*p) break;
+    nums[count++] = html_parse_px(p);
+    while (*p && *p != ' ' && *p != '\t') p++;
+  }
+  if (count == 1) {
+    *t = *r = *b = *l = nums[0];
+  } else if (count == 2) {
+    *t = *b = nums[0];
+    *r = *l = nums[1];
+  } else if (count == 3) {
+    *t = nums[0];
+    *r = *l = nums[1];
+    *b = nums[2];
+  } else if (count >= 4) {
+    *t = nums[0];
+    *r = nums[1];
+    *b = nums[2];
+    *l = nums[3];
+  }
+}
+
+static void html_parse_border(const char* val, int32_t* out_w,
+                              uint32_t* out_rgb) {
+  int32_t w = 1;
+  const char* p = val;
+  while (*p) {
+    p = html_skip_ws(p);
+    if (!*p) break;
+    const char* tok = p;
+    while (*p && *p != ' ' && *p != '\t') p++;
+    size_t tlen = (size_t)(p - tok);
+    if (tlen == 0) continue;
+    char buf[64];
+    if (tlen >= sizeof(buf)) tlen = sizeof(buf) - 1;
+    memcpy(buf, tok, tlen);
+    buf[tlen] = 0;
+    if (buf[0] >= '0' && buf[0] <= '9') {
+      w = html_parse_px(buf);
+      if (w < 0) w = 0;
+    } else if (!html_streq_ci(buf, "solid") && !html_streq_ci(buf, "none")) {
+      html_parse_color(buf, out_rgb);
+    } else if (html_streq_ci(buf, "none")) {
+      w = 0;
+    }
+  }
+  *out_w = w;
+}
+
+static void html_apply_style_str(HtmlStyle* st, const char* css) {
+  if (!st || !css || !css[0]) return;
+  const char* p = css;
+  while (*p) {
+    const char* semi = strchr(p, ';');
+    size_t seg_len = semi ? (size_t)(semi - p) : strlen(p);
+    const char* colon = (const char*)memchr(p, ':', seg_len);
+    if (colon) {
+      size_t klen = (size_t)(colon - p);
+      const char* vstart = colon + 1;
+      size_t vlen = seg_len - klen - 1;
+      char key[64], val[256];
+      const char* ks = p;
+      while (klen > 0 && (*ks == ' ' || *ks == '\t' || *ks == '\n' || *ks == '\r')) {
+        ks++;
+        klen--;
+      }
+      while (klen > 0 && (ks[klen - 1] == ' ' || ks[klen - 1] == '\t')) klen--;
+      while (vlen > 0 && (*vstart == ' ' || *vstart == '\t' || *vstart == '\n' || *vstart == '\r')) {
+        vstart++;
+        vlen--;
+      }
+      while (vlen > 0 && (vstart[vlen - 1] == ' ' || vstart[vlen - 1] == '\t'))
+        vlen--;
+      if (klen > 0 && klen < sizeof(key) && vlen < sizeof(val)) {
+        memcpy(key, ks, klen);
+        key[klen] = 0;
+        memcpy(val, vstart, vlen);
+        val[vlen] = 0;
+        if (html_streq_ci(key, "color")) {
+          html_parse_color(val, &st->fg_rgb);
+        } else if (html_streq_ci(key, "background-color") ||
+                   html_streq_ci(key, "background")) {
+          uint32_t bg = 0;
+          if (html_parse_color(val, &bg)) {
+            st->bg_rgb = bg;
+            st->has_bg = 1;
+          } else if (html_streq_ci(val, "transparent") ||
+                     html_streq_ci(val, "none")) {
+            st->has_bg = 0;
+          }
+        } else if (html_streq_ci(key, "font-size")) {
+          if (html_streq_ci(val, "small")) st->font_size = 12;
+          else if (html_streq_ci(val, "medium")) st->font_size = 14;
+          else if (html_streq_ci(val, "large")) st->font_size = 18;
+          else if (html_streq_ci(val, "x-large")) st->font_size = 22;
+          else if (html_streq_ci(val, "xx-large")) st->font_size = 26;
+          else {
+            int fs = html_parse_px(val);
+            if (fs >= 8 && fs <= 72) st->font_size = fs;
+          }
+        } else if (html_streq_ci(key, "font-weight")) {
+          if (html_streq_ci(val, "bold") || html_streq_ci(val, "600") ||
+              html_streq_ci(val, "700") || html_streq_ci(val, "800") ||
+              html_streq_ci(val, "900")) {
+            st->bold = 1;
+          } else if (html_streq_ci(val, "normal") || html_streq_ci(val, "400")) {
+            st->bold = 0;
+          }
+        } else if (html_streq_ci(key, "font-style")) {
+          if (html_streq_ci(val, "italic") || html_streq_ci(val, "oblique"))
+            st->italic = 1;
+          else if (html_streq_ci(val, "normal"))
+            st->italic = 0;
+        } else if (html_streq_ci(key, "text-decoration")) {
+          if (strstr(val, "underline")) st->underline = 1;
+          if (strstr(val, "line-through")) st->strike = 1;
+          if (html_streq_ci(val, "none")) {
+            st->underline = 0;
+            st->strike = 0;
+          }
+        } else if (html_streq_ci(key, "font-family")) {
+          if (strstr(val, "mono") || strstr(val, "Mono") ||
+              strstr(val, "Consolas") || strstr(val, "Courier")) {
+            st->mono = 1;
+          } else {
+            st->mono = 0;
+          }
+        } else if (html_streq_ci(key, "text-align")) {
+          if (html_streq_ci(val, "center")) st->align = HTML_ALIGN_CENTER;
+          else if (html_streq_ci(val, "right")) st->align = HTML_ALIGN_RIGHT;
+          else st->align = HTML_ALIGN_LEFT;
+        } else if (html_streq_ci(key, "padding")) {
+          html_parse_4px(val, &st->pad_t, &st->pad_r, &st->pad_b, &st->pad_l);
+        } else if (html_streq_ci(key, "padding-top")) {
+          st->pad_t = html_parse_px(val);
+        } else if (html_streq_ci(key, "padding-right")) {
+          st->pad_r = html_parse_px(val);
+        } else if (html_streq_ci(key, "padding-bottom")) {
+          st->pad_b = html_parse_px(val);
+        } else if (html_streq_ci(key, "padding-left")) {
+          st->pad_l = html_parse_px(val);
+        } else if (html_streq_ci(key, "margin")) {
+          html_parse_4px(val, &st->mar_t, &st->mar_r, &st->mar_b, &st->mar_l);
+        } else if (html_streq_ci(key, "margin-top")) {
+          st->mar_t = html_parse_px(val);
+        } else if (html_streq_ci(key, "margin-right")) {
+          st->mar_r = html_parse_px(val);
+        } else if (html_streq_ci(key, "margin-bottom")) {
+          st->mar_b = html_parse_px(val);
+        } else if (html_streq_ci(key, "margin-left")) {
+          st->mar_l = html_parse_px(val);
+        } else if (html_streq_ci(key, "border")) {
+          html_parse_border(val, &st->border_w, &st->border_rgb);
+        } else if (html_streq_ci(key, "border-left")) {
+          html_parse_border(val, &st->border_l_w, &st->border_rgb);
+        } else if (html_streq_ci(key, "border-bottom")) {
+          html_parse_border(val, &st->border_b_w, &st->border_rgb);
+        } else if (html_streq_ci(key, "width")) {
+          if (strchr(val, '%')) {
+            st->width_pct = html_parse_px(val);
+            st->width_px = 0;
+          } else {
+            st->width_px = html_parse_px(val);
+            st->width_pct = 0;
+          }
+        }
+      }
+    }
+    if (!semi) break;
+    p = semi + 1;
+  }
+}
+
+static size_t html_encode_utf8(uint32_t cp, char* out) {
+  if (cp < 0x80) {
+    out[0] = (char)cp;
+    return 1;
+  } else if (cp < 0x800) {
+    out[0] = (char)(0xC0 | (cp >> 6));
+    out[1] = (char)(0x80 | (cp & 0x3F));
+    return 2;
+  } else if (cp < 0x10000) {
+    out[0] = (char)(0xE0 | (cp >> 12));
+    out[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+    out[2] = (char)(0x80 | (cp & 0x3F));
+    return 3;
+  } else if (cp <= 0x10FFFF) {
+    out[0] = (char)(0xF0 | (cp >> 18));
+    out[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+    out[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+    out[3] = (char)(0x80 | (cp & 0x3F));
+    return 4;
+  }
+  out[0] = '?';
+  return 1;
+}
+
+static char* html_decode_text(const char* src, size_t len, int32_t preserve_ws) {
+  char* out = (char*)mylang_alloc(len + 16);
+  if (!out) exit(1);
+  size_t oi = 0;
+  int prev_ws = 0;
+  for (size_t i = 0; i < len; i++) {
+    unsigned char ch = (unsigned char)src[i];
+    if (!preserve_ws && (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r')) {
+      if (!prev_ws) {
+        out[oi++] = ' ';
+        prev_ws = 1;
+      }
+      continue;
+    }
+    prev_ws = 0;
+    if (ch == '&') {
+      size_t j = i + 1;
+      while (j < len && j - i <= 12 && src[j] != ';' && src[j] != '&' &&
+             src[j] != '<') {
+        j++;
+      }
+      if (j < len && src[j] == ';') {
+        size_t elen = j - (i + 1);
+        const char* ent = src + i + 1;
+        uint32_t cp = 0;
+        int matched = 1;
+        if (elen == 3 && strncmp(ent, "amp", 3) == 0) cp = '&';
+        else if (elen == 2 && strncmp(ent, "lt", 2) == 0) cp = '<';
+        else if (elen == 2 && strncmp(ent, "gt", 2) == 0) cp = '>';
+        else if (elen == 4 && strncmp(ent, "quot", 4) == 0) cp = '"';
+        else if (elen == 4 && strncmp(ent, "apos", 4) == 0) cp = '\'';
+        else if (elen == 4 && strncmp(ent, "nbsp", 4) == 0) cp = 0xA0;
+        else if (elen == 5 && strncmp(ent, "mdash", 5) == 0) cp = 0x2014;
+        else if (elen == 5 && strncmp(ent, "ndash", 5) == 0) cp = 0x2013;
+        else if (elen == 4 && strncmp(ent, "bull", 4) == 0) cp = 0x2022;
+        else if (elen == 4 && strncmp(ent, "copy", 4) == 0) cp = 0xA9;
+        else if (elen == 5 && strncmp(ent, "trade", 5) == 0) cp = 0x2122;
+        else if (elen == 6 && strncmp(ent, "hellip", 6) == 0) cp = 0x2026;
+        else if (elen == 4 && strncmp(ent, "larr", 4) == 0) cp = 0x2190;
+        else if (elen == 4 && strncmp(ent, "rarr", 4) == 0) cp = 0x2192;
+        else if (elen >= 2 && ent[0] == '#') {
+          if (ent[1] == 'x' || ent[1] == 'X') {
+            for (size_t k = 2; k < elen; k++) {
+              char c = ent[k];
+              cp <<= 4;
+              if (c >= '0' && c <= '9') cp |= (uint32_t)(c - '0');
+              else if (c >= 'a' && c <= 'f') cp |= (uint32_t)(c - 'a' + 10);
+              else if (c >= 'A' && c <= 'F') cp |= (uint32_t)(c - 'A' + 10);
+              else { matched = 0; break; }
+            }
+          } else {
+            for (size_t k = 1; k < elen; k++) {
+              char c = ent[k];
+              if (c >= '0' && c <= '9') cp = cp * 10 + (uint32_t)(c - '0');
+              else { matched = 0; break; }
+            }
+          }
+        } else {
+          matched = 0;
+        }
+        if (matched && cp > 0) {
+          oi += html_encode_utf8(cp, out + oi);
+          i = j;
+          continue;
+        }
+      }
+    }
+    if (ch == '\r') continue;
+    out[oi++] = (char)ch;
+  }
+  out[oi] = 0;
+  return out;
+}
+
+static void html_span_list_push(HtmlSpan** arr, int32_t* len, int32_t* cap,
+                                const char* text, const HtmlStyle* st,
+                                int32_t is_br) {
+  if (!is_br && (!text || !text[0])) return;
+  if (*len >= *cap) {
+    int32_t ncap = *cap ? (*cap + (*cap >> 1) + 4) : 8;
+    HtmlSpan* na =
+        (HtmlSpan*)mylang_realloc(*arr, (size_t)ncap * sizeof(HtmlSpan));
+    if (!na) exit(1);
+    *arr = na;
+    *cap = ncap;
+  }
+  HtmlSpan* sp = &(*arr)[(*len)++];
+  sp->text = text ? gui_strdup(text) : gui_strdup("");
+  sp->style = html_style_clone(st);
+  sp->is_br = is_br;
+}
+
+static void html_free_spans(HtmlSpan* arr, int32_t len) {
+  for (int32_t i = 0; i < len; i++) {
+    mylang_free(arr[i].text);
+    html_style_free(&arr[i].style);
+  }
+  mylang_free(arr);
+}
+
+static void html_free_layout(GuiHtmlState* hs) {
+  for (int32_t i = 0; i < hs->box_len; i++) {
+    (void)i;
+  }
+  hs->box_len = 0;
+  for (int32_t i = 0; i < hs->text_len; i++) {
+    mylang_free(hs->texts[i].text);
+  }
+  hs->text_len = 0;
+  for (int32_t i = 0; i < hs->link_len; i++) {
+    mylang_free(hs->links[i].href);
+  }
+  hs->link_len = 0;
+}
+
+static void html_free_blocks(GuiHtmlState* hs) {
+  for (int32_t i = 0; i < hs->block_len; i++) {
+    HtmlBlock* b = &hs->blocks[i];
+    html_style_free(&b->style);
+    mylang_free(b->list_marker);
+    html_free_spans(b->spans, b->span_len);
+    for (int32_t r = 0; r < b->row_len; r++) {
+      HtmlTableRow* row = &b->rows[r];
+      html_style_free(&row->style);
+      for (int32_t c = 0; c < row->cell_len; c++) {
+        HtmlTableCell* cell = &row->cells[c];
+        html_style_free(&cell->style);
+        html_free_spans(cell->spans, cell->span_len);
+      }
+      mylang_free(row->cells);
+    }
+    mylang_free(b->rows);
+  }
+  hs->block_len = 0;
+  hs->table_count = 0;
+  hs->doc_link_count = 0;
+}
+
+void gui_html_free(void* p) {
+  GuiHtmlState* hs = (GuiHtmlState*)p;
+  if (!hs) return;
+#ifdef _WIN32
+  if (hs->cache_dc && hs->cache_old) {
+    SelectObject(hs->cache_dc, hs->cache_old);
+    hs->cache_old = NULL;
+  }
+  if (hs->cache_bmp) {
+    DeleteObject(hs->cache_bmp);
+    hs->cache_bmp = NULL;
+  }
+  if (hs->cache_dc) {
+    DeleteDC(hs->cache_dc);
+    hs->cache_dc = NULL;
+  }
+#endif
+  html_free_layout(hs);
+  mylang_free(hs->boxes);
+  mylang_free(hs->texts);
+  mylang_free(hs->links);
+  html_free_blocks(hs);
+  mylang_free(hs->blocks);
+  mylang_free(hs->raw_html);
+  mylang_free(hs->last_link);
+  mylang_free(hs);
+}
+
+static HtmlBlock* html_push_block(GuiHtmlState* hs, HtmlBlockKind kind,
+                                  const HtmlStyle* st) {
+  if (hs->block_len >= hs->block_cap) {
+    int32_t ncap = hs->block_cap ? (hs->block_cap + (hs->block_cap >> 1) + 4) : 16;
+    HtmlBlock* nb = (HtmlBlock*)mylang_realloc(
+        hs->blocks, (size_t)ncap * sizeof(HtmlBlock));
+    if (!nb) exit(1);
+    hs->blocks = nb;
+    hs->block_cap = ncap;
+  }
+  HtmlBlock* b = &hs->blocks[hs->block_len++];
+  memset(b, 0, sizeof(*b));
+  b->kind = kind;
+  b->style = html_style_clone(st);
+  return b;
+}
+
+static int html_is_block_tag(const char* tag) {
+  const char* bt[] = {"p", "div", "section", "article", "header", "footer",
+                      "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre",
+                      "ul", "ol", "li", "hr", "table", "tr", "td", "th",
+                      "thead", "tbody", "tfoot", "body"};
+  for (size_t i = 0; i < sizeof(bt) / sizeof(bt[0]); i++) {
+    if (html_streq_ci(tag, bt[i])) return 1;
+  }
+  return 0;
+}
+
+static int html_extract_attr(const char* attrs, const char* attr_name,
+                             char* out, size_t out_sz) {
+  out[0] = 0;
+  const char* p = attrs;
+  size_t nlen = strlen(attr_name);
+  while (*p) {
+    p = html_skip_ws(p);
+    if (!*p) break;
+    const char* k = p;
+    while (*p && *p != '=' && *p != ' ' && *p != '\t' && *p != '\n' &&
+           *p != '\r' && *p != '>') {
+      p++;
+    }
+    size_t klen = (size_t)(p - k);
+    p = html_skip_ws(p);
+    if (*p == '=') {
+      p++;
+      p = html_skip_ws(p);
+      const char* v = p;
+      size_t vlen = 0;
+      if (*p == '"' || *p == '\'') {
+        char q = *p++;
+        v = p;
+        while (*p && *p != q) p++;
+        vlen = (size_t)(p - v);
+        if (*p == q) p++;
+      } else {
+        while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r' &&
+               *p != '>') {
+          p++;
+        }
+        vlen = (size_t)(p - v);
+      }
+      if (klen == nlen && html_stricmp_n(k, attr_name, nlen) == 0) {
+        if (vlen >= out_sz) vlen = out_sz - 1;
+        memcpy(out, v, vlen);
+        out[vlen] = 0;
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+static void html_parse_doc(GuiHtmlState* hs, const char* html) {
+  html_free_blocks(hs);
+  hs->dirty_layout = 1;
+  if (!html || !html[0]) return;
+
+  HtmlStyle stack[HTML_MAX_DEPTH];
+  char tags[HTML_MAX_DEPTH][24];
+  int list_ol[HTML_MAX_DEPTH];
+  int list_idx[HTML_MAX_DEPTH];
+  int depth = 0;
+
+  html_style_init(&stack[0]);
+  strcpy(tags[0], "root");
+  list_ol[0] = 0;
+  list_idx[0] = 0;
+
+  HtmlBlock* cur_blk = NULL;
+  HtmlBlock* cur_tbl = NULL;
+  HtmlTableRow* cur_row = NULL;
+  HtmlTableCell* cur_cell = NULL;
+  int32_t cur_indent = 0;
+  int32_t in_pre = 0;
+
+  const char* p = html;
+  while (*p) {
+    if (*p == '<') {
+      if (strncmp(p, "<!--", 4) == 0) {
+        const char* endc = strstr(p + 4, "-->");
+        p = endc ? endc + 3 : p + strlen(p);
+        continue;
+      }
+      if (p[1] == '!') {
+        const char* endd = strchr(p, '>');
+        p = endd ? endd + 1 : p + strlen(p);
+        continue;
+      }
+      const char* gt = strchr(p, '>');
+      if (!gt) break;
+
+      const char* ts = p + 1;
+      int is_close = 0;
+      if (*ts == '/') {
+        is_close = 1;
+        ts++;
+      }
+      ts = html_skip_ws(ts);
+      const char* tname_s = ts;
+      while (ts < gt && *ts != ' ' && *ts != '\t' && *ts != '\n' &&
+             *ts != '\r' && *ts != '/') {
+        ts++;
+      }
+      size_t tlen = (size_t)(ts - tname_s);
+      char tag[24];
+      if (tlen >= sizeof(tag)) tlen = sizeof(tag) - 1;
+      for (size_t i = 0; i < tlen; i++) {
+        tag[i] = (char)html_tolower((unsigned char)tname_s[i]);
+      }
+      tag[tlen] = 0;
+
+      if (!is_close &&
+          (strcmp(tag, "script") == 0 || strcmp(tag, "style") == 0 ||
+           strcmp(tag, "head") == 0)) {
+        char close_pat[32];
+        snprintf(close_pat, sizeof(close_pat), "</%s", tag);
+        const char* q = gt + 1;
+        while (*q) {
+          if (*q == '<' && q[1] == '/' &&
+              html_stricmp_n(q + 2, tag, strlen(tag)) == 0) {
+            const char* cgt = strchr(q, '>');
+            p = cgt ? cgt + 1 : q + strlen(q);
+            break;
+          }
+          q++;
+        }
+        if (!*q) p = q;
+        continue;
+      }
+
+      int self_close = (gt > p + 1 && gt[-1] == '/') ||
+                       strcmp(tag, "br") == 0 || strcmp(tag, "hr") == 0;
+
+      if (is_close) {
+        if (strcmp(tag, "pre") == 0 && in_pre > 0) in_pre--;
+        if (strcmp(tag, "ul") == 0 || strcmp(tag, "ol") == 0) {
+          if (cur_indent >= 20) cur_indent -= 20;
+        }
+        if (strcmp(tag, "td") == 0 || strcmp(tag, "th") == 0) {
+          cur_cell = NULL;
+        } else if (strcmp(tag, "tr") == 0) {
+          cur_cell = NULL;
+          cur_row = NULL;
+        } else if (strcmp(tag, "table") == 0) {
+          cur_cell = NULL;
+          cur_row = NULL;
+          cur_tbl = NULL;
+        } else if (html_is_block_tag(tag)) {
+          cur_blk = NULL;
+        }
+        for (int d = depth; d >= 1; d--) {
+          if (strcmp(tags[d], tag) == 0) {
+            for (int k = depth; k >= d; k--) {
+              html_style_free(&stack[k]);
+            }
+            depth = d - 1;
+            break;
+          }
+        }
+        p = gt + 1;
+        continue;
+      }
+
+      if (strcmp(tag, "br") == 0) {
+        if (cur_cell) {
+          html_span_list_push(&cur_cell->spans, &cur_cell->span_len,
+                              &cur_cell->span_cap, "", &stack[depth], 1);
+        } else {
+          if (!cur_blk) {
+            cur_blk = html_push_block(hs, HTML_BLK_TEXT, &stack[depth]);
+            cur_blk->indent_px = cur_indent;
+          }
+          html_span_list_push(&cur_blk->spans, &cur_blk->span_len,
+                              &cur_blk->span_cap, "", &stack[depth], 1);
+        }
+        p = gt + 1;
+        continue;
+      }
+
+      if (strcmp(tag, "hr") == 0) {
+        HtmlStyle hst = html_style_clone(&stack[depth]);
+        hst.mar_t = 8;
+        hst.mar_b = 8;
+        hst.border_rgb = 0xCBD5E1u;
+        size_t alen = (size_t)(gt - ts);
+        char* abuf = (char*)mylang_alloc(alen + 1);
+        memcpy(abuf, ts, alen);
+        abuf[alen] = 0;
+        char sval[256];
+        if (html_extract_attr(abuf, "style", sval, sizeof(sval))) {
+          html_apply_style_str(&hst, sval);
+        }
+        mylang_free(abuf);
+        html_push_block(hs, HTML_BLK_HR, &hst);
+        html_style_free(&hst);
+        cur_blk = NULL;
+        p = gt + 1;
+        continue;
+      }
+
+      size_t alen = (size_t)(gt - ts);
+      char* abuf = (char*)mylang_alloc(alen + 1);
+      memcpy(abuf, ts, alen);
+      abuf[alen] = 0;
+
+      HtmlStyle next = html_style_inherit(&stack[depth]);
+      char attr_val[512];
+
+      if (strcmp(tag, "body") == 0) {
+        if (html_extract_attr(abuf, "style", attr_val, sizeof(attr_val))) {
+          html_apply_style_str(&next, attr_val);
+          if (next.has_bg) hs->bg_rgb = next.bg_rgb;
+          next.has_bg = 0;
+        }
+      } else if (strcmp(tag, "h1") == 0) {
+        next.font_size = 24;
+        next.bold = 1;
+        next.mar_t = 10;
+        next.mar_b = 6;
+      } else if (strcmp(tag, "h2") == 0) {
+        next.font_size = 20;
+        next.bold = 1;
+        next.mar_t = 10;
+        next.mar_b = 5;
+      } else if (strcmp(tag, "h3") == 0) {
+        next.font_size = 17;
+        next.bold = 1;
+        next.mar_t = 8;
+        next.mar_b = 4;
+      } else if (strcmp(tag, "h4") == 0) {
+        next.font_size = 15;
+        next.bold = 1;
+        next.mar_t = 6;
+        next.mar_b = 4;
+      } else if (strcmp(tag, "h5") == 0) {
+        next.font_size = 13;
+        next.bold = 1;
+        next.mar_t = 5;
+        next.mar_b = 3;
+      } else if (strcmp(tag, "h6") == 0) {
+        next.font_size = 12;
+        next.bold = 1;
+        next.fg_rgb = 0x475569u;
+        next.mar_t = 4;
+        next.mar_b = 3;
+      } else if (strcmp(tag, "p") == 0) {
+        next.mar_t = 4;
+        next.mar_b = 8;
+      } else if (strcmp(tag, "blockquote") == 0) {
+        next.mar_t = 6;
+        next.mar_b = 8;
+        next.mar_l = 8;
+        next.pad_t = 6;
+        next.pad_b = 6;
+        next.pad_l = 12;
+        next.pad_r = 8;
+        next.border_l_w = 3;
+        next.border_rgb = 0x3B82F6u;
+        next.bg_rgb = 0xF1F5F9u;
+        next.has_bg = 1;
+        next.fg_rgb = 0x334155u;
+      } else if (strcmp(tag, "pre") == 0) {
+        next.mono = 1;
+        next.font_size = 12;
+        next.mar_t = 6;
+        next.mar_b = 8;
+        next.pad_t = 8;
+        next.pad_b = 8;
+        next.pad_l = 10;
+        next.pad_r = 10;
+        next.bg_rgb = 0xF1F5F9u;
+        next.has_bg = 1;
+        next.border_w = 1;
+        next.border_rgb = 0xCBD5E1u;
+        in_pre++;
+      } else if (strcmp(tag, "b") == 0 || strcmp(tag, "strong") == 0) {
+        next.bold = 1;
+      } else if (strcmp(tag, "i") == 0 || strcmp(tag, "em") == 0) {
+        next.italic = 1;
+      } else if (strcmp(tag, "u") == 0) {
+        next.underline = 1;
+      } else if (strcmp(tag, "s") == 0 || strcmp(tag, "del") == 0) {
+        next.strike = 1;
+      } else if (strcmp(tag, "small") == 0) {
+        if (next.font_size > 10) next.font_size -= 2;
+      } else if (strcmp(tag, "code") == 0) {
+        next.mono = 1;
+        if (!in_pre) {
+          next.bg_rgb = 0xE2E8F0u;
+          next.has_bg = 1;
+          next.fg_rgb = 0x0F172Au;
+        }
+      } else if (strcmp(tag, "mark") == 0) {
+        next.bg_rgb = 0xFEF08Au;
+        next.has_bg = 1;
+        next.fg_rgb = 0x0F172Au;
+      } else if (strcmp(tag, "a") == 0) {
+        next.fg_rgb = 0x0067C0u;
+        next.underline = 1;
+        if (html_extract_attr(abuf, "href", attr_val, sizeof(attr_val))) {
+          mylang_free(next.href);
+          next.href = gui_strdup(attr_val);
+          hs->doc_link_count++;
+        }
+      } else if (strcmp(tag, "font") == 0) {
+        if (html_extract_attr(abuf, "color", attr_val, sizeof(attr_val))) {
+          html_parse_color(attr_val, &next.fg_rgb);
+        }
+        if (html_extract_attr(abuf, "size", attr_val, sizeof(attr_val))) {
+          int sz = html_parse_px(attr_val);
+          if (sz >= 1 && sz <= 7) {
+            static const int fsz[8] = {10, 11, 12, 14, 16, 20, 24, 28};
+            next.font_size = fsz[sz];
+          } else if (sz >= 8) {
+            next.font_size = sz;
+          }
+        }
+      } else if (strcmp(tag, "ul") == 0 || strcmp(tag, "ol") == 0) {
+        cur_indent += 20;
+        next.mar_t = 3;
+        next.mar_b = 4;
+      } else if (strcmp(tag, "li") == 0) {
+        next.mar_t = 2;
+        next.mar_b = 3;
+      } else if (strcmp(tag, "table") == 0) {
+        next.mar_t = 8;
+        next.mar_b = 10;
+        next.border_w = 1;
+        next.border_rgb = 0xCBD5E1u;
+        if (html_extract_attr(abuf, "border", attr_val, sizeof(attr_val))) {
+          int bw = html_parse_px(attr_val);
+          next.border_w = bw >= 0 ? bw : 1;
+        }
+        if (html_extract_attr(abuf, "width", attr_val, sizeof(attr_val))) {
+          if (strchr(attr_val, '%')) {
+            next.width_pct = html_parse_px(attr_val);
+            next.width_px = 0;
+          } else {
+            next.width_px = html_parse_px(attr_val);
+            next.width_pct = 0;
+          }
+        }
+      } else if (strcmp(tag, "th") == 0) {
+        next.bold = 1;
+        next.bg_rgb = 0xF1F5F9u;
+        next.has_bg = 1;
+        next.pad_t = 6;
+        next.pad_b = 6;
+        next.pad_l = 8;
+        next.pad_r = 8;
+        next.align = HTML_ALIGN_LEFT;
+      } else if (strcmp(tag, "td") == 0) {
+        next.pad_t = 6;
+        next.pad_b = 6;
+        next.pad_l = 8;
+        next.pad_r = 8;
+        next.align = HTML_ALIGN_LEFT;
+      }
+
+      if (strcmp(tag, "td") == 0 || strcmp(tag, "th") == 0 ||
+          strcmp(tag, "p") == 0 || strcmp(tag, "div") == 0 ||
+          tag[0] == 'h') {
+        if (html_extract_attr(abuf, "align", attr_val, sizeof(attr_val))) {
+          if (html_streq_ci(attr_val, "center")) next.align = HTML_ALIGN_CENTER;
+          else if (html_streq_ci(attr_val, "right")) next.align = HTML_ALIGN_RIGHT;
+          else if (html_streq_ci(attr_val, "left")) next.align = HTML_ALIGN_LEFT;
+        }
+      }
+
+      if (strcmp(tag, "td") == 0 || strcmp(tag, "th") == 0) {
+        if (html_extract_attr(abuf, "width", attr_val, sizeof(attr_val))) {
+          if (strchr(attr_val, '%')) {
+            next.width_pct = html_parse_px(attr_val);
+            next.width_px = 0;
+          } else {
+            next.width_px = html_parse_px(attr_val);
+            next.width_pct = 0;
+          }
+        }
+      }
+
+      if (strcmp(tag, "body") != 0 &&
+          html_extract_attr(abuf, "style", attr_val, sizeof(attr_val))) {
+        html_apply_style_str(&next, attr_val);
+      }
+
+      int32_t tbl_cp = 6;
+      if (strcmp(tag, "table") == 0 &&
+          html_extract_attr(abuf, "cellpadding", attr_val, sizeof(attr_val))) {
+        tbl_cp = html_parse_px(attr_val);
+        if (tbl_cp < 0) tbl_cp = 0;
+      }
+      int32_t cell_colspan = 1;
+      if ((strcmp(tag, "td") == 0 || strcmp(tag, "th") == 0) &&
+          html_extract_attr(abuf, "colspan", attr_val, sizeof(attr_val))) {
+        cell_colspan = html_parse_px(attr_val);
+        if (cell_colspan < 1) cell_colspan = 1;
+      }
+
+      mylang_free(abuf);
+
+      if (!self_close && depth + 1 < HTML_MAX_DEPTH) {
+        depth++;
+        stack[depth] = next;
+        snprintf(tags[depth], sizeof(tags[depth]), "%s", tag);
+        list_ol[depth] = (strcmp(tag, "ol") == 0) ? 1 : 0;
+        list_idx[depth] = 0;
+      } else {
+        html_style_free(&next);
+      }
+
+      if (strcmp(tag, "table") == 0) {
+        cur_blk = NULL;
+        cur_tbl = html_push_block(hs, HTML_BLK_TABLE, &stack[depth]);
+        cur_tbl->cellpadding = tbl_cp;
+        cur_row = NULL;
+        cur_cell = NULL;
+        hs->table_count++;
+      } else if (strcmp(tag, "tr") == 0 && cur_tbl) {
+        if (cur_tbl->row_len >= cur_tbl->row_cap) {
+          int32_t ncap =
+              cur_tbl->row_cap ? (cur_tbl->row_cap + (cur_tbl->row_cap >> 1) + 4) : 8;
+          HtmlTableRow* nr = (HtmlTableRow*)mylang_realloc(
+              cur_tbl->rows, (size_t)ncap * sizeof(HtmlTableRow));
+          if (!nr) exit(1);
+          cur_tbl->rows = nr;
+          cur_tbl->row_cap = ncap;
+        }
+        cur_row = &cur_tbl->rows[cur_tbl->row_len++];
+        memset(cur_row, 0, sizeof(*cur_row));
+        cur_row->style = html_style_clone(&stack[depth]);
+        cur_cell = NULL;
+      } else if ((strcmp(tag, "td") == 0 || strcmp(tag, "th") == 0) && cur_tbl) {
+        if (!cur_row) {
+          if (cur_tbl->row_len >= cur_tbl->row_cap) {
+            int32_t ncap =
+                cur_tbl->row_cap ? (cur_tbl->row_cap + (cur_tbl->row_cap >> 1) + 4) : 8;
+            HtmlTableRow* nr = (HtmlTableRow*)mylang_realloc(
+                cur_tbl->rows, (size_t)ncap * sizeof(HtmlTableRow));
+            if (!nr) exit(1);
+            cur_tbl->rows = nr;
+            cur_tbl->row_cap = ncap;
+          }
+          cur_row = &cur_tbl->rows[cur_tbl->row_len++];
+          memset(cur_row, 0, sizeof(*cur_row));
+          cur_row->style = html_style_clone(&cur_tbl->style);
+        }
+        if (cur_row->cell_len >= cur_row->cell_cap) {
+          int32_t ncap = cur_row->cell_cap
+                             ? (cur_row->cell_cap + (cur_row->cell_cap >> 1) + 4)
+                             : 8;
+          HtmlTableCell* nc = (HtmlTableCell*)mylang_realloc(
+              cur_row->cells, (size_t)ncap * sizeof(HtmlTableCell));
+          if (!nc) exit(1);
+          cur_row->cells = nc;
+          cur_row->cell_cap = ncap;
+        }
+        cur_cell = &cur_row->cells[cur_row->cell_len++];
+        memset(cur_cell, 0, sizeof(*cur_cell));
+        cur_cell->is_header = (strcmp(tag, "th") == 0) ? 1 : 0;
+        cur_cell->colspan = cell_colspan;
+        cur_cell->style = html_style_clone(&stack[depth]);
+        if (cur_tbl->cellpadding >= 0) {
+          cur_cell->style.pad_t = cur_tbl->cellpadding;
+          cur_cell->style.pad_b = cur_tbl->cellpadding;
+          cur_cell->style.pad_l = cur_tbl->cellpadding + 2;
+          cur_cell->style.pad_r = cur_tbl->cellpadding + 2;
+        }
+      } else if (strcmp(tag, "li") == 0) {
+        cur_blk = html_push_block(hs, HTML_BLK_TEXT, &stack[depth]);
+        cur_blk->indent_px = cur_indent;
+        int is_ol = 0;
+        int num = 1;
+        for (int d = depth; d >= 1; d--) {
+          if (strcmp(tags[d], "ol") == 0) {
+            is_ol = 1;
+            list_idx[d]++;
+            num = list_idx[d];
+            break;
+          } else if (strcmp(tags[d], "ul") == 0) {
+            break;
+          }
+        }
+        if (is_ol) {
+          char mbuf[24];
+          snprintf(mbuf, sizeof(mbuf), "%d.", num);
+          cur_blk->list_marker = gui_strdup(mbuf);
+        } else {
+          cur_blk->list_marker = gui_strdup("\xE2\x80\xA2");
+        }
+      } else if (html_is_block_tag(tag) && strcmp(tag, "body") != 0 &&
+                 strcmp(tag, "ul") != 0 && strcmp(tag, "ol") != 0 &&
+                 strcmp(tag, "thead") != 0 && strcmp(tag, "tbody") != 0 &&
+                 strcmp(tag, "tfoot") != 0) {
+        cur_blk = html_push_block(hs, HTML_BLK_TEXT, &stack[depth]);
+        cur_blk->indent_px = cur_indent;
+        cur_blk->is_pre = (strcmp(tag, "pre") == 0) ? 1 : 0;
+      }
+
+      p = gt + 1;
+      continue;
+    }
+
+    const char* next_lt = strchr(p, '<');
+    size_t tlen = next_lt ? (size_t)(next_lt - p) : strlen(p);
+    char* decoded = html_decode_text(p, tlen, in_pre > 0);
+    int only_ws = 1;
+    for (size_t i = 0; decoded[i]; i++) {
+      if (decoded[i] != ' ' && decoded[i] != '\t' && decoded[i] != '\n') {
+        only_ws = 0;
+        break;
+      }
+    }
+    if (cur_cell) {
+      if (!only_ws || cur_cell->span_len > 0) {
+        html_span_list_push(&cur_cell->spans, &cur_cell->span_len,
+                            &cur_cell->span_cap, decoded, &stack[depth], 0);
+      }
+    } else if (!only_ws || (cur_blk && cur_blk->span_len > 0) || in_pre > 0) {
+      if (!cur_blk) {
+        cur_blk = html_push_block(hs, HTML_BLK_TEXT, &stack[depth]);
+        cur_blk->indent_px = cur_indent;
+        cur_blk->is_pre = (in_pre > 0) ? 1 : 0;
+      }
+      html_span_list_push(&cur_blk->spans, &cur_blk->span_len,
+                          &cur_blk->span_cap, decoded, &stack[depth], 0);
+    }
+    mylang_free(decoded);
+    p += tlen;
+  }
+
+  for (int d = depth; d >= 0; d--) {
+    html_style_free(&stack[d]);
+  }
+}
+
+typedef struct {
+  int32_t font_size;
+  int32_t bold;
+  int32_t italic;
+  int32_t underline;
+  int32_t strike;
+  int32_t mono;
+#ifdef _WIN32
+  HFONT hfont;
+#endif
+} HtmlFontEntry;
+
+typedef struct {
+  HtmlFontEntry entries[32];
+  int32_t count;
+  int32_t dpi;
+} HtmlFontCache;
+
+static void html_font_cache_clear(HtmlFontCache* fc) {
+#ifdef _WIN32
+  for (int32_t i = 0; i < fc->count; i++) {
+    if (fc->entries[i].hfont) DeleteObject(fc->entries[i].hfont);
+  }
+#endif
+  fc->count = 0;
+}
+
+#ifdef _WIN32
+static HFONT html_get_font(HtmlFontCache* fc, MylangGuiWindow* win, int32_t fs,
+                           int32_t bold, int32_t italic, int32_t underline,
+                           int32_t strike, int32_t mono) {
+  for (int32_t i = 0; i < fc->count; i++) {
+    HtmlFontEntry* e = &fc->entries[i];
+    if (e->font_size == fs && e->bold == bold && e->italic == italic &&
+        e->underline == underline && e->strike == strike && e->mono == mono) {
+      return e->hfont;
+    }
+  }
+  int32_t px = win ? gui_scale(win, fs) : fs;
+  if (px < 8) px = 8;
+  HFONT hf = CreateFontW(
+      -px, 0, 0, 0, bold ? FW_BOLD : FW_NORMAL, italic ? TRUE : FALSE,
+      underline ? TRUE : FALSE, strike ? TRUE : FALSE, DEFAULT_CHARSET,
+      OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+      mono ? FIXED_PITCH | FF_MODERN : DEFAULT_PITCH | FF_DONTCARE,
+      mono ? L"Consolas" : L"Segoe UI");
+  if (fc->count < 32) {
+    HtmlFontEntry* e = &fc->entries[fc->count++];
+    e->font_size = fs;
+    e->bold = bold;
+    e->italic = italic;
+    e->underline = underline;
+    e->strike = strike;
+    e->mono = mono;
+    e->hfont = hf;
+  }
+  return hf;
+}
+#endif
+
+static void html_measure_text(void* hdc_ptr, HtmlFontCache* fc,
+                              MylangGuiWindow* win, const char* text,
+                              int32_t len, int32_t fs, int32_t bold,
+                              int32_t italic, int32_t underline, int32_t strike,
+                              int32_t mono, int32_t* out_w, int32_t* out_h) {
+  if (len <= 0 || !text) {
+    *out_w = 0;
+    *out_h = (fs * 14 + 9) / 10;
+    return;
+  }
+#ifdef _WIN32
+  HDC hdc = (HDC)hdc_ptr;
+  if (hdc && win) {
+    char* tmp = (char*)mylang_alloc((size_t)len + 1);
+    memcpy(tmp, text, (size_t)len);
+    tmp[len] = 0;
+    wchar_t* wbuf = gui_utf8_to_wide(tmp);
+    mylang_free(tmp);
+    HFONT hf = html_get_font(fc, win, fs, bold, italic, underline, strike, mono);
+    HGDIOBJ old = SelectObject(hdc, hf);
+    SIZE sz = {0, 0};
+    int wlen = (int)wcslen(wbuf);
+    if (wlen > 0) GetTextExtentPoint32W(hdc, wbuf, wlen, &sz);
+    SelectObject(hdc, old);
+    mylang_free(wbuf);
+    int32_t dpi = (win->dpi >= 48) ? win->dpi : 96;
+    int32_t lw = ((int32_t)sz.cx * 96 + dpi - 1) / dpi;
+    int32_t lh = ((int32_t)sz.cy * 96 + dpi - 1) / dpi;
+    if (lh < fs) lh = (fs * 13 + 9) / 10;
+    *out_w = lw;
+    *out_h = lh;
+    return;
+  }
+#else
+  (void)hdc_ptr;
+  (void)fc;
+  (void)win;
+  (void)italic;
+  (void)underline;
+  (void)strike;
+#endif
+  int32_t chars = 0;
+  for (int32_t i = 0; i < len; i++) {
+    if (((unsigned char)text[i] & 0xC0u) != 0x80u) chars++;
+  }
+  double factor = mono ? 0.60 : (bold ? 0.56 : 0.52);
+  *out_w = (int32_t)(chars * fs * factor + 0.5);
+  *out_h = (fs * 14 + 9) / 10;
+}
+
+static void html_push_box(GuiHtmlState* hs, const HtmlDrawBox* box) {
+  if (hs->box_len >= hs->box_cap) {
+    int32_t ncap = hs->box_cap ? (hs->box_cap + (hs->box_cap >> 1) + 8) : 32;
+    HtmlDrawBox* nb = (HtmlDrawBox*)mylang_realloc(
+        hs->boxes, (size_t)ncap * sizeof(HtmlDrawBox));
+    if (!nb) exit(1);
+    hs->boxes = nb;
+    hs->box_cap = ncap;
+  }
+  hs->boxes[hs->box_len++] = *box;
+}
+
+static void html_push_draw_text(GuiHtmlState* hs, const HtmlDrawText* dt) {
+  if (hs->text_len >= hs->text_cap) {
+    int32_t ncap = hs->text_cap ? (hs->text_cap + (hs->text_cap >> 1) + 8) : 64;
+    HtmlDrawText* nt = (HtmlDrawText*)mylang_realloc(
+        hs->texts, (size_t)ncap * sizeof(HtmlDrawText));
+    if (!nt) exit(1);
+    hs->texts = nt;
+    hs->text_cap = ncap;
+  }
+  hs->texts[hs->text_len++] = *dt;
+}
+
+static void html_push_link_hit(GuiHtmlState* hs, int32_t x, int32_t y,
+                               int32_t w, int32_t h, const char* href) {
+  if (!href || !href[0]) return;
+  if (hs->link_len >= hs->link_cap) {
+    int32_t ncap = hs->link_cap ? (hs->link_cap + (hs->link_cap >> 1) + 4) : 16;
+    HtmlLinkHit* nl = (HtmlLinkHit*)mylang_realloc(
+        hs->links, (size_t)ncap * sizeof(HtmlLinkHit));
+    if (!nl) exit(1);
+    hs->links = nl;
+    hs->link_cap = ncap;
+  }
+  HtmlLinkHit* lh = &hs->links[hs->link_len++];
+  lh->x = x;
+  lh->y = y;
+  lh->w = w;
+  lh->h = h;
+  lh->href = gui_strdup(href);
+}
+
+typedef struct {
+  int32_t x_off;
+  int32_t y_off;
+  int32_t w;
+  int32_t h;
+  char* text;
+  HtmlStyle style;
+} HtmlLineSeg;
+
+static void html_flush_line(GuiHtmlState* hs, HtmlLineSeg* line,
+                            int32_t* line_len, int32_t* cur_x, int32_t* cur_y,
+                            int32_t* line_h, int32_t x0, int32_t max_w,
+                            int32_t align, int32_t emit) {
+  if (*line_len == 0) return;
+  int32_t dx = 0;
+  if (align == HTML_ALIGN_CENTER && *cur_x < max_w) dx = (max_w - *cur_x) / 2;
+  else if (align == HTML_ALIGN_RIGHT && *cur_x < max_w) dx = max_w - *cur_x;
+  if (emit) {
+    for (int32_t i = 0; i < *line_len; i++) {
+      HtmlLineSeg* seg = &line[i];
+      HtmlDrawText dt;
+      memset(&dt, 0, sizeof(dt));
+      dt.x = x0 + dx + seg->x_off;
+      dt.y = *cur_y + (*line_h - seg->h) / 2;
+      dt.w = seg->w;
+      dt.h = seg->h;
+      dt.text = seg->text;
+      dt.fg_rgb = seg->style.fg_rgb;
+      dt.bg_rgb = seg->style.bg_rgb;
+      dt.has_bg = seg->style.has_bg;
+      dt.font_size = seg->style.font_size;
+      dt.bold = seg->style.bold;
+      dt.italic = seg->style.italic;
+      dt.underline = seg->style.underline;
+      dt.strike = seg->style.strike;
+      dt.mono = seg->style.mono;
+      html_push_draw_text(hs, &dt);
+      if (seg->style.href && seg->style.href[0]) {
+        html_push_link_hit(hs, dt.x, dt.y, dt.w, dt.h, seg->style.href);
+      }
+      html_style_free(&seg->style);
+    }
+  } else {
+    for (int32_t i = 0; i < *line_len; i++) {
+      mylang_free(line[i].text);
+      html_style_free(&line[i].style);
+    }
+  }
+  *cur_y += (*line_h > 0 ? *line_h : 18) + 3;
+  *line_len = 0;
+  *cur_x = 0;
+  *line_h = 0;
+}
+
+static int32_t html_layout_spans(GuiHtmlState* hs, void* hdc, HtmlFontCache* fc,
+                                 MylangGuiWindow* win, const HtmlSpan* spans,
+                                 int32_t span_len, int32_t x0, int32_t y0,
+                                 int32_t max_w, int32_t align, int32_t is_pre,
+                                 int32_t emit) {
+  if (max_w < 24) max_w = 24;
+  HtmlLineSeg* line = NULL;
+  int32_t line_len = 0, line_cap = 0;
+  int32_t cur_x = 0;
+  int32_t cur_y = y0;
+  int32_t line_h = 0;
+
+  for (int32_t si = 0; si < span_len; si++) {
+    const HtmlSpan* sp = &spans[si];
+    if (sp->is_br) {
+      if (line_len == 0) {
+        int32_t bw = 0, bh = 0;
+        html_measure_text(hdc, fc, win, " ", 1, sp->style.font_size, 0, 0, 0, 0,
+                          sp->style.mono, &bw, &bh);
+        cur_y += bh + 3;
+      } else {
+        html_flush_line(hs, line, &line_len, &cur_x, &cur_y, &line_h, x0,
+                        max_w, align, emit);
+      }
+      continue;
+    }
+    const char* txt = sp->text ? sp->text : "";
+    if (is_pre) {
+      const char* lp = txt;
+      while (*lp) {
+        const char* nl = strchr(lp, '\n');
+        int32_t plen = nl ? (int32_t)(nl - lp) : (int32_t)strlen(lp);
+        int32_t tw = 0, th = 0;
+        html_measure_text(hdc, fc, win, lp, plen, sp->style.font_size,
+                          sp->style.bold, sp->style.italic, sp->style.underline,
+                          sp->style.strike, sp->style.mono, &tw, &th);
+        if (emit && plen > 0) {
+          HtmlDrawText dt;
+          memset(&dt, 0, sizeof(dt));
+          dt.x = x0 + cur_x;
+          dt.y = cur_y;
+          dt.w = tw;
+          dt.h = th;
+          dt.text = (char*)mylang_alloc((size_t)plen + 1);
+          memcpy(dt.text, lp, (size_t)plen);
+          dt.text[plen] = 0;
+          dt.fg_rgb = sp->style.fg_rgb;
+          dt.bg_rgb = 0;
+          dt.has_bg = 0;
+          dt.font_size = sp->style.font_size;
+          dt.bold = sp->style.bold;
+          dt.italic = sp->style.italic;
+          dt.underline = sp->style.underline;
+          dt.strike = sp->style.strike;
+          dt.mono = sp->style.mono;
+          html_push_draw_text(hs, &dt);
+        }
+        if (nl) {
+          cur_y += th + 2;
+          cur_x = 0;
+          lp = nl + 1;
+        } else {
+          cur_x += tw;
+          break;
+        }
+      }
+      continue;
+    }
+
+    const char* tp = txt;
+    while (*tp) {
+      if (line_len == 0 && *tp == ' ') {
+        tp++;
+        continue;
+      }
+      const char* ws = tp;
+      while (*tp && *tp != ' ') tp++;
+      while (*tp == ' ') tp++;
+      int32_t tok_len = (int32_t)(tp - ws);
+      if (tok_len <= 0) continue;
+
+      int32_t tw = 0, th = 0;
+      html_measure_text(hdc, fc, win, ws, tok_len, sp->style.font_size,
+                        sp->style.bold, sp->style.italic, sp->style.underline,
+                        sp->style.strike, sp->style.mono, &tw, &th);
+      if (line_len > 0 && cur_x + tw > max_w) {
+        html_flush_line(hs, line, &line_len, &cur_x, &cur_y, &line_h, x0,
+                        max_w, align, emit);
+        while (tok_len > 0 && *ws == ' ') {
+          ws++;
+          tok_len--;
+        }
+        if (tok_len <= 0) continue;
+        html_measure_text(hdc, fc, win, ws, tok_len, sp->style.font_size,
+                          sp->style.bold, sp->style.italic, sp->style.underline,
+                          sp->style.strike, sp->style.mono, &tw, &th);
+      }
+      if (line_len >= line_cap) {
+        int32_t ncap = line_cap ? (line_cap + (line_cap >> 1) + 4) : 16;
+        HtmlLineSeg* nl = (HtmlLineSeg*)mylang_realloc(
+            line, (size_t)ncap * sizeof(HtmlLineSeg));
+        if (!nl) exit(1);
+        line = nl;
+        line_cap = ncap;
+      }
+      HtmlLineSeg* seg = &line[line_len++];
+      seg->x_off = cur_x;
+      seg->y_off = 0;
+      seg->w = tw;
+      seg->h = th;
+      seg->text = (char*)mylang_alloc((size_t)tok_len + 1);
+      memcpy(seg->text, ws, (size_t)tok_len);
+      seg->text[tok_len] = 0;
+      seg->style = html_style_clone(&sp->style);
+      cur_x += tw;
+      if (th > line_h) line_h = th;
+    }
+  }
+  if (line_len > 0) {
+    html_flush_line(hs, line, &line_len, &cur_x, &cur_y, &line_h, x0, max_w,
+                    align, emit);
+  }
+  if (is_pre && cur_x > 0) cur_y += 18;
+  mylang_free(line);
+  return cur_y - y0;
+}
+
+static void html_span_intrinsic_widths(void* hdc, HtmlFontCache* fc,
+                                       MylangGuiWindow* win,
+                                       const HtmlSpan* spans, int32_t span_len,
+                                       int32_t* out_min, int32_t* out_pref) {
+  int32_t min_w = 16;
+  int32_t cur_line = 0;
+  int32_t pref_w = 16;
+  for (int32_t si = 0; si < span_len; si++) {
+    const HtmlSpan* sp = &spans[si];
+    if (sp->is_br) {
+      if (cur_line > pref_w) pref_w = cur_line;
+      cur_line = 0;
+      continue;
+    }
+    const char* p = sp->text ? sp->text : "";
+    while (*p) {
+      while (*p == ' ') p++;
+      if (!*p) break;
+      const char* w = p;
+      while (*p && *p != ' ' && *p != '\n') p++;
+      int32_t ww = 0, wh = 0;
+      html_measure_text(hdc, fc, win, w, (int32_t)(p - w), sp->style.font_size,
+                        sp->style.bold, sp->style.italic, sp->style.underline,
+                        sp->style.strike, sp->style.mono, &ww, &wh);
+      if (ww > min_w) min_w = ww;
+      cur_line += ww + 6;
+      if (*p == '\n') {
+        if (cur_line > pref_w) pref_w = cur_line;
+        cur_line = 0;
+        p++;
+      }
+    }
+  }
+  if (cur_line > pref_w) pref_w = cur_line;
+  *out_min = min_w;
+  *out_pref = pref_w;
+}
+
+static void gui_html_layout(GuiHtmlState* hs, void* hdc, MylangGuiWindow* win,
+                            int32_t view_w) {
+  html_free_layout(hs);
+  if (view_w < 120) view_w = 120;
+  hs->layout_w = view_w;
+  hs->dirty_layout = 0;
+
+  HtmlFontCache fc;
+  memset(&fc, 0, sizeof(fc));
+
+  int32_t pad_outer = 14;
+  int32_t avail_w = view_w - pad_outer * 2;
+  if (avail_w < 60) avail_w = 60;
+  int32_t y = 12;
+
+  for (int32_t bi = 0; bi < hs->block_len; bi++) {
+    HtmlBlock* b = &hs->blocks[bi];
+    y += b->style.mar_t;
+
+    if (b->kind == HTML_BLK_HR) {
+      HtmlDrawBox box;
+      memset(&box, 0, sizeof(box));
+      box.x = pad_outer + b->indent_px;
+      box.y = y;
+      box.w = avail_w - b->indent_px;
+      box.h = 1;
+      box.bg_rgb = b->style.border_rgb;
+      box.has_bg = 1;
+      html_push_box(hs, &box);
+      y += 1 + b->style.mar_b;
+      continue;
+    }
+
+    if (b->kind == HTML_BLK_TABLE) {
+      int32_t ncols = 0;
+      for (int32_t r = 0; r < b->row_len; r++) {
+        int32_t cols_r = 0;
+        for (int32_t c = 0; c < b->rows[r].cell_len; c++) {
+          cols_r += b->rows[r].cells[c].colspan;
+        }
+        if (cols_r > ncols) ncols = cols_r;
+      }
+      if (ncols > 0) {
+        int32_t tbl_x = pad_outer + b->indent_px + b->style.mar_l;
+        int32_t tbl_max_w = avail_w - b->indent_px - b->style.mar_l - b->style.mar_r;
+        if (b->style.width_px > 0 && b->style.width_px < tbl_max_w)
+          tbl_max_w = b->style.width_px;
+        else if (b->style.width_pct > 0 && b->style.width_pct <= 100)
+          tbl_max_w = (tbl_max_w * b->style.width_pct) / 100;
+        if (tbl_max_w < 60) tbl_max_w = 60;
+
+        int32_t* col_min = (int32_t*)mylang_calloc((size_t)ncols, sizeof(int32_t));
+        int32_t* col_pref = (int32_t*)mylang_calloc((size_t)ncols, sizeof(int32_t));
+        int32_t* col_w = (int32_t*)mylang_calloc((size_t)ncols, sizeof(int32_t));
+
+        for (int32_t c = 0; c < ncols; c++) {
+          col_min[c] = 28;
+          col_pref[c] = 48;
+        }
+        for (int32_t r = 0; r < b->row_len; r++) {
+          int32_t col_cursor = 0;
+          for (int32_t ci = 0; ci < b->rows[r].cell_len; ci++) {
+            HtmlTableCell* cell = &b->rows[r].cells[ci];
+            if (cell->colspan == 1 && col_cursor < ncols) {
+              int32_t mn = 0, pf = 0;
+              html_span_intrinsic_widths(hdc, &fc, win, cell->spans,
+                                         cell->span_len, &mn, &pf);
+              int32_t pad_h = cell->style.pad_l + cell->style.pad_r;
+              mn += pad_h;
+              pf += pad_h;
+              if (cell->style.width_px > 0) {
+                mn = cell->style.width_px;
+                pf = cell->style.width_px;
+              } else if (cell->style.width_pct > 0) {
+                int32_t pw = (tbl_max_w * cell->style.width_pct) / 100;
+                mn = pw;
+                pf = pw;
+              }
+              if (mn > col_min[col_cursor]) col_min[col_cursor] = mn;
+              if (pf > col_pref[col_cursor]) col_pref[col_cursor] = pf;
+            }
+            col_cursor += cell->colspan;
+          }
+        }
+
+        int32_t sum_pref = 0, sum_min = 0;
+        for (int32_t c = 0; c < ncols; c++) {
+          sum_pref += col_pref[c];
+          sum_min += col_min[c];
+        }
+        if (sum_pref <= tbl_max_w && sum_pref > 0) {
+          int32_t extra = tbl_max_w - sum_pref;
+          for (int32_t c = 0; c < ncols; c++) {
+            col_w[c] = col_pref[c] + (extra * col_pref[c]) / sum_pref;
+          }
+        } else if (sum_min <= tbl_max_w && sum_pref > sum_min) {
+          int32_t avail_extra = tbl_max_w - sum_min;
+          int32_t span_extra = sum_pref - sum_min;
+          for (int32_t c = 0; c < ncols; c++) {
+            col_w[c] =
+                col_min[c] + (avail_extra * (col_pref[c] - col_min[c])) / span_extra;
+          }
+        } else {
+          for (int32_t c = 0; c < ncols; c++) {
+            col_w[c] = tbl_max_w / ncols;
+          }
+        }
+        int32_t used_w = 0;
+        for (int32_t c = 0; c < ncols - 1; c++) used_w += col_w[c];
+        col_w[ncols - 1] = tbl_max_w - used_w;
+
+        for (int32_t r = 0; r < b->row_len; r++) {
+          HtmlTableRow* row = &b->rows[r];
+          int32_t row_h = 24;
+          int32_t col_cursor = 0;
+          for (int32_t ci = 0; ci < row->cell_len; ci++) {
+            HtmlTableCell* cell = &row->cells[ci];
+            int32_t cw = 0;
+            for (int32_t k = 0; k < cell->colspan && col_cursor + k < ncols; k++) {
+              cw += col_w[col_cursor + k];
+            }
+            int32_t inner_w = cw - cell->style.pad_l - cell->style.pad_r;
+            if (inner_w < 16) inner_w = 16;
+            int32_t ch = html_layout_spans(hs, hdc, &fc, win, cell->spans,
+                                           cell->span_len, 0, 0, inner_w,
+                                           cell->style.align, 0, 0);
+            int32_t tot_h = ch + cell->style.pad_t + cell->style.pad_b;
+            if (tot_h > row_h) row_h = tot_h;
+            col_cursor += cell->colspan;
+          }
+
+          int32_t cx = tbl_x;
+          col_cursor = 0;
+          for (int32_t ci = 0; ci < row->cell_len; ci++) {
+            HtmlTableCell* cell = &row->cells[ci];
+            int32_t cw = 0;
+            for (int32_t k = 0; k < cell->colspan && col_cursor + k < ncols; k++) {
+              cw += col_w[col_cursor + k];
+            }
+            HtmlDrawBox cbox;
+            memset(&cbox, 0, sizeof(cbox));
+            cbox.x = cx;
+            cbox.y = y;
+            cbox.w = cw;
+            cbox.h = row_h;
+            if (cell->style.has_bg) {
+              cbox.bg_rgb = cell->style.bg_rgb;
+              cbox.has_bg = 1;
+            } else if (row->style.has_bg) {
+              cbox.bg_rgb = row->style.bg_rgb;
+              cbox.has_bg = 1;
+            }
+            cbox.border_w = cell->style.border_w > 0 ? cell->style.border_w
+                                                   : b->style.border_w;
+            cbox.border_rgb =
+                (cell->style.border_w > 0 || cell->style.border_b_w > 0)
+                    ? cell->style.border_rgb
+                    : b->style.border_rgb;
+            if (cell->style.border_b_w > 0) {
+              cbox.border_b_w = cell->style.border_b_w;
+            } else if (cbox.border_w == 0 && b->style.border_b_w > 0) {
+              cbox.border_b_w = b->style.border_b_w;
+            }
+            html_push_box(hs, &cbox);
+
+            int32_t inner_w = cw - cell->style.pad_l - cell->style.pad_r;
+            if (inner_w < 16) inner_w = 16;
+            html_layout_spans(hs, hdc, &fc, win, cell->spans, cell->span_len,
+                              cx + cell->style.pad_l, y + cell->style.pad_t,
+                              inner_w, cell->style.align, 0, 1);
+            cx += cw;
+            col_cursor += cell->colspan;
+          }
+          y += row_h;
+        }
+        mylang_free(col_min);
+        mylang_free(col_pref);
+        mylang_free(col_w);
+      }
+      y += b->style.mar_b;
+      continue;
+    }
+
+    int32_t bx = pad_outer + b->indent_px + b->style.mar_l;
+    int32_t bw = avail_w - b->indent_px - b->style.mar_l - b->style.mar_r;
+    if (bw < 40) bw = 40;
+    int32_t text_x = bx + b->style.pad_l;
+    int32_t text_w = bw - b->style.pad_l - b->style.pad_r;
+    if (b->list_marker) {
+      int32_t mw = 0, mh = 0;
+      html_measure_text(hdc, &fc, win, b->list_marker,
+                        (int32_t)strlen(b->list_marker), b->style.font_size,
+                        b->style.bold, 0, 0, 0, 0, &mw, &mh);
+      HtmlDrawText mdt;
+      memset(&mdt, 0, sizeof(mdt));
+      mdt.x = bx - 16;
+      mdt.y = y + b->style.pad_t;
+      mdt.w = mw;
+      mdt.h = mh;
+      mdt.text = gui_strdup(b->list_marker);
+      mdt.fg_rgb = b->style.fg_rgb;
+      mdt.font_size = b->style.font_size;
+      mdt.bold = 1;
+      html_push_draw_text(hs, &mdt);
+    }
+
+    int32_t box_idx = -1;
+    if (b->style.has_bg || b->style.border_w > 0 || b->style.border_l_w > 0 ||
+        b->style.border_b_w > 0) {
+      HtmlDrawBox box;
+      memset(&box, 0, sizeof(box));
+      box.x = bx;
+      box.y = y;
+      box.w = bw;
+      box.h = 0;
+      box.bg_rgb = b->style.bg_rgb;
+      box.has_bg = b->style.has_bg;
+      box.border_rgb = b->style.border_rgb;
+      box.border_w = b->style.border_w;
+      box.border_l_w = b->style.border_l_w;
+      box.border_b_w = b->style.border_b_w;
+      box_idx = hs->box_len;
+      html_push_box(hs, &box);
+    }
+
+    int32_t content_h =
+        html_layout_spans(hs, hdc, &fc, win, b->spans, b->span_len, text_x,
+                          y + b->style.pad_t, text_w, b->style.align, b->is_pre, 1);
+    int32_t total_h = content_h + b->style.pad_t + b->style.pad_b;
+    if (box_idx >= 0) {
+      hs->boxes[box_idx].h = total_h;
+    }
+    y += total_h + b->style.mar_b;
+  }
+
+  hs->content_h = y + 12;
+  html_font_cache_clear(&fc);
+}
+
+#ifdef _WIN32
+static COLORREF html_rgb(uint32_t rgb) {
+  return RGB((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+}
+
+static void gui_html_update_scrollbar(MylangGuiWindow* win, GuiWidget* gw,
+                                      GuiHtmlState* hs) {
+  if (!gw || !gw->hwnd || !hs || !win) return;
+  RECT rc;
+  GetClientRect(gw->hwnd, &rc);
+  int32_t view_h = gui_unscale(win, rc.bottom - rc.top);
+  if (view_h < 1) view_h = 1;
+  int32_t max_scroll = hs->content_h - view_h;
+  if (max_scroll < 0) max_scroll = 0;
+  if (hs->scroll_y > max_scroll) hs->scroll_y = max_scroll;
+  if (hs->scroll_y < 0) hs->scroll_y = 0;
+
+  SCROLLINFO si;
+  memset(&si, 0, sizeof(si));
+  si.cbSize = sizeof(si);
+  si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+  si.nMin = 0;
+  si.nMax = hs->content_h > 0 ? hs->content_h : 1;
+  si.nPage = (UINT)view_h;
+  si.nPos = hs->scroll_y;
+  SetScrollInfo(gw->hwnd, SB_VERT, &si, TRUE);
+}
+
+static void gui_html_render(MylangGuiWindow* win, GuiWidget* gw,
+                            GuiHtmlState* hs, HDC hdc, int32_t px_w,
+                            int32_t px_h) {
+  (void)gw;
+  int32_t view_w = gui_unscale(win, px_w);
+  int32_t view_h = gui_unscale(win, px_h);
+  if (hs->dirty_layout || hs->layout_w != view_w || hs->layout_dpi != win->dpi) {
+    hs->layout_dpi = win->dpi;
+    gui_html_layout(hs, hdc, win, view_w);
+    gui_html_update_scrollbar(win, gw, hs);
+  }
+
+  HBRUSH bgb = CreateSolidBrush(html_rgb(hs->bg_rgb));
+  RECT bg_rc = {0, 0, px_w, px_h};
+  FillRect(hdc, &bg_rc, bgb);
+  DeleteObject(bgb);
+
+  int32_t sy = hs->scroll_y;
+  for (int32_t i = 0; i < hs->box_len; i++) {
+    HtmlDrawBox* b = &hs->boxes[i];
+    if (b->y + b->h < sy || b->y > sy + view_h) continue;
+    int32_t x1 = gui_scale(win, b->x);
+    int32_t y1 = gui_scale(win, b->y - sy);
+    int32_t x2 = gui_scale(win, b->x + b->w);
+    int32_t y2 = gui_scale(win, b->y + b->h - sy);
+    if (b->has_bg) {
+      HBRUSH br = CreateSolidBrush(html_rgb(b->bg_rgb));
+      RECT r = {x1, y1, x2, y2};
+      FillRect(hdc, &r, br);
+      DeleteObject(br);
+    }
+    if (b->border_w > 0) {
+      int32_t pw = gui_scale(win, b->border_w);
+      if (pw < 1) pw = 1;
+      HPEN pen = CreatePen(PS_SOLID, pw, html_rgb(b->border_rgb));
+      HGDIOBJ op = SelectObject(hdc, pen);
+      HGDIOBJ ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+      Rectangle(hdc, x1, y1, x2, y2);
+      SelectObject(hdc, ob);
+      SelectObject(hdc, op);
+      DeleteObject(pen);
+    }
+    if (b->border_l_w > 0) {
+      int32_t lw = gui_scale(win, b->border_l_w);
+      if (lw < 1) lw = 1;
+      HBRUSH br = CreateSolidBrush(html_rgb(b->border_rgb));
+      RECT r = {x1, y1, x1 + lw, y2};
+      FillRect(hdc, &r, br);
+      DeleteObject(br);
+    }
+    if (b->border_b_w > 0) {
+      int32_t bw = gui_scale(win, b->border_b_w);
+      if (bw < 1) bw = 1;
+      HBRUSH br = CreateSolidBrush(html_rgb(b->border_rgb));
+      RECT r = {x1, y2 - bw, x2, y2};
+      FillRect(hdc, &r, br);
+      DeleteObject(br);
+    }
+  }
+
+  HtmlFontCache fc;
+  memset(&fc, 0, sizeof(fc));
+  SetBkMode(hdc, TRANSPARENT);
+
+  for (int32_t i = 0; i < hs->text_len; i++) {
+    HtmlDrawText* dt = &hs->texts[i];
+    if (dt->y + dt->h < sy || dt->y > sy + view_h) continue;
+    int32_t tx = gui_scale(win, dt->x);
+    int32_t ty = gui_scale(win, dt->y - sy);
+    int32_t tw = gui_scale(win, dt->w);
+    int32_t th = gui_scale(win, dt->h);
+    if (dt->has_bg) {
+      HBRUSH br = CreateSolidBrush(html_rgb(dt->bg_rgb));
+      RECT r = {tx, ty, tx + tw, ty + th};
+      FillRect(hdc, &r, br);
+      DeleteObject(br);
+    }
+    HFONT hf = html_get_font(&fc, win, dt->font_size, dt->bold, dt->italic,
+                             dt->underline, dt->strike, dt->mono);
+    HGDIOBJ of = SelectObject(hdc, hf);
+    SetTextColor(hdc, html_rgb(dt->fg_rgb));
+    wchar_t* wtxt = gui_utf8_to_wide(dt->text);
+    int wlen = (int)wcslen(wtxt);
+    if (wlen > 0) TextOutW(hdc, tx, ty, wtxt, wlen);
+    mylang_free(wtxt);
+    SelectObject(hdc, of);
+  }
+  html_font_cache_clear(&fc);
+}
+
+static const char* html_hit_link(GuiHtmlState* hs, int32_t lx, int32_t ly) {
+  int32_t dy = ly + hs->scroll_y;
+  for (int32_t i = 0; i < hs->link_len; i++) {
+    HtmlLinkHit* lh = &hs->links[i];
+    if (lx >= lh->x && lx <= lh->x + lh->w && dy >= lh->y &&
+        dy <= lh->y + lh->h) {
+      return lh->href;
+    }
+  }
+  return NULL;
+}
+
+static LRESULT CALLBACK mylang_gui_html_wndproc(HWND hwnd, UINT msg, WPARAM wp,
+                                                LPARAM lp) {
+  MylangGuiWindow* win = NULL;
+  for (HWND p = GetParent(hwnd); p && !win; p = GetParent(p)) {
+    win = (MylangGuiWindow*)GetWindowLongPtrW(p, GWLP_USERDATA);
+  }
+  GuiWidget* gw = win ? gui_find_by_hwnd(win, hwnd) : NULL;
+  GuiHtmlState* hs =
+      (gw && gw->kind == GUI_W_HTML) ? (GuiHtmlState*)gw->html_state : NULL;
+
+  if (msg == WM_ERASEBKGND) return 1;
+  if (msg == WM_GETDLGCODE) return DLGC_WANTARROWS;
+
+  if (msg == WM_SIZE && win && gw && hs) {
+    hs->dirty_layout = 1;
+    InvalidateRect(hwnd, NULL, FALSE);
+    return 0;
+  }
+
+  if (msg == WM_PAINT && win && gw && hs) {
+    PAINTSTRUCT ps;
+    HDC hdc = BeginPaint(hwnd, &ps);
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    int w = rc.right - rc.left;
+    int h = rc.bottom - rc.top;
+    if (w > 0 && h > 0) {
+      if (!hs->cache_dc || !hs->cache_bmp || hs->cache_w != w ||
+          hs->cache_h != h) {
+        if (hs->cache_dc && hs->cache_old) {
+          SelectObject(hs->cache_dc, hs->cache_old);
+          hs->cache_old = NULL;
+        }
+        if (hs->cache_bmp) {
+          DeleteObject(hs->cache_bmp);
+          hs->cache_bmp = NULL;
+        }
+        if (!hs->cache_dc) hs->cache_dc = CreateCompatibleDC(hdc);
+        if (hs->cache_dc) {
+          hs->cache_bmp = CreateCompatibleBitmap(hdc, w, h);
+          if (hs->cache_bmp) {
+            hs->cache_old = SelectObject(hs->cache_dc, hs->cache_bmp);
+            hs->cache_w = w;
+            hs->cache_h = h;
+          }
+        }
+      }
+      if (hs->cache_dc && hs->cache_bmp) {
+        gui_html_render(win, gw, hs, hs->cache_dc, w, h);
+        BitBlt(hdc, 0, 0, w, h, hs->cache_dc, 0, 0, SRCCOPY);
+      }
+    }
+    EndPaint(hwnd, &ps);
+    return 0;
+  }
+
+  if (msg == WM_VSCROLL && win && gw && hs) {
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    int32_t page = gui_unscale(win, rc.bottom - rc.top);
+    int32_t max_s = hs->content_h - page;
+    if (max_s < 0) max_s = 0;
+    int32_t ny = hs->scroll_y;
+    WORD code = LOWORD(wp);
+    if (code == SB_LINEUP) ny -= 24;
+    else if (code == SB_LINEDOWN) ny += 24;
+    else if (code == SB_PAGEUP) ny -= page - 24;
+    else if (code == SB_PAGEDOWN) ny += page - 24;
+    else if (code == SB_THUMBTRACK || code == SB_THUMBPOSITION) {
+      SCROLLINFO si;
+      si.cbSize = sizeof(si);
+      si.fMask = SIF_TRACKPOS;
+      GetScrollInfo(hwnd, SB_VERT, &si);
+      ny = si.nTrackPos;
+    }
+    if (ny < 0) ny = 0;
+    if (ny > max_s) ny = max_s;
+    hs->scroll_y = ny;
+    gui_html_update_scrollbar(win, gw, hs);
+    InvalidateRect(hwnd, NULL, FALSE);
+    return 0;
+  }
+
+  if (msg == WM_MOUSEWHEEL && win && gw && hs) {
+    int16_t delta = (int16_t)HIWORD(wp);
+    int32_t step = -(int32_t)delta * 42 / 120;
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    int32_t page = gui_unscale(win, rc.bottom - rc.top);
+    int32_t max_s = hs->content_h - page;
+    if (max_s < 0) max_s = 0;
+    int32_t ny = hs->scroll_y + step;
+    if (ny < 0) ny = 0;
+    if (ny > max_s) ny = max_s;
+    hs->scroll_y = ny;
+    gui_html_update_scrollbar(win, gw, hs);
+    InvalidateRect(hwnd, NULL, FALSE);
+    return 0;
+  }
+
+  if (msg == WM_KEYDOWN && win && gw && hs) {
+    int32_t ny = hs->scroll_y;
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    int32_t page = gui_unscale(win, rc.bottom - rc.top);
+    int32_t max_s = hs->content_h - page;
+    if (max_s < 0) max_s = 0;
+    if (wp == VK_UP) ny -= 28;
+    else if (wp == VK_DOWN) ny += 28;
+    else if (wp == VK_PRIOR) ny -= page - 24;
+    else if (wp == VK_NEXT) ny += page - 24;
+    else if (wp == VK_HOME) ny = 0;
+    else if (wp == VK_END) ny = max_s;
+    else return DefWindowProcW(hwnd, msg, wp, lp);
+    if (ny < 0) ny = 0;
+    if (ny > max_s) ny = max_s;
+    hs->scroll_y = ny;
+    gui_html_update_scrollbar(win, gw, hs);
+    InvalidateRect(hwnd, NULL, FALSE);
+    return 0;
+  }
+
+  if (msg == WM_SETCURSOR && win && hs) {
+    POINT pt;
+    GetCursorPos(&pt);
+    ScreenToClient(hwnd, &pt);
+    int32_t lx = gui_unscale(win, pt.x);
+    int32_t ly = gui_unscale(win, pt.y);
+    if (html_hit_link(hs, lx, ly)) {
+      SetCursor(LoadCursorW(NULL, MAKEINTRESOURCEW(32649)));
+      return TRUE;
+    }
+  }
+
+  if (msg == WM_LBUTTONUP && win && gw && hs) {
+    SetFocus(hwnd);
+    int32_t lx = gui_unscale(win, (int)(short)LOWORD(lp));
+    int32_t ly = gui_unscale(win, (int)(short)HIWORD(lp));
+    const char* href = html_hit_link(hs, lx, ly);
+    if (href) {
+      mylang_free(hs->last_link);
+      hs->last_link = gui_strdup(href);
+      gui_ev_push(win, gw->id);
+    }
+    return 0;
+  }
+
+  return DefWindowProcW(hwnd, msg, wp, lp);
+}
+#endif
+
+static GuiHtmlState* gui_html_state(MylangGuiWindow* win, int32_t id,
+                                    GuiWidget** out_gw) {
+  GuiWidget* gw = gui_find_widget(win, id);
+  if (!gw || gw->kind != GUI_W_HTML || !gw->html_state) return NULL;
+  if (out_gw) *out_gw = gw;
+  return (GuiHtmlState*)gw->html_state;
+}
+
+int32_t mylang_gui_add_html(void* wp, const char* html, const char* bg,
+                            int32_t x, int32_t y, int32_t w, int32_t h) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return 0;
+  if (w <= 0) w = 420;
+  if (h <= 0) h = 300;
+  GuiWidget* gw = gui_alloc_widget(win, GUI_W_HTML, "", x, y, w, h);
+  if (!gw) return 0;
+  GuiHtmlState* hs = (GuiHtmlState*)mylang_calloc(1, sizeof(GuiHtmlState));
+  if (!hs) exit(1);
+  hs->bg_rgb = 0xFFFFFFu;
+  if (bg && bg[0]) html_parse_color(bg, &hs->bg_rgb);
+  hs->raw_html = gui_strdup(html ? html : "");
+  hs->last_link = gui_strdup("");
+  hs->dirty_layout = 1;
+  gw->html_state = hs;
+  html_parse_doc(hs, hs->raw_html);
+  gui_html_layout(hs, NULL, NULL, w);
+#ifdef _WIN32
+  gui_create_win32_ctrl(win, gw, L"MylangHtmlView",
+                        WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL |
+                            WS_CLIPSIBLINGS,
+                        0, gw->h);
+  gui_html_update_scrollbar(win, gw, hs);
+#endif
+  return gw->id;
+}
+
+void mylang_gui_html_set(void* wp, int32_t id, const char* html) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = NULL;
+  GuiHtmlState* hs = gui_html_state(win, id, &gw);
+  if (!hs) return;
+  mylang_free(hs->raw_html);
+  hs->raw_html = gui_strdup(html ? html : "");
+  hs->scroll_y = 0;
+  html_parse_doc(hs, hs->raw_html);
+  gui_html_layout(hs, NULL, NULL, gw->w > 0 ? gw->w : 420);
+#ifdef _WIN32
+  if (gw && gw->hwnd) {
+    hs->dirty_layout = 1;
+    gui_html_update_scrollbar(win, gw, hs);
+    InvalidateRect(gw->hwnd, NULL, FALSE);
+  }
+#endif
+}
+
+const char* mylang_gui_html_get(void* wp, int32_t id) {
+  GuiHtmlState* hs = gui_html_state((MylangGuiWindow*)wp, id, NULL);
+  return gui_strdup((hs && hs->raw_html) ? hs->raw_html : "");
+}
+
+const char* mylang_gui_html_last_link(void* wp, int32_t id) {
+  GuiHtmlState* hs = gui_html_state((MylangGuiWindow*)wp, id, NULL);
+  return gui_strdup((hs && hs->last_link) ? hs->last_link : "");
+}
+
+void mylang_gui_html_scroll_to(void* wp, int32_t id, int32_t y) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = NULL;
+  GuiHtmlState* hs = gui_html_state(win, id, &gw);
+  if (!hs) return;
+  if (y < 0) y = 0;
+  hs->scroll_y = y;
+#ifdef _WIN32
+  if (gw && gw->hwnd) {
+    gui_html_update_scrollbar(win, gw, hs);
+    InvalidateRect(gw->hwnd, NULL, FALSE);
+  }
+#endif
+}
+
+int32_t mylang_gui_html_content_height(void* wp, int32_t id) {
+  GuiHtmlState* hs = gui_html_state((MylangGuiWindow*)wp, id, NULL);
+  return hs ? hs->content_h : 0;
+}
+
+int32_t mylang_gui_html_stats(void* wp, int32_t id, int32_t which) {
+  GuiHtmlState* hs = gui_html_state((MylangGuiWindow*)wp, id, NULL);
+  if (!hs) return 0;
+  if (which == 0) return hs->block_len;
+  if (which == 1) return hs->table_count;
+  if (which == 2) return hs->doc_link_count;
+  if (which == 3) return hs->link_len;
+  return 0;
+}
+
+int32_t mylang_gui_html_sim_link(void* wp, int32_t id, int32_t link_idx) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiHtmlState* hs = gui_html_state(win, id, NULL);
+  if (!hs || link_idx < 0 || link_idx >= hs->link_len) return 0;
+  mylang_free(hs->last_link);
+  hs->last_link = gui_strdup(hs->links[link_idx].href);
+  gui_ev_push(win, id);
+  return 1;
+}

@@ -1,0 +1,32 @@
+import lib.gui
+
+def main() -> int
+  let win = gui.window(title: "HTML Lite Test", width: 520, height: 380, visible: false)
+  defer win.free()
+
+  let doc = "<h1 style=\"color: #0067C0;\">Title &amp; Intro</h1><p>Hello <b>bold</b>, <i>italic</i>, <span style=\"color: crimson; background-color: lightyellow; font-size: 16px;\">styled</span>, and <a href=\"https://example.org/docs\">Docs Link</a>.</p><blockquote>Quoted <code>code</code> block</blockquote><hr><table border=\"1\" cellpadding=\"6\" width=\"100%\"><tr><th>Name</th><th style=\"text-align: right;\">Score</th></tr><tr><td>Alpha</td><td style=\"text-align: right;\">98</td></tr><tr><td colspan=\"2\" style=\"text-align: center;\">Total</td></tr></table><ul><li>First</li><li>Second</li></ul>"
+
+  let hv = win.html_view(html: doc, width: 460, height: 280, bg: "#FFFFFF")
+  let clicked = [""]
+  win.on_click(hv.widget(), fn() -> void
+    clicked[0] = hv.last_link()
+  end)
+
+  let b1 = hv.block_count()
+  let t1 = hv.table_count()
+  let l1 = hv.link_count()
+  let h1 = hv.content_height()
+
+  let sim_ok = hv.sim_link(0)
+  win.run()
+  let link1 = clicked[0]
+
+  hv.scroll_to(40)
+  hv.set_html("<p>Short <a href=\"#home\">Home</a></p>")
+  let b2 = hv.block_count()
+  let t2 = hv.table_count()
+  let h2 = hv.content_height()
+
+  print(f"b1={b1 >= 5} t1={t1 == 1} l1={l1 == 1} h1={h1 > 120} sim={sim_ok} link={link1} b2={b2 == 1} t2={t2 == 0} h2={h2 < h1}")
+  return 0
+end

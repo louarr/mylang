@@ -286,6 +286,8 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
     for (int32_t i = 0; i < win->w_len; ++i) {
       if (win->widgets[i].kind == GUI_W_CANVAS && win->widgets[i].hwnd) {
         InvalidateRect(win->widgets[i].hwnd, NULL, FALSE);
+      } else if (win->widgets[i].kind == GUI_W_HTML && win->widgets[i].hwnd) {
+        InvalidateRect(win->widgets[i].hwnd, NULL, FALSE);
       }
     }
     return 0;

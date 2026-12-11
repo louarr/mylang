@@ -732,6 +732,10 @@ int32_t mylang_gui_poll_event(void* wp) {
           if (queued > 0) return queued;
           continue;
         }
+        if (uw && uw->kind == GUI_W_HTML && uw->hwnd) {
+          SendMessageW(uw->hwnd, WM_MOUSEWHEEL, msg.wParam, msg.lParam);
+          continue;
+        }
         GuiWidget* target_sw = NULL;
         if (uw && uw->kind == GUI_W_SCROLL) {
           target_sw = uw;
@@ -803,6 +807,10 @@ void mylang_gui_window_free(void* wp) {
     if (gw->canvas_state) {
       gui_canvas_free(gw->canvas_state);
       gw->canvas_state = NULL;
+    }
+    if (gw->html_state) {
+      gui_html_free(gw->html_state);
+      gw->html_state = NULL;
     }
     mylang_free(gw->tooltip);
     for (int32_t j = 0; j < gw->item_len; ++j) {

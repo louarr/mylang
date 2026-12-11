@@ -68,7 +68,7 @@ def main() -> int
   win.begin_pane(split, 1)
   let grid_lbl = win.label("Workspace View", width: 528, height: 22, stretch: true, size: 10, bold: true, color: "accent")
   let tabs = win.tabs(
-    items: ["Files Grid", "Inspector", "Notes", "Scroll", "Canvas"],
+    items: ["Files Grid", "Inspector", "Notes", "Scroll", "Canvas", "HTML Lite"],
     selected: 0,
     width: 528,
     height: 420,
@@ -171,6 +171,18 @@ def main() -> int
   win.end_row()
   let canvas = win.canvas(width: 506, height: 342, bg: "#FAFAFC", stretch: true, stretch_h: true, interactive: true)
   canvas.set_grid(spacing: 40.0, color: "#E5E7EB", axes: true)
+  win.end_tab()
+
+  # --- Tab 5: HTML Lite Viewer ---
+  win.begin_tab(tabs, 5)
+  win.begin_row(gap: 6)
+  let html_report_btn = win.button(text: "Report", width: 64, height: 26)
+  let html_guide_btn = win.button(text: "Style Guide", width: 86, height: 26)
+  let html_info_lbl = win.label("Click a link in the document below", width: 280, height: 26, stretch: true, color: "muted")
+  win.end_row()
+  let html_sample_report = "<h2>mylang Release Summary</h2><p>Native Win32 <b>HTML Lite</b> control with <i>inline styles</i>, <code>&lt;code&gt;</code>, <mark>highlights</mark>, and <a href=\"#canvas\">interactive links</a>.</p><blockquote style=\"border-left: 3px solid #0067C0; background-color: #EFF6FF;\">Jump to <a href=\"#grid\">Files Grid</a> or <a href=\"#canvas\">2D Canvas</a> directly from HTML.</blockquote><table border=\"1\" cellpadding=\"6\" width=\"100%\"><tr><th style=\"background-color: #E2E8F0;\">Module</th><th style=\"background-color: #E2E8F0; text-align: center;\">Version</th><th style=\"background-color: #E2E8F0;\">Highlights</th></tr><tr><td><b>lib.gui</b></td><td style=\"text-align: center; color: #059669;\"><b>v0.53</b></td><td>Typed handles, <code>Canvas</code>, <code>HtmlView</code></td></tr><tr><td><b>lib.plot</b></td><td style=\"text-align: center; color: #0067C0;\"><b>v0.52</b></td><td>Line, scatter &amp; bar charts</td></tr><tr><td><b>lib.thread</b></td><td style=\"text-align: center; color: #7C3AED;\"><b>v0.50</b></td><td>Worker threads &amp; channels</td></tr></table><ul><li><b>Inline CSS:</b> color, background-color, font-size, padding, border, text-align</li><li><b>Lists &amp; Code:</b> ordered/unordered lists &amp; <code>&lt;pre&gt;</code> blocks</li></ul>"
+  let html_sample_guide = "<h2>HTML Lite Tag &amp; Style Guide</h2><p>Supported tags: <b>&lt;h1&gt;-&lt;h6&gt;</b>, <code>&lt;p&gt;</code>, <code>&lt;div&gt;</code>, <code>&lt;blockquote&gt;</code>, <code>&lt;pre&gt;</code>, <code>&lt;ul&gt;/&lt;ol&gt;/&lt;li&gt;</code>, <code>&lt;table&gt;</code>, <code>&lt;a&gt;</code>, and <code>style=&quot;...&quot;</code>.</p><pre>let hv = win.html_view(html: doc, stretch: true)\nhv.set_html(\"&lt;h3&gt;Updated&lt;/h3&gt;\")</pre><p style=\"text-align: right; color: #475569;\">Back to <a href=\"#report\">Release Summary</a></p>"
+  let html_view = win.html_view(html: html_sample_report, width: 506, height: 342, bg: "#FFFFFF", stretch: true, stretch_h: true)
   win.end_tab()
 
   # Populate project tree
@@ -381,6 +393,9 @@ def main() -> int
   let _sc_t5 = win.add_shortcut("Ctrl+5", fn() -> void
     tabs.set_selected(4, fire: true)
   end)
+  let _sc_t6 = win.add_shortcut("Ctrl+6", fn() -> void
+    tabs.set_selected(5, fire: true)
+  end)
   let draw_canvas_scene = fn() -> void
     canvas.clear(bg: "#FAFAFC")
     # Title text
@@ -511,6 +526,27 @@ def main() -> int
       _sc_hdr.set_color(c)
       last_msg[0] = f"Picked color {c}"
       refresh_status()
+    end
+  end)
+  win.on_click(html_report_btn, fn() -> void
+    html_view.set_html(html_sample_report)
+    html_info_lbl.set_text("Loaded Release Summary")
+  end)
+  win.on_click(html_guide_btn, fn() -> void
+    html_view.set_html(html_sample_guide)
+    html_info_lbl.set_text("Loaded Style Guide")
+  end)
+  win.on_click(html_view.widget(), fn() -> void
+    let href = html_view.last_link()
+    html_info_lbl.set_text(f"Link clicked: {href}")
+    last_msg[0] = f"HTML link: {href}"
+    refresh_status()
+    if href == "#canvas"
+      tabs.set_selected(4, fire: true)
+    elif href == "#grid"
+      tabs.set_selected(0, fire: true)
+    elif href == "#report"
+      html_view.set_html(html_sample_report)
     end
   end)
   win.on_click(pick_font_btn, fn() -> void

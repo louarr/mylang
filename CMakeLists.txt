@@ -117,6 +117,7 @@ mylang_golden(default_params_demo tests/golden/default_params_demo.myl tests/gol
 mylang_golden(gui_demo tests/golden/gui_demo.myl tests/golden/gui_demo.out)
 mylang_golden(thread_demo tests/golden/thread_demo.myl tests/golden/thread_demo.out)
 mylang_golden(plot_demo tests/golden/plot_demo.myl tests/golden/plot_demo.out)
+mylang_golden(html_demo tests/golden/html_demo.myl tests/golden/html_demo.out)
 if(WIN32)
   mylang_golden(ffi_kernel32 tests/golden/ffi_kernel32.myl tests/golden/ffi_kernel32.out)
   mylang_golden(ffi_win32_window tests/golden/ffi_win32_window.myl tests/golden/ffi_win32_window.out)
