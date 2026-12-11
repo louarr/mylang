@@ -336,6 +336,8 @@ def Window.set_menu_item_label(self, item_id: int, label: str, shortcut: str = "
   let disp = label
   if shortcut != ""
     disp = f"{label}\t{shortcut}"
+    raw_remove_shortcut(self.handle, item_id)
+    let _sc = raw_bind_shortcut_id(self.handle, item_id, shortcut)
   end
   raw_menu_set_label(self.handle, item_id, disp)
 end

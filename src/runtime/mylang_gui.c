@@ -805,6 +805,68 @@ static void gui_scroll_recompute_content(MylangGuiWindow* win, GuiWidget* sw) {
 }
 
 #ifdef _WIN32
+static void gui_layout_scroll_pass(MylangGuiWindow* win, GuiWidget* sw,
+                                   int32_t pane_w, int32_t pad, int32_t* rx,
+                                   int32_t* ry, int32_t* rw, int32_t* rh,
+                                   uint8_t* row_done, int32_t* out_max_b,
+                                   int32_t* out_child_count) {
+  int32_t right_edge = pane_w - pad;
+  int32_t max_b = 0;
+  int32_t child_count = 0;
+  memset(row_done, 0, (size_t)win->w_len);
+
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* gw = &win->widgets[i];
+    rx[i] = gw->x;
+    ry[i] = gw->y;
+    rw[i] = gw->w;
+    rh[i] = gw->h;
+    if (gw->scroll_owner_id != sw->id) continue;
+    child_count++;
+    if (gw->group_owner_id == 0 && gw->stretch && gw->row_id == 0) {
+      rw[i] = right_edge - rx[i];
+      if (rw[i] < 40) rw[i] = 40;
+    }
+    int32_t b = ry[i] + rh[i];
+    if (b > max_b) max_b = b;
+  }
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* first = &win->widgets[i];
+    if (first->scroll_owner_id != sw->id || first->group_owner_id != 0 ||
+        first->row_id <= 0 || row_done[i]) {
+      continue;
+    }
+    gui_layout_flex_row(win, i, pad, right_edge, rx, rw, row_done);
+  }
+  /* Grouped children inside the scroll pane stretch/flex within their group. */
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* gw = &win->widgets[i];
+    if (gw->scroll_owner_id != sw->id || gw->group_owner_id <= 0) continue;
+    GuiWidget* grp = gui_find_widget(win, gw->group_owner_id);
+    if (!grp) continue;
+    int32_t gi = (int32_t)(grp - win->widgets);
+    int32_t g_right = rx[gi] + rw[gi] - 12;
+    if (gw->stretch && gw->row_id == 0) {
+      rw[i] = g_right - rx[i];
+      if (rw[i] < 40) rw[i] = 40;
+    }
+  }
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* first = &win->widgets[i];
+    if (first->scroll_owner_id != sw->id || first->group_owner_id <= 0 ||
+        first->row_id <= 0 || row_done[i]) {
+      continue;
+    }
+    GuiWidget* grp = gui_find_widget(win, first->group_owner_id);
+    if (!grp) continue;
+    int32_t gi = (int32_t)(grp - win->widgets);
+    gui_layout_flex_row(win, i, rx[gi] + 12, rx[gi] + rw[gi] - 12, rx, rw,
+                        row_done);
+  }
+  if (out_max_b) *out_max_b = max_b;
+  if (out_child_count) *out_child_count = child_count;
+}
+
 static void gui_relayout_scroll_children(MylangGuiWindow* win, GuiWidget* sw) {
   if (!win || !sw || sw->kind != GUI_W_SCROLL || !sw->hwnd) return;
   if (win->w_len <= 0) return;
@@ -827,32 +889,10 @@ static void gui_relayout_scroll_children(MylangGuiWindow* win, GuiWidget* sw) {
   if (!rx || !ry || !rw || !rh || !row_done) exit(1);
 
   int32_t pad = 10;
-  int32_t right_edge = pane_w - pad;
   int32_t max_b = 0;
   int32_t child_count = 0;
-
-  for (int32_t i = 0; i < win->w_len; ++i) {
-    GuiWidget* gw = &win->widgets[i];
-    rx[i] = gw->x;
-    ry[i] = gw->y;
-    rw[i] = gw->w;
-    rh[i] = gw->h;
-    if (gw->scroll_owner_id != sw->id) continue;
-    child_count++;
-    if (gw->stretch && gw->row_id == 0) {
-      rw[i] = right_edge - rx[i];
-      if (rw[i] < 40) rw[i] = 40;
-    }
-    int32_t b = ry[i] + rh[i];
-    if (b > max_b) max_b = b;
-  }
-  for (int32_t i = 0; i < win->w_len; ++i) {
-    GuiWidget* first = &win->widgets[i];
-    if (first->scroll_owner_id != sw->id || first->row_id <= 0 || row_done[i]) {
-      continue;
-    }
-    gui_layout_flex_row(win, i, pad, right_edge, rx, rw, row_done);
-  }
+  gui_layout_scroll_pass(win, sw, pane_w, pad, rx, ry, rw, rh, row_done,
+                         &max_b, &child_count);
 
   sw->scroll_content_h = max_b > 0 ? (max_b + pad) : 0;
   int32_t max_scroll = sw->scroll_content_h - pane_h;
@@ -874,25 +914,8 @@ static void gui_relayout_scroll_children(MylangGuiWindow* win, GuiWidget* sw) {
   if (GetClientRect(sw->hwnd, &crc)) {
     int32_t cw2 = gui_unscale(win, crc.right - crc.left);
     if (cw2 > 0 && cw2 != pane_w) {
-      pane_w = cw2;
-      right_edge = pane_w - pad;
-      memset(row_done, 0, (size_t)win->w_len);
-      for (int32_t i = 0; i < win->w_len; ++i) {
-        GuiWidget* gw = &win->widgets[i];
-        if (gw->scroll_owner_id != sw->id) continue;
-        if (gw->stretch && gw->row_id == 0) {
-          rw[i] = right_edge - rx[i];
-          if (rw[i] < 40) rw[i] = 40;
-        }
-      }
-      for (int32_t i = 0; i < win->w_len; ++i) {
-        GuiWidget* first = &win->widgets[i];
-        if (first->scroll_owner_id != sw->id || first->row_id <= 0 ||
-            row_done[i]) {
-          continue;
-        }
-        gui_layout_flex_row(win, i, pad, right_edge, rx, rw, row_done);
-      }
+      gui_layout_scroll_pass(win, sw, cw2, pad, rx, ry, rw, rh, row_done, NULL,
+                             NULL);
     }
   }
 
@@ -1242,6 +1265,8 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
     int32_t code = (int32_t)HIWORD(wp);
     if (lp == 0 && id >= 100) {
       /* Menu item or accelerator command. */
+      GuiMenuItem* mi = gui_find_menu_item(win, id);
+      if (mi && !mi->enabled) return 0;
       gui_ev_push(win, id);
       return 0;
     }
@@ -1461,6 +1486,10 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
         SendMessageW(win->status_hwnd, WM_SETFONT, (WPARAM)win->font, TRUE);
       }
       if (win->custom_tooltip_hwnd) {
+        if (win->font) {
+          SendMessageW(win->custom_tooltip_hwnd, WM_SETFONT, (WPARAM)win->font,
+                       TRUE);
+        }
         RECT tm = {gui_scale(win, 6), gui_scale(win, 4), gui_scale(win, 6),
                    gui_scale(win, 4)};
         SendMessageW(win->custom_tooltip_hwnd, TTM_SETMARGIN, 0, (LPARAM)&tm);
@@ -1468,6 +1497,9 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
                      (LPARAM)gui_scale(win, 320));
       }
       if (win->tooltip_hwnd) {
+        if (win->font) {
+          SendMessageW(win->tooltip_hwnd, WM_SETFONT, (WPARAM)win->font, TRUE);
+        }
         SendMessageW(win->tooltip_hwnd, TTM_SETMAXTIPWIDTH, 0,
                      (LPARAM)gui_scale(win, 320));
       }
@@ -2083,11 +2115,18 @@ void mylang_gui_end_row(void* wp) {
   win->row_max_h = 0;
 }
 
+void mylang_gui_end_scroll(void* wp);
+
 void mylang_gui_end_group(void* wp) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   if (!win || win->active_group_id == 0) return;
   if (win->in_row) mylang_gui_end_row(wp);
   GuiWidget* grp = gui_find_widget(win, win->active_group_id);
+  if (win->active_scroll_id > 0 &&
+      (!grp || grp->scroll_owner_id != win->active_scroll_id)) {
+    mylang_gui_end_scroll(wp);
+    grp = gui_find_widget(win, win->active_group_id);
+  }
   if (grp) {
     if (win->group_auto_h) {
       int32_t content_bottom = (win->cursor_y > grp->y + 22)
@@ -2116,6 +2155,7 @@ void mylang_gui_begin_tab(void* wp, int32_t tab_id, int32_t page_idx) {
   GuiWidget* tw = gui_find_widget(win, tab_id);
   if (!win || !tw || tw->kind != GUI_W_TABS) return;
   if (win->in_row) mylang_gui_end_row(wp);
+  if (win->active_scroll_id > 0) mylang_gui_end_scroll(wp);
   if (win->active_group_id > 0) mylang_gui_end_group(wp);
   if (win->active_tab_id == 0) {
     win->saved_pad = win->pad;
@@ -2131,6 +2171,7 @@ void mylang_gui_end_tab(void* wp) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   if (!win || win->active_tab_id == 0) return;
   if (win->in_row) mylang_gui_end_row(wp);
+  if (win->active_scroll_id > 0) mylang_gui_end_scroll(wp);
   if (win->active_group_id > 0) mylang_gui_end_group(wp);
   win->pad = win->saved_pad;
   win->cursor_y = win->saved_cursor_y;
@@ -2144,6 +2185,7 @@ void mylang_gui_begin_pane(void* wp, int32_t split_id, int32_t pane_idx) {
   if (!win || !sw || sw->kind != GUI_W_SPLITTER) return;
   if (pane_idx != 0 && pane_idx != 1) return;
   if (win->in_row) mylang_gui_end_row(wp);
+  if (win->active_scroll_id > 0) mylang_gui_end_scroll(wp);
   if (win->active_group_id > 0) mylang_gui_end_group(wp);
   if (win->active_tab_id > 0) mylang_gui_end_tab(wp);
   if (win->active_split_id == 0) {
@@ -2168,6 +2210,7 @@ void mylang_gui_end_pane(void* wp) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   if (!win || win->active_split_id == 0) return;
   if (win->in_row) mylang_gui_end_row(wp);
+  if (win->active_scroll_id > 0) mylang_gui_end_scroll(wp);
   if (win->active_group_id > 0) mylang_gui_end_group(wp);
   if (win->active_tab_id > 0) mylang_gui_end_tab(wp);
   win->pad = win->split_saved_pad;
@@ -2180,6 +2223,12 @@ void mylang_gui_end_scroll(void* wp) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   if (!win || win->active_scroll_id == 0) return;
   if (win->in_row) mylang_gui_end_row(wp);
+  if (win->active_group_id > 0) {
+    GuiWidget* grp = gui_find_widget(win, win->active_group_id);
+    if (grp && grp->scroll_owner_id == win->active_scroll_id) {
+      mylang_gui_end_group(wp);
+    }
+  }
   GuiWidget* sw = gui_find_widget(win, win->active_scroll_id);
   win->pad = win->scroll_saved_pad;
   win->cursor_y = win->scroll_saved_cursor_y;
@@ -2581,6 +2630,9 @@ static GuiWidget* gui_alloc_widget(MylangGuiWindow* win, GuiWidgetKind kind,
   gw->row_gap = (gw->row_id > 0) ? win->row_gap : 0;
   if (win->active_scroll_id > 0 && kind != GUI_W_SCROLL) {
     gw->scroll_owner_id = win->active_scroll_id;
+    if (win->active_group_id > 0 && kind != GUI_W_GROUPBOX) {
+      gw->group_owner_id = win->active_group_id;
+    }
   } else {
     if (win->active_tab_id > 0 && kind != GUI_W_TABS) {
       gw->tab_owner_id = win->active_tab_id;

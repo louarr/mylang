@@ -559,6 +559,15 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.42.1
+
+- Hardened `lib.gui` runtime and wrapper (`src/runtime/mylang_gui.c`, `lib/gui.myl`):
+  - Auto-closed `active_scroll_id` across `end_group`, `begin_tab`, `end_tab`, `begin_pane`, and `end_pane` (and auto-closed inner scroll-owned groups in `end_scroll`) so mismatched container calls cannot leak layout state
+  - Enabled `GroupBox` nesting inside `begin_scroll` (`gui_alloc_widget` + unified `gui_layout_scroll_pass` helper for grouped stretch and flex rows)
+  - Guarded `WM_COMMAND` menu dispatch against disabled menu items for defense-in-depth alongside `trigger_menu` and shortcut dispatch
+  - Refreshed `WM_SETFONT` on both `tooltip_hwnd` and `custom_tooltip_hwnd` during `WM_DPICHANGED` so tooltips rescale across different-DPI monitors
+  - Synced bound keyboard accelerators when `Window.set_menu_item_label(item_id, label, shortcut)` is given a non-empty `shortcut`
+
 ### 0.42.0
 
 - Added native **Scrollable Container** (`GUI_W_SCROLL`) to `lib.gui` (`src/runtime/mylang_gui.c`, `lib/gui.myl`):
