@@ -113,9 +113,11 @@ def main() -> int
   tree.remove_node(n_tmp)
 
   let _r0 = grid.add_row(["Zoe", "Compiler", "95"])
-  let _r1 = grid.add_row(["Ada", "Runtime", "99"])
+  let _r1 = grid.add_row(["Ada", "Runtime", "100"])
   let _r2 = grid.add_row(["Ben", "Stdlib", "88"])
   grid.set_cell(2, 2, "91")
+  grid.sort_by(2, ascending: true)
+  let num_order = f"{grid.cell(0, 2)}<{grid.cell(1, 2)}<{grid.cell(2, 2)}"
   grid.sort_by(0, ascending: true)
   grid.set_selected(1, fire: true)
   grid.double_click()
@@ -158,7 +160,7 @@ def main() -> int
   print(f"vol={vol.value()} prog={prog.value()} changes={changes[0]}")
   print(f"status={win.status()} size={win.width()}x{win.height()} ticks={ticks[0]} extra={extra[0]},{extra[1]},{extra[2]},{extra[3]}")
   print(f"tree=nodes:{tree.item_count()} sel:{tree.selected_text()} parent:{tree.node_parent(n_gui)} exp:{tree.is_expanded(n_root)} ev:{tree_ev[0]},{tree_ev[1]}")
-  print(f"grid=cols:{grid.column_count()} rows:{grid.row_count()} sel:{grid.selected()}/{grid.selected_text()} cell:{grid.cell(1, 2)} ev:{grid_ev[0]},{grid_ev[1]}")
+  print(f"grid=cols:{grid.column_count()} rows:{grid.row_count()} sel:{grid.selected()}/{grid.selected_text()} cell:{grid.cell(1, 2)} num:{num_order} ev:{grid_ev[0]},{grid_ev[1]}")
   grid.remove_row(0)
   let after_rm = grid.row_count()
   grid.clear_items()

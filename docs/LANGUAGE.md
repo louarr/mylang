@@ -559,6 +559,15 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.30.1
+
+- Hardened & polished `lib.gui` (`src/runtime/mylang_gui.c`):
+  - `Window.set_min_size` now immediately resizes an existing Win32 window when its current client size is below the new minimum
+  - `TreeView.remove_node` explicitly clears Win32 caret selection when removing a subtree containing the selected node so Win32 and in-memory selection never drift
+  - `Grid` sorting is now numeric-aware (`strtod` full-match) with case-insensitive ASCII fallback, and renders native Windows sort arrows (`HDF_SORTUP` / `HDF_SORTDOWN`) on the active header column
+  - Applied dynamic `uxtheme.dll` `"Explorer"` theme to `SysTreeView32` and `SysListView32` (zero extra link dependencies)
+  - Added `Ctrl+A` select-all handling for `input` and `textarea` controls in `mylang_gui_poll_event`
+
 ### 0.30.0
 
 - Added native **TreeView** (`SysTreeView32`) and **Grid** (`SysListView32` report mode with full-row selection, gridlines, double buffering, and clickable column-header sorting) controls to `lib.gui` (`src/runtime/mylang_gui.c`, `lib/gui.myl`):

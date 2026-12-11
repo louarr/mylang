@@ -24,6 +24,12 @@
 #ifndef LVS_EX_DOUBLEBUFFER
 #define LVS_EX_DOUBLEBUFFER 0x00010000
 #endif
+#ifndef HDF_SORTUP
+#define HDF_SORTUP 0x0400
+#endif
+#ifndef HDF_SORTDOWN
+#define HDF_SORTDOWN 0x0200
+#endif
 #endif
 
 #define GUI_EV_CLOSE 1
@@ -281,6 +287,24 @@ static int g_gui_dpi_funcs_loaded = 0;
 static PFN_GetDpiForWindow g_pfn_get_dpi_for_window = NULL;
 static PFN_AdjustWindowRectExForDpi g_pfn_adjust_rect_for_dpi = NULL;
 static PFN_SystemParametersInfoForDpi g_pfn_spi_for_dpi = NULL;
+typedef HRESULT(WINAPI* PFN_SetWindowTheme)(HWND, LPCWSTR, LPCWSTR);
+static int g_gui_uxtheme_loaded = 0;
+static PFN_SetWindowTheme g_pfn_set_window_theme = NULL;
+
+static void gui_apply_explorer_theme(HWND hwnd) {
+  if (!hwnd) return;
+  if (!g_gui_uxtheme_loaded) {
+    g_gui_uxtheme_loaded = 1;
+    HMODULE ux = LoadLibraryW(L"uxtheme.dll");
+    if (ux) {
+      g_pfn_set_window_theme =
+          (PFN_SetWindowTheme)(intptr_t)GetProcAddress(ux, "SetWindowTheme");
+    }
+  }
+  if (g_pfn_set_window_theme) {
+    g_pfn_set_window_theme(hwnd, L"Explorer", NULL);
+  }
+}
 
 static void gui_load_dpi_funcs(void) {
   if (g_gui_dpi_funcs_loaded) return;
@@ -789,11 +813,17 @@ void mylang_gui_window_set_min_size(void* wp, int32_t min_w, int32_t min_h) {
   if (!win) return;
   win->min_width = min_w > 0 ? min_w : 0;
   win->min_height = min_h > 0 ? min_h : 0;
+  int32_t clamped = 0;
   if (win->min_width > 0 && win->width < win->min_width) {
     win->width = win->min_width;
+    clamped = 1;
   }
   if (win->min_height > 0 && win->height < win->min_height) {
     win->height = win->min_height;
+    clamped = 1;
+  }
+  if (clamped) {
+    mylang_gui_window_set_size(wp, win->width, win->height);
   }
 }
 
@@ -1255,6 +1285,7 @@ int32_t mylang_gui_add_treeview(void* wp, int32_t x, int32_t y, int32_t w,
       WS_CHILD | WS_VISIBLE | WS_TABSTOP | TVS_HASBUTTONS | TVS_HASLINES |
           TVS_LINESATROOT | TVS_SHOWSELALWAYS,
       WS_EX_CLIENTEDGE, gw->h);
+  gui_apply_explorer_theme(gw->hwnd);
 #endif
   return gw->id;
 }
@@ -1335,6 +1366,13 @@ void mylang_gui_tree_remove_node(void* wp, int32_t id, int32_t node_id) {
   if (w->selected > 0 &&
       gui_tree_is_descendant_or_self(w, w->selected, node_id)) {
     w->selected = -1;
+#ifdef _WIN32
+    if (w->hwnd) {
+      win->suppress_events++;
+      SendMessageW(w->hwnd, TVM_SELECTITEM, TVGN_CARET, 0);
+      win->suppress_events--;
+    }
+#endif
   }
   /* Compact out node_id and all descendants. */
   uint8_t* remove_mask = (uint8_t*)mylang_calloc((size_t)w->tree_len, 1);
@@ -1443,6 +1481,7 @@ int32_t mylang_gui_add_grid(void* wp, int32_t x, int32_t y, int32_t w,
   if (gw->hwnd) {
     DWORD ex = LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER;
     SendMessageW(gw->hwnd, LVM_SETEXTENDEDLISTVIEWSTYLE, ex, ex);
+    gui_apply_explorer_theme(gw->hwnd);
   }
 #endif
   return gw->id;
@@ -1614,14 +1653,73 @@ void mylang_gui_grid_set_cell(void* wp, int32_t id, int32_t row, int32_t col,
 static int32_t g_grid_sort_col = 0;
 static int32_t g_grid_sort_asc = 1;
 
+static int gui_parse_number(const char* s, double* out) {
+  if (!s) return 0;
+  while (*s == ' ' || *s == '\t') s++;
+  if (*s == '\0') return 0;
+  char* end = NULL;
+  double v = strtod(s, &end);
+  if (!end || end == s) return 0;
+  while (*end == ' ' || *end == '\t') end++;
+  if (*end != '\0') return 0;
+  *out = v;
+  return 1;
+}
+
+static int gui_stricmp_ascii(const char* a, const char* b) {
+  while (*a && *b) {
+    unsigned char ca = (unsigned char)*a;
+    unsigned char cb = (unsigned char)*b;
+    if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
+    if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
+    if (ca != cb) return (int)ca - (int)cb;
+    a++;
+    b++;
+  }
+  return (int)(unsigned char)*a - (int)(unsigned char)*b;
+}
+
 static int gui_grid_row_cmp(const void* a, const void* b) {
   const GuiGridRow* ra = (const GuiGridRow*)a;
   const GuiGridRow* rb = (const GuiGridRow*)b;
   const char* sa = ra->cells[g_grid_sort_col] ? ra->cells[g_grid_sort_col] : "";
   const char* sb = rb->cells[g_grid_sort_col] ? rb->cells[g_grid_sort_col] : "";
-  int d = strcmp(sa, sb);
+  double na = 0.0, nb = 0.0;
+  int d = 0;
+  if (gui_parse_number(sa, &na) && gui_parse_number(sb, &nb)) {
+    if (na < nb)
+      d = -1;
+    else if (na > nb)
+      d = 1;
+    else
+      d = strcmp(sa, sb);
+  } else {
+    d = gui_stricmp_ascii(sa, sb);
+    if (d == 0) d = strcmp(sa, sb);
+  }
   return g_grid_sort_asc ? d : -d;
 }
+
+#ifdef _WIN32
+static void gui_grid_update_header_sort(GuiWidget* w, int32_t sort_col,
+                                        int32_t asc) {
+  if (!w || !w->hwnd || w->kind != GUI_W_GRID) return;
+  HWND hdr = (HWND)SendMessageW(w->hwnd, LVM_GETHEADER, 0, 0);
+  if (!hdr) return;
+  for (int32_t c = 0; c < w->grid_col_len; ++c) {
+    HDITEMW hdi;
+    memset(&hdi, 0, sizeof(hdi));
+    hdi.mask = HDI_FORMAT;
+    if (SendMessageW(hdr, HDM_GETITEMW, (WPARAM)c, (LPARAM)&hdi)) {
+      hdi.fmt &= ~(HDF_SORTUP | HDF_SORTDOWN);
+      if (c == sort_col) {
+        hdi.fmt |= asc ? HDF_SORTUP : HDF_SORTDOWN;
+      }
+      SendMessageW(hdr, HDM_SETITEMW, (WPARAM)c, (LPARAM)&hdi);
+    }
+  }
+}
+#endif
 
 void mylang_gui_grid_sort(void* wp, int32_t id, int32_t col,
                           int32_t ascending) {
@@ -1630,6 +1728,9 @@ void mylang_gui_grid_sort(void* wp, int32_t id, int32_t col,
   if (!w || w->kind != GUI_W_GRID || col < 0 || col >= w->grid_col_len) return;
   w->grid_sort_col = col;
   w->grid_sort_asc = ascending ? 1 : 0;
+#ifdef _WIN32
+  gui_grid_update_header_sort(w, col, w->grid_sort_asc);
+#endif
   if (w->grid_row_len <= 1) return;
   g_grid_sort_col = col;
   g_grid_sort_asc = w->grid_sort_asc;
@@ -1741,10 +1842,12 @@ void mylang_gui_widget_clear_items(void* wp, int32_t id) {
     }
     w->grid_row_len = 0;
     w->selected = -1;
+    w->grid_sort_col = -1;
 #ifdef _WIN32
     if (w->hwnd) {
       win->suppress_events++;
       SendMessageW(w->hwnd, LVM_DELETEALLITEMS, 0, 0);
+      gui_grid_update_header_sort(w, -1, 1);
       win->suppress_events--;
     }
 #endif
@@ -2133,6 +2236,15 @@ int32_t mylang_gui_poll_event(void* wp) {
           gui_ev_push_ex(win, fw->id, GUI_EVK_SUBMIT);
           queued = gui_ev_pop(win);
           if (queued > 0) return queued;
+          continue;
+        }
+      }
+      if (msg.message == WM_KEYDOWN && msg.wParam == 'A' &&
+          (GetKeyState(VK_CONTROL) & 0x8000) &&
+          !(GetKeyState(VK_MENU) & 0x8000)) {
+        GuiWidget* fw = gui_find_by_hwnd(win, msg.hwnd);
+        if (fw && (fw->kind == GUI_W_INPUT || fw->kind == GUI_W_TEXTAREA)) {
+          SendMessageW(fw->hwnd, EM_SETSEL, 0, -1);
           continue;
         }
       }
