@@ -161,6 +161,8 @@ typedef struct {
   int32_t font_italic;
   int32_t has_text_color;
   uint32_t text_color_rgb;
+  char* tooltip;
+  int32_t has_tooltip;
   int32_t x, y, w, h;
 #ifdef _WIN32
   HWND hwnd;
@@ -227,6 +229,7 @@ typedef struct {
 #ifdef _WIN32
   HWND hwnd;
   HWND status_hwnd;
+  HWND tooltip_hwnd;
   HMENU hmenu;
   HFONT font;
   int font_owned;
@@ -3098,6 +3101,69 @@ char* mylang_gui_widget_color(void* wp, int32_t id) {
   return gui_strdup(buf);
 }
 
+void mylang_gui_widget_set_tooltip(void* wp, int32_t id, const char* text) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* w = gui_find_widget(win, id);
+  if (!win || !w) return;
+  mylang_free(w->tooltip);
+  w->tooltip = gui_strdup(text ? text : "");
+#ifdef _WIN32
+  if (!win->hwnd || !w->hwnd) return;
+  if (!w->tooltip[0]) {
+    if (w->has_tooltip && win->tooltip_hwnd) {
+      TOOLINFOW ti;
+      memset(&ti, 0, sizeof(ti));
+      ti.cbSize = sizeof(ti);
+      ti.hwnd = win->hwnd;
+      ti.uId = (UINT_PTR)w->hwnd;
+      SendMessageW(win->tooltip_hwnd, TTM_DELTOOLW, 0, (LPARAM)&ti);
+      w->has_tooltip = 0;
+    }
+    return;
+  }
+  if (w->kind == GUI_W_LABEL) {
+    LONG_PTR st = GetWindowLongPtrW(w->hwnd, GWL_STYLE);
+    if (!(st & SS_NOTIFY)) {
+      SetWindowLongPtrW(w->hwnd, GWL_STYLE, st | SS_NOTIFY);
+    }
+  }
+  if (!win->tooltip_hwnd) {
+    win->tooltip_hwnd = CreateWindowExW(
+        WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
+        WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT,
+        CW_USEDEFAULT, CW_USEDEFAULT, win->hwnd, NULL, GetModuleHandleW(NULL),
+        NULL);
+    if (win->tooltip_hwnd) {
+      SendMessageW(win->tooltip_hwnd, TTM_SETMAXTIPWIDTH, 0, 320);
+    }
+  }
+  if (!win->tooltip_hwnd) return;
+  wchar_t* wt = gui_utf8_to_wide(w->tooltip);
+  TOOLINFOW ti;
+  memset(&ti, 0, sizeof(ti));
+  ti.cbSize = sizeof(ti);
+  ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+  ti.hwnd = win->hwnd;
+  ti.uId = (UINT_PTR)w->hwnd;
+  ti.lpszText = wt;
+  if (w->has_tooltip) {
+    SendMessageW(win->tooltip_hwnd, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti);
+  } else {
+    if (!SendMessageW(win->tooltip_hwnd, TTM_ADDTOOLW, 0, (LPARAM)&ti)) {
+      ti.cbSize = (UINT)(sizeof(ti) - sizeof(void*));
+      SendMessageW(win->tooltip_hwnd, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+    }
+    w->has_tooltip = 1;
+  }
+  mylang_free(wt);
+#endif
+}
+
+char* mylang_gui_widget_get_tooltip(void* wp, int32_t id) {
+  GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
+  return gui_strdup((w && w->tooltip) ? w->tooltip : "");
+}
+
 void mylang_gui_widget_add_item(void* wp, int32_t id, const char* item) {
   GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
   if (!w || (w->kind != GUI_W_SELECT && w->kind != GUI_W_LISTBOX &&
@@ -3661,6 +3727,7 @@ void mylang_gui_window_free(void* wp) {
     DestroyWindow(win->hwnd);
     win->hwnd = NULL;
     win->status_hwnd = NULL;
+    win->tooltip_hwnd = NULL;
   }
   if (win->font && win->font_owned) {
     DeleteObject(win->font);
@@ -3680,6 +3747,7 @@ void mylang_gui_window_free(void* wp) {
     }
 #endif
     mylang_free(gw->text);
+    mylang_free(gw->tooltip);
     for (int32_t j = 0; j < gw->item_len; ++j) {
       mylang_free(gw->items[j]);
     }

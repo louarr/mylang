@@ -559,6 +559,13 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.37.0
+
+- Added native **Hover Tooltips** to `lib.gui` (`src/runtime/mylang_gui.c`, `lib/gui.myl`):
+  - `Widget.set_tooltip(text)` and `Widget.tooltip() -> str` (passing `""` removes the tooltip)
+  - Lazily creates a native Win32 `TOOLTIPS_CLASSW` (`TTS_ALWAYSTIP | TTS_NOPREFIX`, `TTM_SETMAXTIPWIDTH = 320` for multiline wrapping) per window with `TTF_IDISHWND | TTF_SUBCLASS`, automatic `SS_NOTIFY` enablement for `Label` tooltips, and dynamic text updates via `TTM_UPDATETIPTEXTW`
+- Added hover tooltips to `examples/gui_explorer.myl` and headless tooltip assertions to `tests/golden/gui_demo.myl`
+
 ### 0.36.0
 
 - Added native **Right-Click Context Menus** to `lib.gui` (`src/runtime/mylang_gui.c`, `lib/gui.myl`):

@@ -48,6 +48,7 @@ def main() -> int
 
   win.begin_row(gap: 10)
   let inc_btn = win.button(text: "Increment", width: 110)
+  inc_btn.set_tooltip("Add 1 to counter")
   let reset_btn = win.button("Reset", width: 90)
   win.end_row()
 
@@ -202,7 +203,7 @@ def main() -> int
   win.run()
 
   print(f"title={win.title()} widgets={win.widget_count()} safe={name_safe}")
-  print(f"label={lbl.text()} font={lbl.font_size()}/{lbl.color()}")
+  print(f"label={lbl.text()} font={lbl.font_size()}/{lbl.color()} tip={inc_btn.tooltip()}")
   print(f"checked={loud_cb.checked()} radio={r_opt1.checked()}/{r_opt2.checked()} theme={theme_sel.selected_text()} task={tasks.selected_text()}/{tasks.item_count()}")
   print(f"vol={vol.value()} prog={prog.value()} changes={changes[0]}")
   print(f"status={win.status()} size={win.width()}x{win.height()} ticks={ticks[0]} extra={extra[0]},{extra[1]},{extra[2]},{extra[3]} sc={sc_hits[0]}")

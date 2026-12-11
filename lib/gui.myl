@@ -88,6 +88,8 @@ extern def raw_set_font as "mylang_gui_widget_set_font"(win: ptr, id: int, size:
 extern def raw_set_color as "mylang_gui_widget_set_color"(win: ptr, id: int, color: str) -> void
 extern def raw_font_size as "mylang_gui_widget_font_size"(win: ptr, id: int) -> int
 extern def raw_color as "mylang_gui_widget_color"(win: ptr, id: int) -> str
+extern def raw_set_tooltip as "mylang_gui_widget_set_tooltip"(win: ptr, id: int, text: str) -> void
+extern def raw_get_tooltip as "mylang_gui_widget_get_tooltip"(win: ptr, id: int) -> str
 
 extern def raw_get_text as "mylang_gui_widget_get_text"(win: ptr, id: int) -> str
 extern def raw_set_text as "mylang_gui_widget_set_text"(win: ptr, id: int, text: str, fire: bool) -> void
@@ -932,4 +934,12 @@ end
 
 def Widget.color(self) -> str
   return raw_color(self.win, self.id)
+end
+
+def Widget.set_tooltip(self, text: str) -> void
+  raw_set_tooltip(self.win, self.id, text)
+end
+
+def Widget.tooltip(self) -> str
+  return raw_get_tooltip(self.win, self.id)
 end
