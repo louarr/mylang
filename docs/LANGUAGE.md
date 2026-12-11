@@ -559,6 +559,13 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.49.1
+
+- Fixed three `lib.gui` interaction and container-visibility bugs (`src/runtime/gui/`):
+  - **Canvas keyboard arrow panning**: Handled `WM_GETDLGCODE` (returning `DLGC_WANTARROWS` when `interactive`) in `mylang_gui_canvas_wndproc` (`gui_canvas.c`) so `IsDialogMessageW` no longer intercepts arrow keys for dialog focus navigation
+  - **Interactive Canvas mouse-wheel zoom**: Forwarded `WM_MOUSEWHEEL` directly to hovered interactive `GUI_W_CANVAS` controls in `mylang_gui_poll_event` (`gui_props.c`), preventing parent `ScrollPane` containers from hijacking wheel zoom and enabling hover-to-zoom without focus
+  - **Recursive `ScrollPane` tab visibility**: Extended `gui_set_subtree_visible` (`gui_core.c`) to recurse into direct `GUI_W_SCROLL` children and propagated initial hidden state in `gui_add_widget` (`gui_widgets.c`), with regression coverage in `tests/golden/gui_demo.myl`
+
 ### 0.49.0
 
 - Polished `lib.gui` 2D **Canvas** (`src/runtime/gui/gui_canvas.c`, `gui_core.c`, `lib/gui.myl`):

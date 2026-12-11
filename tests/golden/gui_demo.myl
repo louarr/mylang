@@ -206,14 +206,24 @@ def main() -> int
   let pf_headless = win.pick_font(size: 12, bold: true)
   let rec_tabs = win.tabs(["R0", "R1"], width: 200, height: 70)
   win.begin_tab(rec_tabs, 0)
+  let _rec_sc0 = win.begin_scroll(width: 160, height: 32)
+  let rec_sc_lbl0 = win.label("RecSc0", width: 60, height: 20)
+  win.end_scroll()
   let rec_sp = win.splitter(vertical: true, pos: 80, min_first: 30, min_second: 30, width: 180, height: 40)
   win.begin_pane(rec_sp, 0)
   let rec_p0 = win.label("RecP0", width: 60, height: 20)
   win.end_pane()
   win.end_tab()
+  win.begin_tab(rec_tabs, 1)
+  let _rec_sc1 = win.begin_scroll(width: 160, height: 32)
+  let rec_sc_lbl1 = win.label("RecSc1", width: 60, height: 20)
+  win.end_scroll()
+  win.end_tab()
   let rec_v0 = rec_p0.is_visible()
+  let rec_sc_v0 = f"{rec_sc_lbl0.is_visible()}/{rec_sc_lbl1.is_visible()}"
   rec_tabs.set_selected(1)
   let rec_v1 = rec_p0.is_visible()
+  let rec_sc_v1 = f"{rec_sc_lbl0.is_visible()}/{rec_sc_lbl1.is_visible()}"
 
   # Verify 2D Canvas widget: primitives, curves, text, transforms, count & clear
   let cv = win.canvas(width: 240, height: 160, bg: "#FFFFFF")
@@ -357,7 +367,7 @@ def main() -> int
   win.request_close()
   win.request_close()
   win.run()
-  print(f"after_reset={lbl.text()} clicks={clicks[0]} en={en_before}->{en_after} dp={dp_init}->{dp_after}({dp_hits[0]}) pick={pc_headless == ""}/{pf_headless.ok} rec={rec_v0}->{rec_v1} cv={cv_before}->{cv_after}({cv_ev[0]},{cv_ev[1]},{cv_ev[2]}:{cv_md0}->{cv_md1},v:{cv_wx},{cv_z1}->{cv_z0}/{cv_vc[0]}) close_attempts={close_attempts[0]}")
+  print(f"after_reset={lbl.text()} clicks={clicks[0]} en={en_before}->{en_after} dp={dp_init}->{dp_after}({dp_hits[0]}) pick={pc_headless == ""}/{pf_headless.ok} rec={rec_v0}->{rec_v1}({rec_sc_v0}->{rec_sc_v1}) cv={cv_before}->{cv_after}({cv_ev[0]},{cv_ev[1]},{cv_ev[2]}:{cv_md0}->{cv_md1},v:{cv_wx},{cv_z1}->{cv_z0}/{cv_vc[0]}) close_attempts={close_attempts[0]}")
 
   return 0
 end

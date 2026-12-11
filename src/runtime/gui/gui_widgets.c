@@ -41,6 +41,8 @@ static GuiWidget* gui_alloc_widget(MylangGuiWindow* win, GuiWidgetKind kind,
   gw->row_gap = (gw->row_id > 0) ? win->row_gap : 0;
   if (win->active_scroll_id > 0 && kind != GUI_W_SCROLL) {
     gw->scroll_owner_id = win->active_scroll_id;
+    GuiWidget* sw = gui_find_widget(win, win->active_scroll_id);
+    if (sw && !sw->visible) gw->visible = 0;
   }
   if (win->active_tab_id > 0 && kind != GUI_W_TABS) {
     GuiWidget* tw = gui_find_widget(win, win->active_tab_id);

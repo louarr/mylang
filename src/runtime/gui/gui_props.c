@@ -725,6 +725,13 @@ int32_t mylang_gui_poll_event(void* wp) {
         HWND hunder = WindowFromPoint(pt);
         if (!hunder) hunder = msg.hwnd;
         GuiWidget* uw = gui_find_by_hwnd(win, hunder);
+        if (uw && uw->kind == GUI_W_CANVAS && uw->canvas_state &&
+            ((GuiCanvasState*)uw->canvas_state)->interactive && uw->hwnd) {
+          SendMessageW(uw->hwnd, WM_MOUSEWHEEL, msg.wParam, msg.lParam);
+          queued = gui_ev_pop(win);
+          if (queued > 0) return queued;
+          continue;
+        }
         GuiWidget* target_sw = NULL;
         if (uw && uw->kind == GUI_W_SCROLL) {
           target_sw = uw;

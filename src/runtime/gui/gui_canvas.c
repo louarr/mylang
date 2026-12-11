@@ -609,6 +609,9 @@ static LRESULT CALLBACK mylang_gui_canvas_wndproc(HWND hwnd, UINT msg,
   if (msg == WM_ERASEBKGND) {
     return 1;
   }
+  if (msg == WM_GETDLGCODE && cs && cs->interactive) {
+    return DLGC_WANTARROWS;
+  }
   if (msg == WM_PAINT && cs) {
     PAINTSTRUCT ps;
     HDC hdc = BeginPaint(hwnd, &ps);

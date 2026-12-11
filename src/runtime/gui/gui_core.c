@@ -643,6 +643,10 @@ static void gui_set_subtree_visible(MylangGuiWindow* win, GuiWidget* root,
     } else if (root->kind == GUI_W_TABS && c->tab_owner_id == root->id) {
       int32_t c_vis = (vis && c->tab_page == root->selected) ? 1 : 0;
       gui_set_subtree_visible(win, c, c_vis);
+    } else if (root->kind == GUI_W_SCROLL && c->scroll_owner_id == root->id &&
+               c->tab_owner_id == 0 && c->split_owner_id == 0 &&
+               c->group_owner_id == 0) {
+      gui_set_subtree_visible(win, c, vis);
     }
   }
 }
