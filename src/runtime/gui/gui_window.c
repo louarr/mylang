@@ -67,7 +67,7 @@ void* mylang_gui_window_new(const char* title, int32_t width, int32_t height,
       RegisterClassW(&cwc);
       WNDCLASSW hwc;
       memset(&hwc, 0, sizeof(hwc));
-      hwc.style = CS_HREDRAW | CS_VREDRAW;
+      hwc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
       hwc.lpfnWndProc = mylang_gui_html_wndproc;
       hwc.hInstance = hinst;
       hwc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));

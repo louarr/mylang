@@ -209,6 +209,10 @@ extern def raw_html_stats as "mylang_gui_html_stats"(win: ptr, id: int, which: i
 extern def raw_html_sim_link as "mylang_gui_html_sim_link"(win: ptr, id: int, idx: int) -> bool
 extern def raw_html_selected_text as "mylang_gui_html_selected_text"(win: ptr, id: int) -> str
 extern def raw_html_sim_select as "mylang_gui_html_sim_select"(win: ptr, id: int, x1: int, y1: int, x2: int, y2: int) -> void
+extern def raw_html_scroll_to_id as "mylang_gui_html_scroll_to_id"(win: ptr, id: int, anchor_id: str) -> bool
+extern def raw_html_find as "mylang_gui_html_find"(win: ptr, id: int, query: str) -> int
+extern def raw_html_find_next as "mylang_gui_html_find_next"(win: ptr, id: int) -> bool
+extern def raw_html_clear_find as "mylang_gui_html_clear_find"(win: ptr, id: int) -> void
 
 struct FontChoice
   family: str
@@ -1945,4 +1949,20 @@ end
 
 def HtmlView.sim_select(self, x1: int, y1: int, x2: int, y2: int) -> void
   raw_html_sim_select(self.win, self.id, x1, y1, x2, y2)
+end
+
+def HtmlView.scroll_to_id(self, anchor_id: str) -> bool
+  return raw_html_scroll_to_id(self.win, self.id, anchor_id)
+end
+
+def HtmlView.find(self, query: str) -> int
+  return raw_html_find(self.win, self.id, query)
+end
+
+def HtmlView.find_next(self) -> bool
+  return raw_html_find_next(self.win, self.id)
+end
+
+def HtmlView.clear_find(self) -> void
+  raw_html_clear_find(self.win, self.id)
 end

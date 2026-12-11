@@ -558,6 +558,14 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.56.0
+
+- Upgraded **HTML Lite Control** (`HtmlView` in `src/runtime/gui/gui_html.c`, `src/runtime/gui/gui_window.c`, `lib/gui.myl`):
+  - **In-Page `#anchor` Navigation**: Records laid-out `id="..."` anchor offsets, auto-scrolls on matching `<a href="#id">` clicks (while still firing `on_click`), and adds `HtmlView.scroll_to_id(anchor_id: str) -> bool`
+  - **CSS Visual Polish**: Added `border-radius` (GDI `RoundRect`), `border-top` / `border-right`, `vertical-align` (`top` / `middle` / `bottom` in table cells), and `line-height` (multiplier, `%`, or `px`)
+  - **Input & Hover Ergonomics**: Added `Ctrl+A` select-all, `Escape` clear selection, double-click word selection (`CS_DBLCLKS` + `WM_LBUTTONDBLCLK`), `WM_MOUSEHWHEEL` horizontal touchpad/tilt-wheel scroll, and link hover highlighting (`WM_MOUSEMOVE` + `WM_MOUSELEAVE`)
+  - **Programmatic Find & Highlight**: Added `HtmlView.find(query: str) -> int`, `HtmlView.find_next() -> bool`, and `HtmlView.clear_find()` with yellow/orange match highlighting and automatic scroll-to-match
+
 ### 0.55.0
 
 - Upgraded **HTML Lite Control** (`HtmlView` in `src/runtime/gui/gui_html.c`, `lib/gui.myl`) with **Embedded CSS (`<style>...</style>`)**:

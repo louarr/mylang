@@ -4,7 +4,7 @@ def main() -> int
   let win = gui.window(title: "HTML Lite Test", width: 520, height: 380, visible: false)
   defer win.free()
 
-  let doc = "<head><title>Ignored Title</title><style>/* embedded css */ body { background-color: rgb(255, 255, 255); color: #0F172A; } h1, h2 { color: #0067C0; } .card { background-color: #F8FAFC; border: 1px solid #CBD5E1; padding: 10px; } .card > h3 { color: #1E40AF; } .card p { color: #334155; } #total-cell { text-align: center; font-weight: bold; } td.num.hi, th.num { text-align: right; } .hidden { display: none; } @media print { body { color: black; } }</style></head><body><h1>Title &amp; Intro</h1><p class=\"hidden\">Should not render</p><p>Hello <b>bold</b>, <i>italic</i>, <span style=\"color: crimson; background-color: lightyellow; font-size: 16px;\">styled</span>, and <a href=\"https://example.org/docs\">Docs Link</a>.</p><div class=\"card\"><h3>Nested Card</h3><p>Card body text</p></div><blockquote>Quoted <code>code</code> block</blockquote><img src=\"nonexistent_preview.png\" width=\"180\" style=\"height: 60px; border: 1px solid #94A3B8;\" alt=\"Preview Banner\"><hr><table border=\"1\" width=\"100%\"><tr><th>Group</th><th>Name</th><th class=\"num\">Score</th></tr><tr><td rowspan=\"2\" style=\"background-color: #F1F5F9;\"><b>Core</b></td><td>https://example.org/very/long/unbroken/path/segment/for/wrapping</td><td class=\"num hi\">98</td></tr><tr><td>Second Row</td><td class=\"num hi\">95</td></tr><tr><td id=\"total-cell\" colspan=\"3\">Total</td></tr></table><pre>let wide_line = \"0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789\"</pre><ul><li>First</li><li>Second</li></ul></body>"
+  let doc = "<head><title>Ignored Title</title><style>/* embedded css */ body { background-color: rgb(255, 255, 255); color: #0F172A; line-height: 1.4; } h1, h2 { color: #0067C0; } .card { background-color: #F8FAFC; border: 1px solid #CBD5E1; border-radius: 6px; padding: 10px; } .card > h3 { color: #1E40AF; } .card p { color: #334155; } #total-cell { text-align: center; font-weight: bold; } td.num.hi, th.num { text-align: right; } .mid { vertical-align: middle; } .hidden { display: none; } @media print { body { color: black; } }</style></head><body><h1>Title &amp; Intro</h1><p class=\"hidden\">Should not render</p><p>Hello <b>bold</b>, <i>italic</i>, <span style=\"color: crimson; background-color: lightyellow; font-size: 16px;\">styled</span>, and <a href=\"https://example.org/docs\">Docs Link</a>.</p><div id=\"card-sec\" class=\"card\"><h3>Nested Card</h3><p>Card body text</p></div><blockquote>Quoted <code>code</code> block</blockquote><img src=\"nonexistent_preview.png\" width=\"180\" style=\"height: 60px; border: 1px solid #94A3B8;\" alt=\"Preview Banner\"><hr><table border=\"1\" width=\"100%\"><tr><th>Group</th><th>Name</th><th class=\"num\">Score</th></tr><tr><td rowspan=\"2\" class=\"mid\" style=\"background-color: #F1F5F9;\"><b>Core</b></td><td>https://example.org/very/long/unbroken/path/segment/for/wrapping</td><td class=\"num hi\">98</td></tr><tr><td>Second Row</td><td class=\"num hi\">95</td></tr><tr><td id=\"total-cell\" colspan=\"3\">Total</td></tr></table><pre>let wide_line = \"0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789\"</pre><ul><li>First</li><li>Second</li></ul></body>"
 
   let hv = win.html_view(html: doc, width: 460, height: 280, bg: "#FFFFFF")
   let clicked = [""]
@@ -18,6 +18,12 @@ def main() -> int
   let c1 = hv.css_rule_count()
   let h1 = hv.content_height()
   let w1 = hv.content_width()
+
+  let anc_ok = hv.scroll_to_id("card-sec")
+  let anc_no = hv.scroll_to_id("no-such-id")
+  let fm = hv.find("card")
+  let fnxt = hv.find_next()
+  hv.clear_find()
 
   let sim_ok = hv.sim_link(0)
   win.run()
@@ -34,6 +40,6 @@ def main() -> int
   let h2 = hv.content_height()
   let w2 = hv.content_width()
 
-  print(f"b1={b1 >= 6} t1={t1 == 1} l1={l1 == 1} c1={c1 == 10} h1={h1 > 120} w1={w1 > 460} sim={sim_ok} link={link1} sel={len(sel) > 0} b2={b2 == 1} t2={t2 == 0} c2={c2 == 0} h2={h2 < h1} w2={w2 <= 460}")
+  print(f"b1={b1 >= 6} t1={t1 == 1} l1={l1 == 1} c1={c1 == 11} h1={h1 > 120} w1={w1 > 460} anc={anc_ok and not anc_no} find={fm >= 2 and fnxt} sim={sim_ok} link={link1} sel={len(sel) > 0} b2={b2 == 1} t2={t2 == 0} c2={c2 == 0} h2={h2 < h1} w2={w2 <= 460}")
   return 0
 end

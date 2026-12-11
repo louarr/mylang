@@ -1,1 +1,1 @@
-b1=1 t1=1 l1=1 c1=1 h1=1 w1=1 sim=1 link=https://example.org/docs sel=1 b2=1 t2=1 c2=1 h2=1 w2=1
+b1=1 t1=1 l1=1 c1=1 h1=1 w1=1 anc=1 find=1 sim=1 link=https://example.org/docs sel=1 b2=1 t2=1 c2=1 h2=1 w2=1
