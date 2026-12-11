@@ -1,0 +1,9 @@
+match=1,1,0,1,0
+cap=port=8080 [5..14] k=port v=8080 cnt=3
+all=port=8080|workers=4
+lazy=<b>one</b>|<i>two</i>
+r1=world-hello foo bar
+r2=a[1] b[22] c[333]
+r3=price $10
+split=alpha|beta|gamma|delta len=4
+err_ok=1

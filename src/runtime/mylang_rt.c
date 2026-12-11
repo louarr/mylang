@@ -821,3 +821,4 @@ void mylang_map_free(void* mp) {
 #include "mylang_time.c"
 #include "mylang_http.c"
 #include "mylang_process.c"
+#include "mylang_regex.c"

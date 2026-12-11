@@ -559,6 +559,10 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.19.0
+
+- Linear-time PikeVM `lib.regex` module (`examples/lib/regex.myl`, `src/runtime/mylang_regex.c`): `compile` -> `CompileResult`, `Regex` (`.is_match`, `.full_match`, `.find`, `.find_from`, `.find_all`, `.replace`, `.replace_all`, `.split`, `.free`), `Match` capture groups (`.start`, `.end_pos`, `.text`, `.group`, `.has_group`, `.group_count`, `.free`), one-shot helpers, character classes (`\d`/`\w`/`\s`/`[...]`), anchors (`^`, `$`, `\b`, `\B`), alternation, `(?:...)`, greedy/lazy quantifiers (`*`, `+`, `?`, `{m,n}`), and `$0`–`$15`/`$$` replacement backreferences
+
 ### 0.18.0
 
 - Native `u8` type, packed `[u8]` byte arrays, `u8(x)` / `bytes_from_ptr`, and qualified module internal resolution

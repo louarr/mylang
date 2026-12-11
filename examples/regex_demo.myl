@@ -1,0 +1,68 @@
+import lib.regex
+import lib.str
+
+def main() -> int
+  # 1. is_match & full_match
+  let m1 = regex.is_match("\\d{3}-\\d{4}", "call 555-1234 now")
+  let m2 = regex.full_match("\\d{3}-\\d{4}", "555-1234")
+  let m3 = regex.full_match("\\d{3}-\\d{4}", "555-1234x")
+  let m4 = regex.is_match("\\bcat\\b", "the cat sat")
+  let m5 = regex.is_match("\\bcat\\b", "scatter")
+  print(f"match={m1},{m2},{m3},{m4},{m5}")
+
+  # 2. Compile + capture groups
+  match regex.compile("(\\w+)=(\\d+)")
+    case regex.CompileResult.Err(e):
+      print(f"compile err: {e}")
+      return 1
+    case regex.CompileResult.Ok(re):
+      defer re.free()
+      match re.find("cfg: port=8080, workers=4")
+        case regex.MatchResult.None:
+          print("no match")
+          return 1
+        case regex.MatchResult.Found(m):
+          defer m.free()
+          let g0 = m.group(0)
+          let g1 = m.group(1)
+          let g2 = m.group(2)
+          print(f"cap={g0} [{m.start()}..{m.end_pos()}] k={g1} v={g2} cnt={m.group_count()}")
+      end
+      let all = re.find_all("cfg: port=8080, workers=4")
+      defer all.free()
+      let joined_all = str.join(all, "|")
+      print(f"all={joined_all}")
+  end
+
+  # 3. Lazy quantifier + non-capturing group + alternation
+  let tag_text = "<b>one</b> and <i>two</i>"
+  let lazy = regex.find_all("<(?:b|i)>.*?</(?:b|i)>", tag_text)
+  defer lazy.free()
+  let joined_lazy = str.join(lazy, "|")
+  print(f"lazy={joined_lazy}")
+
+  # 4. replace & replace_all with capture backreferences ($1, $2, $$)
+  let r1 = regex.replace("(\\w+) (\\w+)", "hello world foo bar", "$2-$1")
+  let r2 = regex.replace_all("(\\d+)", "a1 b22 c333", "[$1]")
+  let r3 = regex.replace("(\\d+)", "price 10", "$$$1")
+  print(f"r1={r1}")
+  print(f"r2={r2}")
+  print(f"r3={r3}")
+
+  # 5. split
+  let parts = regex.split("[,;\\s]+", "alpha,  beta;gamma   delta")
+  defer parts.free()
+  let joined_parts = str.join(parts, "|")
+  print(f"split={joined_parts} len={len(parts)}")
+
+  # 6. Invalid pattern error reporting
+  match regex.compile("[abc")
+    case regex.CompileResult.Ok(re):
+      re.free()
+      return 1
+    case regex.CompileResult.Err(e):
+      print(f"err_ok={len(e) > 0}")
+  end
+
+  return 0
+end

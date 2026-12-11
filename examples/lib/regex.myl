@@ -1,0 +1,236 @@
+# Linear-time PikeVM regular expression engine (backed by mylang_regex.c).
+# Import qualified: import lib.regex -> regex.compile(...), regex.is_match(...), etc.
+
+extern def raw_compile as "mylang_regex_compile"(pattern: str) -> ptr
+extern def raw_free as "mylang_regex_free"(re: ptr) -> void
+extern def last_error as "mylang_regex_last_error"() -> str
+
+extern def raw_is_match as "mylang_regex_is_match"(re: ptr, text: str) -> bool
+extern def raw_full_match as "mylang_regex_full_match"(re: ptr, text: str) -> bool
+extern def raw_find as "mylang_regex_find"(re: ptr, text: str, start_pos: int) -> ptr
+extern def raw_replace as "mylang_regex_replace"(re: ptr, text: str, repl: str) -> str
+extern def raw_replace_all as "mylang_regex_replace_all"(re: ptr, text: str, repl: str) -> str
+
+extern def raw_m_start as "mylang_regex_match_start"(m: ptr) -> int
+extern def raw_m_end as "mylang_regex_match_end"(m: ptr) -> int
+extern def raw_m_text as "mylang_regex_match_text"(m: ptr) -> str
+extern def raw_m_group_count as "mylang_regex_match_group_count"(m: ptr) -> int
+extern def raw_m_group_matched as "mylang_regex_match_group_matched"(m: ptr, idx: int) -> bool
+extern def raw_m_group as "mylang_regex_match_group"(m: ptr, idx: int) -> str
+extern def raw_m_free as "mylang_regex_match_free"(m: ptr) -> void
+
+struct Match
+  handle: ptr
+end
+
+enum MatchResult
+  Found(Match)
+  None
+end
+
+def Match.start(self) -> int
+  return raw_m_start(self.handle)
+end
+
+def Match.end_pos(self) -> int
+  return raw_m_end(self.handle)
+end
+
+def Match.text(self) -> str
+  return raw_m_text(self.handle)
+end
+
+def Match.group_count(self) -> int
+  return raw_m_group_count(self.handle)
+end
+
+def Match.has_group(self, idx: int) -> bool
+  return raw_m_group_matched(self.handle, idx)
+end
+
+def Match.group(self, idx: int) -> str
+  return raw_m_group(self.handle, idx)
+end
+
+def Match.free(self) -> void
+  raw_m_free(self.handle)
+end
+
+struct Regex
+  handle: ptr
+end
+
+enum CompileResult
+  Ok(Regex)
+  Err(str)
+end
+
+def compile(pattern: str) -> CompileResult
+  let re = raw_compile(pattern)
+  if is_null(re)
+    return CompileResult.Err(last_error())
+  end
+  return CompileResult.Ok(Regex(re))
+end
+
+def Regex.free(self) -> void
+  raw_free(self.handle)
+end
+
+def Regex.is_match(self, text: str) -> bool
+  return raw_is_match(self.handle, text)
+end
+
+def Regex.full_match(self, text: str) -> bool
+  return raw_full_match(self.handle, text)
+end
+
+def Regex.find_from(self, text: str, pos: int) -> MatchResult
+  let m = raw_find(self.handle, text, pos)
+  if is_null(m)
+    return MatchResult.None
+  end
+  return MatchResult.Found(Match(m))
+end
+
+def Regex.find(self, text: str) -> MatchResult
+  return self.find_from(text, 0)
+end
+
+def Regex.find_all(self, text: str) -> [str]
+  let out: [str] = []
+  let n = len(text)
+  let pos = 0
+  while pos <= n
+    let m = raw_find(self.handle, text, pos)
+    if is_null(m)
+      break
+    end
+    let ms = raw_m_start(m)
+    let me = raw_m_end(m)
+    out.push(raw_m_text(m))
+    raw_m_free(m)
+    if me > pos
+      pos = me
+    else
+      pos = me + 1
+    end
+  end
+  return out
+end
+
+def Regex.replace(self, text: str, repl: str) -> str
+  return raw_replace(self.handle, text, repl)
+end
+
+def Regex.replace_all(self, text: str, repl: str) -> str
+  return raw_replace_all(self.handle, text, repl)
+end
+
+def Regex.split(self, text: str) -> [str]
+  let out: [str] = []
+  let n = len(text)
+  let pos = 0
+  let last = 0
+  while pos <= n
+    let m = raw_find(self.handle, text, pos)
+    if is_null(m)
+      break
+    end
+    let ms = raw_m_start(m)
+    let me = raw_m_end(m)
+    raw_m_free(m)
+    if me == ms and ms == pos and pos > 0
+      pos += 1
+      continue
+    end
+    out.push(text[last..ms])
+    last = me
+    if me > pos
+      pos = me
+    else
+      pos = me + 1
+    end
+  end
+  out.push(text[last..n])
+  return out
+end
+
+# ---- One-shot convenience helpers ----
+
+def is_match(pattern: str, text: str) -> bool
+  let re = raw_compile(pattern)
+  if is_null(re)
+    return false
+  end
+  let ok = raw_is_match(re, text)
+  raw_free(re)
+  return ok
+end
+
+def full_match(pattern: str, text: str) -> bool
+  let re = raw_compile(pattern)
+  if is_null(re)
+    return false
+  end
+  let ok = raw_full_match(re, text)
+  raw_free(re)
+  return ok
+end
+
+def find_str(pattern: str, text: str) -> str
+  let re = raw_compile(pattern)
+  if is_null(re)
+    return ""
+  end
+  let m = raw_find(re, text, 0)
+  raw_free(re)
+  if is_null(m)
+    return ""
+  end
+  let s = raw_m_text(m)
+  raw_m_free(m)
+  return s
+end
+
+def find_all(pattern: str, text: str) -> [str]
+  match compile(pattern)
+    case CompileResult.Err(_):
+      let empty: [str] = []
+      return empty
+    case CompileResult.Ok(re):
+      defer re.free()
+      return re.find_all(text)
+  end
+end
+
+def replace(pattern: str, text: str, repl: str) -> str
+  let re = raw_compile(pattern)
+  if is_null(re)
+    return text
+  end
+  let out = raw_replace(re, text, repl)
+  raw_free(re)
+  return out
+end
+
+def replace_all(pattern: str, text: str, repl: str) -> str
+  let re = raw_compile(pattern)
+  if is_null(re)
+    return text
+  end
+  let out = raw_replace_all(re, text, repl)
+  raw_free(re)
+  return out
+end
+
+def split(pattern: str, text: str) -> [str]
+  match compile(pattern)
+    case CompileResult.Err(_):
+      let single: [str] = [text]
+      return single
+    case CompileResult.Ok(re):
+      defer re.free()
+      return re.split(text)
+  end
+end
