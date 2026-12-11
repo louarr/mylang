@@ -160,6 +160,21 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
         gui_sync_tab_visibility(win, w);
         gui_ev_push(win, w->id);
       }
+    } else if (w->kind == GUI_W_DATEPICKER) {
+      if (hdr->code == DTN_DATETIMECHANGE) {
+        NMDATETIMECHANGE* dtc = (NMDATETIMECHANGE*)lp;
+        if (dtc && dtc->dwFlags == GDT_VALID) {
+          char buf[32];
+          snprintf(buf, sizeof(buf), "%04u-%02u-%02u",
+                   (unsigned)dtc->st.wYear, (unsigned)dtc->st.wMonth,
+                   (unsigned)dtc->st.wDay);
+          if (!w->text || strcmp(w->text, buf) != 0) {
+            mylang_free(w->text);
+            w->text = gui_strdup(buf);
+            gui_ev_push(win, w->id);
+          }
+        }
+      }
     }
     return 0;
   }

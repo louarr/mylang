@@ -62,7 +62,8 @@ typedef enum {
   GUI_W_GROUPBOX = 14,
   GUI_W_TABS = 15,
   GUI_W_SPLITTER = 16,
-  GUI_W_SCROLL = 17
+  GUI_W_SCROLL = 17,
+  GUI_W_DATEPICKER = 18
 } GuiWidgetKind;
 
 #define GUI_SPLIT_BAR 6
@@ -589,16 +590,57 @@ static GuiTreeNode* gui_tree_find_node(GuiWidget* w, int32_t node_id) {
   return NULL;
 }
 
+static int gui_parse_iso_date(const char* s, int* y_out, int* m_out,
+                              int* d_out) {
+  if (!s) return 0;
+  char* end1 = NULL;
+  long y = strtol(s, &end1, 10);
+  if (!end1 || end1 == s || *end1 != '-') return 0;
+  char* end2 = NULL;
+  long m = strtol(end1 + 1, &end2, 10);
+  if (!end2 || end2 == end1 + 1 || *end2 != '-') return 0;
+  char* end3 = NULL;
+  long d = strtol(end2 + 1, &end3, 10);
+  if (!end3 || end3 == end2 + 1) return 0;
+  if (y < 1601 || y > 9999 || m < 1 || m > 12 || d < 1 || d > 31) return 0;
+  if (y_out) *y_out = (int)y;
+  if (m_out) *m_out = (int)m;
+  if (d_out) *d_out = (int)d;
+  return 1;
+}
+
+static void gui_set_widget_vis_flag(GuiWidget* gw, int32_t vis) {
+  gw->visible = vis;
+#ifdef _WIN32
+  if (gw->hwnd) ShowWindow(gw->hwnd, vis ? SW_SHOW : SW_HIDE);
+#endif
+}
+
+static void gui_set_subtree_visible(MylangGuiWindow* win, GuiWidget* root,
+                                    int32_t vis) {
+  if (!win || !root) return;
+  gui_set_widget_vis_flag(root, vis);
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* c = &win->widgets[i];
+    if (c->id == root->id) continue;
+    if (root->kind == GUI_W_SPLITTER && c->split_owner_id == root->id) {
+      gui_set_subtree_visible(win, c, vis);
+    } else if (root->kind == GUI_W_GROUPBOX && c->group_owner_id == root->id) {
+      gui_set_subtree_visible(win, c, vis);
+    } else if (root->kind == GUI_W_TABS && c->tab_owner_id == root->id) {
+      int32_t c_vis = (vis && c->tab_page == root->selected) ? 1 : 0;
+      gui_set_subtree_visible(win, c, c_vis);
+    }
+  }
+}
+
 static void gui_sync_tab_visibility(MylangGuiWindow* win, GuiWidget* tw) {
   if (!win || !tw || tw->kind != GUI_W_TABS) return;
   for (int32_t i = 0; i < win->w_len; ++i) {
     GuiWidget* gw = &win->widgets[i];
     if (gw->tab_owner_id == tw->id) {
       int32_t vis = (gw->tab_page == tw->selected) ? 1 : 0;
-      gw->visible = vis;
-#ifdef _WIN32
-      if (gw->hwnd) ShowWindow(gw->hwnd, vis ? SW_SHOW : SW_HIDE);
-#endif
+      gui_set_subtree_visible(win, gw, vis);
     }
   }
 }

@@ -25,7 +25,8 @@ void* mylang_gui_window_new(const char* title, int32_t width, int32_t height,
       INITCOMMONCONTROLSEX icc;
       icc.dwSize = sizeof(icc);
       icc.dwICC = ICC_STANDARD_CLASSES | ICC_BAR_CLASSES | ICC_PROGRESS_CLASS |
-                  ICC_TREEVIEW_CLASSES | ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES;
+                  ICC_TREEVIEW_CLASSES | ICC_LISTVIEW_CLASSES |
+                  ICC_TAB_CLASSES | ICC_DATE_CLASSES;
       InitCommonControlsEx(&icc);
       g_gui_comctl_init = 1;
     }

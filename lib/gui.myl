@@ -99,6 +99,7 @@ extern def raw_add_groupbox as "mylang_gui_add_groupbox"(win: ptr, title: str, x
 extern def raw_add_tabs as "mylang_gui_add_tabs"(win: ptr, x: int, y: int, w: int, h: int) -> int
 extern def raw_tab_attach as "mylang_gui_tab_attach"(win: ptr, tab_id: int, page: int, child_id: int) -> void
 extern def raw_add_splitter as "mylang_gui_add_splitter"(win: ptr, vertical: bool, pos: int, min_first: int, min_second: int, x: int, y: int, w: int, h: int) -> int
+extern def raw_add_datepicker as "mylang_gui_add_datepicker"(win: ptr, date_str: str, x: int, y: int, w: int, h: int) -> int
 extern def raw_set_stretch as "mylang_gui_widget_set_stretch"(win: ptr, id: int, stretch: bool) -> void
 extern def raw_set_stretch_h as "mylang_gui_widget_set_stretch_h"(win: ptr, id: int, stretch_h: bool) -> void
 extern def raw_set_font as "mylang_gui_widget_set_font"(win: ptr, id: int, size: int, bold: bool, italic: bool) -> void
@@ -140,12 +141,28 @@ extern def raw_win_alert as "mylang_gui_window_alert"(win: ptr, title: str, mess
 extern def raw_win_confirm as "mylang_gui_window_confirm"(win: ptr, title: str, message: str) -> bool
 extern def raw_win_open_file as "mylang_gui_window_open_file"(win: ptr, title: str, filter_desc: str, filter_pat: str) -> str
 extern def raw_win_save_file as "mylang_gui_window_save_file"(win: ptr, title: str, filter_desc: str, filter_pat: str) -> str
+extern def raw_pick_color as "mylang_gui_pick_color"(initial: str) -> str
+extern def raw_win_pick_color as "mylang_gui_window_pick_color"(win: ptr, initial: str) -> str
+extern def raw_pick_font as "mylang_gui_pick_font"(size: int, bold: bool, italic: bool) -> bool
+extern def raw_win_pick_font as "mylang_gui_window_pick_font"(win: ptr, size: int, bold: bool, italic: bool) -> bool
+extern def raw_last_font_family as "mylang_gui_last_font_family"() -> str
+extern def raw_last_font_size as "mylang_gui_last_font_size"() -> int
+extern def raw_last_font_bold as "mylang_gui_last_font_bold"() -> bool
+extern def raw_last_font_italic as "mylang_gui_last_font_italic"() -> bool
 extern def clipboard_set as "mylang_gui_clipboard_set"(text: str) -> bool
 extern def clipboard_get as "mylang_gui_clipboard_get"() -> str
 extern def clipboard_clear as "mylang_gui_clipboard_clear"() -> void
 extern def raw_win_clipboard_set as "mylang_gui_window_clipboard_set"(win: ptr, text: str) -> bool
 extern def raw_win_clipboard_get as "mylang_gui_window_clipboard_get"(win: ptr) -> str
 extern def raw_win_clipboard_clear as "mylang_gui_window_clipboard_clear"(win: ptr) -> void
+
+struct FontChoice
+  family: str
+  size: int
+  bold: bool
+  italic: bool
+  ok: bool
+end
 
 struct Widget
   win: ptr
@@ -187,6 +204,15 @@ end
 
 def save_file(title: str = "Save File", filter_desc: str = "All Files", filter_pat: str = "*.*") -> str
   return raw_save_file(title, filter_desc, filter_pat)
+end
+
+def pick_color(initial: str = "#0067C0") -> str
+  return raw_pick_color(initial)
+end
+
+def pick_font(size: int = 10, bold: bool = false, italic: bool = false) -> FontChoice
+  let ok = raw_pick_font(size, bold, italic)
+  return FontChoice(raw_last_font_family(), raw_last_font_size(), raw_last_font_bold(), raw_last_font_italic(), ok)
 end
 
 def Window.show(self) -> void
@@ -709,6 +735,22 @@ def Window.splitter(
   return Widget(self.handle, id)
 end
 
+def Window.date_picker(
+  self,
+  date: str = "",
+  x: int = -1,
+  y: int = -1,
+  width: int = 160,
+  height: int = 26,
+  stretch: bool = false,
+) -> Widget
+  let id = raw_add_datepicker(self.handle, date, x, y, width, height)
+  if stretch
+    raw_set_stretch(self.handle, id, true)
+  end
+  return Widget(self.handle, id)
+end
+
 def Window.tabs(
   self,
   items: [str],
@@ -800,6 +842,15 @@ end
 
 def Window.save_file(self, title: str = "Save File", filter_desc: str = "All Files", filter_pat: str = "*.*") -> str
   return raw_win_save_file(self.handle, title, filter_desc, filter_pat)
+end
+
+def Window.pick_color(self, initial: str = "#0067C0") -> str
+  return raw_win_pick_color(self.handle, initial)
+end
+
+def Window.pick_font(self, size: int = 10, bold: bool = false, italic: bool = false) -> FontChoice
+  let ok = raw_win_pick_font(self.handle, size, bold, italic)
+  return FontChoice(raw_last_font_family(), raw_last_font_size(), raw_last_font_bold(), raw_last_font_italic(), ok)
 end
 
 def Window.clipboard_set(self, text: str) -> bool

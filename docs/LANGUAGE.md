@@ -559,6 +559,17 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.45.0
+
+- Added native **Color Picker**, **Font Picker**, and **Date Picker** to `lib.gui` (`lib/gui.myl`, `src/runtime/gui/`):
+  - `gui.pick_color(initial: "#0067C0") -> str` and `Window.pick_color(initial) -> str` (Win32 `ChooseColorW` with persistent custom color palette, returning `"#RRGGBB"` or `""` on cancel/headless)
+  - `gui.pick_font(size: 10, bold: false, italic: false) -> FontChoice` and `Window.pick_font(...) -> FontChoice` (`struct FontChoice { family, size, bold, italic, ok }`, Win32 `ChooseFontW`)
+  - `Window.date_picker(date: "", x, y, width, height, stretch) -> Widget` (`GUI_W_DATEPICKER = 18`, native Win32 `SysDateTimePick32` with `ICC_DATE_CLASSES`, ISO `"YYYY-MM-DD"` `text()`/`set_text()`, and `DTN_DATETIMECHANGE` -> `on_change`)
+- Fixed two `lib.gui` edge cases:
+  - Recursive tab visibility (`gui_set_subtree_visible` in `gui_core.c`) so switching tabs hides/shows children of nested `Splitter`, `GroupBox`, and inner `Tabs`
+  - Added 5-attempt `Sleep(5)` retry loop (`gui_open_clipboard_retry` in `gui_dialogs.c`) around Win32 `OpenClipboard` to handle transient clipboard contention
+- Wired Color, Font, and Date pickers into `examples/gui_explorer.myl` and added headless regression tests to `tests/golden/gui_demo.myl`
+
 ### 0.44.0
 
 - Added `Widget.is_enabled() -> bool` getter to `lib.gui` (`lib/gui.myl`, `src/runtime/gui/gui_props.c`) to pair with `Widget.set_enabled(v)`

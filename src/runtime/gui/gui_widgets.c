@@ -960,6 +960,52 @@ int32_t mylang_gui_add_tabs(void* wp, int32_t x, int32_t y, int32_t w,
   return gw->id;
 }
 
+#include <time.h>
+
+int32_t mylang_gui_add_datepicker(void* wp, const char* date_str, int32_t x,
+                                  int32_t y, int32_t w, int32_t h) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  int yy = 2026, mm = 1, dd = 1;
+  if (!gui_parse_iso_date(date_str, &yy, &mm, &dd)) {
+#ifdef _WIN32
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    yy = (int)st.wYear;
+    mm = (int)st.wMonth;
+    dd = (int)st.wDay;
+#else
+    time_t now = time(NULL);
+    struct tm* lt = localtime(&now);
+    if (lt) {
+      yy = lt->tm_year + 1900;
+      mm = lt->tm_mon + 1;
+      dd = lt->tm_mday;
+    }
+#endif
+  }
+  char iso[32];
+  snprintf(iso, sizeof(iso), "%04d-%02d-%02d", yy, mm, dd);
+  GuiWidget* gw = gui_alloc_widget(win, GUI_W_DATEPICKER, iso, x, y, w, h);
+  if (!gw) return 0;
+#ifdef _WIN32
+  gui_create_win32_ctrl(win, gw, DATETIMEPICK_CLASSW,
+                        WS_CHILD | WS_VISIBLE | WS_TABSTOP |
+                            DTS_SHORTDATECENTURYFORMAT,
+                        0, gw->h);
+  if (gw->hwnd) {
+    SYSTEMTIME st;
+    memset(&st, 0, sizeof(st));
+    st.wYear = (WORD)yy;
+    st.wMonth = (WORD)mm;
+    st.wDay = (WORD)dd;
+    win->suppress_events++;
+    SendMessageW(gw->hwnd, DTM_SETSYSTEMTIME, GDT_VALID, (LPARAM)&st);
+    win->suppress_events--;
+  }
+#endif
+  return gw->id;
+}
+
 int32_t mylang_gui_add_splitter(void* wp, int32_t vertical, int32_t pos,
                                 int32_t min_first, int32_t min_second,
                                 int32_t x, int32_t y, int32_t w, int32_t h) {

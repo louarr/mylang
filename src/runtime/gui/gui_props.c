@@ -432,7 +432,16 @@ char* mylang_gui_widget_get_text(void* wp, int32_t id) {
   GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
   if (!w) return gui_strdup("");
 #ifdef _WIN32
-  if (w->hwnd) {
+  if (w->hwnd && w->kind == GUI_W_DATEPICKER) {
+    SYSTEMTIME st;
+    if (SendMessageW(w->hwnd, DTM_GETSYSTEMTIME, 0, (LPARAM)&st) == GDT_VALID) {
+      char buf[32];
+      snprintf(buf, sizeof(buf), "%04u-%02u-%02u", (unsigned)st.wYear,
+               (unsigned)st.wMonth, (unsigned)st.wDay);
+      mylang_free(w->text);
+      w->text = gui_strdup(buf);
+    }
+  } else if (w->hwnd) {
     int n = GetWindowTextLengthW(w->hwnd);
     wchar_t* wbuf = (wchar_t*)mylang_alloc(((size_t)n + 1) * sizeof(wchar_t));
     if (!wbuf) exit(1);
@@ -451,6 +460,28 @@ void mylang_gui_widget_set_text(void* wp, int32_t id, const char* text,
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   GuiWidget* w = gui_find_widget(win, id);
   if (!w) return;
+  if (w->kind == GUI_W_DATEPICKER) {
+    int yy = 0, mm = 0, dd = 0;
+    if (!gui_parse_iso_date(text, &yy, &mm, &dd)) return;
+    char iso[32];
+    snprintf(iso, sizeof(iso), "%04d-%02d-%02d", yy, mm, dd);
+    mylang_free(w->text);
+    w->text = gui_strdup(iso);
+#ifdef _WIN32
+    if (w->hwnd) {
+      SYSTEMTIME st;
+      memset(&st, 0, sizeof(st));
+      st.wYear = (WORD)yy;
+      st.wMonth = (WORD)mm;
+      st.wDay = (WORD)dd;
+      win->suppress_events++;
+      SendMessageW(w->hwnd, DTM_SETSYSTEMTIME, GDT_VALID, (LPARAM)&st);
+      win->suppress_events--;
+    }
+#endif
+    if (fire_event) gui_ev_push(win, id);
+    return;
+  }
   mylang_free(w->text);
   w->text = gui_strdup(text ? text : "");
 #ifdef _WIN32

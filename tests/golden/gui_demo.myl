@@ -193,6 +193,28 @@ def main() -> int
   sc_pane.set_scroll_y(9999)
   let sc_y = sc_pane.scroll_y()
 
+  # Verify recursive tab visibility (Splitter inside Tab) + DatePicker + headless Color/Font pickers
+  let dp = win.date_picker(date: "2026-12-11", width: 150, height: 26)
+  let dp_init = dp.text()
+  let dp_hits = [0]
+  win.on_change(dp, fn() -> void
+    dp_hits[0] = dp_hits[0] + 1
+  end)
+  dp.set_text("2027-01-15", fire: true)
+  let dp_after = dp.text()
+  let pc_headless = win.pick_color(initial: "#FF0000")
+  let pf_headless = win.pick_font(size: 12, bold: true)
+  let rec_tabs = win.tabs(["R0", "R1"], width: 200, height: 70)
+  win.begin_tab(rec_tabs, 0)
+  let rec_sp = win.splitter(vertical: true, pos: 80, min_first: 30, min_second: 30, width: 180, height: 40)
+  win.begin_pane(rec_sp, 0)
+  let rec_p0 = win.label("RecP0", width: 60, height: 20)
+  win.end_pane()
+  win.end_tab()
+  let rec_v0 = rec_p0.is_visible()
+  rec_tabs.set_selected(1)
+  let rec_v1 = rec_p0.is_visible()
+
   let ticks = [0]
   let tid = win.set_interval(250, fn() -> void
     ticks[0] = ticks[0] + 1
@@ -283,7 +305,7 @@ def main() -> int
   win.request_close()
   win.request_close()
   win.run()
-  print(f"after_reset={lbl.text()} clicks={clicks[0]} en={en_before}->{en_after} close_attempts={close_attempts[0]}")
+  print(f"after_reset={lbl.text()} clicks={clicks[0]} en={en_before}->{en_after} dp={dp_init}->{dp_after}({dp_hits[0]}) pick={pc_headless == ""}/{pf_headless.ok} rec={rec_v0}->{rec_v1} close_attempts={close_attempts[0]}")
 
   return 0
 end
