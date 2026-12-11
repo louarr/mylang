@@ -559,6 +559,10 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.29.0
+
+- Expanded `lib.gui` (`lib/gui.myl`, `src/runtime/mylang_gui.c`) and `mylangc build --gui` (`src/driver.cpp`, `src/main.cpp`): added native menu bar (`add_menu`, `add_menu_item`, `add_menu_separator`, `trigger_menu`), status bar (`set_status`, `status`), interval timers (`set_interval`, `clear_interval`, `tick` via `WM_TIMER`), mutually-exclusive radio buttons (`radio` with `group: bool`), vertical stretch (`stretch_h: bool` / `set_stretch_h` respecting status bar height), dedicated event channels (`on_submit` for Enter in `input`, `on_double_click` for `listbox`, `on_resize` + `width()`/`height()`/`set_size()`), `--gui` flag on `mylangc build` to link Windows GUI executables without a console window (`/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup`), and self-contained binary `.res` (`RT_MANIFEST`) emission plus automatic `llvm-mingw` (`windows-gnu`/UCRT) target detection via `MYLANG_CLANG` so Windows builds work cleanly on both MSVC `clang` and `llvm-mingw` without requiring `mt.exe` on `PATH`
+
 ### 0.28.1
 
 - Hardened & polished `lib.gui` (`lib/gui.myl`, `src/runtime/mylang_gui.c`): switched all Win32 APIs to UTF-16 (`*W`) with UTF-8 conversion for full Unicode support, added PerMonitorV2 DPI scaling (`GetDpiForWindow`, `AdjustWindowRectExForDpi`, `SystemParametersInfoForDpi`, `WM_DPICHANGED` live rescaling, and true client-area sizing), eliminated returned-string use-after-free (`get_text`, `selected_text`, `title` now return owned copies), made programmatic setters (`set_text`, `set_value`, `set_checked`, `set_selected`) suppress events by default with opt-in `fire: bool = false` (preventing `on_change` feedback loops), fixed multi-window `PostQuitMessage` lifecycle, deferred `ShowWindow` to `win.run()` / `win.show()` to eliminate startup flicker, added `stretch: bool` `WM_SIZE` reflow, `Window.on_close` interception, and owned modal dialogs (`win.alert`, `win.confirm`, `win.open_file`, `win.save_file`)

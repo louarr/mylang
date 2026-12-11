@@ -1,24 +1,26 @@
 # Interactive native Win32 GUI demo (Common Controls v6 + PerMonitorV2 DPI manifest).
-# Run with: mylangc run examples/gui_counter.myl
+# Run with:   mylangc run examples/gui_counter.myl
+# Build app:  mylangc build --gui examples/gui_counter.myl -o out/gui_counter.exe
 
 import lib.gui
 
 def main() -> int
   let win = gui.window(
     title: "mylang GUI Demo",
-    width: 380,
-    height: 290,
+    width: 400,
+    height: 330,
     resizable: true,
   )
   defer win.free()
   win.set_padding(pad: 16, gap: 10)
+  win.set_status("Ready")
 
-  let status = win.label("Hello, World! Count: 0", width: 348, stretch: true)
-  let name_in = win.input(text: "World", placeholder: "Enter your name...", width: 348, stretch: true)
+  let status = win.label("Hello, World! Count: 0", width: 368, stretch: true)
+  let name_in = win.input(text: "World", placeholder: "Enter your name and press Enter...", width: 368, stretch: true)
   let mode_sel = win.select(items: ["Normal", "Excited", "Quiet"], selected: 0, width: 180)
-  let vol = win.slider(min: 0, max: 100, value: 30, width: 348, stretch: true)
-  let bar = win.progress(min: 0, max: 100, value: 30, width: 348, stretch: true)
-  let _sep = win.separator(width: 348, stretch: true)
+  let vol = win.slider(min: 0, max: 100, value: 30, width: 368, stretch: true)
+  let bar = win.progress(min: 0, max: 100, value: 30, width: 368, stretch: true)
+  let _sep = win.separator(width: 368, stretch: true)
 
   win.begin_row(gap: 10)
   let inc_btn = win.button(text: "Increment", width: 105)
@@ -28,23 +30,41 @@ def main() -> int
 
   let count = [0]
 
-  win.on_click(inc_btn, fn() -> void
+  let do_inc = fn() -> void
     count[0] = count[0] + 1
     let tag = mode_sel.selected_text()
     status.set_text(f"[{tag}] Hello, {name_in.text()}! Count: {count[0]}")
-  end)
+    win.set_status(f"Count updated to {count[0]}")
+  end
 
-  win.on_click(reset_btn, fn() -> void
+  let do_reset = fn() -> void
     count[0] = 0
     status.set_text("Count: 0")
+    win.set_status("Reset")
+  end
+
+  let file_menu = win.add_menu("File")
+  let _m_reset = win.add_menu_item(file_menu, "Reset Counter", do_reset)
+  win.add_menu_separator(file_menu)
+  let _m_exit = win.add_menu_item(file_menu, "Exit", fn() -> void
+    win.close()
   end)
 
+  let help_menu = win.add_menu("Help")
+  let _m_about = win.add_menu_item(help_menu, "About", fn() -> void
+    win.alert("mylang", "Built natively with lib.gui (UTF-16, PerMonitorV2 DPI, Common Controls v6)!")
+  end)
+
+  win.on_click(inc_btn, do_inc)
+  win.on_submit(name_in, do_inc)
+  win.on_click(reset_btn, do_reset)
   win.on_click(about_btn, fn() -> void
     win.alert("mylang", "Built natively with lib.gui (UTF-16, PerMonitorV2 DPI, Common Controls v6)!")
   end)
 
   win.on_change(vol, fn() -> void
     bar.set_value(vol.value())
+    win.set_status(f"Volume: {vol.value()}%")
   end)
 
   win.run()

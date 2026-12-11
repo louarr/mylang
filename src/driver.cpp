@@ -6,7 +6,9 @@
 #include "parser.hpp"
 #include "types.hpp"
 #include <atomic>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <set>
 #include <sstream>
@@ -70,6 +72,18 @@ static std::string find_clang() {
 }
 
 #ifdef _WIN32
+static bool clang_is_mingw_target(const std::string& clang_exe) {
+  std::string cmd = "\"" + clang_exe + "\" -dumpmachine";
+  FILE* fp = _popen(cmd.c_str(), "r");
+  if (!fp) return false;
+  char buf[256];
+  std::string out;
+  while (std::fgets(buf, sizeof(buf), fp)) out += buf;
+  _pclose(fp);
+  return out.find("mingw") != std::string::npos ||
+         out.find("windows-gnu") != std::string::npos;
+}
+
 static int run_process(const std::string& exe,
                        const std::vector<std::string>& args) {
   std::ostringstream cmd;
@@ -355,10 +369,58 @@ static const char* kWin32CommonControlsManifest =
     "    </windowsSettings>\n"
     "  </application>\n"
     "</assembly>\n";
+static void write_u16_le(std::ostream& out, uint16_t v) {
+  char b[2] = {static_cast<char>(v & 0xFF),
+               static_cast<char>((v >> 8) & 0xFF)};
+  out.write(b, 2);
+}
+
+static void write_u32_le(std::ostream& out, uint32_t v) {
+  char b[4] = {static_cast<char>(v & 0xFF),
+               static_cast<char>((v >> 8) & 0xFF),
+               static_cast<char>((v >> 16) & 0xFF),
+               static_cast<char>((v >> 24) & 0xFF)};
+  out.write(b, 4);
+}
+
+// Emit a standard 32-bit Win32 .res file containing RT_MANIFEST (type 24,
+// id 1) so link.exe / lld-link embed the manifest directly without needing
+// external mt.exe or rc.exe on PATH.
+static void write_manifest_res_file(const fs::path& path, const char* xml) {
+  const uint32_t data_size = static_cast<uint32_t>(std::strlen(xml));
+  std::ofstream out(path, std::ios::binary);
+  // 32-byte null header required at the start of every 32-bit .res file.
+  write_u32_le(out, 0);        // DataSize
+  write_u32_le(out, 32);       // HeaderSize
+  write_u16_le(out, 0xFFFF);   // Type ordinal prefix
+  write_u16_le(out, 0);        // Type = 0
+  write_u16_le(out, 0xFFFF);   // Name ordinal prefix
+  write_u16_le(out, 0);        // Name = 0
+  write_u32_le(out, 0);        // DataVersion
+  write_u16_le(out, 0);        // MemoryFlags
+  write_u16_le(out, 0);        // LanguageId
+  write_u32_le(out, 0);        // Version
+  write_u32_le(out, 0);        // Characteristics
+  // 32-byte RT_MANIFEST (24), CREATEPROCESS_MANIFEST_RESOURCE_ID (1) header.
+  write_u32_le(out, data_size); // DataSize
+  write_u32_le(out, 32);        // HeaderSize
+  write_u16_le(out, 0xFFFF);    // Type ordinal prefix
+  write_u16_le(out, 24);        // RT_MANIFEST
+  write_u16_le(out, 0xFFFF);    // Name ordinal prefix
+  write_u16_le(out, 1);         // CREATEPROCESS_MANIFEST_RESOURCE_ID
+  write_u32_le(out, 0);         // DataVersion
+  write_u16_le(out, 0x0030);    // MemoryFlags (MOVEABLE | PURE)
+  write_u16_le(out, 0x0409);    // LanguageId (en-US)
+  write_u32_le(out, 0);         // Version
+  write_u32_le(out, 0);         // Characteristics
+  out.write(xml, data_size);
+  const uint32_t pad = (4 - (data_size % 4)) % 4;
+  for (uint32_t i = 0; i < pad; ++i) out.put('\0');
+}
 #endif
 
 void build_executable_from_file(const fs::path& entry, const fs::path& output,
-                                const fs::path* emit_ir) {
+                                const fs::path* emit_ir, bool gui_subsystem) {
   Program program = load_program(entry);
 #ifdef _WIN32
   const bool uses_gui = program_uses_gui(program);
@@ -384,23 +446,32 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
   for (const auto& arg : extra_link_args()) link_args.push_back(arg);
   link_args.push_back(runtime_c_file().string());
 #ifdef _WIN32
-  link_args.push_back("-llegacy_stdio_definitions");
+  const bool is_mingw = clang_is_mingw_target(clang);
+  if (!is_mingw) {
+    link_args.push_back("-llegacy_stdio_definitions");
+  }
   link_args.push_back("-lws2_32");
   link_args.push_back("-luser32");
   link_args.push_back("-lgdi32");
   link_args.push_back("-lcomctl32");
   link_args.push_back("-lcomdlg32");
-  fs::path manifest_path;
+  fs::path manifest_res_path;
   if (uses_gui) {
-    manifest_path = tmp_dir / (unique_temp_stem("manifest") + ".manifest");
-    {
-      std::ofstream mout(manifest_path, std::ios::binary);
-      mout << kWin32CommonControlsManifest;
+    manifest_res_path = tmp_dir / (unique_temp_stem("manifest") + ".res");
+    write_manifest_res_file(manifest_res_path, kWin32CommonControlsManifest);
+    link_args.push_back(manifest_res_path.string());
+    if (!is_mingw) link_args.push_back("-Wl,/MANIFEST:NO");
+  }
+  if (gui_subsystem) {
+    if (is_mingw) {
+      link_args.push_back("-mwindows");
+    } else {
+      link_args.push_back("-Wl,/SUBSYSTEM:WINDOWS");
+      link_args.push_back("-Wl,/ENTRY:mainCRTStartup");
     }
-    link_args.push_back("-Wl,/MANIFEST:EMBED");
-    link_args.push_back("-Wl,/MANIFESTINPUT:" + manifest_path.string());
   }
 #else
+  (void)gui_subsystem;
   link_args.push_back("-ldl");
   link_args.push_back("-lm");
 #endif
@@ -410,7 +481,7 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
   std::error_code ec;
   fs::remove(ll_path, ec);
 #ifdef _WIN32
-  if (!manifest_path.empty()) fs::remove(manifest_path, ec);
+  if (!manifest_res_path.empty()) fs::remove(manifest_res_path, ec);
 #endif
   if (rc != 0)
     diag::fail(0, 0, "clang failed while linking executable (exit " +

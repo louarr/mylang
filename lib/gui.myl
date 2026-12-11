@@ -1,6 +1,7 @@
 # Native GUI toolkit with Common Controls v6 + PerMonitorV2 DPI scaling,
 # UTF-16 Win32 controls, named arguments, default parameters, row/stack/stretch
-# layout, owned modal dialogs, on_close hook, and closure callbacks.
+# layout, menu bar, status bar, timers, radio buttons, owned modal dialogs,
+# on_submit, on_double_click, on_resize, and on_close hooks.
 # Import qualified: import lib.gui -> let win = gui.window(title: "App", width: 420, height: 320)
 
 extern def raw_win_new as "mylang_gui_window_new"(title: str, width: int, height: int, visible: bool, resizable: bool) -> ptr
@@ -9,25 +10,42 @@ extern def raw_win_free as "mylang_gui_window_free"(win: ptr) -> void
 extern def raw_win_close as "mylang_gui_window_close"(win: ptr) -> void
 extern def raw_win_request_close as "mylang_gui_window_request_close"(win: ptr) -> void
 extern def raw_win_set_has_close_handler as "mylang_gui_set_has_close_handler"(win: ptr, enabled: bool) -> void
+extern def raw_win_set_has_resize_handler as "mylang_gui_set_has_resize_handler"(win: ptr, enabled: bool) -> void
+extern def raw_win_width as "mylang_gui_window_width"(win: ptr) -> int
+extern def raw_win_height as "mylang_gui_window_height"(win: ptr) -> int
+extern def raw_win_set_size as "mylang_gui_window_set_size"(win: ptr, w: int, h: int) -> void
 extern def raw_win_set_title as "mylang_gui_window_set_title"(win: ptr, title: str) -> void
 extern def raw_win_get_title as "mylang_gui_window_get_title"(win: ptr) -> str
 extern def raw_win_widget_count as "mylang_gui_window_widget_count"(win: ptr) -> int
 extern def raw_poll_event as "mylang_gui_poll_event"(win: ptr) -> int
+extern def raw_last_event_kind as "mylang_gui_last_event_kind"(win: ptr) -> int
 extern def raw_set_padding as "mylang_gui_set_padding"(win: ptr, pad: int, gap: int) -> void
 extern def raw_begin_row as "mylang_gui_begin_row"(win: ptr, gap: int) -> void
 extern def raw_end_row as "mylang_gui_end_row"(win: ptr) -> void
+
+extern def raw_add_menu as "mylang_gui_add_menu"(win: ptr, title: str) -> int
+extern def raw_add_menu_item as "mylang_gui_add_menu_item"(win: ptr, menu_id: int, label: str) -> int
+extern def raw_add_menu_separator as "mylang_gui_add_menu_separator"(win: ptr, menu_id: int) -> void
+extern def raw_trigger_menu as "mylang_gui_trigger_menu"(win: ptr, item_id: int) -> void
+extern def raw_set_status as "mylang_gui_set_status"(win: ptr, text: str) -> void
+extern def raw_get_status as "mylang_gui_get_status"(win: ptr) -> str
+extern def raw_set_interval as "mylang_gui_set_interval"(win: ptr, ms: int) -> int
+extern def raw_clear_interval as "mylang_gui_clear_interval"(win: ptr, tid: int) -> void
+extern def raw_tick_timer as "mylang_gui_tick_timer"(win: ptr, tid: int) -> void
 
 extern def raw_add_label as "mylang_gui_add_label"(win: ptr, text: str, x: int, y: int, w: int, h: int) -> int
 extern def raw_add_button as "mylang_gui_add_button"(win: ptr, text: str, x: int, y: int, w: int, h: int) -> int
 extern def raw_add_input as "mylang_gui_add_input"(win: ptr, text: str, placeholder: str, x: int, y: int, w: int, h: int) -> int
 extern def raw_add_textarea as "mylang_gui_add_textarea"(win: ptr, text: str, x: int, y: int, w: int, h: int) -> int
 extern def raw_add_checkbox as "mylang_gui_add_checkbox"(win: ptr, text: str, checked: bool, x: int, y: int, w: int, h: int) -> int
+extern def raw_add_radio as "mylang_gui_add_radio"(win: ptr, text: str, checked: bool, new_group: bool, x: int, y: int, w: int, h: int) -> int
 extern def raw_add_select as "mylang_gui_add_select"(win: ptr, x: int, y: int, w: int, h: int) -> int
 extern def raw_add_listbox as "mylang_gui_add_listbox"(win: ptr, x: int, y: int, w: int, h: int) -> int
 extern def raw_add_slider as "mylang_gui_add_slider"(win: ptr, min_v: int, max_v: int, val: int, x: int, y: int, w: int, h: int) -> int
 extern def raw_add_progress as "mylang_gui_add_progress"(win: ptr, min_v: int, max_v: int, val: int, x: int, y: int, w: int, h: int) -> int
 extern def raw_add_separator as "mylang_gui_add_separator"(win: ptr, x: int, y: int, w: int) -> int
 extern def raw_set_stretch as "mylang_gui_widget_set_stretch"(win: ptr, id: int, stretch: bool) -> void
+extern def raw_set_stretch_h as "mylang_gui_widget_set_stretch_h"(win: ptr, id: int, stretch_h: bool) -> void
 
 extern def raw_get_text as "mylang_gui_widget_get_text"(win: ptr, id: int) -> str
 extern def raw_set_text as "mylang_gui_widget_set_text"(win: ptr, id: int, text: str, fire: bool) -> void
@@ -45,6 +63,8 @@ extern def raw_set_enabled as "mylang_gui_widget_set_enabled"(win: ptr, id: int,
 extern def raw_set_visible as "mylang_gui_widget_set_visible"(win: ptr, id: int, visible: bool) -> void
 extern def raw_focus as "mylang_gui_widget_focus"(win: ptr, id: int) -> void
 extern def raw_click as "mylang_gui_widget_click"(win: ptr, id: int) -> void
+extern def raw_submit as "mylang_gui_widget_submit"(win: ptr, id: int) -> void
+extern def raw_double_click as "mylang_gui_widget_double_click"(win: ptr, id: int) -> void
 
 extern def alert as "mylang_gui_alert"(title: str, message: str) -> void
 extern def confirm as "mylang_gui_confirm"(title: str, message: str) -> bool
@@ -63,6 +83,10 @@ end
 struct Window
   handle: ptr
   handlers: {int: fn() -> void}
+  submit_handlers: {int: fn() -> void}
+  dblclick_handlers: {int: fn() -> void}
+  timer_handlers: {int: fn() -> void}
+  resize_handlers: {int: fn() -> void}
   close_handlers: {int: fn() -> bool}
 end
 
@@ -75,8 +99,12 @@ def window(
 ) -> Window
   let h = raw_win_new(title, width, height, visible, resizable)
   let handlers: {int: fn() -> void} = {}
+  let submit_handlers: {int: fn() -> void} = {}
+  let dblclick_handlers: {int: fn() -> void} = {}
+  let timer_handlers: {int: fn() -> void} = {}
+  let resize_handlers: {int: fn() -> void} = {}
   let close_handlers: {int: fn() -> bool} = {}
-  return Window(h, handlers, close_handlers)
+  return Window(h, handlers, submit_handlers, dblclick_handlers, timer_handlers, resize_handlers, close_handlers)
 end
 
 def open_file(title: str = "Open File", filter_desc: str = "All Files", filter_pat: str = "*.*") -> str
@@ -91,6 +119,18 @@ def Window.show(self) -> void
   raw_win_show(self.handle)
 end
 
+def Window.width(self) -> int
+  return raw_win_width(self.handle)
+end
+
+def Window.height(self) -> int
+  return raw_win_height(self.handle)
+end
+
+def Window.set_size(self, width: int, height: int) -> void
+  raw_win_set_size(self.handle, width, height)
+end
+
 def Window.set_padding(self, pad: int = 16, gap: int = 10) -> void
   raw_set_padding(self.handle, pad, gap)
 end
@@ -101,6 +141,50 @@ end
 
 def Window.end_row(self) -> void
   raw_end_row(self.handle)
+end
+
+def Window.add_menu(self, title: str) -> int
+  return raw_add_menu(self.handle, title)
+end
+
+def Window.add_menu_item(self, menu_id: int, label: str, cb: fn() -> void) -> int
+  let item_id = raw_add_menu_item(self.handle, menu_id, label)
+  if item_id > 0
+    self.handlers[item_id] = cb
+  end
+  return item_id
+end
+
+def Window.add_menu_separator(self, menu_id: int) -> void
+  raw_add_menu_separator(self.handle, menu_id)
+end
+
+def Window.trigger_menu(self, item_id: int) -> void
+  raw_trigger_menu(self.handle, item_id)
+end
+
+def Window.set_status(self, text: str) -> void
+  raw_set_status(self.handle, text)
+end
+
+def Window.status(self) -> str
+  return raw_get_status(self.handle)
+end
+
+def Window.set_interval(self, ms: int, cb: fn() -> void) -> int
+  let tid = raw_set_interval(self.handle, ms)
+  if tid > 0
+    self.timer_handlers[tid] = cb
+  end
+  return tid
+end
+
+def Window.clear_interval(self, tid: int) -> void
+  raw_clear_interval(self.handle, tid)
+end
+
+def Window.tick(self, tid: int) -> void
+  raw_tick_timer(self.handle, tid)
 end
 
 def Window.label(self, text: str, x: int = -1, y: int = -1, width: int = 240, height: int = 24, stretch: bool = false) -> Widget
@@ -133,16 +217,42 @@ def Window.input(
   return Widget(self.handle, id)
 end
 
-def Window.textarea(self, text: str = "", x: int = -1, y: int = -1, width: int = 280, height: int = 96, stretch: bool = false) -> Widget
+def Window.textarea(
+  self,
+  text: str = "",
+  x: int = -1,
+  y: int = -1,
+  width: int = 280,
+  height: int = 96,
+  stretch: bool = false,
+  stretch_h: bool = false,
+) -> Widget
   let id = raw_add_textarea(self.handle, text, x, y, width, height)
   if stretch
     raw_set_stretch(self.handle, id, true)
+  end
+  if stretch_h
+    raw_set_stretch_h(self.handle, id, true)
   end
   return Widget(self.handle, id)
 end
 
 def Window.checkbox(self, text: str, checked: bool = false, x: int = -1, y: int = -1, width: int = 200, height: int = 24) -> Widget
   let id = raw_add_checkbox(self.handle, text, checked, x, y, width, height)
+  return Widget(self.handle, id)
+end
+
+def Window.radio(
+  self,
+  text: str,
+  checked: bool = false,
+  group: bool = false,
+  x: int = -1,
+  y: int = -1,
+  width: int = 200,
+  height: int = 24,
+) -> Widget
+  let id = raw_add_radio(self.handle, text, checked, group, x, y, width, height)
   return Widget(self.handle, id)
 end
 
@@ -178,10 +288,14 @@ def Window.listbox(
   width: int = 240,
   height: int = 110,
   stretch: bool = false,
+  stretch_h: bool = false,
 ) -> Widget
   let id = raw_add_listbox(self.handle, x, y, width, height)
   if stretch
     raw_set_stretch(self.handle, id, true)
+  end
+  if stretch_h
+    raw_set_stretch_h(self.handle, id, true)
   end
   for item in items
     raw_add_item(self.handle, id, item)
@@ -244,6 +358,19 @@ def Window.on_change(self, w: Widget, cb: fn() -> void) -> void
   self.handlers[w.id] = cb
 end
 
+def Window.on_submit(self, w: Widget, cb: fn() -> void) -> void
+  self.submit_handlers[w.id] = cb
+end
+
+def Window.on_double_click(self, w: Widget, cb: fn() -> void) -> void
+  self.dblclick_handlers[w.id] = cb
+end
+
+def Window.on_resize(self, cb: fn() -> void) -> void
+  self.resize_handlers[2] = cb
+  raw_win_set_has_resize_handler(self.handle, true)
+end
+
 def Window.on_close(self, cb: fn() -> bool) -> void
   self.close_handlers[1] = cb
   raw_win_set_has_close_handler(self.handle, true)
@@ -284,7 +411,8 @@ def Window.run(self) -> void
     if ev < 0
       break
     end
-    if ev == 1
+    let kind = raw_last_event_kind(self.handle)
+    if kind == 4
       if self.close_handlers.has(1)
         let cb = self.close_handlers[1]
         if cb()
@@ -294,6 +422,26 @@ def Window.run(self) -> void
       else
         raw_win_close(self.handle)
         break
+      end
+    elif kind == 5
+      if self.resize_handlers.has(2)
+        let cb = self.resize_handlers[2]
+        cb()
+      end
+    elif kind == 1
+      if self.submit_handlers.has(ev)
+        let cb = self.submit_handlers[ev]
+        cb()
+      end
+    elif kind == 2
+      if self.dblclick_handlers.has(ev)
+        let cb = self.dblclick_handlers[ev]
+        cb()
+      end
+    elif kind == 3
+      if self.timer_handlers.has(ev)
+        let cb = self.timer_handlers[ev]
+        cb()
       end
     else
       if ev > 0 and self.handlers.has(ev)
@@ -314,6 +462,10 @@ end
 
 def Window.free(self) -> void
   self.handlers.free()
+  self.submit_handlers.free()
+  self.dblclick_handlers.free()
+  self.timer_handlers.free()
+  self.resize_handlers.free()
   self.close_handlers.free()
   raw_win_free(self.handle)
 end
@@ -378,10 +530,22 @@ def Widget.set_stretch(self, v: bool) -> void
   raw_set_stretch(self.win, self.id, v)
 end
 
+def Widget.set_stretch_h(self, v: bool) -> void
+  raw_set_stretch_h(self.win, self.id, v)
+end
+
 def Widget.focus(self) -> void
   raw_focus(self.win, self.id)
 end
 
 def Widget.click(self) -> void
   raw_click(self.win, self.id)
+end
+
+def Widget.submit(self) -> void
+  raw_submit(self.win, self.id)
+end
+
+def Widget.double_click(self) -> void
+  raw_double_click(self.win, self.id)
 end

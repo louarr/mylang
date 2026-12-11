@@ -16,8 +16,10 @@ def main() -> int
 
   let lbl = win.label("Count: 0")
   let name_in = win.input(text: "Guest", placeholder: "Your name", width: 220, stretch: true)
-  let notes = win.textarea(text: "hi", width: 220, height: 60)
+  let notes = win.textarea(text: "hi", width: 220, height: 60, stretch: true, stretch_h: true)
   let loud_cb = win.checkbox("Uppercase", checked: false)
+  let r_opt1 = win.radio("Option A", checked: true, group: true)
+  let r_opt2 = win.radio("Option B")
   let theme_sel = win.select(items: ["Light", "Dark", "System"], selected: 1)
   let tasks = win.listbox(items: ["Build", "Test"])
   let vol = win.slider(min: 0, max: 100, value: 25)
@@ -58,6 +60,33 @@ def main() -> int
     prog.set_value(vol.value())
   end)
 
+  # Menu bar, status bar, timers, submit, double-click, and resize hooks
+  let extra = [0, 0, 0, 0]
+  let file_menu = win.add_menu("File")
+  let save_item = win.add_menu_item(file_menu, "Save", fn() -> void
+    extra[0] = extra[0] + 1
+    win.set_status("Saved")
+  end)
+  win.add_menu_separator(file_menu)
+  win.set_status("Ready")
+
+  win.on_submit(name_in, fn() -> void
+    extra[1] = extra[1] + 1
+  end)
+
+  win.on_double_click(tasks, fn() -> void
+    extra[2] = extra[2] + 1
+  end)
+
+  win.on_resize(fn() -> void
+    extra[3] = extra[3] + 1
+  end)
+
+  let ticks = [0]
+  let tid = win.set_interval(250, fn() -> void
+    ticks[0] = ticks[0] + 1
+  end)
+
   # Programmatic setters default to fire: false (no spurious change events)
   let orig_name = name_in.text()
   name_in.set_text("Bob")
@@ -66,20 +95,30 @@ def main() -> int
 
   # Simulate user interactions (fire: true) and run the event loop
   name_in.set_text("Alice", fire: true)
+  name_in.submit()
   notes.set_text("line1\nline2")
   inc_btn.click()
   inc_btn.click()
   loud_cb.click()
+  r_opt2.click()
   theme_sel.set_selected(2, fire: true)
   tasks.add_item("Ship")
   tasks.set_selected(2)
+  tasks.double_click()
   vol.set_value(80, fire: true)
+  win.trigger_menu(save_item)
+  win.tick(tid)
+  win.tick(tid)
+  win.clear_interval(tid)
+  win.tick(tid)
+  win.set_size(640, 480)
   win.run()
 
   print(f"title={win.title()} widgets={win.widget_count()} safe={name_safe}")
   print(f"label={lbl.text()}")
-  print(f"checked={loud_cb.checked()} theme={theme_sel.selected_text()} task={tasks.selected_text()}/{tasks.item_count()}")
+  print(f"checked={loud_cb.checked()} radio={r_opt1.checked()}/{r_opt2.checked()} theme={theme_sel.selected_text()} task={tasks.selected_text()}/{tasks.item_count()}")
   print(f"vol={vol.value()} prog={prog.value()} changes={changes[0]}")
+  print(f"status={win.status()} size={win.width()}x{win.height()} ticks={ticks[0]} extra={extra[0]},{extra[1]},{extra[2]},{extra[3]}")
 
   # Disable button: click should be ignored
   inc_btn.set_enabled(false)

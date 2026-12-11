@@ -256,6 +256,6 @@ add_test(
 )
 add_test(
   NAME build_gui_counter
-  COMMAND $<TARGET_FILE:mylangc> build ${CMAKE_SOURCE_DIR}/examples/gui_counter.myl
+  COMMAND $<TARGET_FILE:mylangc> build --gui ${CMAKE_SOURCE_DIR}/examples/gui_counter.myl
           -o ${CMAKE_BINARY_DIR}/gui_counter_test${CMAKE_EXECUTABLE_SUFFIX}
 )
