@@ -559,6 +559,11 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.43.0
+
+- Modularized the 4,734-line `src/runtime/mylang_gui.c` monolith into 7 focused modules under `src/runtime/gui/` (`gui_core.c`, `gui_layout.c`, `gui_win32.c`, `gui_window.c`, `gui_widgets.c`, `gui_props.c`, `gui_dialogs.c`) included via the `src/runtime/mylang_gui.c` umbrella with zero C ABI or build-system changes
+- Fixed Linux / non-Windows build of the GUI runtime: moved `gui_scroll_recompute_content` outside `#ifdef _WIN32` (in `gui_core.c`), gave `gui_layout.c` and `gui_win32.c` self-contained `#ifdef _WIN32` guards, and guarded Win32-only `gui_ev_push_coalesced` with `#ifdef _WIN32` for zero warnings under `-Wall -Wextra -Werror`
+
 ### 0.42.1
 
 - Hardened `lib.gui` runtime and wrapper (`src/runtime/mylang_gui.c`, `lib/gui.myl`):

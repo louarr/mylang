@@ -1,0 +1,727 @@
+/* Window lifecycle, containers, menus, shortcuts, status bar, and timers. */
+
+void* mylang_gui_window_new(const char* title, int32_t width, int32_t height,
+                            int32_t visible, int32_t resizable) {
+  MylangGuiWindow* win = (MylangGuiWindow*)mylang_calloc(1, sizeof(*win));
+  if (!win) exit(1);
+  win->title = gui_strdup(title ? title : "mylang");
+  win->status_text = gui_strdup("");
+  win->width = width > 0 ? width : 480;
+  win->height = height > 0 ? height : 320;
+  win->visible = visible ? 1 : 0;
+  win->resizable = resizable ? 1 : 0;
+  win->next_id = 100;
+  win->next_timer_id = 1;
+  win->next_row_id = 1;
+  win->pad = 16;
+  win->gap = 10;
+  win->cursor_y = 16;
+
+#ifdef _WIN32
+  win->dpi = 96;
+  if (win->visible) {
+    gui_load_dpi_funcs();
+    if (!g_gui_comctl_init) {
+      INITCOMMONCONTROLSEX icc;
+      icc.dwSize = sizeof(icc);
+      icc.dwICC = ICC_STANDARD_CLASSES | ICC_BAR_CLASSES | ICC_PROGRESS_CLASS |
+                  ICC_TREEVIEW_CLASSES | ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES;
+      InitCommonControlsEx(&icc);
+      g_gui_comctl_init = 1;
+    }
+    HINSTANCE hinst = GetModuleHandleW(NULL);
+    if (!g_gui_class_registered) {
+      WNDCLASSW wc;
+      memset(&wc, 0, sizeof(wc));
+      wc.lpfnWndProc = mylang_gui_wndproc;
+      wc.hInstance = hinst;
+      wc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
+      wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+      wc.lpszClassName = L"MylangGuiWindowClass";
+      RegisterClassW(&wc);
+      WNDCLASSW swc;
+      memset(&swc, 0, sizeof(swc));
+      swc.lpfnWndProc = mylang_gui_splitter_wndproc;
+      swc.hInstance = hinst;
+      swc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32644));
+      swc.hbrBackground = NULL;
+      swc.lpszClassName = L"MylangSplitterBar";
+      RegisterClassW(&swc);
+      WNDCLASSW scwc;
+      memset(&scwc, 0, sizeof(scwc));
+      scwc.lpfnWndProc = mylang_gui_scroll_wndproc;
+      scwc.hInstance = hinst;
+      scwc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
+      scwc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+      scwc.lpszClassName = L"MylangScrollPane";
+      RegisterClassW(&scwc);
+      g_gui_class_registered = 1;
+    }
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX |
+                  WS_CLIPCHILDREN;
+    if (win->resizable) style |= WS_THICKFRAME | WS_MAXIMIZEBOX;
+    DWORD ex_style = WS_EX_CONTROLPARENT;
+
+    win->dpi = gui_system_dpi();
+    RECT wr = {0, 0, gui_scale(win, win->width), gui_scale(win, win->height)};
+    if (g_pfn_adjust_rect_for_dpi) {
+      g_pfn_adjust_rect_for_dpi(&wr, style, FALSE, ex_style, win->dpi);
+    } else {
+      AdjustWindowRectEx(&wr, style, FALSE, ex_style);
+    }
+
+    wchar_t* wtitle = gui_utf8_to_wide(win->title);
+    win->hwnd = CreateWindowExW(ex_style, L"MylangGuiWindowClass", wtitle,
+                                style, CW_USEDEFAULT, CW_USEDEFAULT,
+                                wr.right - wr.left, wr.bottom - wr.top, NULL,
+                                NULL, hinst, NULL);
+    mylang_free(wtitle);
+
+    if (win->hwnd) {
+      g_gui_open_windows++;
+      SetWindowLongPtrW(win->hwnd, GWLP_USERDATA, (LONG_PTR)win);
+      if (g_pfn_get_dpi_for_window) {
+        UINT wd = g_pfn_get_dpi_for_window(win->hwnd);
+        if (wd >= 48 && wd != win->dpi) {
+          win->dpi = wd;
+          RECT wr2 = {0, 0, gui_scale(win, win->width),
+                      gui_scale(win, win->height)};
+          if (g_pfn_adjust_rect_for_dpi) {
+            g_pfn_adjust_rect_for_dpi(&wr2, style, FALSE, ex_style, win->dpi);
+          } else {
+            AdjustWindowRectEx(&wr2, style, FALSE, ex_style);
+          }
+          SetWindowPos(win->hwnd, NULL, 0, 0, wr2.right - wr2.left,
+                       wr2.bottom - wr2.top,
+                       SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+      }
+      win->font = gui_create_font_for_dpi(win->dpi, &win->font_owned);
+    }
+  }
+#endif
+  return win;
+}
+
+void mylang_gui_window_show(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || !win->visible || win->shown) return;
+  win->shown = 1;
+#ifdef _WIN32
+  if (win->hwnd) {
+    gui_relayout_widgets(win);
+    ShowWindow(win->hwnd, SW_SHOW);
+    UpdateWindow(win->hwnd);
+  }
+#endif
+}
+
+void mylang_gui_set_has_close_handler(void* wp, int32_t enabled) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+  win->has_close_handler = enabled ? 1 : 0;
+}
+
+void mylang_gui_set_has_resize_handler(void* wp, int32_t enabled) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+  win->has_resize_handler = enabled ? 1 : 0;
+}
+
+void mylang_gui_set_has_drop_handler(void* wp, int32_t enabled) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+  win->has_drop_handler = enabled ? 1 : 0;
+#ifdef _WIN32
+  if (win->hwnd) {
+    DragAcceptFiles(win->hwnd, win->has_drop_handler ? TRUE : FALSE);
+  }
+#endif
+}
+
+int32_t mylang_gui_drop_file_count(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  return win ? win->drop_len : 0;
+}
+
+char* mylang_gui_drop_file_get(void* wp, int32_t idx) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || idx < 0 || idx >= win->drop_len) return gui_strdup("");
+  return gui_strdup(win->drop_files[idx]);
+}
+
+void mylang_gui_drop_files_begin(void* wp) {
+  gui_clear_drop_files((MylangGuiWindow*)wp);
+}
+
+void mylang_gui_drop_files_push(void* wp, const char* path) {
+  gui_add_drop_file((MylangGuiWindow*)wp, path);
+}
+
+void mylang_gui_drop_files_commit(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+  if (win->has_drop_handler && win->drop_len > 0) {
+    gui_ev_push_ex(win, GUI_EV_DROP_FILES, GUI_EVK_DROP_FILES);
+  }
+}
+
+int32_t mylang_gui_window_width(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  return win ? win->width : 0;
+}
+
+int32_t mylang_gui_window_height(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  return win ? win->height : 0;
+}
+
+void mylang_gui_window_set_size(void* wp, int32_t w, int32_t h) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+  if (w > 0) win->width = w;
+  if (h > 0) win->height = h;
+#ifdef _WIN32
+  if (win->hwnd) {
+    DWORD style = (DWORD)GetWindowLongPtrW(win->hwnd, GWL_STYLE);
+    DWORD ex_style = (DWORD)GetWindowLongPtrW(win->hwnd, GWL_EXSTYLE);
+    BOOL has_menu = win->hmenu != NULL ? TRUE : FALSE;
+    RECT wr = {0, 0, gui_scale(win, win->width), gui_scale(win, win->height)};
+    if (g_pfn_adjust_rect_for_dpi) {
+      g_pfn_adjust_rect_for_dpi(&wr, style, has_menu, ex_style, win->dpi);
+    } else {
+      AdjustWindowRectEx(&wr, style, has_menu, ex_style);
+    }
+    SetWindowPos(win->hwnd, NULL, 0, 0, wr.right - wr.left, wr.bottom - wr.top,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    return;
+  }
+#endif
+  if (win->has_resize_handler) {
+    gui_ev_push_ex(win, GUI_EV_RESIZE, GUI_EVK_RESIZE);
+  }
+}
+
+void mylang_gui_window_set_min_size(void* wp, int32_t min_w, int32_t min_h) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+  win->min_width = min_w > 0 ? min_w : 0;
+  win->min_height = min_h > 0 ? min_h : 0;
+  int32_t clamped = 0;
+  if (win->min_width > 0 && win->width < win->min_width) {
+    win->width = win->min_width;
+    clamped = 1;
+  }
+  if (win->min_height > 0 && win->height < win->min_height) {
+    win->height = win->min_height;
+    clamped = 1;
+  }
+  if (clamped) {
+    mylang_gui_window_set_size(wp, win->width, win->height);
+  }
+}
+
+void mylang_gui_set_padding(void* wp, int32_t pad, int32_t gap) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+  if (pad >= 0) {
+    if (win->w_len == 0 && !win->in_row) win->cursor_y = pad;
+    win->pad = pad;
+  }
+  if (gap >= 0) win->gap = gap;
+}
+
+void mylang_gui_begin_row(void* wp, int32_t gap) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+  win->in_row = 1;
+  win->current_row_id = win->next_row_id++;
+  win->row_x = win->pad;
+  win->row_gap = gap >= 0 ? gap : win->gap;
+  win->row_max_h = 0;
+}
+
+void mylang_gui_end_row(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || !win->in_row) return;
+  win->in_row = 0;
+  win->current_row_id = 0;
+  if (win->row_max_h > 0) {
+    win->cursor_y += win->row_max_h + win->gap;
+  }
+  win->row_max_h = 0;
+}
+
+void mylang_gui_end_scroll(void* wp);
+
+void mylang_gui_end_group(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || win->active_group_id == 0) return;
+  if (win->in_row) mylang_gui_end_row(wp);
+  GuiWidget* grp = gui_find_widget(win, win->active_group_id);
+  if (win->active_scroll_id > 0 &&
+      (!grp || grp->scroll_owner_id != win->active_scroll_id)) {
+    mylang_gui_end_scroll(wp);
+    grp = gui_find_widget(win, win->active_group_id);
+  }
+  if (grp) {
+    if (win->group_auto_h) {
+      int32_t content_bottom = (win->cursor_y > grp->y + 22)
+                                   ? (win->cursor_y - win->gap)
+                                   : (grp->y + 22);
+      int32_t new_h = (content_bottom - grp->y) + 12;
+      if (new_h < 48) new_h = 48;
+      grp->h = new_h;
+#ifdef _WIN32
+      if (grp->hwnd) {
+        SetWindowPos(grp->hwnd, NULL, 0, 0, gui_scale(win, grp->w),
+                     gui_scale(win, grp->h),
+                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+      }
+#endif
+    }
+    win->cursor_y = grp->y + grp->h + win->gap;
+  }
+  win->pad = win->group_saved_pad;
+  win->active_group_id = 0;
+  win->group_auto_h = 0;
+}
+
+void mylang_gui_begin_tab(void* wp, int32_t tab_id, int32_t page_idx) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* tw = gui_find_widget(win, tab_id);
+  if (!win || !tw || tw->kind != GUI_W_TABS) return;
+  if (win->in_row) mylang_gui_end_row(wp);
+  if (win->active_scroll_id > 0) mylang_gui_end_scroll(wp);
+  if (win->active_group_id > 0) mylang_gui_end_group(wp);
+  if (win->active_tab_id == 0) {
+    win->saved_pad = win->pad;
+    win->saved_cursor_y = win->cursor_y;
+  }
+  win->active_tab_id = tw->id;
+  win->active_tab_page = page_idx;
+  win->pad = tw->x + 12;
+  win->cursor_y = tw->y + 32;
+}
+
+void mylang_gui_end_tab(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || win->active_tab_id == 0) return;
+  if (win->in_row) mylang_gui_end_row(wp);
+  if (win->active_scroll_id > 0) mylang_gui_end_scroll(wp);
+  if (win->active_group_id > 0) mylang_gui_end_group(wp);
+  win->pad = win->saved_pad;
+  win->cursor_y = win->saved_cursor_y;
+  win->active_tab_id = 0;
+  win->active_tab_page = 0;
+}
+
+void mylang_gui_begin_pane(void* wp, int32_t split_id, int32_t pane_idx) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* sw = gui_find_widget(win, split_id);
+  if (!win || !sw || sw->kind != GUI_W_SPLITTER) return;
+  if (pane_idx != 0 && pane_idx != 1) return;
+  if (win->in_row) mylang_gui_end_row(wp);
+  if (win->active_scroll_id > 0) mylang_gui_end_scroll(wp);
+  if (win->active_group_id > 0) mylang_gui_end_group(wp);
+  if (win->active_tab_id > 0) mylang_gui_end_tab(wp);
+  if (win->active_split_id == 0) {
+    win->split_saved_pad = win->pad;
+    win->split_saved_cursor_y = win->cursor_y;
+  }
+  win->active_split_id = sw->id;
+  win->active_split_pane = pane_idx;
+  if (pane_idx == 0) {
+    win->pad = sw->x;
+    win->cursor_y = sw->y;
+  } else if (sw->split_vertical) {
+    win->pad = sw->x + sw->split_init_pos + GUI_SPLIT_BAR + GUI_SPLIT_GAP;
+    win->cursor_y = sw->y;
+  } else {
+    win->pad = sw->x;
+    win->cursor_y = sw->y + sw->split_init_pos + GUI_SPLIT_BAR + GUI_SPLIT_GAP;
+  }
+}
+
+void mylang_gui_end_pane(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || win->active_split_id == 0) return;
+  if (win->in_row) mylang_gui_end_row(wp);
+  if (win->active_scroll_id > 0) mylang_gui_end_scroll(wp);
+  if (win->active_group_id > 0) mylang_gui_end_group(wp);
+  if (win->active_tab_id > 0) mylang_gui_end_tab(wp);
+  win->pad = win->split_saved_pad;
+  win->cursor_y = win->split_saved_cursor_y;
+  win->active_split_id = 0;
+  win->active_split_pane = 0;
+}
+
+void mylang_gui_end_scroll(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || win->active_scroll_id == 0) return;
+  if (win->in_row) mylang_gui_end_row(wp);
+  if (win->active_group_id > 0) {
+    GuiWidget* grp = gui_find_widget(win, win->active_group_id);
+    if (grp && grp->scroll_owner_id == win->active_scroll_id) {
+      mylang_gui_end_group(wp);
+    }
+  }
+  GuiWidget* sw = gui_find_widget(win, win->active_scroll_id);
+  win->pad = win->scroll_saved_pad;
+  win->cursor_y = win->scroll_saved_cursor_y;
+  win->active_scroll_id = 0;
+  if (sw) {
+    gui_scroll_recompute_content(win, sw);
+#ifdef _WIN32
+    gui_relayout_scroll_children(win, sw);
+#endif
+  }
+}
+
+/* Menu bar */
+int32_t mylang_gui_add_menu(void* wp, const char* title) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return 0;
+  if (win->m_len >= win->m_cap) {
+    int32_t ncap = win->m_cap == 0 ? 4 : (win->m_cap * 1618 + 999) / 1000;
+    if (ncap <= win->m_cap) ncap = win->m_cap + 2;
+    GuiMenu* nm =
+        (GuiMenu*)mylang_realloc(win->menus, (size_t)ncap * sizeof(GuiMenu));
+    if (!nm) exit(1);
+    win->menus = nm;
+    win->m_cap = ncap;
+  }
+  int32_t mid = win->m_len + 1;
+  GuiMenu* m = &win->menus[win->m_len++];
+  memset(m, 0, sizeof(*m));
+  m->id = mid;
+  m->title = gui_strdup(title ? title : "Menu");
+#ifdef _WIN32
+  if (win->hwnd) {
+    int first_menu = (win->hmenu == NULL);
+    if (first_menu) {
+      win->hmenu = CreateMenu();
+      SetMenu(win->hwnd, win->hmenu);
+    }
+    m->hpopup = CreatePopupMenu();
+    wchar_t* wt = gui_utf8_to_wide(m->title);
+    AppendMenuW(win->hmenu, MF_POPUP, (UINT_PTR)m->hpopup, wt);
+    mylang_free(wt);
+    DrawMenuBar(win->hwnd);
+    if (first_menu && !win->shown) {
+      DWORD style = (DWORD)GetWindowLongPtrW(win->hwnd, GWL_STYLE);
+      DWORD ex_style = (DWORD)GetWindowLongPtrW(win->hwnd, GWL_EXSTYLE);
+      RECT wr = {0, 0, gui_scale(win, win->width), gui_scale(win, win->height)};
+      if (g_pfn_adjust_rect_for_dpi) {
+        g_pfn_adjust_rect_for_dpi(&wr, style, TRUE, ex_style, win->dpi);
+      } else {
+        AdjustWindowRectEx(&wr, style, TRUE, ex_style);
+      }
+      SetWindowPos(win->hwnd, NULL, 0, 0, wr.right - wr.left, wr.bottom - wr.top,
+                   SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+  }
+#endif
+  return mid;
+}
+
+int32_t mylang_gui_add_menu_item(void* wp, int32_t menu_id, const char* label) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || menu_id <= 0 || menu_id > win->m_len) return 0;
+  int32_t item_id = win->next_id++;
+  gui_register_menu_item(win, item_id, label, menu_id, 0);
+#ifdef _WIN32
+  GuiMenu* m = &win->menus[menu_id - 1];
+  if (win->hwnd && m->hpopup) {
+    wchar_t* wl = gui_utf8_to_wide(label ? label : "");
+    AppendMenuW(m->hpopup, MF_STRING, (UINT_PTR)item_id, wl);
+    mylang_free(wl);
+    DrawMenuBar(win->hwnd);
+  }
+#endif
+  return item_id;
+}
+
+void mylang_gui_add_menu_separator(void* wp, int32_t menu_id) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || menu_id <= 0 || menu_id > win->m_len) return;
+#ifdef _WIN32
+  GuiMenu* m = &win->menus[menu_id - 1];
+  if (win->hwnd && m->hpopup) {
+    AppendMenuW(m->hpopup, MF_SEPARATOR, 0, NULL);
+    DrawMenuBar(win->hwnd);
+  }
+#endif
+}
+
+void mylang_gui_trigger_menu(void* wp, int32_t item_id) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || item_id < 100) return;
+  GuiMenuItem* mi = gui_find_menu_item(win, item_id);
+  if (mi && !mi->enabled) return;
+  gui_ev_push(win, item_id);
+}
+
+void mylang_gui_menu_set_enabled(void* wp, int32_t item_id, int32_t enabled) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiMenuItem* mi = gui_find_menu_item(win, item_id);
+  if (!mi) return;
+  mi->enabled = enabled ? 1 : 0;
+#ifdef _WIN32
+  HMENU hm = gui_item_hmenu(win, mi);
+  if (hm) {
+    EnableMenuItem(hm, (UINT)item_id,
+                   MF_BYCOMMAND | (mi->enabled ? MF_ENABLED
+                                               : (MF_DISABLED | MF_GRAYED)));
+    if (mi->owner_menu_id > 0 && win->hwnd) DrawMenuBar(win->hwnd);
+  }
+#endif
+}
+
+int32_t mylang_gui_menu_is_enabled(void* wp, int32_t item_id) {
+  GuiMenuItem* mi = gui_find_menu_item((MylangGuiWindow*)wp, item_id);
+  return mi ? mi->enabled : 0;
+}
+
+void mylang_gui_menu_set_checked(void* wp, int32_t item_id, int32_t checked) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiMenuItem* mi = gui_find_menu_item(win, item_id);
+  if (!mi) return;
+  mi->checked = checked ? 1 : 0;
+#ifdef _WIN32
+  HMENU hm = gui_item_hmenu(win, mi);
+  if (hm) {
+    CheckMenuItem(hm, (UINT)item_id,
+                  MF_BYCOMMAND | (mi->checked ? MF_CHECKED : MF_UNCHECKED));
+    if (mi->owner_menu_id > 0 && win->hwnd) DrawMenuBar(win->hwnd);
+  }
+#endif
+}
+
+int32_t mylang_gui_menu_is_checked(void* wp, int32_t item_id) {
+  GuiMenuItem* mi = gui_find_menu_item((MylangGuiWindow*)wp, item_id);
+  return mi ? mi->checked : 0;
+}
+
+void mylang_gui_menu_set_label(void* wp, int32_t item_id, const char* label) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiMenuItem* mi = gui_find_menu_item(win, item_id);
+  if (!mi) return;
+  mylang_free(mi->label);
+  mi->label = gui_strdup(label ? label : "");
+#ifdef _WIN32
+  HMENU hm = gui_item_hmenu(win, mi);
+  if (hm) {
+    wchar_t* wl = gui_utf8_to_wide(mi->label);
+    MENUITEMINFOW mii;
+    memset(&mii, 0, sizeof(mii));
+    mii.cbSize = sizeof(mii);
+    mii.fMask = MIIM_STRING;
+    mii.dwTypeData = wl;
+    SetMenuItemInfoW(hm, (UINT)item_id, FALSE, &mii);
+    mylang_free(wl);
+    if (mi->owner_menu_id > 0 && win->hwnd) DrawMenuBar(win->hwnd);
+  }
+#endif
+}
+
+char* mylang_gui_menu_get_label(void* wp, int32_t item_id) {
+  GuiMenuItem* mi = gui_find_menu_item((MylangGuiWindow*)wp, item_id);
+  return gui_strdup((mi && mi->label) ? mi->label : "");
+}
+
+/* Context menus (right-click popups attached to widgets) */
+int32_t mylang_gui_add_context_item(void* wp, int32_t widget_id,
+                                    const char* label) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, widget_id);
+  if (!win || !gw) return 0;
+  int32_t item_id = win->next_id++;
+  gui_register_menu_item(win, item_id, label, 0, widget_id);
+#ifdef _WIN32
+  if (win->hwnd) {
+    if (gw->kind == GUI_W_LABEL && gw->hwnd) {
+      LONG_PTR st = GetWindowLongPtrW(gw->hwnd, GWL_STYLE);
+      if (!(st & SS_NOTIFY)) {
+        SetWindowLongPtrW(gw->hwnd, GWL_STYLE, st | SS_NOTIFY);
+      }
+    }
+    if (!gw->hctx_menu) gw->hctx_menu = CreatePopupMenu();
+    if (gw->hctx_menu) {
+      wchar_t* wl = gui_utf8_to_wide(label ? label : "");
+      AppendMenuW(gw->hctx_menu, MF_STRING, (UINT_PTR)item_id, wl);
+      mylang_free(wl);
+    }
+  }
+#else
+  (void)label;
+#endif
+  return item_id;
+}
+
+void mylang_gui_add_context_separator(void* wp, int32_t widget_id) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, widget_id);
+  if (!win || !gw) return;
+#ifdef _WIN32
+  if (win->hwnd) {
+    if (!gw->hctx_menu) gw->hctx_menu = CreatePopupMenu();
+    if (gw->hctx_menu) {
+      AppendMenuW(gw->hctx_menu, MF_SEPARATOR, 0, NULL);
+    }
+  }
+#endif
+}
+
+void mylang_gui_clear_context_menu(void* wp, int32_t widget_id) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, widget_id);
+  if (!win || !gw) return;
+  for (int32_t i = 0; i < win->mi_len; ++i) {
+    if (win->menu_items[i].owner_widget_id == widget_id) {
+      win->menu_items[i].id = 0;
+    }
+  }
+#ifdef _WIN32
+  if (gw->hctx_menu) {
+    DestroyMenu(gw->hctx_menu);
+    gw->hctx_menu = NULL;
+  }
+#endif
+}
+
+/* Keyboard shortcuts / accelerators */
+int32_t mylang_gui_bind_shortcut_id(void* wp, int32_t target_id,
+                                    const char* combo) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || !combo) return 0;
+  int32_t mods = 0;
+  int32_t vk = 0;
+  if (!gui_parse_shortcut(combo, &mods, &vk)) return 0;
+  int32_t id = target_id > 0 ? target_id : win->next_id++;
+  if (win->sc_len >= win->sc_cap) {
+    int32_t ncap = win->sc_cap == 0 ? 8 : (win->sc_cap * 1618 + 999) / 1000;
+    if (ncap <= win->sc_cap) ncap = win->sc_cap + 4;
+    GuiShortcut* ns = (GuiShortcut*)mylang_realloc(
+        win->shortcuts, (size_t)ncap * sizeof(GuiShortcut));
+    if (!ns) exit(1);
+    win->shortcuts = ns;
+    win->sc_cap = ncap;
+  }
+  GuiShortcut* sc = &win->shortcuts[win->sc_len++];
+  sc->id = id;
+  sc->mods = mods;
+  sc->vk = vk;
+  sc->active = 1;
+  return id;
+}
+
+int32_t mylang_gui_add_shortcut(void* wp, const char* combo) {
+  return mylang_gui_bind_shortcut_id(wp, 0, combo);
+}
+
+void mylang_gui_remove_shortcut(void* wp, int32_t sc_id) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || sc_id <= 0) return;
+  for (int32_t i = 0; i < win->sc_len; ++i) {
+    if (win->shortcuts[i].id == sc_id) {
+      win->shortcuts[i].active = 0;
+    }
+  }
+}
+
+void mylang_gui_trigger_shortcut(void* wp, const char* combo) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || !combo) return;
+  int32_t mods = 0;
+  int32_t vk = 0;
+  if (!gui_parse_shortcut(combo, &mods, &vk)) return;
+  for (int32_t i = 0; i < win->sc_len; ++i) {
+    GuiShortcut* sc = &win->shortcuts[i];
+    if (sc->active && sc->mods == mods && sc->vk == vk) {
+      GuiMenuItem* mi = gui_find_menu_item(win, sc->id);
+      if (mi && !mi->enabled) return;
+      gui_ev_push(win, sc->id);
+      return;
+    }
+  }
+}
+
+/* Status bar */
+void mylang_gui_set_status(void* wp, const char* text) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+  mylang_free(win->status_text);
+  win->status_text = gui_strdup(text ? text : "");
+#ifdef _WIN32
+  if (win->hwnd) {
+    if (!win->status_hwnd) {
+      DWORD st = WS_CHILD | WS_VISIBLE;
+      if (win->resizable) st |= SBARS_SIZEGRIP;
+      win->status_hwnd = CreateWindowExW(0, STATUSCLASSNAMEW, NULL, st, 0, 0, 0,
+                                         0, win->hwnd, NULL,
+                                         GetModuleHandleW(NULL), NULL);
+      if (win->status_hwnd && win->font) {
+        SendMessageW(win->status_hwnd, WM_SETFONT, (WPARAM)win->font, TRUE);
+      }
+    }
+    if (win->status_hwnd) {
+      wchar_t* wt = gui_utf8_to_wide(win->status_text);
+      SendMessageW(win->status_hwnd, SB_SETTEXTW, 0, (LPARAM)wt);
+      mylang_free(wt);
+      if (win->shown) gui_relayout_widgets(win);
+    }
+  }
+#endif
+}
+
+char* mylang_gui_get_status(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  return gui_strdup((win && win->status_text) ? win->status_text : "");
+}
+
+/* Timers */
+int32_t mylang_gui_set_interval(void* wp, int32_t ms) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return 0;
+  if (ms < 1) ms = 1;
+  if (win->t_len >= win->t_cap) {
+    int32_t ncap = win->t_cap == 0 ? 4 : (win->t_cap * 1618 + 999) / 1000;
+    if (ncap <= win->t_cap) ncap = win->t_cap + 2;
+    GuiTimer* nt =
+        (GuiTimer*)mylang_realloc(win->timers, (size_t)ncap * sizeof(GuiTimer));
+    if (!nt) exit(1);
+    win->timers = nt;
+    win->t_cap = ncap;
+  }
+  int32_t tid = win->next_timer_id++;
+  GuiTimer* tm = &win->timers[win->t_len++];
+  tm->id = tid;
+  tm->interval_ms = ms;
+  tm->active = 1;
+#ifdef _WIN32
+  if (win->hwnd) {
+    SetTimer(win->hwnd, (UINT_PTR)tid, (UINT)ms, NULL);
+  }
+#endif
+  return tid;
+}
+
+void mylang_gui_clear_interval(void* wp, int32_t tid) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiTimer* tm = gui_find_timer(win, tid);
+  if (!tm || !tm->active) return;
+  tm->active = 0;
+#ifdef _WIN32
+  if (win->hwnd) {
+    KillTimer(win->hwnd, (UINT_PTR)tid);
+  }
+#endif
+}
+
+void mylang_gui_tick_timer(void* wp, int32_t tid) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiTimer* tm = gui_find_timer(win, tid);
+  if (!tm || !tm->active) return;
+  gui_ev_push_ex(win, tid, GUI_EVK_TIMER);
+}
