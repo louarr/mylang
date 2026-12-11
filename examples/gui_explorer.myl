@@ -156,7 +156,7 @@ def main() -> int
   win.begin_row(gap: 8)
   let cv_reset_btn = win.button(text: "Reset Scene", width: 96, height: 26)
   let cv_clear_btn = win.button(text: "Clear", width: 68, height: 26)
-  let cv_info_lbl = win.label("Click canvas to plot points (supports transforms & curves)", width: 320, height: 26, stretch: true, color: "muted")
+  let cv_info_lbl = win.label("Click & drag on canvas to draw freehand (or Reset Scene)", width: 320, height: 26, stretch: true, color: "muted")
   win.end_row()
   let canvas = win.canvas(width: 506, height: 342, bg: "#FAFAFC", stretch: true, stretch_h: true)
   win.end_tab()
@@ -384,38 +384,44 @@ def main() -> int
     end
     # Title text
     canvas.draw_text(16.0, 10.0, "mylang 2D Canvas — Primitives, Curves & Transforms", color: "#0F172A", size: 12, bold: true)
-    # Filled & stroked rectangle + ellipse
-    canvas.draw_rect(20.0, 44.0, 110.0, 66.0, color: "#0067C0", fill: "#DBEAFE", width: 2.0)
-    canvas.draw_text(30.0, 68.0, "Rect", color: "#1E3A8A", size: 10, bold: true)
+    # Filled & stroked rounded rect + circle + ellipse
+    canvas.draw_rounded_rect(20.0, 44.0, 110.0, 66.0, radius: 12.0, color: "#0067C0", fill: "#DBEAFE", width: 2.0)
+    canvas.draw_text(30.0, 62.0, "Rounded\nRect", color: "#1E3A8A", size: 9, bold: true)
     canvas.draw_ellipse(215.0, 77.0, 52.0, 32.0, color: "#059669", fill: "#D1FAE5", width: 2.0)
     canvas.draw_text(192.0, 68.0, "Ellipse", color: "#065F46", size: 10, bold: true)
     # Filled polygon (pentagon)
     canvas.draw_polygon([330.0, 368.0, 354.0, 306.0, 292.0], [42.0, 68.0, 110.0, 110.0, 68.0], color: "#D97706", fill: "#FEF3C7", width: 2.0)
     canvas.draw_text(304.0, 72.0, "Polygon", color: "#92400E", size: 9, bold: true)
-    # Transformed rotated & scaled badge
+    # Transformed rotated & scaled badge with dashed border
     canvas.save()
     canvas.translate(430.0, 90.0)
     canvas.rotate(22.0)
     canvas.scale(1.05, 0.95)
-    canvas.draw_rect(-42.0, -24.0, 84.0, 48.0, color: "#7C3AED", fill: "#EDE9FE", width: 2.0)
+    canvas.set_line_dash("dash")
+    canvas.draw_rounded_rect(-42.0, -24.0, 84.0, 48.0, radius: 8.0, color: "#7C3AED", fill: "#EDE9FE", width: 2.0)
     canvas.draw_text(-34.0, -8.0, "Rotated", color: "#5B21B6", size: 10, bold: true, italic: true)
     canvas.restore()
-    # Polyline
+    # Polyline (dotted)
+    canvas.save()
+    canvas.set_line_dash("dot")
     canvas.draw_polyline([24.0, 64.0, 104.0, 144.0, 184.0], [180.0, 142.0, 192.0, 148.0, 176.0], color: "#0284C7", width: 2.5)
-    canvas.draw_text(24.0, 198.0, "Polyline", color: "#0369A1", size: 9)
+    canvas.restore()
+    canvas.draw_text(24.0, 198.0, "Dotted Polyline", color: "#0369A1", size: 9)
     # Quadratic & Cubic Bezier curves
     canvas.draw_quad(210.0, 190.0, 275.0, 122.0, 340.0, 190.0, color: "#EA580C", width: 2.5)
     canvas.draw_text(236.0, 198.0, "Quad Curve", color: "#C2410C", size: 9)
     canvas.draw_bezier(360.0, 186.0, 395.0, 118.0, 445.0, 226.0, 485.0, 146.0, color: "#DB2777", width: 2.5)
     canvas.draw_text(382.0, 198.0, "Cubic Bezier", color: "#BE185D", size: 9)
-    # Points showcase
-    canvas.draw_point(40.0, 255.0, color: "#EF4444", size: 5.0)
-    canvas.draw_point(70.0, 255.0, color: "#F59E0B", size: 7.0)
-    canvas.draw_point(105.0, 255.0, color: "#10B981", size: 9.0)
-    canvas.draw_point(145.0, 255.0, color: "#3B82F6", size: 11.0)
-    canvas.draw_text(170.0, 246.0, "Points (5..11px) — click anywhere to plot", color: "#475569", size: 9, italic: true)
+    # Circle, Arc & Points showcase
+    canvas.draw_circle(54.0, 266.0, 22.0, color: "#0D9488", fill: "#CCFBF1", width: 2.0)
+    canvas.draw_arc(124.0, 266.0, 26.0, 22.0, -140.0, 220.0, color: "#6366F1", width: 3.0)
+    canvas.draw_point(178.0, 266.0, color: "#EF4444", size: 5.0)
+    canvas.draw_point(204.0, 266.0, color: "#F59E0B", size: 7.0)
+    canvas.draw_point(234.0, 266.0, color: "#10B981", size: 9.0)
+    canvas.draw_text(258.0, 257.0, "Circle, Arc & Points — drag to sketch", color: "#475569", size: 9, italic: true)
   end
   draw_canvas_scene()
+  let cv_last = [-1, -1]
   win.on_click(cv_reset_btn, fn() -> void
     draw_canvas_scene()
     cv_info_lbl.set_text(f"Scene reset ({canvas.canvas_count()} commands)")
@@ -424,16 +430,34 @@ def main() -> int
   end)
   win.on_click(cv_clear_btn, fn() -> void
     canvas.clear(bg: "#FAFAFC")
-    cv_info_lbl.set_text("Canvas cleared — click anywhere to plot points")
+    cv_info_lbl.set_text("Canvas cleared — click & drag to draw")
     last_msg[0] = "Cleared 2D canvas"
     refresh_status()
   end)
   win.on_click(canvas, fn() -> void
     let mx = canvas.mouse_x()
     let my = canvas.mouse_y()
-    canvas.draw_point(float(mx), float(my), color: "#E11D48", size: 7.0)
-    cv_info_lbl.set_text(f"Plotted point at ({mx}, {my}) — {canvas.canvas_count()} commands")
-    last_msg[0] = f"Canvas click at ({mx}, {my})"
+    cv_last[0] = mx
+    cv_last[1] = my
+    canvas.draw_point(float(mx), float(my), color: "#E11D48", size: 4.0)
+    cv_info_lbl.set_text(f"Drawing at ({mx}, {my}) — {canvas.canvas_count()} cmds")
+  end)
+  win.on_mouse_move(canvas, fn() -> void
+    let mx = canvas.mouse_x()
+    let my = canvas.mouse_y()
+    if canvas.mouse_down() and cv_last[0] >= 0
+      canvas.draw_line(float(cv_last[0]), float(cv_last[1]), float(mx), float(my), color: "#E11D48", width: 2.5)
+      cv_last[0] = mx
+      cv_last[1] = my
+      cv_info_lbl.set_text(f"Drawing ({mx}, {my}) — {canvas.canvas_count()} cmds")
+    else
+      cv_info_lbl.set_text(f"Cursor ({mx}, {my}) — drag to sketch")
+    end
+  end)
+  win.on_mouse_up(canvas, fn() -> void
+    cv_last[0] = -1
+    cv_last[1] = -1
+    last_msg[0] = f"Stroke finished ({canvas.canvas_count()} cmds)"
     refresh_status()
   end)
   win.on_click(sc_top_btn, fn() -> void

@@ -20,7 +20,10 @@ typedef enum {
   CANVAS_CMD_RESET_XFORM = 12,
   CANVAS_CMD_TRANSLATE = 13,
   CANVAS_CMD_SCALE = 14,
-  CANVAS_CMD_ROTATE = 15
+  CANVAS_CMD_ROTATE = 15,
+  CANVAS_CMD_ROUND_RECT = 16,
+  CANVAS_CMD_ARC = 17,
+  CANVAS_CMD_LINE_STYLE = 18
 } CanvasCmdKind;
 
 typedef struct {
@@ -41,6 +44,7 @@ typedef struct {
   double size;
   int32_t bold;
   int32_t italic;
+  int32_t line_style;
 } CanvasCmd;
 
 typedef struct {
@@ -54,6 +58,7 @@ typedef struct {
   int32_t staged_cap;
   int32_t mouse_x;
   int32_t mouse_y;
+  int32_t mouse_down;
 } GuiCanvasState;
 
 #ifdef _WIN32
@@ -135,36 +140,71 @@ static COLORREF gui_rgb_to_colorref(uint32_t rgb) {
   return RGB((rgb >> 16) & 0xFFu, (rgb >> 8) & 0xFFu, rgb & 0xFFu);
 }
 
+static HPEN gui_canvas_create_pen(int32_t style, int pen_w, uint32_t rgb) {
+  DWORD ps = PS_SOLID;
+  if (style == 1) ps = PS_DASH;
+  else if (style == 2) ps = PS_DOT;
+  else if (style == 3) ps = PS_DASHDOT;
+  LOGBRUSH lb;
+  lb.lbStyle = BS_SOLID;
+  lb.lbColor = gui_rgb_to_colorref(rgb);
+  lb.lbHatch = 0;
+  return ExtCreatePen(PS_GEOMETRIC | ps | PS_ENDCAP_ROUND | PS_JOIN_ROUND,
+                      (DWORD)(pen_w > 0 ? pen_w : 1), &lb, 0, NULL);
+}
+
 static POINT gui_canvas_xform_pt(CanvasMat m, double dpi_s, double x,
                                  double y) {
   POINT pt;
   double nx = (m.a * x + m.c * y + m.tx) * dpi_s;
   double ny = (m.b * x + m.d * y + m.ty) * dpi_s;
+  if (!isfinite(nx)) nx = 0.0;
+  if (!isfinite(ny)) ny = 0.0;
+  if (nx < -1000000.0) nx = -1000000.0;
+  if (nx > 1000000.0) nx = 1000000.0;
+  if (ny < -1000000.0) ny = -1000000.0;
+  if (ny > 1000000.0) ny = 1000000.0;
   pt.x = (LONG)llround(nx);
   pt.y = (LONG)llround(ny);
   return pt;
 }
 
 static void gui_canvas_render(MylangGuiWindow* win, GuiWidget* gw,
-                              GuiCanvasState* cs, HDC hdc, int w_px, int h_px) {
+                              GuiCanvasState* cs, HDC hdc, int w_px, int h_px,
+                              double ss) {
   RECT rc = {0, 0, w_px, h_px};
   HBRUSH bg_br = CreateSolidBrush(gui_rgb_to_colorref(cs->bg_rgb));
   FillRect(hdc, &rc, bg_br);
   DeleteObject(bg_br);
 
-  double dpi_s = (win && win->dpi >= 48) ? ((double)win->dpi / 96.0) : 1.0;
+  double dpi_s = ((win && win->dpi >= 48) ? ((double)win->dpi / 96.0) : 1.0) *
+                 (ss > 0.0 ? ss : 1.0);
   CanvasMat stack[GUI_CANVAS_XFORM_STACK_MAX];
+  int32_t style_stack[GUI_CANVAS_XFORM_STACK_MAX];
   int32_t sp = 0;
   CanvasMat cur = gui_mat_identity();
+  int32_t cur_style = 0;
 
   for (int32_t i = 0; i < cs->cmd_len; ++i) {
     const CanvasCmd* c = &cs->cmds[i];
     if (c->kind == CANVAS_CMD_SAVE) {
-      if (sp < GUI_CANVAS_XFORM_STACK_MAX) stack[sp++] = cur;
+      if (sp < GUI_CANVAS_XFORM_STACK_MAX) {
+        stack[sp] = cur;
+        style_stack[sp] = cur_style;
+        sp++;
+      }
       continue;
     }
     if (c->kind == CANVAS_CMD_RESTORE) {
-      if (sp > 0) cur = stack[--sp];
+      if (sp > 0) {
+        --sp;
+        cur = stack[sp];
+        cur_style = style_stack[sp];
+      }
+      continue;
+    }
+    if (c->kind == CANVAS_CMD_LINE_STYLE) {
+      cur_style = c->line_style;
       continue;
     }
     if (c->kind == CANVAS_CMD_RESET_XFORM) {
@@ -214,7 +254,7 @@ static void gui_canvas_render(MylangGuiWindow* win, GuiWidget* gw,
     } else if (c->kind == CANVAS_CMD_LINE) {
       POINT p1 = gui_canvas_xform_pt(cur, dpi_s, c->p[0], c->p[1]);
       POINT p2 = gui_canvas_xform_pt(cur, dpi_s, c->p[2], c->p[3]);
-      HPEN pn = CreatePen(PS_SOLID, pen_w, gui_rgb_to_colorref(c->stroke_rgb));
+      HPEN pn = gui_canvas_create_pen(cur_style, pen_w, c->stroke_rgb);
       HGDIOBJ op = SelectObject(hdc, pn);
       MoveToEx(hdc, p1.x, p1.y, NULL);
       LineTo(hdc, p2.x, p2.y);
@@ -226,7 +266,7 @@ static void gui_canvas_render(MylangGuiWindow* win, GuiWidget* gw,
       for (int32_t k = 0; k < c->pts_len; ++k) {
         pts[k] = gui_canvas_xform_pt(cur, dpi_s, c->pts_x[k], c->pts_y[k]);
       }
-      HPEN pn = CreatePen(PS_SOLID, pen_w, gui_rgb_to_colorref(c->stroke_rgb));
+      HPEN pn = gui_canvas_create_pen(cur_style, pen_w, c->stroke_rgb);
       HGDIOBJ op = SelectObject(hdc, pn);
       Polyline(hdc, pts, c->pts_len);
       SelectObject(hdc, op);
@@ -240,8 +280,7 @@ static void gui_canvas_render(MylangGuiWindow* win, GuiWidget* gw,
       pts[2] = gui_canvas_xform_pt(cur, dpi_s, x + w, y + h);
       pts[3] = gui_canvas_xform_pt(cur, dpi_s, x, y + h);
       HPEN pn = c->has_stroke
-                    ? CreatePen(PS_SOLID, pen_w,
-                                gui_rgb_to_colorref(c->stroke_rgb))
+                    ? gui_canvas_create_pen(cur_style, pen_w, c->stroke_rgb)
                     : NULL;
       HBRUSH br = c->has_fill
                       ? CreateSolidBrush(gui_rgb_to_colorref(c->fill_rgb))
@@ -254,11 +293,45 @@ static void gui_canvas_render(MylangGuiWindow* win, GuiWidget* gw,
       SelectObject(hdc, op);
       if (pn) DeleteObject(pn);
       if (br) DeleteObject(br);
+    } else if (c->kind == CANVAS_CMD_ROUND_RECT) {
+      double x = c->p[0], y = c->p[1], w = c->p[2], h = c->p[3], rad = c->p[4];
+      if (w < 0.0) { x += w; w = -w; }
+      if (h < 0.0) { y += h; h = -h; }
+      double max_r = (w < h ? w : h) * 0.5;
+      if (rad < 0.0) rad = 0.0;
+      if (rad > max_r) rad = max_r;
+      enum { CSEG = 8 };
+      POINT pts[4 * (CSEG + 1)];
+      int npts = 0;
+      double cx_arr[4] = {x + w - rad, x + w - rad, x + rad, x + rad};
+      double cy_arr[4] = {y + rad, y + h - rad, y + h - rad, y + rad};
+      double a0_arr[4] = {-0.5 * GUI_CANVAS_PI, 0.0, 0.5 * GUI_CANVAS_PI, GUI_CANVAS_PI};
+      for (int corner = 0; corner < 4; ++corner) {
+        for (int s = 0; s <= CSEG; ++s) {
+          double ang = a0_arr[corner] + (0.5 * GUI_CANVAS_PI * (double)s) / (double)CSEG;
+          pts[npts++] = gui_canvas_xform_pt(cur, dpi_s,
+                                            cx_arr[corner] + rad * cos(ang),
+                                            cy_arr[corner] + rad * sin(ang));
+        }
+      }
+      HPEN pn = c->has_stroke
+                    ? gui_canvas_create_pen(cur_style, pen_w, c->stroke_rgb)
+                    : NULL;
+      HBRUSH br = c->has_fill
+                      ? CreateSolidBrush(gui_rgb_to_colorref(c->fill_rgb))
+                      : NULL;
+      HGDIOBJ op = SelectObject(hdc, pn ? (HGDIOBJ)pn : GetStockObject(NULL_PEN));
+      HGDIOBJ ob =
+          SelectObject(hdc, br ? (HGDIOBJ)br : GetStockObject(NULL_BRUSH));
+      Polygon(hdc, pts, npts);
+      SelectObject(hdc, ob);
+      SelectObject(hdc, op);
+      if (pn) DeleteObject(pn);
+      if (br) DeleteObject(br);
     } else if (c->kind == CANVAS_CMD_ELLIPSE) {
       double cx = c->p[0], cy = c->p[1], rx = c->p[2], ry = c->p[3];
       HPEN pn = c->has_stroke
-                    ? CreatePen(PS_SOLID, pen_w,
-                                gui_rgb_to_colorref(c->stroke_rgb))
+                    ? gui_canvas_create_pen(cur_style, pen_w, c->stroke_rgb)
                     : NULL;
       HBRUSH br = c->has_fill
                       ? CreateSolidBrush(gui_rgb_to_colorref(c->fill_rgb))
@@ -273,21 +346,53 @@ static void gui_canvas_render(MylangGuiWindow* win, GuiWidget* gw,
         int r = p1.x > p2.x ? p1.x : p2.x;
         int t = p1.y < p2.y ? p1.y : p2.y;
         int b = p1.y > p2.y ? p1.y : p2.y;
+        if (!c->has_stroke && c->has_fill) {
+          r += 1;
+          b += 1;
+        }
         Ellipse(hdc, l, t, r, b);
       } else {
-        enum { NSEG = 64 };
-        POINT pts[NSEG];
-        for (int k = 0; k < NSEG; ++k) {
-          double ang = (2.0 * GUI_CANVAS_PI * (double)k) / (double)NSEG;
+        double r1 = hypot(cur.a * rx, cur.b * rx) * dpi_s;
+        double r2 = hypot(cur.c * ry, cur.d * ry) * dpi_s;
+        double rmax = r1 > r2 ? r1 : r2;
+        int nseg = isfinite(rmax) ? (int)llround(rmax * 0.5) : 64;
+        if (nseg < 32) nseg = 32;
+        if (nseg > 256) nseg = 256;
+        POINT pts[256];
+        for (int k = 0; k < nseg; ++k) {
+          double ang = (2.0 * GUI_CANVAS_PI * (double)k) / (double)nseg;
           pts[k] = gui_canvas_xform_pt(cur, dpi_s, cx + rx * cos(ang),
                                        cy + ry * sin(ang));
         }
-        Polygon(hdc, pts, NSEG);
+        Polygon(hdc, pts, nseg);
       }
       SelectObject(hdc, ob);
       SelectObject(hdc, op);
       if (pn) DeleteObject(pn);
       if (br) DeleteObject(br);
+    } else if (c->kind == CANVAS_CMD_ARC) {
+      double cx = c->p[0], cy = c->p[1], rx = c->p[2], ry = c->p[3];
+      double a0 = c->p[4] * GUI_CANVAS_PI / 180.0;
+      double sw = c->p[5] * GUI_CANVAS_PI / 180.0;
+      double r1 = hypot(cur.a * rx, cur.b * rx) * dpi_s;
+      double r2 = hypot(cur.c * ry, cur.d * ry) * dpi_s;
+      double rmax = r1 > r2 ? r1 : r2;
+      double frac = fabs(c->p[5]) / 360.0;
+      if (frac > 1.0) frac = 1.0;
+      int nseg = isfinite(rmax) ? (int)llround(rmax * 0.5 * frac) : 32;
+      if (nseg < 12) nseg = 12;
+      if (nseg > 128) nseg = 128;
+      POINT pts[129];
+      for (int k = 0; k <= nseg; ++k) {
+        double ang = a0 + (sw * (double)k) / (double)nseg;
+        pts[k] = gui_canvas_xform_pt(cur, dpi_s, cx + rx * cos(ang),
+                                     cy + ry * sin(ang));
+      }
+      HPEN pn = gui_canvas_create_pen(cur_style, pen_w, c->stroke_rgb);
+      HGDIOBJ op = SelectObject(hdc, pn);
+      Polyline(hdc, pts, nseg + 1);
+      SelectObject(hdc, op);
+      DeleteObject(pn);
     } else if (c->kind == CANVAS_CMD_POLYGON && c->pts_len >= 3) {
       POINT* pts = (POINT*)mylang_alloc((size_t)c->pts_len * sizeof(POINT));
       if (!pts) exit(1);
@@ -295,8 +400,7 @@ static void gui_canvas_render(MylangGuiWindow* win, GuiWidget* gw,
         pts[k] = gui_canvas_xform_pt(cur, dpi_s, c->pts_x[k], c->pts_y[k]);
       }
       HPEN pn = c->has_stroke
-                    ? CreatePen(PS_SOLID, pen_w,
-                                gui_rgb_to_colorref(c->stroke_rgb))
+                    ? gui_canvas_create_pen(cur_style, pen_w, c->stroke_rgb)
                     : NULL;
       HBRUSH br = c->has_fill
                       ? CreateSolidBrush(gui_rgb_to_colorref(c->fill_rgb))
@@ -322,7 +426,7 @@ static void gui_canvas_render(MylangGuiWindow* win, GuiWidget* gw,
       bpts[2] = gui_canvas_xform_pt(cur, dpi_s, x1 + (2.0 / 3.0) * (cx - x1),
                                     y1 + (2.0 / 3.0) * (cy - y1));
       bpts[3] = gui_canvas_xform_pt(cur, dpi_s, x1, y1);
-      HPEN pn = CreatePen(PS_SOLID, pen_w, gui_rgb_to_colorref(c->stroke_rgb));
+      HPEN pn = gui_canvas_create_pen(cur_style, pen_w, c->stroke_rgb);
       HGDIOBJ op = SelectObject(hdc, pn);
       PolyBezier(hdc, bpts, 4);
       SelectObject(hdc, op);
@@ -333,34 +437,60 @@ static void gui_canvas_render(MylangGuiWindow* win, GuiWidget* gw,
       bpts[1] = gui_canvas_xform_pt(cur, dpi_s, c->p[2], c->p[3]);
       bpts[2] = gui_canvas_xform_pt(cur, dpi_s, c->p[4], c->p[5]);
       bpts[3] = gui_canvas_xform_pt(cur, dpi_s, c->p[6], c->p[7]);
-      HPEN pn = CreatePen(PS_SOLID, pen_w, gui_rgb_to_colorref(c->stroke_rgb));
+      HPEN pn = gui_canvas_create_pen(cur_style, pen_w, c->stroke_rgb);
       HGDIOBJ op = SelectObject(hdc, pn);
       PolyBezier(hdc, bpts, 4);
       SelectObject(hdc, op);
       DeleteObject(pn);
     } else if (c->kind == CANVAS_CMD_TEXT && c->text && c->text[0]) {
-      POINT pt = gui_canvas_xform_pt(cur, dpi_s, c->p[0], c->p[1]);
       double pt_sz = c->size > 0.0 ? c->size : 12.0;
-      double sy = hypot(cur.c, cur.d);
-      if (sy < 0.05) sy = 0.05;
-      double angle_deg = -atan2(cur.b, cur.a) * 180.0 / GUI_CANVAS_PI;
+      double tx = (cur.a * c->p[0] + cur.c * c->p[1] + cur.tx) * dpi_s;
+      double ty = (cur.b * c->p[0] + cur.d * c->p[1] + cur.ty) * dpi_s;
+      if (!isfinite(tx)) tx = 0.0;
+      if (!isfinite(ty)) ty = 0.0;
+      if (tx < -1000000.0) tx = -1000000.0;
+      if (tx > 1000000.0) tx = 1000000.0;
+      if (ty < -1000000.0) ty = -1000000.0;
+      if (ty > 1000000.0) ty = 1000000.0;
+      XFORM xf;
+      xf.eM11 = (FLOAT)(isfinite(cur.a) ? cur.a * dpi_s : dpi_s);
+      xf.eM12 = (FLOAT)(isfinite(cur.b) ? cur.b * dpi_s : 0.0);
+      xf.eM21 = (FLOAT)(isfinite(cur.c) ? cur.c * dpi_s : 0.0);
+      xf.eM22 = (FLOAT)(isfinite(cur.d) ? cur.d * dpi_s : dpi_s);
+      xf.eDx = (FLOAT)tx;
+      xf.eDy = (FLOAT)ty;
       LOGFONTW lf;
       memset(&lf, 0, sizeof(lf));
-      lf.lfHeight = -(LONG)llround((pt_sz * sy * dpi_s * 96.0) / 72.0);
+      lf.lfHeight = -(LONG)llround((pt_sz * 96.0) / 72.0);
       if (lf.lfHeight == 0) lf.lfHeight = -1;
       lf.lfWeight = c->bold ? FW_BOLD : FW_NORMAL;
       lf.lfItalic = c->italic ? TRUE : FALSE;
-      lf.lfEscapement = (LONG)llround(angle_deg * 10.0);
-      lf.lfOrientation = lf.lfEscapement;
-      lf.lfQuality = CLEARTYPE_QUALITY;
+      lf.lfQuality = ANTIALIASED_QUALITY;
       wcsncpy(lf.lfFaceName, L"Segoe UI", LF_FACESIZE - 1);
       HFONT hf = CreateFontIndirectW(&lf);
       HGDIOBJ of = hf ? SelectObject(hdc, hf) : NULL;
       SetBkMode(hdc, TRANSPARENT);
       SetTextColor(hdc, gui_rgb_to_colorref(c->stroke_rgb));
-      wchar_t* wt = gui_utf8_to_wide(c->text);
-      TextOutW(hdc, pt.x, pt.y, wt, (int)wcslen(wt));
-      mylang_free(wt);
+      int prev_gm = SetGraphicsMode(hdc, GM_ADVANCED);
+      if (SetWorldTransform(hdc, &xf)) {
+        wchar_t* wt = gui_utf8_to_wide(c->text);
+        int line_h = (int)llround((pt_sz * 96.0 / 72.0) * 1.25);
+        if (line_h < 1) line_h = 1;
+        int ly = 0;
+        const wchar_t* seg = wt;
+        while (*seg) {
+          const wchar_t* nl = wcschr(seg, L'\n');
+          size_t slen = nl ? (size_t)(nl - seg) : wcslen(seg);
+          if (slen > 0 && seg[slen - 1] == L'\r') slen--;
+          if (slen > 0) TextOutW(hdc, 0, ly, seg, (int)slen);
+          if (!nl) break;
+          seg = nl + 1;
+          ly += line_h;
+        }
+        mylang_free(wt);
+        ModifyWorldTransform(hdc, NULL, MWT_IDENTITY);
+      }
+      if (prev_gm != 0) SetGraphicsMode(hdc, prev_gm);
       if (of) SelectObject(hdc, of);
       if (hf) DeleteObject(hf);
     }
@@ -370,13 +500,9 @@ static void gui_canvas_render(MylangGuiWindow* win, GuiWidget* gw,
 
 static LRESULT CALLBACK mylang_gui_canvas_wndproc(HWND hwnd, UINT msg,
                                                   WPARAM wp, LPARAM lp) {
-  HWND parent = GetParent(hwnd);
-  MylangGuiWindow* win =
-      parent ? (MylangGuiWindow*)GetWindowLongPtrW(parent, GWLP_USERDATA)
-             : NULL;
-  if (!win && parent) {
-    HWND gp = GetParent(parent);
-    if (gp) win = (MylangGuiWindow*)GetWindowLongPtrW(gp, GWLP_USERDATA);
+  MylangGuiWindow* win = NULL;
+  for (HWND p = GetParent(hwnd); p && !win; p = GetParent(p)) {
+    win = (MylangGuiWindow*)GetWindowLongPtrW(p, GWLP_USERDATA);
   }
   GuiWidget* gw = win ? gui_find_by_hwnd(win, hwnd) : NULL;
   GuiCanvasState* cs =
@@ -393,12 +519,22 @@ static LRESULT CALLBACK mylang_gui_canvas_wndproc(HWND hwnd, UINT msg,
     int w = rc.right - rc.left;
     int h = rc.bottom - rc.top;
     if (w > 0 && h > 0) {
+      int ss = (w <= 2048 && h <= 2048) ? 2 : 1;
+      int bw = w * ss;
+      int bh = h * ss;
       HDC memdc = CreateCompatibleDC(hdc);
-      HBITMAP membmp = CreateCompatibleBitmap(hdc, w, h);
+      HBITMAP membmp = CreateCompatibleBitmap(hdc, bw, bh);
       if (memdc && membmp) {
         HGDIOBJ old = SelectObject(memdc, membmp);
-        gui_canvas_render(win, gw, cs, memdc, w, h);
-        BitBlt(hdc, 0, 0, w, h, memdc, 0, 0, SRCCOPY);
+        gui_canvas_render(win, gw, cs, memdc, bw, bh, (double)ss);
+        if (ss == 1) {
+          BitBlt(hdc, 0, 0, w, h, memdc, 0, 0, SRCCOPY);
+        } else {
+          int prev_mode = SetStretchBltMode(hdc, HALFTONE);
+          SetBrushOrgEx(hdc, 0, 0, NULL);
+          StretchBlt(hdc, 0, 0, w, h, memdc, 0, 0, bw, bh, SRCCOPY);
+          SetStretchBltMode(hdc, prev_mode);
+        }
         SelectObject(memdc, old);
       }
       if (membmp) DeleteObject(membmp);
@@ -412,15 +548,46 @@ static LRESULT CALLBACK mylang_gui_canvas_wndproc(HWND hwnd, UINT msg,
     int my = (int)(short)HIWORD(lp);
     cs->mouse_x = gui_unscale(win, mx);
     cs->mouse_y = gui_unscale(win, my);
+    cs->mouse_down = 1;
     SetFocus(hwnd);
+    if (gw->has_mouse_move_handler || gw->has_mouse_up_handler) {
+      SetCapture(hwnd);
+    }
     gui_ev_push(win, gw->id);
     return 0;
   }
-  if (msg == WM_MOUSEMOVE && win && cs) {
+  if (msg == WM_LBUTTONUP && win && gw && cs) {
     int mx = (int)(short)LOWORD(lp);
     int my = (int)(short)HIWORD(lp);
     cs->mouse_x = gui_unscale(win, mx);
     cs->mouse_y = gui_unscale(win, my);
+    cs->mouse_down = 0;
+    if (GetCapture() == hwnd) ReleaseCapture();
+    if (gw->has_mouse_up_handler) {
+      gui_ev_push_ex(win, gw->id, GUI_EVK_MOUSE_UP);
+    }
+    return 0;
+  }
+  if (msg == WM_CAPTURECHANGED && cs) {
+    cs->mouse_down = 0;
+    return 0;
+  }
+  if (msg == WM_LBUTTONDBLCLK && win && gw && cs) {
+    int mx = (int)(short)LOWORD(lp);
+    int my = (int)(short)HIWORD(lp);
+    cs->mouse_x = gui_unscale(win, mx);
+    cs->mouse_y = gui_unscale(win, my);
+    gui_ev_push_ex(win, gw->id, GUI_EVK_DBLCLICK);
+    return 0;
+  }
+  if (msg == WM_MOUSEMOVE && win && gw && cs) {
+    int mx = (int)(short)LOWORD(lp);
+    int my = (int)(short)HIWORD(lp);
+    cs->mouse_x = gui_unscale(win, mx);
+    cs->mouse_y = gui_unscale(win, my);
+    if (gw->has_mouse_move_handler) {
+      gui_ev_push_coalesced_ex(win, gw->id, GUI_EVK_MOUSE_MOVE);
+    }
     return 0;
   }
   if (msg == WM_CONTEXTMENU && win && win->hwnd) {
@@ -456,6 +623,7 @@ void mylang_gui_canvas_clear(void* wp, int32_t id, const char* bg) {
   GuiCanvasState* cs = gui_canvas_state((MylangGuiWindow*)wp, id, &gw);
   if (!cs) return;
   gui_canvas_clear_cmds(cs);
+  cs->staged_len = 0;
   if (bg && bg[0]) gui_parse_color(bg, &cs->bg_rgb);
   gui_canvas_invalidate(gw);
 }
@@ -473,6 +641,94 @@ int32_t mylang_gui_canvas_mouse_x(void* wp, int32_t id) {
 int32_t mylang_gui_canvas_mouse_y(void* wp, int32_t id) {
   GuiCanvasState* cs = gui_canvas_state((MylangGuiWindow*)wp, id, NULL);
   return cs ? cs->mouse_y : 0;
+}
+
+int32_t mylang_gui_canvas_mouse_down(void* wp, int32_t id) {
+  GuiCanvasState* cs = gui_canvas_state((MylangGuiWindow*)wp, id, NULL);
+  return cs ? cs->mouse_down : 0;
+}
+
+void mylang_gui_canvas_set_mouse_handlers(void* wp, int32_t id,
+                                          int32_t has_move, int32_t has_up) {
+  GuiWidget* gw = gui_find_widget((MylangGuiWindow*)wp, id);
+  if (!gw) return;
+  if (has_move >= 0) gw->has_mouse_move_handler = has_move ? 1 : 0;
+  if (has_up >= 0) gw->has_mouse_up_handler = has_up ? 1 : 0;
+}
+
+void mylang_gui_canvas_sim_mouse(void* wp, int32_t id, int32_t x, int32_t y,
+                                 int32_t kind) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = NULL;
+  GuiCanvasState* cs = gui_canvas_state(win, id, &gw);
+  if (!win || !gw || !cs) return;
+  cs->mouse_x = x;
+  cs->mouse_y = y;
+  if (kind == 0) {
+    cs->mouse_down = 1;
+    gui_ev_push(win, gw->id);
+  } else if (kind == 1) {
+    if (gw->has_mouse_move_handler) {
+      gui_ev_push_ex(win, gw->id, GUI_EVK_MOUSE_MOVE);
+    }
+  } else if (kind == 2) {
+    cs->mouse_down = 0;
+    if (gw->has_mouse_up_handler) {
+      gui_ev_push_ex(win, gw->id, GUI_EVK_MOUSE_UP);
+    }
+  }
+}
+
+void mylang_gui_canvas_set_line_dash(void* wp, int32_t id, const char* style) {
+  GuiCanvasState* cs = gui_canvas_state((MylangGuiWindow*)wp, id, NULL);
+  if (!cs) return;
+  int32_t s = 0;
+  if (style) {
+    if (strcmp(style, "dash") == 0) s = 1;
+    else if (strcmp(style, "dot") == 0) s = 2;
+    else if (strcmp(style, "dashdot") == 0) s = 3;
+  }
+  CanvasCmd* c = gui_canvas_push(cs, CANVAS_CMD_LINE_STYLE);
+  c->line_style = s;
+}
+
+void mylang_gui_canvas_round_rect(void* wp, int32_t id, double x, double y,
+                                  double w, double h, double radius,
+                                  const char* color, const char* fill,
+                                  double width) {
+  GuiWidget* gw = NULL;
+  GuiCanvasState* cs = gui_canvas_state((MylangGuiWindow*)wp, id, &gw);
+  if (!cs) return;
+  CanvasCmd* c = gui_canvas_push(cs, CANVAS_CMD_ROUND_RECT);
+  c->p[0] = x;
+  c->p[1] = y;
+  c->p[2] = w;
+  c->p[3] = h;
+  c->p[4] = radius;
+  c->has_stroke = gui_canvas_parse_opt_color(color, &c->stroke_rgb);
+  c->has_fill = gui_canvas_parse_opt_color(fill, &c->fill_rgb);
+  c->size = width > 0.0 ? width : 1.0;
+  gui_canvas_invalidate(gw);
+}
+
+void mylang_gui_canvas_arc(void* wp, int32_t id, double cx, double cy,
+                           double rx, double ry, double start_deg,
+                           double sweep_deg, const char* color, double width) {
+  GuiWidget* gw = NULL;
+  GuiCanvasState* cs = gui_canvas_state((MylangGuiWindow*)wp, id, &gw);
+  if (!cs) return;
+  CanvasCmd* c = gui_canvas_push(cs, CANVAS_CMD_ARC);
+  c->p[0] = cx;
+  c->p[1] = cy;
+  c->p[2] = rx;
+  c->p[3] = ry;
+  c->p[4] = start_deg;
+  c->p[5] = sweep_deg;
+  c->stroke_rgb = 0x000000u;
+  c->has_stroke = 1;
+  gui_canvas_parse_opt_color(color, &c->stroke_rgb);
+  c->size = width > 0.0 ? width : 1.0;
+  gui_canvas_invalidate(gw);
 }
 
 void mylang_gui_canvas_save(void* wp, int32_t id) {

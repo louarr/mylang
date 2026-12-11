@@ -283,6 +283,11 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
                    r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
     }
     gui_relayout_widgets(win);
+    for (int32_t i = 0; i < win->w_len; ++i) {
+      if (win->widgets[i].kind == GUI_W_CANVAS && win->widgets[i].hwnd) {
+        InvalidateRect(win->widgets[i].hwnd, NULL, FALSE);
+      }
+    }
     return 0;
   }
   if (msg == WM_CONTEXTMENU && win) {

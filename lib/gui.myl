@@ -160,6 +160,12 @@ extern def raw_canvas_clear as "mylang_gui_canvas_clear"(win: ptr, id: int, bg: 
 extern def raw_canvas_count as "mylang_gui_canvas_count"(win: ptr, id: int) -> int
 extern def raw_canvas_mouse_x as "mylang_gui_canvas_mouse_x"(win: ptr, id: int) -> int
 extern def raw_canvas_mouse_y as "mylang_gui_canvas_mouse_y"(win: ptr, id: int) -> int
+extern def raw_canvas_mouse_down as "mylang_gui_canvas_mouse_down"(win: ptr, id: int) -> bool
+extern def raw_canvas_set_mouse_handlers as "mylang_gui_canvas_set_mouse_handlers"(win: ptr, id: int, has_move: int, has_up: int) -> void
+extern def raw_canvas_sim_mouse as "mylang_gui_canvas_sim_mouse"(win: ptr, id: int, x: int, y: int, kind: int) -> void
+extern def raw_canvas_set_line_dash as "mylang_gui_canvas_set_line_dash"(win: ptr, id: int, style: str) -> void
+extern def raw_canvas_round_rect as "mylang_gui_canvas_round_rect"(win: ptr, id: int, x: float, y: float, w: float, h: float, radius: float, color: str, fill: str, width: float) -> void
+extern def raw_canvas_arc as "mylang_gui_canvas_arc"(win: ptr, id: int, cx: float, cy: float, rx: float, ry: float, start_deg: float, sweep_deg: float, color: str, width: float) -> void
 extern def raw_canvas_save as "mylang_gui_canvas_save"(win: ptr, id: int) -> void
 extern def raw_canvas_restore as "mylang_gui_canvas_restore"(win: ptr, id: int) -> void
 extern def raw_canvas_reset_transform as "mylang_gui_canvas_reset_transform"(win: ptr, id: int) -> void
@@ -200,6 +206,8 @@ struct Window
   resize_handlers: {int: fn() -> void}
   close_handlers: {int: fn() -> bool}
   drop_handlers: {int: fn([str]) -> void}
+  mouse_move_handlers: {int: fn() -> void}
+  mouse_up_handlers: {int: fn() -> void}
 end
 
 def window(
@@ -217,7 +225,9 @@ def window(
   let resize_handlers: {int: fn() -> void} = {}
   let close_handlers: {int: fn() -> bool} = {}
   let drop_handlers: {int: fn([str]) -> void} = {}
-  return Window(h, handlers, submit_handlers, dblclick_handlers, timer_handlers, resize_handlers, close_handlers, drop_handlers)
+  let mouse_move_handlers: {int: fn() -> void} = {}
+  let mouse_up_handlers: {int: fn() -> void} = {}
+  return Window(h, handlers, submit_handlers, dblclick_handlers, timer_handlers, resize_handlers, close_handlers, drop_handlers, mouse_move_handlers, mouse_up_handlers)
 end
 
 def open_file(title: str = "Open File", filter_desc: str = "All Files", filter_pat: str = "*.*") -> str
@@ -836,6 +846,16 @@ def Window.on_double_click(self, w: Widget, cb: fn() -> void) -> void
   self.dblclick_handlers[w.id] = cb
 end
 
+def Window.on_mouse_move(self, w: Widget, cb: fn() -> void) -> void
+  self.mouse_move_handlers[w.id] = cb
+  raw_canvas_set_mouse_handlers(self.handle, w.id, 1, -1)
+end
+
+def Window.on_mouse_up(self, w: Widget, cb: fn() -> void) -> void
+  self.mouse_up_handlers[w.id] = cb
+  raw_canvas_set_mouse_handlers(self.handle, w.id, -1, 1)
+end
+
 def Window.on_resize(self, cb: fn() -> void) -> void
   self.resize_handlers[2] = cb
   raw_win_set_has_resize_handler(self.handle, true)
@@ -948,6 +968,16 @@ def Window.run(self) -> void
         let cb = self.drop_handlers[3]
         cb(self.dropped_files())
       end
+    elif kind == 7
+      if self.mouse_move_handlers.has(ev)
+        let cb = self.mouse_move_handlers[ev]
+        cb()
+      end
+    elif kind == 8
+      if self.mouse_up_handlers.has(ev)
+        let cb = self.mouse_up_handlers[ev]
+        cb()
+      end
     elif kind == 1
       if self.submit_handlers.has(ev)
         let cb = self.submit_handlers[ev]
@@ -988,6 +1018,8 @@ def Window.free(self) -> void
   self.resize_handlers.free()
   self.close_handlers.free()
   self.drop_handlers.free()
+  self.mouse_move_handlers.free()
+  self.mouse_up_handlers.free()
   raw_win_free(self.handle)
 end
 
@@ -1235,6 +1267,18 @@ def Widget.mouse_y(self) -> int
   return raw_canvas_mouse_y(self.win, self.id)
 end
 
+def Widget.mouse_down(self) -> bool
+  return raw_canvas_mouse_down(self.win, self.id)
+end
+
+def Widget.simulate_mouse(self, x: int, y: int, kind: int = 0) -> void
+  raw_canvas_sim_mouse(self.win, self.id, x, y, kind)
+end
+
+def Widget.set_line_dash(self, style: str = "solid") -> void
+  raw_canvas_set_line_dash(self.win, self.id, style)
+end
+
 def Widget.save(self) -> void
   raw_canvas_save(self.win, self.id)
 end
@@ -1271,8 +1315,20 @@ def Widget.draw_rect(self, x: float, y: float, w: float, h: float, color: str = 
   raw_canvas_rect(self.win, self.id, x, y, w, h, color, fill, width)
 end
 
+def Widget.draw_rounded_rect(self, x: float, y: float, w: float, h: float, radius: float = 8.0, color: str = "#000000", fill: str = "", width: float = 1.0) -> void
+  raw_canvas_round_rect(self.win, self.id, x, y, w, h, radius, color, fill, width)
+end
+
+def Widget.draw_circle(self, cx: float, cy: float, r: float, color: str = "#000000", fill: str = "", width: float = 1.0) -> void
+  raw_canvas_ellipse(self.win, self.id, cx, cy, r, r, color, fill, width)
+end
+
 def Widget.draw_ellipse(self, cx: float, cy: float, rx: float, ry: float, color: str = "#000000", fill: str = "", width: float = 1.0) -> void
   raw_canvas_ellipse(self.win, self.id, cx, cy, rx, ry, color, fill, width)
+end
+
+def Widget.draw_arc(self, cx: float, cy: float, rx: float, ry: float, start_deg: float, sweep_deg: float, color: str = "#000000", width: float = 1.0) -> void
+  raw_canvas_arc(self.win, self.id, cx, cy, rx, ry, start_deg, sweep_deg, color, width)
 end
 
 def Widget.draw_polyline(self, xs: [float], ys: [float], color: str = "#000000", width: float = 1.0) -> void

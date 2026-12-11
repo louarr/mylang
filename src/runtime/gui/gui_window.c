@@ -58,6 +58,7 @@ void* mylang_gui_window_new(const char* title, int32_t width, int32_t height,
       RegisterClassW(&scwc);
       WNDCLASSW cwc;
       memset(&cwc, 0, sizeof(cwc));
+      cwc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
       cwc.lpfnWndProc = mylang_gui_canvas_wndproc;
       cwc.hInstance = hinst;
       cwc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));

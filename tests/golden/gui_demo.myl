@@ -225,16 +225,35 @@ def main() -> int
   cv.draw_polygon([160.0, 190.0, 175.0], [30.0, 30.0, 60.0], color: "#D97706", fill: "#FEF3C7", width: 1.5)
   cv.draw_quad(10.0, 130.0, 60.0, 90.0, 110.0, 130.0, color: "#0284C7", width: 2.0)
   cv.draw_bezier(120.0, 130.0, 145.0, 90.0, 185.0, 150.0, 210.0, 110.0, color: "#DB2777", width: 2.0)
+  cv.set_line_dash("dash")
+  cv.draw_rounded_rect(12.0, 12.0, 48.0, 28.0, radius: 6.0, color: "#0067C0", fill: "#DBEAFE", width: 1.5)
+  cv.draw_circle(80.0, 40.0, 14.0, color: "#0D9488", fill: "#CCFBF1", width: 1.5)
+  cv.draw_arc(120.0, 40.0, 16.0, 12.0, 0.0, 180.0, color: "#6366F1", width: 2.0)
   cv.save()
   cv.translate(100.0, 50.0)
   cv.scale(1.5, 1.5)
   cv.rotate(45.0)
-  cv.draw_text(0.0, 0.0, "Hello", color: "#111827", size: 12, bold: true, italic: true)
+  cv.draw_text(0.0, 0.0, "Hello\nWorld", color: "#111827", size: 12, bold: true, italic: true)
   cv.restore()
   cv.reset_transform()
   let cv_before = cv.canvas_count()
   cv.clear(bg: "#F8FAFC")
   let cv_after = cv.canvas_count()
+  let cv_ev = [0, 0, 0]
+  win.on_click(cv, fn() -> void
+    cv_ev[0] = cv_ev[0] + 1
+  end)
+  win.on_mouse_move(cv, fn() -> void
+    cv_ev[1] = cv_ev[1] + 1
+  end)
+  win.on_mouse_up(cv, fn() -> void
+    cv_ev[2] = cv_ev[2] + 1
+  end)
+  cv.simulate_mouse(20, 30, kind: 0)
+  let cv_md0 = cv.mouse_down()
+  cv.simulate_mouse(45, 55, kind: 1)
+  cv.simulate_mouse(45, 55, kind: 2)
+  let cv_md1 = cv.mouse_down()
 
   let ticks = [0]
   let tid = win.set_interval(250, fn() -> void
@@ -326,7 +345,7 @@ def main() -> int
   win.request_close()
   win.request_close()
   win.run()
-  print(f"after_reset={lbl.text()} clicks={clicks[0]} en={en_before}->{en_after} dp={dp_init}->{dp_after}({dp_hits[0]}) pick={pc_headless == ""}/{pf_headless.ok} rec={rec_v0}->{rec_v1} cv={cv_before}->{cv_after} close_attempts={close_attempts[0]}")
+  print(f"after_reset={lbl.text()} clicks={clicks[0]} en={en_before}->{en_after} dp={dp_init}->{dp_after}({dp_hits[0]}) pick={pc_headless == ""}/{pf_headless.ok} rec={rec_v0}->{rec_v1} cv={cv_before}->{cv_after}({cv_ev[0]},{cv_ev[1]},{cv_ev[2]}:{cv_md0}->{cv_md1}) close_attempts={close_attempts[0]}")
 
   return 0
 end

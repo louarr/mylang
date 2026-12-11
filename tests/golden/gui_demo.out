@@ -7,4 +7,4 @@ tree=nodes:3 sel:gui.c parent:2 children:1 exp:1 ev:1,1
 grid=cols:3 rows:3 sel:1/Ben cell:91 num:91<95<100 ev:1,1
 tabs=sel:1/Advanced vis:1/0->0/1 ev:1 split:80->160(1) scroll:228/308(1/0->0/1)
 cleared=tree:0 grid_rm:2 grid:0
-after_reset=Count: 0 clicks=0 en=1->0 dp=2026-12-11->2027-01-15(1) pick=1/0 rec=1->0 cv=15->0 close_attempts=2
+after_reset=Count: 0 clicks=0 en=1->0 dp=2026-12-11->2027-01-15(1) pick=1/0 rec=1->0 cv=19->0(1,1,1:1->0) close_attempts=2

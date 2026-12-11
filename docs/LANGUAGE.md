@@ -559,6 +559,14 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.47.0
+
+- Upgraded and hardened `lib.gui` 2D **Canvas** (`src/runtime/gui/gui_canvas.c`, `gui_core.c`, `gui_window.c`, `gui_win32.c`, `lib/gui.myl`):
+  - **Interactive mouse drag/hover events**: Added `Window.on_mouse_move(canvas, cb)`, `Window.on_mouse_up(canvas, cb)`, `Widget.mouse_down() -> bool`, and `Widget.simulate_mouse(x, y, kind)` with Win32 `SetCapture` / `ReleaseCapture`, coalesced `GUI_EVK_MOUSE_MOVE`, `GUI_EVK_MOUSE_UP`, and `WM_LBUTTONDBLCLK` -> `GUI_EVK_DBLCLICK`
+  - **New primitives & stroke styles**: Added `Widget.draw_circle`, `Widget.draw_rounded_rect`, `Widget.draw_arc`, and `Widget.set_line_dash("solid" | "dash" | "dot" | "dashdot")` (geometric `ExtCreatePen` with round caps/joins, saved/restored via `save()`/`restore()`)
+  - **Rendering quality & hardening**: Added 2x supersampled `HALFTONE` `StretchBlt` anti-aliasing (capped at 2048x2048), adaptive tessellation (`32..256` segments) for rotated/skewed ellipses, `GM_ADVANCED` `SetWorldTransform` text rendering (rotation, non-uniform scale, mirroring, and `\n` multiline), `CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS` + `WM_DPICHANGED` invalidation, finite/clamped `[-1e6, 1e6]` coordinate transforms, and fill-only ellipse +1px bounds fix
+- Upgraded `examples/gui_explorer.myl` Canvas tab (`Ctrl+5`) with freehand click-and-drag sketching, rounded rect, circle, arc, dashed/dotted strokes, and multiline text, and expanded `tests/golden/gui_demo.myl`
+
 ### 0.46.0
 
 - Added native 2D **Canvas** control (`GUI_W_CANVAS = 19`) to `lib.gui` (`src/runtime/gui/gui_canvas.c`, `lib/gui.myl`):

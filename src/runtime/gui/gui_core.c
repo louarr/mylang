@@ -44,6 +44,8 @@
 #define GUI_EVK_CLOSE 4
 #define GUI_EVK_RESIZE 5
 #define GUI_EVK_DROP_FILES 6
+#define GUI_EVK_MOUSE_MOVE 7
+#define GUI_EVK_MOUSE_UP 8
 
 typedef enum {
   GUI_W_LABEL = 1,
@@ -188,6 +190,8 @@ typedef struct {
   uint32_t tip_bg_rgb;
   int32_t x, y, w, h;
   void* canvas_state;
+  int32_t has_mouse_move_handler;
+  int32_t has_mouse_up_handler;
 #ifdef _WIN32
   HWND hwnd;
   HFONT custom_font;
@@ -383,13 +387,18 @@ static void gui_ev_push(MylangGuiWindow* win, int32_t id) {
 }
 
 #ifdef _WIN32
-static void gui_ev_push_coalesced(MylangGuiWindow* win, int32_t id) {
+static void gui_ev_push_coalesced_ex(MylangGuiWindow* win, int32_t id,
+                                     int32_t kind) {
   if (!win || id <= 0) return;
   if (win->ev_tail > win->ev_head) {
     GuiEvent* last = &win->ev_queue[win->ev_tail - 1];
-    if (last->id == id && last->kind == GUI_EVK_PRIMARY) return;
+    if (last->id == id && last->kind == kind) return;
   }
-  gui_ev_push(win, id);
+  gui_ev_push_ex(win, id, kind);
+}
+
+static void gui_ev_push_coalesced(MylangGuiWindow* win, int32_t id) {
+  gui_ev_push_coalesced_ex(win, id, GUI_EVK_PRIMARY);
 }
 #endif
 
