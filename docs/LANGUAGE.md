@@ -558,6 +558,13 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.55.0
+
+- Upgraded **HTML Lite Control** (`HtmlView` in `src/runtime/gui/gui_html.c`, `lib/gui.myl`) with **Embedded CSS (`<style>...</style>`)**:
+  - Parses `<style>` blocks inside `<head>` or HTML fragments (with `/* ... */` comments and `@media`/`@keyframes` at-rule skipping)
+  - Supports universal (`*`), tag (`h1`, `p`, `td`), `.class`, `#id`, compound (`td.num`), multi-class (`class="ver v-new"`), comma-separated selector lists, descendant (`A B`), and direct-child (`A > B`) selectors
+  - Applies rules in `(specificity, source_order)` cascade order before inline `style="..."`, supports `body` background/text styling with automatic `default_bg_rgb` reset on `set_html()`, and adds `HtmlView.css_rule_count() -> int`
+
 ### 0.54.0
 
 - Upgraded **HTML Lite Control** (`HtmlView` in `src/runtime/gui/gui_html.c`, `lib/gui.myl`):

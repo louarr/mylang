@@ -1931,6 +1931,10 @@ def HtmlView.link_count(self) -> int
   return raw_html_stats(self.win, self.id, 2)
 end
 
+def HtmlView.css_rule_count(self) -> int
+  return raw_html_stats(self.win, self.id, 4)
+end
+
 def HtmlView.sim_link(self, idx: int = 0) -> bool
   return raw_html_sim_link(self.win, self.id, idx)
 end
