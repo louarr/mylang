@@ -559,6 +559,15 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.41.0
+
+- Added **Menu & Context Menu Item State** to `lib.gui` (`src/runtime/mylang_gui.c`, `lib/gui.myl`):
+  - `Window.set_menu_item_enabled(id, enabled)`, `Window.menu_item_enabled(id) -> bool`, `Window.set_menu_item_checked(id, checked)`, `Window.menu_item_checked(id) -> bool`, `Window.set_menu_item_label(id, label, shortcut: "")`, and `Window.menu_item_label(id) -> str` (works uniformly for both menu bar items and right-click context menu items)
+  - Optional `enabled: bool = true` and `checked: bool = false` default parameters on `Window.add_menu_item` and `Window.add_context_item`
+  - Syncs Win32 state via `EnableMenuItem`, `CheckMenuItem`, and `SetMenuItemInfoW` (`MIIM_STRING`, preserving flags), and automatically blocks bound keyboard shortcuts and `trigger_menu` while an item is disabled
+- Fixed a Win32 ComCtl32 v6 crash when hovering custom-colored tooltips and clicking: separated native themed (`tooltip_hwnd`) and unthemed custom-colored (`custom_tooltip_hwnd`) tooltip controls so `SetWindowTheme` is set once at creation instead of re-entrantly inside `TTN_SHOW`
+- Added a checkable `"Auto-Expand on Drop"` toggle to `examples/gui_explorer.myl` and disabled/checked/relabel assertions to `tests/golden/gui_demo.myl`
+
 ### 0.40.0
 
 - Added native **Clipboard** support to `lib.gui` (`src/runtime/mylang_gui.c`, `lib/gui.myl`):

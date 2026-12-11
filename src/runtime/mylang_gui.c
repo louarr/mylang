@@ -99,6 +99,15 @@ typedef struct {
 
 typedef struct {
   int32_t id;
+  int32_t enabled;
+  int32_t checked;
+  char* label;
+  int32_t owner_menu_id;
+  int32_t owner_widget_id;
+} GuiMenuItem;
+
+typedef struct {
+  int32_t id;
   int32_t parent_id;
   char* text;
   int32_t expanded;
@@ -166,6 +175,7 @@ typedef struct {
   uint32_t text_color_rgb;
   char* tooltip;
   int32_t has_tooltip;
+  int32_t tip_in_custom;
   int32_t has_tip_fg;
   uint32_t tip_fg_rgb;
   int32_t has_tip_bg;
@@ -227,6 +237,9 @@ typedef struct {
   GuiMenu* menus;
   int32_t m_len;
   int32_t m_cap;
+  GuiMenuItem* menu_items;
+  int32_t mi_len;
+  int32_t mi_cap;
   GuiShortcut* shortcuts;
   int32_t sc_len;
   int32_t sc_cap;
@@ -242,6 +255,7 @@ typedef struct {
   HWND hwnd;
   HWND status_hwnd;
   HWND tooltip_hwnd;
+  HWND custom_tooltip_hwnd;
   UINT tooltip_cbsize;
   HMENU hmenu;
   HFONT font;
@@ -280,6 +294,52 @@ static void gui_add_drop_file(MylangGuiWindow* win, const char* path) {
   }
   win->drop_files[win->drop_len++] = gui_strdup(path);
 }
+
+static GuiMenuItem* gui_find_menu_item(MylangGuiWindow* win, int32_t item_id) {
+  if (!win || item_id <= 0) return NULL;
+  for (int32_t i = 0; i < win->mi_len; ++i) {
+    if (win->menu_items[i].id == item_id) return &win->menu_items[i];
+  }
+  return NULL;
+}
+
+static GuiMenuItem* gui_register_menu_item(MylangGuiWindow* win,
+                                           int32_t item_id, const char* label,
+                                           int32_t owner_menu_id,
+                                           int32_t owner_widget_id) {
+  if (win->mi_len >= win->mi_cap) {
+    int32_t ncap = win->mi_cap == 0 ? 8 : (win->mi_cap * 1618 + 999) / 1000;
+    if (ncap <= win->mi_cap) ncap = win->mi_cap + 4;
+    GuiMenuItem* nmi = (GuiMenuItem*)mylang_realloc(
+        win->menu_items, (size_t)ncap * sizeof(GuiMenuItem));
+    if (!nmi) exit(1);
+    win->menu_items = nmi;
+    win->mi_cap = ncap;
+  }
+  GuiMenuItem* mi = &win->menu_items[win->mi_len++];
+  mi->id = item_id;
+  mi->enabled = 1;
+  mi->checked = 0;
+  mi->label = gui_strdup(label ? label : "");
+  mi->owner_menu_id = owner_menu_id;
+  mi->owner_widget_id = owner_widget_id;
+  return mi;
+}
+
+#ifdef _WIN32
+static GuiWidget* gui_find_widget(MylangGuiWindow* win, int32_t id);
+static HMENU gui_item_hmenu(MylangGuiWindow* win, GuiMenuItem* mi) {
+  if (!win || !mi) return NULL;
+  if (mi->owner_menu_id > 0 && mi->owner_menu_id <= win->m_len) {
+    return win->menus[mi->owner_menu_id - 1].hpopup;
+  }
+  if (mi->owner_widget_id > 0) {
+    GuiWidget* gw = gui_find_widget(win, mi->owner_widget_id);
+    return gw ? gw->hctx_menu : NULL;
+  }
+  return NULL;
+}
+#endif
 
 static void gui_ev_push_ex(MylangGuiWindow* win, int32_t id, int32_t kind) {
   if (!win || id <= 0) return;
@@ -1080,34 +1140,32 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
     if (!hdr) return 0;
     if (win->tooltip_hwnd && hdr->hwndFrom == win->tooltip_hwnd &&
         hdr->code == (UINT)TTN_SHOW) {
+      if (win->custom_tooltip_hwnd) {
+        SendMessageW(win->custom_tooltip_hwnd, TTM_POP, 0, 0);
+      }
+      return 0;
+    }
+    if (win->custom_tooltip_hwnd && hdr->hwndFrom == win->custom_tooltip_hwnd &&
+        hdr->code == (UINT)TTN_SHOW) {
+      if (win->tooltip_hwnd) {
+        SendMessageW(win->tooltip_hwnd, TTM_POP, 0, 0);
+      }
       GuiWidget* cw = gui_find_by_hwnd(win, (HWND)hdr->idFrom);
       if (cw) {
-        gui_load_uxtheme();
-        if (cw->has_tip_fg || cw->has_tip_bg) {
-          if (g_pfn_set_window_theme) {
-            g_pfn_set_window_theme(win->tooltip_hwnd, L"", L"");
-          }
-          COLORREF fg = cw->has_tip_fg
-                            ? RGB((cw->tip_fg_rgb >> 16) & 0xFF,
-                                  (cw->tip_fg_rgb >> 8) & 0xFF,
-                                  cw->tip_fg_rgb & 0xFF)
-                            : GetSysColor(COLOR_INFOTEXT);
-          COLORREF bg = cw->has_tip_bg
-                            ? RGB((cw->tip_bg_rgb >> 16) & 0xFF,
-                                  (cw->tip_bg_rgb >> 8) & 0xFF,
-                                  cw->tip_bg_rgb & 0xFF)
-                            : GetSysColor(COLOR_INFOBK);
-          SendMessageW(win->tooltip_hwnd, TTM_SETTIPTEXTCOLOR, (WPARAM)fg, 0);
-          SendMessageW(win->tooltip_hwnd, TTM_SETTIPBKCOLOR, (WPARAM)bg, 0);
-        } else {
-          if (g_pfn_set_window_theme) {
-            g_pfn_set_window_theme(win->tooltip_hwnd, NULL, NULL);
-          }
-          SendMessageW(win->tooltip_hwnd, TTM_SETTIPTEXTCOLOR,
-                       (WPARAM)GetSysColor(COLOR_INFOTEXT), 0);
-          SendMessageW(win->tooltip_hwnd, TTM_SETTIPBKCOLOR,
-                       (WPARAM)GetSysColor(COLOR_INFOBK), 0);
-        }
+        COLORREF fg = cw->has_tip_fg
+                          ? RGB((cw->tip_fg_rgb >> 16) & 0xFF,
+                                (cw->tip_fg_rgb >> 8) & 0xFF,
+                                cw->tip_fg_rgb & 0xFF)
+                          : GetSysColor(COLOR_INFOTEXT);
+        COLORREF bg = cw->has_tip_bg
+                          ? RGB((cw->tip_bg_rgb >> 16) & 0xFF,
+                                (cw->tip_bg_rgb >> 8) & 0xFF,
+                                cw->tip_bg_rgb & 0xFF)
+                          : GetSysColor(COLOR_INFOBK);
+        SendMessageW(win->custom_tooltip_hwnd, TTM_SETTIPTEXTCOLOR, (WPARAM)fg,
+                     0);
+        SendMessageW(win->custom_tooltip_hwnd, TTM_SETTIPBKCOLOR, (WPARAM)bg,
+                     0);
       }
       return 0;
     }
@@ -1366,6 +1424,7 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
       win->hwnd = NULL;
       win->status_hwnd = NULL;
       win->tooltip_hwnd = NULL;
+      win->custom_tooltip_hwnd = NULL;
       win->tooltip_cbsize = 0;
     }
     if (g_gui_open_windows > 0) g_gui_open_windows--;
@@ -1911,6 +1970,7 @@ int32_t mylang_gui_add_menu_item(void* wp, int32_t menu_id, const char* label) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   if (!win || menu_id <= 0 || menu_id > win->m_len) return 0;
   int32_t item_id = win->next_id++;
+  gui_register_menu_item(win, item_id, label, menu_id, 0);
 #ifdef _WIN32
   GuiMenu* m = &win->menus[menu_id - 1];
   if (win->hwnd && m->hpopup) {
@@ -1919,8 +1979,6 @@ int32_t mylang_gui_add_menu_item(void* wp, int32_t menu_id, const char* label) {
     mylang_free(wl);
     DrawMenuBar(win->hwnd);
   }
-#else
-  (void)label;
 #endif
   return item_id;
 }
@@ -1940,7 +1998,77 @@ void mylang_gui_add_menu_separator(void* wp, int32_t menu_id) {
 void mylang_gui_trigger_menu(void* wp, int32_t item_id) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   if (!win || item_id < 100) return;
+  GuiMenuItem* mi = gui_find_menu_item(win, item_id);
+  if (mi && !mi->enabled) return;
   gui_ev_push(win, item_id);
+}
+
+void mylang_gui_menu_set_enabled(void* wp, int32_t item_id, int32_t enabled) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiMenuItem* mi = gui_find_menu_item(win, item_id);
+  if (!mi) return;
+  mi->enabled = enabled ? 1 : 0;
+#ifdef _WIN32
+  HMENU hm = gui_item_hmenu(win, mi);
+  if (hm) {
+    EnableMenuItem(hm, (UINT)item_id,
+                   MF_BYCOMMAND | (mi->enabled ? MF_ENABLED
+                                               : (MF_DISABLED | MF_GRAYED)));
+    if (mi->owner_menu_id > 0 && win->hwnd) DrawMenuBar(win->hwnd);
+  }
+#endif
+}
+
+int32_t mylang_gui_menu_is_enabled(void* wp, int32_t item_id) {
+  GuiMenuItem* mi = gui_find_menu_item((MylangGuiWindow*)wp, item_id);
+  return mi ? mi->enabled : 0;
+}
+
+void mylang_gui_menu_set_checked(void* wp, int32_t item_id, int32_t checked) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiMenuItem* mi = gui_find_menu_item(win, item_id);
+  if (!mi) return;
+  mi->checked = checked ? 1 : 0;
+#ifdef _WIN32
+  HMENU hm = gui_item_hmenu(win, mi);
+  if (hm) {
+    CheckMenuItem(hm, (UINT)item_id,
+                  MF_BYCOMMAND | (mi->checked ? MF_CHECKED : MF_UNCHECKED));
+    if (mi->owner_menu_id > 0 && win->hwnd) DrawMenuBar(win->hwnd);
+  }
+#endif
+}
+
+int32_t mylang_gui_menu_is_checked(void* wp, int32_t item_id) {
+  GuiMenuItem* mi = gui_find_menu_item((MylangGuiWindow*)wp, item_id);
+  return mi ? mi->checked : 0;
+}
+
+void mylang_gui_menu_set_label(void* wp, int32_t item_id, const char* label) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiMenuItem* mi = gui_find_menu_item(win, item_id);
+  if (!mi) return;
+  mylang_free(mi->label);
+  mi->label = gui_strdup(label ? label : "");
+#ifdef _WIN32
+  HMENU hm = gui_item_hmenu(win, mi);
+  if (hm) {
+    wchar_t* wl = gui_utf8_to_wide(mi->label);
+    MENUITEMINFOW mii;
+    memset(&mii, 0, sizeof(mii));
+    mii.cbSize = sizeof(mii);
+    mii.fMask = MIIM_STRING;
+    mii.dwTypeData = wl;
+    SetMenuItemInfoW(hm, (UINT)item_id, FALSE, &mii);
+    mylang_free(wl);
+    if (mi->owner_menu_id > 0 && win->hwnd) DrawMenuBar(win->hwnd);
+  }
+#endif
+}
+
+char* mylang_gui_menu_get_label(void* wp, int32_t item_id) {
+  GuiMenuItem* mi = gui_find_menu_item((MylangGuiWindow*)wp, item_id);
+  return gui_strdup((mi && mi->label) ? mi->label : "");
 }
 
 /* Context menus (right-click popups attached to widgets) */
@@ -1950,6 +2078,7 @@ int32_t mylang_gui_add_context_item(void* wp, int32_t widget_id,
   GuiWidget* gw = gui_find_widget(win, widget_id);
   if (!win || !gw) return 0;
   int32_t item_id = win->next_id++;
+  gui_register_menu_item(win, item_id, label, 0, widget_id);
 #ifdef _WIN32
   if (win->hwnd) {
     if (gw->kind == GUI_W_LABEL && gw->hwnd) {
@@ -1989,6 +2118,11 @@ void mylang_gui_clear_context_menu(void* wp, int32_t widget_id) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   GuiWidget* gw = gui_find_widget(win, widget_id);
   if (!win || !gw) return;
+  for (int32_t i = 0; i < win->mi_len; ++i) {
+    if (win->menu_items[i].owner_widget_id == widget_id) {
+      win->menu_items[i].id = 0;
+    }
+  }
 #ifdef _WIN32
   if (gw->hctx_menu) {
     DestroyMenu(gw->hctx_menu);
@@ -2046,6 +2180,8 @@ void mylang_gui_trigger_shortcut(void* wp, const char* combo) {
   for (int32_t i = 0; i < win->sc_len; ++i) {
     GuiShortcut* sc = &win->shortcuts[i];
     if (sc->active && sc->mods == mods && sc->vk == vk) {
+      GuiMenuItem* mi = gui_find_menu_item(win, sc->id);
+      if (mi && !mi->enabled) return;
       gui_ev_push(win, sc->id);
       return;
     }
@@ -3136,23 +3272,47 @@ char* mylang_gui_widget_color(void* wp, int32_t id) {
   return gui_strdup(buf);
 }
 
-void mylang_gui_widget_set_tooltip(void* wp, int32_t id, const char* text) {
-  MylangGuiWindow* win = (MylangGuiWindow*)wp;
-  GuiWidget* w = gui_find_widget(win, id);
-  if (!win || !w) return;
-  mylang_free(w->tooltip);
-  w->tooltip = gui_strdup(text ? text : "");
 #ifdef _WIN32
-  if (!win->hwnd || !w->hwnd) return;
-  if (!w->tooltip[0]) {
-    if (w->has_tooltip && win->tooltip_hwnd) {
-      TOOLINFOW ti;
-      memset(&ti, 0, sizeof(ti));
-      ti.cbSize = win->tooltip_cbsize ? win->tooltip_cbsize : (UINT)sizeof(ti);
-      ti.hwnd = win->hwnd;
-      ti.uId = (UINT_PTR)w->hwnd;
-      SendMessageW(win->tooltip_hwnd, TTM_DELTOOLW, 0, (LPARAM)&ti);
+static void gui_tooltip_del_from(MylangGuiWindow* win, HWND tt, HWND child) {
+  if (!win || !tt || !child) return;
+  TOOLINFOW ti;
+  memset(&ti, 0, sizeof(ti));
+  ti.cbSize = win->tooltip_cbsize ? win->tooltip_cbsize : (UINT)sizeof(ti);
+  ti.hwnd = win->hwnd;
+  ti.uId = (UINT_PTR)child;
+  SendMessageW(tt, TTM_DELTOOLW, 0, (LPARAM)&ti);
+}
+
+static HWND gui_ensure_tooltip(MylangGuiWindow* win, int custom) {
+  HWND* slot = custom ? &win->custom_tooltip_hwnd : &win->tooltip_hwnd;
+  if (!*slot) {
+    *slot = CreateWindowExW(
+        WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
+        WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT,
+        CW_USEDEFAULT, CW_USEDEFAULT, win->hwnd, NULL, GetModuleHandleW(NULL),
+        NULL);
+    if (*slot) {
+      if (custom) {
+        gui_load_uxtheme();
+        if (g_pfn_set_window_theme) {
+          g_pfn_set_window_theme(*slot, L"", L"");
+        }
+      }
+      SendMessageW(*slot, TTM_SETMAXTIPWIDTH, 0, 320);
+    }
+  }
+  return *slot;
+}
+
+static void gui_sync_widget_tooltip(MylangGuiWindow* win, GuiWidget* w) {
+  if (!win || !w || !win->hwnd || !w->hwnd) return;
+  if (!w->tooltip || !w->tooltip[0]) {
+    if (w->has_tooltip) {
+      HWND old_tt =
+          w->tip_in_custom ? win->custom_tooltip_hwnd : win->tooltip_hwnd;
+      gui_tooltip_del_from(win, old_tt, w->hwnd);
       w->has_tooltip = 0;
+      w->tip_in_custom = 0;
     }
     return;
   }
@@ -3162,17 +3322,15 @@ void mylang_gui_widget_set_tooltip(void* wp, int32_t id, const char* text) {
       SetWindowLongPtrW(w->hwnd, GWL_STYLE, st | SS_NOTIFY);
     }
   }
-  if (!win->tooltip_hwnd) {
-    win->tooltip_hwnd = CreateWindowExW(
-        WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
-        WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT,
-        CW_USEDEFAULT, CW_USEDEFAULT, win->hwnd, NULL, GetModuleHandleW(NULL),
-        NULL);
-    if (win->tooltip_hwnd) {
-      SendMessageW(win->tooltip_hwnd, TTM_SETMAXTIPWIDTH, 0, 320);
-    }
+  int want_custom = (w->has_tip_fg || w->has_tip_bg) ? 1 : 0;
+  if (w->has_tooltip && w->tip_in_custom != want_custom) {
+    HWND old_tt =
+        w->tip_in_custom ? win->custom_tooltip_hwnd : win->tooltip_hwnd;
+    gui_tooltip_del_from(win, old_tt, w->hwnd);
+    w->has_tooltip = 0;
   }
-  if (!win->tooltip_hwnd) return;
+  HWND tt = gui_ensure_tooltip(win, want_custom);
+  if (!tt) return;
   wchar_t* wt = gui_utf8_to_wide(w->tooltip);
   TOOLINFOW ti;
   memset(&ti, 0, sizeof(ti));
@@ -3182,20 +3340,33 @@ void mylang_gui_widget_set_tooltip(void* wp, int32_t id, const char* text) {
   ti.uId = (UINT_PTR)w->hwnd;
   ti.lpszText = wt;
   if (w->has_tooltip) {
-    SendMessageW(win->tooltip_hwnd, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti);
+    SendMessageW(tt, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti);
   } else {
-    if (SendMessageW(win->tooltip_hwnd, TTM_ADDTOOLW, 0, (LPARAM)&ti)) {
+    if (SendMessageW(tt, TTM_ADDTOOLW, 0, (LPARAM)&ti)) {
       win->tooltip_cbsize = ti.cbSize;
       w->has_tooltip = 1;
+      w->tip_in_custom = want_custom;
     } else if (ti.cbSize == (UINT)sizeof(ti)) {
       ti.cbSize = (UINT)(sizeof(ti) - sizeof(void*));
-      if (SendMessageW(win->tooltip_hwnd, TTM_ADDTOOLW, 0, (LPARAM)&ti)) {
+      if (SendMessageW(tt, TTM_ADDTOOLW, 0, (LPARAM)&ti)) {
         win->tooltip_cbsize = ti.cbSize;
         w->has_tooltip = 1;
+        w->tip_in_custom = want_custom;
       }
     }
   }
   mylang_free(wt);
+}
+#endif
+
+void mylang_gui_widget_set_tooltip(void* wp, int32_t id, const char* text) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* w = gui_find_widget(win, id);
+  if (!win || !w) return;
+  mylang_free(w->tooltip);
+  w->tooltip = gui_strdup(text ? text : "");
+#ifdef _WIN32
+  gui_sync_widget_tooltip(win, w);
 #endif
 }
 
@@ -3206,8 +3377,9 @@ char* mylang_gui_widget_get_tooltip(void* wp, int32_t id) {
 
 void mylang_gui_widget_set_tooltip_colors(void* wp, int32_t id, const char* fg,
                                           const char* bg) {
-  GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
-  if (!w) return;
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* w = gui_find_widget(win, id);
+  if (!win || !w) return;
   uint32_t rgb = 0;
   if (gui_parse_color(fg, &rgb)) {
     w->has_tip_fg = 1;
@@ -3223,6 +3395,9 @@ void mylang_gui_widget_set_tooltip_colors(void* wp, int32_t id, const char* fg,
     w->has_tip_bg = 0;
     w->tip_bg_rgb = 0;
   }
+#ifdef _WIN32
+  gui_sync_widget_tooltip(win, w);
+#endif
 }
 
 char* mylang_gui_widget_get_tooltip_fg(void* wp, int32_t id) {
@@ -3744,8 +3919,11 @@ int32_t mylang_gui_poll_event(void* wp) {
           for (int32_t i = 0; i < win->sc_len; ++i) {
             GuiShortcut* sc = &win->shortcuts[i];
             if (sc->active && sc->mods == cur_mods && sc->vk == cur_vk) {
-              gui_ev_push(win, sc->id);
-              matched = 1;
+              GuiMenuItem* mi = gui_find_menu_item(win, sc->id);
+              if (!mi || mi->enabled) {
+                gui_ev_push(win, sc->id);
+                matched = 1;
+              }
               break;
             }
           }
@@ -3805,6 +3983,7 @@ void mylang_gui_window_free(void* wp) {
     win->hwnd = NULL;
     win->status_hwnd = NULL;
     win->tooltip_hwnd = NULL;
+    win->custom_tooltip_hwnd = NULL;
   }
   if (win->font && win->font_owned) {
     DeleteObject(win->font);
@@ -3848,6 +4027,10 @@ void mylang_gui_window_free(void* wp) {
   for (int32_t i = 0; i < win->m_len; ++i) {
     mylang_free(win->menus[i].title);
   }
+  for (int32_t i = 0; i < win->mi_len; ++i) {
+    mylang_free(win->menu_items[i].label);
+  }
+  mylang_free(win->menu_items);
   gui_clear_drop_files(win);
   mylang_free(win->drop_files);
   mylang_free(win->headless_clip);

@@ -1,4 +1,4 @@
-# Master-detail Project Explorer showcasing lib.gui Splitter, TreeView, TabControl, GroupBox & Grid (v0.40.0).
+# Master-detail Project Explorer showcasing lib.gui Splitter, TreeView, TabControl, GroupBox & Grid (v0.41.0).
 # Exercises: TreeView (Explorer theme, hierarchy, expand/collapse, add/remove nodes),
 # TabControl (3 pages with automatic visibility + stretch relayout inside a flex row),
 # Grid (Explorer theme, numeric-aware sorting + native header arrows, cell get/set),
@@ -294,6 +294,18 @@ def main() -> int
     end
     refresh_status()
   end, shortcut: "Ctrl+Shift+V")
+  let auto_expand_drop = [true]
+  let m_auto_exp = [0]
+  m_auto_exp[0] = win.add_menu_item(grid_menu, "Auto-Expand on Drop", fn() -> void
+    auto_expand_drop[0] = not auto_expand_drop[0]
+    win.set_menu_item_checked(m_auto_exp[0], auto_expand_drop[0])
+    if auto_expand_drop[0]
+      last_msg[0] = "Auto-expand on drop: ON"
+    else
+      last_msg[0] = "Auto-expand on drop: OFF"
+    end
+    refresh_status()
+  end, checked: true)
   win.add_menu_separator(grid_menu)
   let _m_clr = win.add_menu_item(grid_menu, "Clear Grid Rows", fn() -> void
     grid.clear_items()
@@ -574,7 +586,9 @@ def main() -> int
       let r = grid.add_row([bname, kind_s, "-", "Imported"])
       grid.set_selected(r)
     end
-    tree.expand(parent_id, true)
+    if auto_expand_drop[0]
+      tree.expand(parent_id, true)
+    end
     refresh_inspector()
     if files.len() == 1
       last_msg[0] = f"Dropped file: {first_name}"
