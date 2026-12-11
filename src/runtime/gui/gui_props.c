@@ -793,6 +793,10 @@ void mylang_gui_window_free(void* wp) {
     }
 #endif
     mylang_free(gw->text);
+    if (gw->canvas_state) {
+      gui_canvas_free(gw->canvas_state);
+      gw->canvas_state = NULL;
+    }
     mylang_free(gw->tooltip);
     for (int32_t j = 0; j < gw->item_len; ++j) {
       mylang_free(gw->items[j]);

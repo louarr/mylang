@@ -56,6 +56,14 @@ void* mylang_gui_window_new(const char* title, int32_t width, int32_t height,
       scwc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
       scwc.lpszClassName = L"MylangScrollPane";
       RegisterClassW(&scwc);
+      WNDCLASSW cwc;
+      memset(&cwc, 0, sizeof(cwc));
+      cwc.lpfnWndProc = mylang_gui_canvas_wndproc;
+      cwc.hInstance = hinst;
+      cwc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
+      cwc.hbrBackground = NULL;
+      cwc.lpszClassName = L"MylangCanvas";
+      RegisterClassW(&cwc);
       g_gui_class_registered = 1;
     }
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX |

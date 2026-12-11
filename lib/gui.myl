@@ -155,6 +155,28 @@ extern def clipboard_clear as "mylang_gui_clipboard_clear"() -> void
 extern def raw_win_clipboard_set as "mylang_gui_window_clipboard_set"(win: ptr, text: str) -> bool
 extern def raw_win_clipboard_get as "mylang_gui_window_clipboard_get"(win: ptr) -> str
 extern def raw_win_clipboard_clear as "mylang_gui_window_clipboard_clear"(win: ptr) -> void
+extern def raw_add_canvas as "mylang_gui_add_canvas"(win: ptr, bg: str, x: int, y: int, w: int, h: int) -> int
+extern def raw_canvas_clear as "mylang_gui_canvas_clear"(win: ptr, id: int, bg: str) -> void
+extern def raw_canvas_count as "mylang_gui_canvas_count"(win: ptr, id: int) -> int
+extern def raw_canvas_mouse_x as "mylang_gui_canvas_mouse_x"(win: ptr, id: int) -> int
+extern def raw_canvas_mouse_y as "mylang_gui_canvas_mouse_y"(win: ptr, id: int) -> int
+extern def raw_canvas_save as "mylang_gui_canvas_save"(win: ptr, id: int) -> void
+extern def raw_canvas_restore as "mylang_gui_canvas_restore"(win: ptr, id: int) -> void
+extern def raw_canvas_reset_transform as "mylang_gui_canvas_reset_transform"(win: ptr, id: int) -> void
+extern def raw_canvas_translate as "mylang_gui_canvas_translate"(win: ptr, id: int, dx: float, dy: float) -> void
+extern def raw_canvas_scale as "mylang_gui_canvas_scale"(win: ptr, id: int, sx: float, sy: float) -> void
+extern def raw_canvas_rotate as "mylang_gui_canvas_rotate"(win: ptr, id: int, deg: float) -> void
+extern def raw_canvas_point as "mylang_gui_canvas_point"(win: ptr, id: int, x: float, y: float, color: str, size: float) -> void
+extern def raw_canvas_line as "mylang_gui_canvas_line"(win: ptr, id: int, x1: float, y1: float, x2: float, y2: float, color: str, width: float) -> void
+extern def raw_canvas_rect as "mylang_gui_canvas_rect"(win: ptr, id: int, x: float, y: float, w: float, h: float, color: str, fill: str, width: float) -> void
+extern def raw_canvas_ellipse as "mylang_gui_canvas_ellipse"(win: ptr, id: int, cx: float, cy: float, rx: float, ry: float, color: str, fill: str, width: float) -> void
+extern def raw_canvas_pts_begin as "mylang_gui_canvas_pts_begin"(win: ptr, id: int) -> void
+extern def raw_canvas_pts_push as "mylang_gui_canvas_pts_push"(win: ptr, id: int, x: float, y: float) -> void
+extern def raw_canvas_polyline as "mylang_gui_canvas_polyline"(win: ptr, id: int, color: str, width: float) -> void
+extern def raw_canvas_polygon as "mylang_gui_canvas_polygon"(win: ptr, id: int, color: str, fill: str, width: float) -> void
+extern def raw_canvas_quad as "mylang_gui_canvas_quad"(win: ptr, id: int, x0: float, y0: float, cx: float, cy: float, x1: float, y1: float, color: str, width: float) -> void
+extern def raw_canvas_bezier as "mylang_gui_canvas_bezier"(win: ptr, id: int, x0: float, y0: float, cx1: float, cy1: float, cx2: float, cy2: float, x1: float, y1: float, color: str, width: float) -> void
+extern def raw_canvas_text as "mylang_gui_canvas_text"(win: ptr, id: int, x: float, y: float, text: str, color: str, size: int, bold: bool, italic: bool) -> void
 
 struct FontChoice
   family: str
@@ -751,6 +773,26 @@ def Window.date_picker(
   return Widget(self.handle, id)
 end
 
+def Window.canvas(
+  self,
+  width: int = 360,
+  height: int = 240,
+  bg: str = "#FFFFFF",
+  x: int = -1,
+  y: int = -1,
+  stretch: bool = false,
+  stretch_h: bool = false,
+) -> Widget
+  let id = raw_add_canvas(self.handle, bg, x, y, width, height)
+  if stretch
+    raw_set_stretch(self.handle, id, true)
+  end
+  if stretch_h
+    raw_set_stretch_h(self.handle, id, true)
+  end
+  return Widget(self.handle, id)
+end
+
 def Window.tabs(
   self,
   items: [str],
@@ -1175,4 +1217,100 @@ end
 
 def Widget.scroll_content_height(self) -> int
   return raw_scroll_content_height(self.win, self.id)
+end
+
+def Widget.clear(self, bg: str = "") -> void
+  raw_canvas_clear(self.win, self.id, bg)
+end
+
+def Widget.canvas_count(self) -> int
+  return raw_canvas_count(self.win, self.id)
+end
+
+def Widget.mouse_x(self) -> int
+  return raw_canvas_mouse_x(self.win, self.id)
+end
+
+def Widget.mouse_y(self) -> int
+  return raw_canvas_mouse_y(self.win, self.id)
+end
+
+def Widget.save(self) -> void
+  raw_canvas_save(self.win, self.id)
+end
+
+def Widget.restore(self) -> void
+  raw_canvas_restore(self.win, self.id)
+end
+
+def Widget.reset_transform(self) -> void
+  raw_canvas_reset_transform(self.win, self.id)
+end
+
+def Widget.translate(self, dx: float, dy: float) -> void
+  raw_canvas_translate(self.win, self.id, dx, dy)
+end
+
+def Widget.scale(self, sx: float, sy: float) -> void
+  raw_canvas_scale(self.win, self.id, sx, sy)
+end
+
+def Widget.rotate(self, deg: float) -> void
+  raw_canvas_rotate(self.win, self.id, deg)
+end
+
+def Widget.draw_point(self, x: float, y: float, color: str = "#000000", size: float = 3.0) -> void
+  raw_canvas_point(self.win, self.id, x, y, color, size)
+end
+
+def Widget.draw_line(self, x1: float, y1: float, x2: float, y2: float, color: str = "#000000", width: float = 1.0) -> void
+  raw_canvas_line(self.win, self.id, x1, y1, x2, y2, color, width)
+end
+
+def Widget.draw_rect(self, x: float, y: float, w: float, h: float, color: str = "#000000", fill: str = "", width: float = 1.0) -> void
+  raw_canvas_rect(self.win, self.id, x, y, w, h, color, fill, width)
+end
+
+def Widget.draw_ellipse(self, cx: float, cy: float, rx: float, ry: float, color: str = "#000000", fill: str = "", width: float = 1.0) -> void
+  raw_canvas_ellipse(self.win, self.id, cx, cy, rx, ry, color, fill, width)
+end
+
+def Widget.draw_polyline(self, xs: [float], ys: [float], color: str = "#000000", width: float = 1.0) -> void
+  let n = xs.len()
+  if ys.len() < n
+    n = ys.len()
+  end
+  raw_canvas_pts_begin(self.win, self.id)
+  let i = 0
+  while i < n
+    raw_canvas_pts_push(self.win, self.id, xs[i], ys[i])
+    i = i + 1
+  end
+  raw_canvas_polyline(self.win, self.id, color, width)
+end
+
+def Widget.draw_polygon(self, xs: [float], ys: [float], color: str = "#000000", fill: str = "", width: float = 1.0) -> void
+  let n = xs.len()
+  if ys.len() < n
+    n = ys.len()
+  end
+  raw_canvas_pts_begin(self.win, self.id)
+  let i = 0
+  while i < n
+    raw_canvas_pts_push(self.win, self.id, xs[i], ys[i])
+    i = i + 1
+  end
+  raw_canvas_polygon(self.win, self.id, color, fill, width)
+end
+
+def Widget.draw_quad(self, x0: float, y0: float, cx: float, cy: float, x1: float, y1: float, color: str = "#000000", width: float = 1.0) -> void
+  raw_canvas_quad(self.win, self.id, x0, y0, cx, cy, x1, y1, color, width)
+end
+
+def Widget.draw_bezier(self, x0: float, y0: float, cx1: float, cy1: float, cx2: float, cy2: float, x1: float, y1: float, color: str = "#000000", width: float = 1.0) -> void
+  raw_canvas_bezier(self.win, self.id, x0, y0, cx1, cy1, cx2, cy2, x1, y1, color, width)
+end
+
+def Widget.draw_text(self, x: float, y: float, text: str, color: str = "#000000", size: int = 12, bold: bool = false, italic: bool = false) -> void
+  raw_canvas_text(self.win, self.id, x, y, text, color, size, bold, italic)
 end

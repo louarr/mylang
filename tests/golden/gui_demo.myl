@@ -215,6 +215,27 @@ def main() -> int
   rec_tabs.set_selected(1)
   let rec_v1 = rec_p0.is_visible()
 
+  # Verify 2D Canvas widget: primitives, curves, text, transforms, count & clear
+  let cv = win.canvas(width: 240, height: 160, bg: "#FFFFFF")
+  cv.draw_point(10.0, 20.0, color: "#E11D48", size: 4.0)
+  cv.draw_line(0.0, 0.0, 100.0, 50.0, color: "#0067C0", width: 2.0)
+  cv.draw_rect(10.0, 10.0, 60.0, 40.0, color: "#1E293B", fill: "#DBEAFE", width: 1.5)
+  cv.draw_ellipse(120.0, 80.0, 30.0, 20.0, color: "#059669", fill: "#D1FAE5", width: 2.0)
+  cv.draw_polyline([10.0, 30.0, 50.0], [100.0, 80.0, 110.0], color: "#7C3AED", width: 2.0)
+  cv.draw_polygon([160.0, 190.0, 175.0], [30.0, 30.0, 60.0], color: "#D97706", fill: "#FEF3C7", width: 1.5)
+  cv.draw_quad(10.0, 130.0, 60.0, 90.0, 110.0, 130.0, color: "#0284C7", width: 2.0)
+  cv.draw_bezier(120.0, 130.0, 145.0, 90.0, 185.0, 150.0, 210.0, 110.0, color: "#DB2777", width: 2.0)
+  cv.save()
+  cv.translate(100.0, 50.0)
+  cv.scale(1.5, 1.5)
+  cv.rotate(45.0)
+  cv.draw_text(0.0, 0.0, "Hello", color: "#111827", size: 12, bold: true, italic: true)
+  cv.restore()
+  cv.reset_transform()
+  let cv_before = cv.canvas_count()
+  cv.clear(bg: "#F8FAFC")
+  let cv_after = cv.canvas_count()
+
   let ticks = [0]
   let tid = win.set_interval(250, fn() -> void
     ticks[0] = ticks[0] + 1
@@ -305,7 +326,7 @@ def main() -> int
   win.request_close()
   win.request_close()
   win.run()
-  print(f"after_reset={lbl.text()} clicks={clicks[0]} en={en_before}->{en_after} dp={dp_init}->{dp_after}({dp_hits[0]}) pick={pc_headless == ""}/{pf_headless.ok} rec={rec_v0}->{rec_v1} close_attempts={close_attempts[0]}")
+  print(f"after_reset={lbl.text()} clicks={clicks[0]} en={en_before}->{en_after} dp={dp_init}->{dp_after}({dp_hits[0]}) pick={pc_headless == ""}/{pf_headless.ok} rec={rec_v0}->{rec_v1} cv={cv_before}->{cv_after} close_attempts={close_attempts[0]}")
 
   return 0
 end

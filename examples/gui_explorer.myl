@@ -66,7 +66,7 @@ def main() -> int
   win.begin_pane(split, 1)
   let grid_lbl = win.label("Workspace View", width: 528, height: 22, stretch: true, size: 10, bold: true, color: "accent")
   let tabs = win.tabs(
-    items: ["Files Grid", "Inspector", "Notes", "Scroll"],
+    items: ["Files Grid", "Inspector", "Notes", "Scroll", "Canvas"],
     selected: 0,
     width: 528,
     height: 420,
@@ -149,6 +149,16 @@ def main() -> int
   let _sc_end_lbl = win.label("End of scrollable panel", width: 220, height: 26, stretch: true, color: "muted", italic: true)
   win.end_row()
   win.end_scroll()
+  win.end_tab()
+
+  # --- Tab 4: 2D Vector Canvas Demo ---
+  win.begin_tab(tabs, 4)
+  win.begin_row(gap: 8)
+  let cv_reset_btn = win.button(text: "Reset Scene", width: 96, height: 26)
+  let cv_clear_btn = win.button(text: "Clear", width: 68, height: 26)
+  let cv_info_lbl = win.label("Click canvas to plot points (supports transforms & curves)", width: 320, height: 26, stretch: true, color: "muted")
+  win.end_row()
+  let canvas = win.canvas(width: 506, height: 342, bg: "#FAFAFC", stretch: true, stretch_h: true)
   win.end_tab()
 
   # Populate project tree
@@ -355,6 +365,76 @@ def main() -> int
   end)
   let _sc_t4 = win.add_shortcut("Ctrl+4", fn() -> void
     tabs.set_selected(3, fire: true)
+  end)
+  let _sc_t5 = win.add_shortcut("Ctrl+5", fn() -> void
+    tabs.set_selected(4, fire: true)
+  end)
+  let draw_canvas_scene = fn() -> void
+    canvas.clear(bg: "#FAFAFC")
+    # Subtle coordinate grid
+    let gx = 40.0
+    while gx < 480.0
+      canvas.draw_line(gx, 0.0, gx, 340.0, color: "#E5E7EB", width: 1.0)
+      gx = gx + 40.0
+    end
+    let gy = 40.0
+    while gy < 340.0
+      canvas.draw_line(0.0, gy, 500.0, gy, color: "#E5E7EB", width: 1.0)
+      gy = gy + 40.0
+    end
+    # Title text
+    canvas.draw_text(16.0, 10.0, "mylang 2D Canvas — Primitives, Curves & Transforms", color: "#0F172A", size: 12, bold: true)
+    # Filled & stroked rectangle + ellipse
+    canvas.draw_rect(20.0, 44.0, 110.0, 66.0, color: "#0067C0", fill: "#DBEAFE", width: 2.0)
+    canvas.draw_text(30.0, 68.0, "Rect", color: "#1E3A8A", size: 10, bold: true)
+    canvas.draw_ellipse(215.0, 77.0, 52.0, 32.0, color: "#059669", fill: "#D1FAE5", width: 2.0)
+    canvas.draw_text(192.0, 68.0, "Ellipse", color: "#065F46", size: 10, bold: true)
+    # Filled polygon (pentagon)
+    canvas.draw_polygon([330.0, 368.0, 354.0, 306.0, 292.0], [42.0, 68.0, 110.0, 110.0, 68.0], color: "#D97706", fill: "#FEF3C7", width: 2.0)
+    canvas.draw_text(304.0, 72.0, "Polygon", color: "#92400E", size: 9, bold: true)
+    # Transformed rotated & scaled badge
+    canvas.save()
+    canvas.translate(430.0, 90.0)
+    canvas.rotate(22.0)
+    canvas.scale(1.05, 0.95)
+    canvas.draw_rect(-42.0, -24.0, 84.0, 48.0, color: "#7C3AED", fill: "#EDE9FE", width: 2.0)
+    canvas.draw_text(-34.0, -8.0, "Rotated", color: "#5B21B6", size: 10, bold: true, italic: true)
+    canvas.restore()
+    # Polyline
+    canvas.draw_polyline([24.0, 64.0, 104.0, 144.0, 184.0], [180.0, 142.0, 192.0, 148.0, 176.0], color: "#0284C7", width: 2.5)
+    canvas.draw_text(24.0, 198.0, "Polyline", color: "#0369A1", size: 9)
+    # Quadratic & Cubic Bezier curves
+    canvas.draw_quad(210.0, 190.0, 275.0, 122.0, 340.0, 190.0, color: "#EA580C", width: 2.5)
+    canvas.draw_text(236.0, 198.0, "Quad Curve", color: "#C2410C", size: 9)
+    canvas.draw_bezier(360.0, 186.0, 395.0, 118.0, 445.0, 226.0, 485.0, 146.0, color: "#DB2777", width: 2.5)
+    canvas.draw_text(382.0, 198.0, "Cubic Bezier", color: "#BE185D", size: 9)
+    # Points showcase
+    canvas.draw_point(40.0, 255.0, color: "#EF4444", size: 5.0)
+    canvas.draw_point(70.0, 255.0, color: "#F59E0B", size: 7.0)
+    canvas.draw_point(105.0, 255.0, color: "#10B981", size: 9.0)
+    canvas.draw_point(145.0, 255.0, color: "#3B82F6", size: 11.0)
+    canvas.draw_text(170.0, 246.0, "Points (5..11px) — click anywhere to plot", color: "#475569", size: 9, italic: true)
+  end
+  draw_canvas_scene()
+  win.on_click(cv_reset_btn, fn() -> void
+    draw_canvas_scene()
+    cv_info_lbl.set_text(f"Scene reset ({canvas.canvas_count()} commands)")
+    last_msg[0] = "Reset 2D canvas demo scene"
+    refresh_status()
+  end)
+  win.on_click(cv_clear_btn, fn() -> void
+    canvas.clear(bg: "#FAFAFC")
+    cv_info_lbl.set_text("Canvas cleared — click anywhere to plot points")
+    last_msg[0] = "Cleared 2D canvas"
+    refresh_status()
+  end)
+  win.on_click(canvas, fn() -> void
+    let mx = canvas.mouse_x()
+    let my = canvas.mouse_y()
+    canvas.draw_point(float(mx), float(my), color: "#E11D48", size: 7.0)
+    cv_info_lbl.set_text(f"Plotted point at ({mx}, {my}) — {canvas.canvas_count()} commands")
+    last_msg[0] = f"Canvas click at ({mx}, {my})"
+    refresh_status()
   end)
   win.on_click(sc_top_btn, fn() -> void
     scroll_pane.set_scroll_y(0)

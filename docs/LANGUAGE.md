@@ -559,6 +559,14 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.46.0
+
+- Added native 2D **Canvas** control (`GUI_W_CANVAS = 19`) to `lib.gui` (`src/runtime/gui/gui_canvas.c`, `lib/gui.myl`):
+  - `Window.canvas(width, height, bg, x, y, stretch, stretch_h) -> Widget` with double-buffered Win32 `MylangCanvas` GDI rendering, DPI-aware scaling, and interactive click coordinates (`on_click`, `Widget.mouse_x()`, `Widget.mouse_y()`)
+  - Drawing primitives with custom stroke/fill colors (`"#RRGGBB"` or presets) and widths/sizes: `draw_point`, `draw_line`, `draw_polyline`, `draw_rect`, `draw_ellipse`, `draw_polygon`, `draw_quad` (quadratic Bézier), `draw_bezier` (cubic Bézier), and `draw_text` (with `size`, `bold`, `italic`, rotated via `lfEscapement`), plus `clear(bg)` and `canvas_count()`
+  - 2D affine coordinate transform stack (up to 32 levels): `save()`, `restore()`, `reset_transform()`, `translate(dx, dy)`, `scale(sx, sy)`, and `rotate(deg)`
+- Added a 5th **Canvas** tab (`Ctrl+5`) to `examples/gui_explorer.myl` showcasing all primitives, curves, transforms, and click-to-plot interactivity, and expanded `tests/golden/gui_demo.myl` with headless canvas assertions
+
 ### 0.45.0
 
 - Added native **Color Picker**, **Font Picker**, and **Date Picker** to `lib.gui` (`lib/gui.myl`, `src/runtime/gui/`):
