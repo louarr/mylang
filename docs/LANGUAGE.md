@@ -559,6 +559,10 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.24.0
+
+- Named arguments (`name: expr`) for functions, methods (`self` bound automatically), struct constructors, generic functions/structs, and first-class lambdas, with positional-before-named mixing, compile-time unknown/duplicate/missing parameter checks, and multiline call argument lists (`examples/named_args_demo.myl`, `examples/bad_named_arg.myl`)
+
 ### 0.23.0
 
 - RFC 4180 CSV/TSV parser and serializer `lib.csv` (`examples/lib/csv.myl`, `src/runtime/mylang_csv.c`): `parse`, `parse_with`, `parse_tsv`, `parse_file`, `parse_file_with`, `new_doc`, `new_doc_with`, `CsvResult` (`Ok`/`Err`), and `CsvDoc` (`.rows`, `.cols`, `.get`, `.row`, `.headers`, `.row_map`, `.add_row`, `.stringify`, `.free`)

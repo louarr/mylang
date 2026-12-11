@@ -141,6 +141,7 @@ class Infer {
     if (t->kind == TypeKind::Func) {
       auto out = Type::make(TypeKind::Func);
       for (auto& p : t->params) out->params.push_back(resolve(p));
+      out->param_names = t->param_names;
       out->ret = resolve(t->ret);
       out->is_variadic = t->is_variadic;
       out->is_dyn = t->is_dyn;
@@ -461,6 +462,7 @@ class Infer {
         unify(pt, exp->params[i], lam->line);
       }
       ft->params.push_back(pt);
+      ft->param_names.push_back(lam->params[i].name);
     }
     ft->ret = lam->ret_ann ? resolve_ann(lam->ret_ann.get(), lam->line) : fresh();
     if (exp && exp->kind == TypeKind::Func) {
@@ -717,7 +719,55 @@ class Infer {
       return resolve(st->variant_fields[ok_idx][0]);
     }
     if (auto* c = dynamic_cast<Call*>(e)) {
+      auto reject_named = [&](const std::string& what) {
+        if (!c->arg_names.empty())
+          type_error(c->line, "named arguments are not supported for " + what);
+      };
+      auto resolve_named = [&](const std::vector<std::string>& names,
+                               size_t skip_prefix, const std::string& what) {
+        if (c->arg_names.empty()) return;
+        if (names.size() < skip_prefix)
+          type_error(c->line, "named arguments are not supported for " + what);
+        size_t n = names.size() - skip_prefix;
+        std::vector<ExprPtr> ordered(n);
+        std::vector<bool> filled(n, false);
+        for (size_t i = 0; i < c->args.size(); ++i) {
+          const std::string& an = c->arg_names[i];
+          if (an.empty()) {
+            if (i >= n)
+              type_error(c->line, "too many arguments calling " + what);
+            ordered[i] = std::move(c->args[i]);
+            filled[i] = true;
+          } else {
+            int found = -1;
+            for (size_t j = 0; j < n; ++j) {
+              if (!names[skip_prefix + j].empty() &&
+                  names[skip_prefix + j] == an) {
+                found = static_cast<int>(j);
+                break;
+              }
+            }
+            if (found < 0)
+              type_error(c->line,
+                         "unknown named argument '" + an + "' for " + what);
+            if (filled[found])
+              type_error(c->line, "duplicate argument for parameter '" + an +
+                                      "' in " + what);
+            ordered[found] = std::move(c->args[i]);
+            filled[found] = true;
+          }
+        }
+        for (size_t j = 0; j < n; ++j) {
+          if (!filled[j])
+            type_error(c->line, "missing required argument '" +
+                                    names[skip_prefix + j] + "' for " + what);
+        }
+        c->args = std::move(ordered);
+        c->arg_names.clear();
+      };
       if (auto [et, vidx] = resolve_enum_variant(c->func.get(), c->line); et) {
+        reject_named("enum variant '" + et->enum_name + "." +
+                     et->variant_names[vidx] + "'");
         const auto& vfields = et->variant_fields[vidx];
         if (c->args.size() != vfields.size())
           type_error(c->line,
@@ -736,6 +786,20 @@ class Infer {
         return resolve(et);
       }
       std::string qname = callee_name(c->func.get());
+      if (!c->arg_names.empty()) {
+        static const std::unordered_set<std::string> kBuiltinFns = {
+            "is_null", "null", "ptr_to_str", "str_to_ptr", "ptr_to_int",
+            "int_to_ptr", "ptr_to_usize", "usize_to_ptr", "ptr_add",
+            "load_u8", "load_i32", "load_f64", "load_usize", "load_ptr",
+            "store_u8", "store_i32", "store_f64", "store_usize", "store_ptr",
+            "array_ptr", "bytes_from_ptr", "u8", "sizeof", "addr_of",
+            "fn_ptr", "dlopen", "dlsym", "dlclose", "print", "len", "has",
+            "del", "get", "keys", "values", "cap", "push", "pop", "splice",
+            "splice_mut", "str_bytes", "bytes_to_str", "assert", "str",
+            "int", "i64", "float"};
+        if (kBuiltinFns.count(qname) || find_raw_call_spec(qname))
+          reject_named("builtin '" + qname + "'");
+      }
       if (qname == "is_null") {
         if (c->args.size() != 1)
           type_error(c->line, "is_null expects one argument");
@@ -1245,6 +1309,7 @@ class Infer {
         sit = struct_types.find(cur_mod_prefix + qname);
       if (sit != struct_types.end()) {
         auto st = resolve(sit->second);
+        resolve_named(st->field_names, 0, "struct '" + qname + "'");
         if (c->args.size() != st->fields.size())
           type_error(c->line, "wrong arity constructing '" + qname + "'");
         for (size_t i = 0; i < c->args.size(); ++i) {
@@ -1270,6 +1335,9 @@ class Infer {
           auto bt = resolve(infer_expr(env, fg->base.get()));
           const std::string& m = fg->field;
           if (bt->kind == TypeKind::Array) {
+            if (m == "len" || m == "cap" || m == "push" || m == "pop" ||
+                m == "free")
+              reject_named("builtin method '." + m + "'");
             if (m == "len" || m == "cap") {
               if (!c->args.empty())
                 type_error(c->line, "." + m + "() expects no arguments");
@@ -1302,6 +1370,9 @@ class Infer {
             }
           }
           if (bt->kind == TypeKind::Map) {
+            if (m == "len" || m == "has" || m == "del" || m == "get" ||
+                m == "keys" || m == "values" || m == "free")
+              reject_named("builtin method '." + m + "'");
             if (m == "len") {
               if (!c->args.empty())
                 type_error(c->line, ".len() expects no arguments");
@@ -1382,6 +1453,7 @@ class Infer {
               auto ft = resolve(mit->second);
               if (ft->kind != TypeKind::Func)
                 type_error(c->line, "'" + mkey + "' is not callable");
+              resolve_named(ft->param_names, 1, "method '" + mkey + "'");
               if (ft->params.size() != c->args.size() + 1)
                 type_error(c->line, "wrong arity calling method '" + mkey + "'");
               unify(bt, ft->params[0], c->line);
@@ -1423,6 +1495,12 @@ class Infer {
         if (ft->kind != TypeKind::Func)
           type_error(c->line, "expression of type '" + type_str(ft) +
                                   "' is not callable");
+        if (!c->arg_names.empty()) {
+          if (ft->param_names.size() == ft->params.size())
+            resolve_named(ft->param_names, 0, "function value");
+          else
+            reject_named("function value");
+        }
         if (ft->params.size() != c->args.size())
           type_error(c->line, "wrong arity calling function value");
         for (size_t i = 0; i < c->args.size(); ++i) {
@@ -1448,6 +1526,7 @@ class Infer {
       if (ft->kind != TypeKind::Func)
         type_error(c->line, "'" + qname + "' is not callable");
       if (ft->is_variadic) {
+        reject_named("variadic extern '" + qname + "'");
         if (c->args.size() < ft->params.size())
           type_error(c->line, "too few arguments calling '" + qname + "'");
         for (size_t i = 0; i < ft->params.size(); ++i) {
@@ -1471,6 +1550,7 @@ class Infer {
         }
         return resolve(ft->ret);
       }
+      resolve_named(ft->param_names, 0, "'" + qname + "'");
       if (ft->params.size() != c->args.size())
         type_error(c->line, "wrong arity calling '" + qname + "'");
       for (size_t i = 0; i < c->args.size(); ++i) {
@@ -2099,7 +2179,10 @@ TypedProgram typecheck(Program& program) {
       if (!ffi_extern_ret_type(ret_t))
         type_error(fn.line, "extern def '" + fn.name +
                                  "' return type must be int, usize, float, bool, str, ptr, or void");
-      if (fn.is_dyn) ft->params.push_back(Type::make(TypeKind::Ptr));
+      if (fn.is_dyn) {
+        ft->params.push_back(Type::make(TypeKind::Ptr));
+        ft->param_names.push_back("");
+      }
       for (auto& pd : fn.params) {
         if (!pd.ann)
           type_error(fn.line, "extern def '" + fn.name +
@@ -2110,6 +2193,7 @@ TypedProgram typecheck(Program& program) {
           type_error(fn.line, "extern def '" + fn.name +
                                   "' parameters must be int, usize, float, bool, str, or ptr");
         ft->params.push_back(pt);
+        ft->param_names.push_back(pd.name);
       }
       if (!fn.is_dyn) {
         std::string sym = fn.abi_name.empty() ? fn.name : fn.abi_name;
@@ -2155,6 +2239,7 @@ TypedProgram typecheck(Program& program) {
         ft->params.push_back(infer.resolve_ann(pd.ann.get(), fn.line));
       else
         ft->params.push_back(infer.fresh());
+      ft->param_names.push_back(pd.name);
     }
     if (fn.ret_ann)
       ft->ret = infer.resolve_ann(fn.ret_ann.get(), fn.line);

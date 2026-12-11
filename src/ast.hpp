@@ -53,6 +53,7 @@ struct BinOp : Expr {
 struct Call : Expr {
   ExprPtr func;
   std::vector<ExprPtr> args;
+  std::vector<std::string> arg_names;  // empty if all positional; else parallel to args
 };
 struct Index : Expr {
   ExprPtr base;

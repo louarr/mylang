@@ -833,13 +833,30 @@ class Parser {
         auto c = std::make_unique<Call>();
         c->line = e->line;
         c->func = std::move(e);
+        skip_nl();
+        bool seen_named = false;
         if (!check(TokKind::RParen)) {
           while (true) {
+            skip_nl();
+            std::string aname;
+            if (check(TokKind::Ident) && pos_ + 1 < tokens_.size() &&
+                tokens_[pos_ + 1].kind == TokKind::Colon) {
+              aname = advance().value;
+              advance();  // consume ':'
+              seen_named = true;
+            } else if (seen_named) {
+              diag::fail(cur().line, cur().col,
+                         "positional argument cannot follow a named argument");
+            }
             c->args.push_back(parse_expr());
+            c->arg_names.push_back(std::move(aname));
+            skip_nl();
             if (!match(TokKind::Comma)) break;
+            skip_nl();
             if (check(TokKind::RParen)) break;  // trailing comma
           }
         }
+        if (!seen_named) c->arg_names.clear();
         expect(TokKind::RParen, "expected ')'");
         e = std::move(c);
       } else if (check(TokKind::LBracket)) {

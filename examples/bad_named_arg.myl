@@ -1,0 +1,7 @@
+def add(a: int, b: int) -> int
+  return a + b
+end
+
+def main() -> int
+  return add(a: 1, c: 2)
+end

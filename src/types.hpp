@@ -36,6 +36,7 @@ struct Type {
   std::vector<std::string> variant_names;     // Enum
   std::vector<std::vector<std::shared_ptr<Type>>> variant_fields;  // Enum
   std::vector<std::shared_ptr<Type>> params;  // Func
+  std::vector<std::string> param_names;       // Func (optional parameter names)
   std::shared_ptr<Type> ret;                  // Func
   bool is_variadic = false;                   // Func (extern only)
   bool is_dyn = false;                        // Func (extern dyn def)

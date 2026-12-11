@@ -1,0 +1,58 @@
+# Named arguments & multiline call syntax demo
+
+struct Button
+  label: str
+  x: int
+  y: int
+  width: int
+  height: int
+end
+
+struct Pair[A, B]
+  first: A
+  second: B
+end
+
+def Button.describe(self, prefix: str, sep: str) -> str
+  return f"{prefix}{sep}{self.label}@{self.x},{self.y}({self.width}x{self.height})"
+end
+
+def format_rect(x: int, y: int, w: int, h: int) -> str
+  return f"({x},{y}) {w}x{h}"
+end
+
+def make_pair[T, U](first: T, second: U) -> Pair[T, U]
+  return Pair[T, U](second: second, first: first)
+end
+
+def main() -> int
+  # 1. Function call: all named, out of order
+  print(format_rect(h: 40, w: 120, y: 15, x: 10))
+
+  # 2. Mixed positional + named
+  print(format_rect(5, 8, h: 32, w: 96))
+
+  # 3. Multiline struct constructor with named fields & trailing comma
+  let btn = Button(
+    height: 36,
+    width: 140,
+    label: "Save",
+    y: 24,
+    x: 12,
+  )
+
+  # 4. Method call with named arguments (self bound automatically)
+  print(btn.describe(sep: ": ", prefix: "UI"))
+
+  # 5. Generic function + generic struct with named arguments
+  let p = make_pair[str, int](second: 42, first: "answer")
+  print(f"{p.first}={p.second}")
+
+  # 6. First-class lambda called with named arguments
+  let sub = fn(a: int, b: int) -> int
+    return a - b
+  end
+  print(f"sub={sub(b: 3, a: 10)}")
+
+  return 0
+end

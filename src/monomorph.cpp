@@ -286,6 +286,7 @@ class Monomorphizer {
       r->line = c->line;
       r->func = clone_expr(c->func.get(), subst);
       for (const auto& a : c->args) r->args.push_back(clone_expr(a.get(), subst));
+      r->arg_names = c->arg_names;
       return r;
     }
     if (auto* gi = dynamic_cast<const GenericInst*>(e)) {

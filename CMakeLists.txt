@@ -110,6 +110,7 @@ mylang_golden(log_demo examples/log_demo.myl tests/golden/log_demo.out)
 mylang_golden(crypto_demo examples/crypto_demo.myl tests/golden/crypto_demo.out)
 mylang_golden(test_demo examples/test_demo.myl tests/golden/test_demo.out)
 mylang_golden(csv_demo examples/csv_demo.myl tests/golden/csv_demo.out)
+mylang_golden(named_args_demo examples/named_args_demo.myl tests/golden/named_args_demo.out)
 if(WIN32)
   mylang_golden(ffi_kernel32 examples/ffi_kernel32.myl tests/golden/ffi_kernel32.out)
   mylang_golden(ffi_win32_window examples/ffi_win32_window.myl tests/golden/ffi_win32_window.out)
@@ -221,6 +222,12 @@ add_test(
   COMMAND ${MYLANG_EXPECT_FAIL_CARET}
           $<TARGET_FILE:mylangc>
           ${CMAKE_SOURCE_DIR}/examples/bad_closure_call.myl
+)
+add_test(
+  NAME compile_fail_named_arg_caret
+  COMMAND ${MYLANG_EXPECT_FAIL_CARET}
+          $<TARGET_FILE:mylangc>
+          ${CMAKE_SOURCE_DIR}/examples/bad_named_arg.myl
 )
 
 add_test(
