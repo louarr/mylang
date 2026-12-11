@@ -1,0 +1,7 @@
+[PASS] core :: arithmetic (4 assertions)
+[PASS] core :: strings (5 assertions)
+[SKIP] core :: slow_integration (skipped in unit run)
+Summary (core): 2/3 passed, 0 failed, 1 skipped (9 assertions)
+  [assertion failed] expected_fail :: mismatch (one_two): expected 2, got 1
+[FAIL] expected_fail :: mismatch (1 assertions)
+Summary (expected_fail): 0/1 passed, 1 failed, 0 skipped (1 assertions)

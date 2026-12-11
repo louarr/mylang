@@ -823,3 +823,4 @@ void mylang_map_free(void* mp) {
 #include "mylang_process.c"
 #include "mylang_regex.c"
 #include "mylang_crypto.c"
+#include "mylang_test.c"

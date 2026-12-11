@@ -108,6 +108,7 @@ mylang_golden(process_demo examples/process_demo.myl tests/golden/process_demo.o
 mylang_golden(regex_demo examples/regex_demo.myl tests/golden/regex_demo.out)
 mylang_golden(log_demo examples/log_demo.myl tests/golden/log_demo.out)
 mylang_golden(crypto_demo examples/crypto_demo.myl tests/golden/crypto_demo.out)
+mylang_golden(test_demo examples/test_demo.myl tests/golden/test_demo.out)
 if(WIN32)
   mylang_golden(ffi_kernel32 examples/ffi_kernel32.myl tests/golden/ffi_kernel32.out)
   mylang_golden(ffi_win32_window examples/ffi_win32_window.myl tests/golden/ffi_win32_window.out)

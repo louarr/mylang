@@ -1,0 +1,95 @@
+# Closure-driven unit test suite and assertion helpers (backed by mylang_test.c).
+# Import qualified: import lib.test -> let s = test.suite("name"), s.it("...", fn(t) ... end), s.finish()
+
+extern def raw_suite_new as "mylang_test_suite_new"(name: str) -> ptr
+extern def raw_case_begin as "mylang_test_case_begin"(s: ptr, name: str) -> ptr
+extern def raw_case_end as "mylang_test_case_end"(c: ptr) -> bool
+extern def raw_skip as "mylang_test_skip"(s: ptr, name: str, reason: str) -> void
+extern def raw_suite_passed as "mylang_test_suite_passed"(s: ptr) -> int
+extern def raw_suite_failed as "mylang_test_suite_failed"(s: ptr) -> int
+extern def raw_suite_finish as "mylang_test_suite_finish"(s: ptr) -> int
+
+extern def raw_ok as "mylang_test_ok"(c: ptr, cond: bool, label: str) -> void
+extern def raw_fail as "mylang_test_fail"(c: ptr, msg: str) -> void
+extern def raw_eq_int as "mylang_test_eq_int"(c: ptr, actual: int, expected: int, label: str) -> void
+extern def raw_ne_int as "mylang_test_ne_int"(c: ptr, actual: int, unexpected: int, label: str) -> void
+extern def raw_eq_i64 as "mylang_test_eq_i64"(c: ptr, actual: i64, expected: i64, label: str) -> void
+extern def raw_eq_bool as "mylang_test_eq_bool"(c: ptr, actual: bool, expected: bool, label: str) -> void
+extern def raw_eq_str as "mylang_test_eq_str"(c: ptr, actual: str, expected: str, label: str) -> void
+extern def raw_ne_str as "mylang_test_ne_str"(c: ptr, actual: str, unexpected: str, label: str) -> void
+extern def raw_near as "mylang_test_near"(c: ptr, actual: float, expected: float, eps: float, label: str) -> void
+extern def raw_contains as "mylang_test_contains"(c: ptr, haystack: str, needle: str, label: str) -> void
+
+struct T
+  handle: ptr
+end
+
+def T.ok(self, cond: bool, label: str) -> void
+  raw_ok(self.handle, cond, label)
+end
+
+def T.fail(self, msg: str) -> void
+  raw_fail(self.handle, msg)
+end
+
+def T.eq_int(self, actual: int, expected: int, label: str) -> void
+  raw_eq_int(self.handle, actual, expected, label)
+end
+
+def T.ne_int(self, actual: int, unexpected: int, label: str) -> void
+  raw_ne_int(self.handle, actual, unexpected, label)
+end
+
+def T.eq_i64(self, actual: i64, expected: i64, label: str) -> void
+  raw_eq_i64(self.handle, actual, expected, label)
+end
+
+def T.eq_bool(self, actual: bool, expected: bool, label: str) -> void
+  raw_eq_bool(self.handle, actual, expected, label)
+end
+
+def T.eq_str(self, actual: str, expected: str, label: str) -> void
+  raw_eq_str(self.handle, actual, expected, label)
+end
+
+def T.ne_str(self, actual: str, unexpected: str, label: str) -> void
+  raw_ne_str(self.handle, actual, unexpected, label)
+end
+
+def T.near(self, actual: float, expected: float, eps: float, label: str) -> void
+  raw_near(self.handle, actual, expected, eps, label)
+end
+
+def T.contains(self, haystack: str, needle: str, label: str) -> void
+  raw_contains(self.handle, haystack, needle, label)
+end
+
+struct Suite
+  handle: ptr
+end
+
+def suite(name: str) -> Suite
+  return Suite(raw_suite_new(name))
+end
+
+def Suite.it(self, name: str, body: fn(T) -> void) -> void
+  let c = raw_case_begin(self.handle, name)
+  body(T(c))
+  raw_case_end(c)
+end
+
+def Suite.skip(self, name: str, reason: str) -> void
+  raw_skip(self.handle, name, reason)
+end
+
+def Suite.passed(self) -> int
+  return raw_suite_passed(self.handle)
+end
+
+def Suite.failed(self) -> int
+  return raw_suite_failed(self.handle)
+end
+
+def Suite.finish(self) -> int
+  return raw_suite_finish(self.handle)
+end

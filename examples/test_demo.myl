@@ -1,0 +1,38 @@
+import lib.test
+import lib.str
+
+def main() -> int
+  let s = test.suite("core")
+
+  s.it("arithmetic", fn(t: test.T) -> void
+    t.eq_int(2 + 3, 5, "add")
+    t.ne_int(2 * 3, 5, "mul")
+    t.eq_i64(i64(1000000) * i64(1000), i64(1000000000), "i64")
+    t.near(3.14159, 3.14, 0.01, "pi")
+  end)
+
+  s.it("strings", fn(t: test.T) -> void
+    let msg = str.trim("  hello mylang  ")
+    t.eq_str(msg, "hello mylang", "trim")
+    t.ne_str(msg, "other", "ne_str")
+    t.contains(msg, "mylang", "contains")
+    t.eq_bool(str.starts_with(msg, "hello"), true, "starts_with")
+    t.ok(len(msg) == 12, "len")
+  end)
+
+  s.skip("slow_integration", "skipped in unit run")
+
+  let rc = s.finish()
+  assert(rc == 0)
+
+  # Verify failure tracking without crashing
+  let bad = test.suite("expected_fail")
+  bad.it("mismatch", fn(t: test.T) -> void
+    t.eq_int(1, 2, "one_two")
+  end)
+  assert(bad.failed() == 1)
+  let bad_rc = bad.finish()
+  assert(bad_rc == 1)
+
+  return 0
+end

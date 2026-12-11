@@ -559,6 +559,10 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.22.0
+
+- Closure-driven unit test runner `lib.test` (`examples/lib/test.myl`, `src/runtime/mylang_test.c`): `Suite` (`suite`, `.it`, `.skip`, `.passed`, `.failed`, `.finish`), `T` assertion context (`.ok`, `.fail`, `.eq_int`, `.ne_int`, `.eq_i64`, `.eq_bool`, `.eq_str`, `.ne_str`, `.near`, `.contains`)
+
 ### 0.21.0
 
 - Portable `lib.crypto` module (`examples/lib/crypto.myl`, `src/runtime/mylang_crypto.c`): FIPS 180-4 `sha256` & streaming `sha256_file`, RFC 2104 `hmac_sha256`, IEEE `crc32`, `fnv1a64`, `constant_time_eq`, `hex_encode`/`hex_decode`, RFC 4648 `base64_encode`/`base64_decode` & `base64url_encode`/`base64url_decode`, OS CSPRNG (`random_hex`, `random_token`, `random_u64`), and RFC 4122 `uuid_v4`
