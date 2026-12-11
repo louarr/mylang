@@ -1,5 +1,5 @@
 title=Counter App widgets=23 safe=1
-label=Count: 2 (Alice) font=12/#0067C0 tip=Add 1 to counter
+label=Count: 2 (Alice) font=12/#0067C0 tip=Add 1 to counter(#FFFFFF/#0067C0)
 checked=1 radio=0/1 theme=System task=Ship/3
 vol=80 prog=80 changes=111
 status=Saved size=640x480 ticks=2 extra=2,1,1,1 sc=11

@@ -559,6 +559,13 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.38.0
+
+- Added **per-widget Tooltip Colors** to `lib.gui` (`src/runtime/mylang_gui.c`, `lib/gui.myl`):
+  - `Widget.set_tooltip(text, fg: "", bg: "")`, `Widget.set_tooltip_colors(fg: "", bg: "")`, `Widget.tooltip_fg() -> str`, and `Widget.tooltip_bg() -> str` supporting `"#RRGGBB"` and named presets (`"accent"`, `"danger"`, `"success"`, `"warning"`, `"muted"`, `"default"`)
+  - Intercepts `TTN_SHOW` in `WM_NOTIFY` to toggle `SetWindowTheme(tooltip_hwnd, L"", L"")` + `TTM_SETTIPTEXTCOLOR` / `TTM_SETTIPBKCOLOR` per hovered widget (and restores the native Windows visual theme when no custom colors are set on a widget)
+- Added per-widget custom tooltip colors to `examples/gui_explorer.myl` and headless color assertions to `tests/golden/gui_demo.myl`
+
 ### 0.37.0
 
 - Added native **Hover Tooltips** to `lib.gui` (`src/runtime/mylang_gui.c`, `lib/gui.myl`):

@@ -1,4 +1,4 @@
-# Master-detail Project Explorer showcasing lib.gui Splitter, TreeView, TabControl, GroupBox & Grid (v0.37.0).
+# Master-detail Project Explorer showcasing lib.gui Splitter, TreeView, TabControl, GroupBox & Grid (v0.38.0).
 # Exercises: TreeView (Explorer theme, hierarchy, expand/collapse, add/remove nodes),
 # TabControl (3 pages with automatic visibility + stretch relayout inside a flex row),
 # Grid (Explorer theme, numeric-aware sorting + native header arrows, cell get/set),
@@ -39,10 +39,10 @@ def main() -> int
   win.end_row()
 
   name_in.set_tooltip("Type a name and press Enter or click Add Node / Add Row")
-  add_node_btn.set_tooltip("Add a child node under the selected TreeView item")
-  add_row_btn.set_tooltip("Append a new row to the Files Grid")
+  add_node_btn.set_tooltip("Add a child node under the selected TreeView item", fg: "#FFFFFF", bg: "accent")
+  add_row_btn.set_tooltip("Append a new row to the Files Grid", fg: "#FFFFFF", bg: "#1E1E2E")
   status_btn.set_tooltip("Toggle Verified / In Progress on the selected Grid row")
-  del_btn.set_tooltip("Delete the selected Grid row or TreeView node")
+  del_btn.set_tooltip("Delete the selected Grid row or TreeView node", fg: "#FFFFFF", bg: "danger")
 
   let _sep = win.separator(width: 772, stretch: true)
 
@@ -112,7 +112,7 @@ def main() -> int
   win.begin_tab(tabs, 2)
   let _notes_lbl = win.label("Workspace Notes (Ctrl+A to select all):", width: 480, height: 22, stretch: true, color: "muted", italic: true)
   let notes = win.textarea(
-    text: "mylang v0.37.0 Explorer Notes\r\n- Hover any toolbar button or input to see native tooltips\r\n- Right-click any TreeView node or Grid row for native context menus\r\n- Shortcuts: Ctrl+1/2/3 switch tabs, Ctrl+R resets, Ctrl+E / Ctrl+Shift+E expand/collapse, F5/F6 sort, Ctrl+Q exits",
+    text: "mylang v0.38.0 Explorer Notes\r\n- Hover any toolbar button or input to see native & custom-colored per-widget tooltips\r\n- Right-click any TreeView node or Grid row for native context menus\r\n- Shortcuts: Ctrl+1/2/3 switch tabs, Ctrl+R resets, Ctrl+E / Ctrl+Shift+E expand/collapse, F5/F6 sort, Ctrl+Q exits",
     width: 506,
     height: 340,
     stretch: true,

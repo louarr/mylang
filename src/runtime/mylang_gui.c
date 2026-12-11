@@ -163,6 +163,10 @@ typedef struct {
   uint32_t text_color_rgb;
   char* tooltip;
   int32_t has_tooltip;
+  int32_t has_tip_fg;
+  uint32_t tip_fg_rgb;
+  int32_t has_tip_bg;
+  uint32_t tip_bg_rgb;
   int32_t x, y, w, h;
 #ifdef _WIN32
   HWND hwnd;
@@ -535,8 +539,7 @@ typedef HRESULT(WINAPI* PFN_SetWindowTheme)(HWND, LPCWSTR, LPCWSTR);
 static int g_gui_uxtheme_loaded = 0;
 static PFN_SetWindowTheme g_pfn_set_window_theme = NULL;
 
-static void gui_apply_explorer_theme(HWND hwnd) {
-  if (!hwnd) return;
+static void gui_load_uxtheme(void) {
   if (!g_gui_uxtheme_loaded) {
     g_gui_uxtheme_loaded = 1;
     HMODULE ux = LoadLibraryW(L"uxtheme.dll");
@@ -545,6 +548,11 @@ static void gui_apply_explorer_theme(HWND hwnd) {
           (PFN_SetWindowTheme)(intptr_t)GetProcAddress(ux, "SetWindowTheme");
     }
   }
+}
+
+static void gui_apply_explorer_theme(HWND hwnd) {
+  if (!hwnd) return;
+  gui_load_uxtheme();
   if (g_pfn_set_window_theme) {
     g_pfn_set_window_theme(hwnd, L"Explorer", NULL);
   }
@@ -1145,6 +1153,39 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
     if (win->suppress_events) return 0;
     NMHDR* hdr = (NMHDR*)lp;
     if (!hdr) return 0;
+    if (win->tooltip_hwnd && hdr->hwndFrom == win->tooltip_hwnd &&
+        hdr->code == (UINT)TTN_SHOW) {
+      GuiWidget* cw = gui_find_by_hwnd(win, (HWND)hdr->idFrom);
+      if (cw) {
+        gui_load_uxtheme();
+        if (cw->has_tip_fg || cw->has_tip_bg) {
+          if (g_pfn_set_window_theme) {
+            g_pfn_set_window_theme(win->tooltip_hwnd, L"", L"");
+          }
+          COLORREF fg = cw->has_tip_fg
+                            ? RGB((cw->tip_fg_rgb >> 16) & 0xFF,
+                                  (cw->tip_fg_rgb >> 8) & 0xFF,
+                                  cw->tip_fg_rgb & 0xFF)
+                            : GetSysColor(COLOR_INFOTEXT);
+          COLORREF bg = cw->has_tip_bg
+                            ? RGB((cw->tip_bg_rgb >> 16) & 0xFF,
+                                  (cw->tip_bg_rgb >> 8) & 0xFF,
+                                  cw->tip_bg_rgb & 0xFF)
+                            : GetSysColor(COLOR_INFOBK);
+          SendMessageW(win->tooltip_hwnd, TTM_SETTIPTEXTCOLOR, (WPARAM)fg, 0);
+          SendMessageW(win->tooltip_hwnd, TTM_SETTIPBKCOLOR, (WPARAM)bg, 0);
+        } else {
+          if (g_pfn_set_window_theme) {
+            g_pfn_set_window_theme(win->tooltip_hwnd, NULL, NULL);
+          }
+          SendMessageW(win->tooltip_hwnd, TTM_SETTIPTEXTCOLOR,
+                       (WPARAM)GetSysColor(COLOR_INFOTEXT), 0);
+          SendMessageW(win->tooltip_hwnd, TTM_SETTIPBKCOLOR,
+                       (WPARAM)GetSysColor(COLOR_INFOBK), 0);
+        }
+      }
+      return 0;
+    }
     GuiWidget* w = gui_find_by_hwnd(win, hdr->hwndFrom);
     if (!w) return 0;
     if (w->kind == GUI_W_TREEVIEW) {
@@ -3162,6 +3203,43 @@ void mylang_gui_widget_set_tooltip(void* wp, int32_t id, const char* text) {
 char* mylang_gui_widget_get_tooltip(void* wp, int32_t id) {
   GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
   return gui_strdup((w && w->tooltip) ? w->tooltip : "");
+}
+
+void mylang_gui_widget_set_tooltip_colors(void* wp, int32_t id, const char* fg,
+                                          const char* bg) {
+  GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
+  if (!w) return;
+  uint32_t rgb = 0;
+  if (gui_parse_color(fg, &rgb)) {
+    w->has_tip_fg = 1;
+    w->tip_fg_rgb = rgb;
+  } else {
+    w->has_tip_fg = 0;
+    w->tip_fg_rgb = 0;
+  }
+  if (gui_parse_color(bg, &rgb)) {
+    w->has_tip_bg = 1;
+    w->tip_bg_rgb = rgb;
+  } else {
+    w->has_tip_bg = 0;
+    w->tip_bg_rgb = 0;
+  }
+}
+
+char* mylang_gui_widget_get_tooltip_fg(void* wp, int32_t id) {
+  GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
+  if (!w || !w->has_tip_fg) return gui_strdup("");
+  char buf[16];
+  snprintf(buf, sizeof(buf), "#%06X", (unsigned)(w->tip_fg_rgb & 0xFFFFFFu));
+  return gui_strdup(buf);
+}
+
+char* mylang_gui_widget_get_tooltip_bg(void* wp, int32_t id) {
+  GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
+  if (!w || !w->has_tip_bg) return gui_strdup("");
+  char buf[16];
+  snprintf(buf, sizeof(buf), "#%06X", (unsigned)(w->tip_bg_rgb & 0xFFFFFFu));
+  return gui_strdup(buf);
 }
 
 void mylang_gui_widget_add_item(void* wp, int32_t id, const char* item) {
