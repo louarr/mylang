@@ -61,7 +61,8 @@ typedef enum {
   GUI_W_GRID = 13,
   GUI_W_GROUPBOX = 14,
   GUI_W_TABS = 15,
-  GUI_W_SPLITTER = 16
+  GUI_W_SPLITTER = 16,
+  GUI_W_SCROLL = 17
 } GuiWidgetKind;
 
 #define GUI_SPLIT_BAR 6
@@ -161,6 +162,9 @@ typedef struct {
   int32_t group_owner_id;
   int32_t split_owner_id;
   int32_t split_pane;
+  int32_t scroll_owner_id;
+  int32_t scroll_y;
+  int32_t scroll_content_h;
   int32_t split_vertical;
   int32_t split_init_pos;
   int32_t split_last_span;
@@ -228,6 +232,9 @@ typedef struct {
   int32_t active_split_pane;
   int32_t split_saved_pad;
   int32_t split_saved_cursor_y;
+  int32_t active_scroll_id;
+  int32_t scroll_saved_pad;
+  int32_t scroll_saved_cursor_y;
   GuiWidget* widgets;
   int32_t w_len;
   int32_t w_cap;
@@ -781,6 +788,144 @@ static void gui_layout_flex_row(MylangGuiWindow* win, int32_t start_idx,
   }
 }
 
+static void gui_scroll_recompute_content(MylangGuiWindow* win, GuiWidget* sw) {
+  if (!win || !sw || sw->kind != GUI_W_SCROLL) return;
+  int32_t max_b = 0;
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* c = &win->widgets[i];
+    if (c->scroll_owner_id != sw->id) continue;
+    int32_t b = c->y + c->h;
+    if (b > max_b) max_b = b;
+  }
+  sw->scroll_content_h = max_b > 0 ? (max_b + 10) : 0;
+  int32_t max_scroll = sw->scroll_content_h - sw->h;
+  if (max_scroll < 0) max_scroll = 0;
+  if (sw->scroll_y < 0) sw->scroll_y = 0;
+  if (sw->scroll_y > max_scroll) sw->scroll_y = max_scroll;
+}
+
+#ifdef _WIN32
+static void gui_relayout_scroll_children(MylangGuiWindow* win, GuiWidget* sw) {
+  if (!win || !sw || sw->kind != GUI_W_SCROLL || !sw->hwnd) return;
+  if (win->w_len <= 0) return;
+
+  int32_t pane_w = sw->w;
+  int32_t pane_h = sw->h;
+  RECT crc;
+  if (GetClientRect(sw->hwnd, &crc)) {
+    int32_t cw = gui_unscale(win, crc.right - crc.left);
+    int32_t ch = gui_unscale(win, crc.bottom - crc.top);
+    if (cw > 0) pane_w = cw;
+    if (ch > 0) pane_h = ch;
+  }
+
+  int32_t* rx = (int32_t*)mylang_alloc((size_t)win->w_len * sizeof(int32_t));
+  int32_t* ry = (int32_t*)mylang_alloc((size_t)win->w_len * sizeof(int32_t));
+  int32_t* rw = (int32_t*)mylang_alloc((size_t)win->w_len * sizeof(int32_t));
+  int32_t* rh = (int32_t*)mylang_alloc((size_t)win->w_len * sizeof(int32_t));
+  uint8_t* row_done = (uint8_t*)mylang_calloc((size_t)win->w_len, 1);
+  if (!rx || !ry || !rw || !rh || !row_done) exit(1);
+
+  int32_t pad = 10;
+  int32_t right_edge = pane_w - pad;
+  int32_t max_b = 0;
+  int32_t child_count = 0;
+
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* gw = &win->widgets[i];
+    rx[i] = gw->x;
+    ry[i] = gw->y;
+    rw[i] = gw->w;
+    rh[i] = gw->h;
+    if (gw->scroll_owner_id != sw->id) continue;
+    child_count++;
+    if (gw->stretch && gw->row_id == 0) {
+      rw[i] = right_edge - rx[i];
+      if (rw[i] < 40) rw[i] = 40;
+    }
+    int32_t b = ry[i] + rh[i];
+    if (b > max_b) max_b = b;
+  }
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* first = &win->widgets[i];
+    if (first->scroll_owner_id != sw->id || first->row_id <= 0 || row_done[i]) {
+      continue;
+    }
+    gui_layout_flex_row(win, i, pad, right_edge, rx, rw, row_done);
+  }
+
+  sw->scroll_content_h = max_b > 0 ? (max_b + pad) : 0;
+  int32_t max_scroll = sw->scroll_content_h - pane_h;
+  if (max_scroll < 0) max_scroll = 0;
+  if (sw->scroll_y < 0) sw->scroll_y = 0;
+  if (sw->scroll_y > max_scroll) sw->scroll_y = max_scroll;
+
+  SCROLLINFO si;
+  memset(&si, 0, sizeof(si));
+  si.cbSize = sizeof(si);
+  si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+  si.nMin = 0;
+  si.nMax = sw->scroll_content_h > 0 ? (sw->scroll_content_h - 1) : 0;
+  si.nPage = pane_h > 0 ? (UINT)pane_h : 1u;
+  si.nPos = sw->scroll_y;
+  SetScrollInfo(sw->hwnd, SB_VERT, &si, TRUE);
+
+  /* Re-measure client width in case scrollbar visibility changed. */
+  if (GetClientRect(sw->hwnd, &crc)) {
+    int32_t cw2 = gui_unscale(win, crc.right - crc.left);
+    if (cw2 > 0 && cw2 != pane_w) {
+      pane_w = cw2;
+      right_edge = pane_w - pad;
+      memset(row_done, 0, (size_t)win->w_len);
+      for (int32_t i = 0; i < win->w_len; ++i) {
+        GuiWidget* gw = &win->widgets[i];
+        if (gw->scroll_owner_id != sw->id) continue;
+        if (gw->stretch && gw->row_id == 0) {
+          rw[i] = right_edge - rx[i];
+          if (rw[i] < 40) rw[i] = 40;
+        }
+      }
+      for (int32_t i = 0; i < win->w_len; ++i) {
+        GuiWidget* first = &win->widgets[i];
+        if (first->scroll_owner_id != sw->id || first->row_id <= 0 ||
+            row_done[i]) {
+          continue;
+        }
+        gui_layout_flex_row(win, i, pad, right_edge, rx, rw, row_done);
+      }
+    }
+  }
+
+  if (child_count > 0) {
+    HDWP hdwp = BeginDeferWindowPos(child_count);
+    for (int32_t i = 0; i < win->w_len; ++i) {
+      GuiWidget* gw = &win->widgets[i];
+      if (gw->scroll_owner_id != sw->id || !gw->hwnd) continue;
+      int32_t win32_h = (gw->kind == GUI_W_SELECT) ? (rh[i] + 180) : rh[i];
+      int sx = gui_scale(win, rx[i]);
+      int sy = gui_scale(win, ry[i] - sw->scroll_y);
+      int sw_px = gui_scale(win, rw[i]);
+      int sh_px = gui_scale(win, win32_h);
+      if (hdwp) {
+        hdwp = DeferWindowPos(hdwp, gw->hwnd, NULL, sx, sy, sw_px, sh_px,
+                              SWP_NOZORDER | SWP_NOACTIVATE);
+      }
+      if (!hdwp) {
+        MoveWindow(gw->hwnd, sx, sy, sw_px, sh_px, TRUE);
+      }
+    }
+    if (hdwp) EndDeferWindowPos(hdwp);
+  }
+  InvalidateRect(sw->hwnd, NULL, TRUE);
+
+  mylang_free(rx);
+  mylang_free(ry);
+  mylang_free(rw);
+  mylang_free(rh);
+  mylang_free(row_done);
+}
+#endif
+
 static void gui_relayout_widgets(MylangGuiWindow* win) {
   if (!win || !win->hwnd) return;
   if (win->status_hwnd) {
@@ -820,7 +965,7 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
     rw[i] = gw->w;
     rh[i] = gw->h;
     if (gw->split_owner_id > 0 || gw->tab_owner_id > 0 ||
-        gw->group_owner_id > 0) {
+        gw->group_owner_id > 0 || gw->scroll_owner_id > 0) {
       continue;
     }
     int32_t right_edge = client_w - win->pad;
@@ -839,7 +984,8 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
   for (int32_t i = 0; i < win->w_len; ++i) {
     GuiWidget* first = &win->widgets[i];
     if (first->split_owner_id > 0 || first->tab_owner_id > 0 ||
-        first->group_owner_id > 0 || first->row_id <= 0 || row_done[i]) {
+        first->group_owner_id > 0 || first->scroll_owner_id > 0 ||
+        first->row_id <= 0 || row_done[i]) {
       continue;
     }
     gui_layout_flex_row(win, i, win->pad, client_w - win->pad, rx, rw,
@@ -1025,12 +1171,13 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
 
   int32_t hwnd_count = 0;
   for (int32_t i = 0; i < win->w_len; ++i) {
-    if (win->widgets[i].hwnd) hwnd_count++;
+    if (win->widgets[i].hwnd && win->widgets[i].scroll_owner_id == 0)
+      hwnd_count++;
   }
   HDWP hdwp = hwnd_count > 0 ? BeginDeferWindowPos(hwnd_count) : NULL;
   for (int32_t i = 0; i < win->w_len; ++i) {
     GuiWidget* gw = &win->widgets[i];
-    if (!gw->hwnd) continue;
+    if (!gw->hwnd || gw->scroll_owner_id > 0) continue;
     int sx, sy, sw, sh;
     if (gw->kind == GUI_W_SPLITTER) {
       int32_t span = gw->split_vertical ? rw[i] : rh[i];
@@ -1061,6 +1208,8 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
   for (int32_t i = 0; i < win->w_len; ++i) {
     if (win->widgets[i].kind == GUI_W_SPLITTER && win->widgets[i].hwnd) {
       InvalidateRect(win->widgets[i].hwnd, NULL, FALSE);
+    } else if (win->widgets[i].kind == GUI_W_SCROLL && win->widgets[i].hwnd) {
+      gui_relayout_scroll_children(win, &win->widgets[i]);
     }
   }
 
@@ -1311,6 +1460,17 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
       if (win->status_hwnd && win->font) {
         SendMessageW(win->status_hwnd, WM_SETFONT, (WPARAM)win->font, TRUE);
       }
+      if (win->custom_tooltip_hwnd) {
+        RECT tm = {gui_scale(win, 6), gui_scale(win, 4), gui_scale(win, 6),
+                   gui_scale(win, 4)};
+        SendMessageW(win->custom_tooltip_hwnd, TTM_SETMARGIN, 0, (LPARAM)&tm);
+        SendMessageW(win->custom_tooltip_hwnd, TTM_SETMAXTIPWIDTH, 0,
+                     (LPARAM)gui_scale(win, 320));
+      }
+      if (win->tooltip_hwnd) {
+        SendMessageW(win->tooltip_hwnd, TTM_SETMAXTIPWIDTH, 0,
+                     (LPARAM)gui_scale(win, 320));
+      }
     }
     const RECT* r = (const RECT*)lp;
     if (r) {
@@ -1374,7 +1534,7 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
         uint32_t c = cw->text_color_rgb;
         SetTextColor(hdc, RGB((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF));
       }
-      if (cw && cw->tab_owner_id > 0) {
+      if (cw && (cw->tab_owner_id > 0 || cw->scroll_owner_id > 0)) {
         return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
       }
     }
@@ -1430,6 +1590,95 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
     if (g_gui_open_windows > 0) g_gui_open_windows--;
     if (g_gui_open_windows == 0) PostQuitMessage(0);
     return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void gui_scroll_apply_delta(MylangGuiWindow* win, GuiWidget* sw,
+                                   int32_t new_y) {
+  if (!win || !sw || sw->kind != GUI_W_SCROLL || !sw->hwnd) return;
+  int32_t pane_h = sw->h;
+  RECT crc;
+  if (GetClientRect(sw->hwnd, &crc)) {
+    int32_t ch = gui_unscale(win, crc.bottom - crc.top);
+    if (ch > 0) pane_h = ch;
+  }
+  int32_t max_scroll = sw->scroll_content_h - pane_h;
+  if (max_scroll < 0) max_scroll = 0;
+  if (new_y < 0) new_y = 0;
+  if (new_y > max_scroll) new_y = max_scroll;
+  if (new_y != sw->scroll_y) {
+    sw->scroll_y = new_y;
+    gui_relayout_scroll_children(win, sw);
+    gui_ev_push(win, sw->id);
+  }
+}
+
+static LRESULT CALLBACK mylang_gui_scroll_wndproc(HWND hwnd, UINT msg,
+                                                  WPARAM wp, LPARAM lp) {
+  HWND parent = GetParent(hwnd);
+  MylangGuiWindow* win =
+      parent ? (MylangGuiWindow*)GetWindowLongPtrW(parent, GWLP_USERDATA)
+             : NULL;
+  if (msg == WM_COMMAND || msg == WM_NOTIFY || msg == WM_HSCROLL ||
+      msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLORBTN ||
+      msg == WM_CONTEXTMENU) {
+    if (parent) return mylang_gui_wndproc(parent, msg, wp, lp);
+  }
+  if (msg == WM_ERASEBKGND) {
+    HDC hdc = (HDC)wp;
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    FillRect(hdc, &rc, GetSysColorBrush(COLOR_WINDOW));
+    return 1;
+  }
+  if (msg == WM_VSCROLL && win) {
+    GuiWidget* sw = gui_find_by_hwnd(win, hwnd);
+    if (sw && sw->kind == GUI_W_SCROLL) {
+      SCROLLINFO si;
+      memset(&si, 0, sizeof(si));
+      si.cbSize = sizeof(si);
+      si.fMask = SIF_ALL;
+      GetScrollInfo(hwnd, SB_VERT, &si);
+      int32_t ny = sw->scroll_y;
+      switch (LOWORD(wp)) {
+        case SB_LINEUP:
+          ny -= 24;
+          break;
+        case SB_LINEDOWN:
+          ny += 24;
+          break;
+        case SB_PAGEUP:
+          ny -= (int32_t)si.nPage;
+          break;
+        case SB_PAGEDOWN:
+          ny += (int32_t)si.nPage;
+          break;
+        case SB_THUMBTRACK:
+        case SB_THUMBPOSITION:
+          ny = si.nTrackPos;
+          break;
+        case SB_TOP:
+          ny = 0;
+          break;
+        case SB_BOTTOM:
+          ny = sw->scroll_content_h;
+          break;
+        default:
+          break;
+      }
+      gui_scroll_apply_delta(win, sw, ny);
+      return 0;
+    }
+  }
+  if (msg == WM_MOUSEWHEEL && win) {
+    GuiWidget* sw = gui_find_by_hwnd(win, hwnd);
+    if (sw && sw->kind == GUI_W_SCROLL) {
+      int16_t delta = (int16_t)HIWORD(wp);
+      int32_t step = -(int32_t)delta * 36 / 120;
+      gui_scroll_apply_delta(win, sw, sw->scroll_y + step);
+      return 0;
+    }
   }
   return DefWindowProcW(hwnd, msg, wp, lp);
 }
@@ -1629,6 +1878,14 @@ void* mylang_gui_window_new(const char* title, int32_t width, int32_t height,
       swc.hbrBackground = NULL;
       swc.lpszClassName = L"MylangSplitterBar";
       RegisterClassW(&swc);
+      WNDCLASSW scwc;
+      memset(&scwc, 0, sizeof(scwc));
+      scwc.lpfnWndProc = mylang_gui_scroll_wndproc;
+      scwc.hInstance = hinst;
+      scwc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
+      scwc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+      scwc.lpszClassName = L"MylangScrollPane";
+      RegisterClassW(&scwc);
       g_gui_class_registered = 1;
     }
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX |
@@ -1917,6 +2174,22 @@ void mylang_gui_end_pane(void* wp) {
   win->cursor_y = win->split_saved_cursor_y;
   win->active_split_id = 0;
   win->active_split_pane = 0;
+}
+
+void mylang_gui_end_scroll(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || win->active_scroll_id == 0) return;
+  if (win->in_row) mylang_gui_end_row(wp);
+  GuiWidget* sw = gui_find_widget(win, win->active_scroll_id);
+  win->pad = win->scroll_saved_pad;
+  win->cursor_y = win->scroll_saved_cursor_y;
+  win->active_scroll_id = 0;
+  if (sw) {
+    gui_scroll_recompute_content(win, sw);
+#ifdef _WIN32
+    gui_relayout_scroll_children(win, sw);
+#endif
+  }
 }
 
 /* Menu bar */
@@ -2306,21 +2579,25 @@ static GuiWidget* gui_alloc_widget(MylangGuiWindow* win, GuiWidgetKind kind,
   gw->selected = -1;
   gw->row_id = in_auto_row ? win->current_row_id : 0;
   gw->row_gap = (gw->row_id > 0) ? win->row_gap : 0;
-  if (win->active_tab_id > 0 && kind != GUI_W_TABS) {
-    gw->tab_owner_id = win->active_tab_id;
-    gw->tab_page = win->active_tab_page;
-    GuiWidget* tw = gui_find_widget(win, win->active_tab_id);
-    if (tw && gw->tab_page != tw->selected) {
-      gw->visible = 0;
+  if (win->active_scroll_id > 0 && kind != GUI_W_SCROLL) {
+    gw->scroll_owner_id = win->active_scroll_id;
+  } else {
+    if (win->active_tab_id > 0 && kind != GUI_W_TABS) {
+      gw->tab_owner_id = win->active_tab_id;
+      gw->tab_page = win->active_tab_page;
+      GuiWidget* tw = gui_find_widget(win, win->active_tab_id);
+      if (tw && gw->tab_page != tw->selected) {
+        gw->visible = 0;
+      }
     }
-  }
-  if (win->active_split_id > 0 && kind != GUI_W_SPLITTER &&
-      win->active_tab_id == 0) {
-    gw->split_owner_id = win->active_split_id;
-    gw->split_pane = win->active_split_pane;
-  }
-  if (win->active_group_id > 0 && kind != GUI_W_GROUPBOX) {
-    gw->group_owner_id = win->active_group_id;
+    if (win->active_split_id > 0 && kind != GUI_W_SPLITTER &&
+        win->active_tab_id == 0) {
+      gw->split_owner_id = win->active_split_id;
+      gw->split_pane = win->active_split_pane;
+    }
+    if (win->active_group_id > 0 && kind != GUI_W_GROUPBOX) {
+      gw->group_owner_id = win->active_group_id;
+    }
   }
   gw->x = x;
   gw->y = y;
@@ -2340,11 +2617,16 @@ static void gui_create_win32_ctrl(MylangGuiWindow* win, GuiWidget* gw,
       win->widgets[win->w_len - 2].kind == GUI_W_RADIO) {
     style |= WS_GROUP;
   }
+  HWND parent_hwnd = win->hwnd;
+  if (gw->scroll_owner_id > 0) {
+    GuiWidget* sw = gui_find_widget(win, gw->scroll_owner_id);
+    if (sw && sw->hwnd) parent_hwnd = sw->hwnd;
+  }
   wchar_t* wtext = gui_utf8_to_wide(gw->text);
   win->suppress_events++;
   gw->hwnd = CreateWindowExW(
       ex_style, cls, wtext, style, gui_scale(win, gw->x), gui_scale(win, gw->y),
-      gui_scale(win, gw->w), gui_scale(win, win32_h), win->hwnd,
+      gui_scale(win, gw->w), gui_scale(win, win32_h), parent_hwnd,
       (HMENU)(intptr_t)gw->id, GetModuleHandleW(NULL), NULL);
   win->suppress_events--;
   mylang_free(wtext);
@@ -3075,6 +3357,80 @@ void mylang_gui_grid_sort(void* wp, int32_t id, int32_t col,
 #endif
 }
 
+int32_t mylang_gui_begin_scroll(void* wp, int32_t x, int32_t y, int32_t w,
+                                int32_t h) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return 0;
+  if (win->in_row) mylang_gui_end_row(wp);
+  if (win->active_scroll_id > 0) mylang_gui_end_scroll(wp);
+  if (w <= 0) w = 320;
+  if (h <= 0) h = 200;
+  GuiWidget* gw = gui_alloc_widget(win, GUI_W_SCROLL, "", x, y, w, h);
+  if (!gw) return 0;
+#ifdef _WIN32
+  if (win->hwnd) {
+    DWORD st = WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN |
+               WS_VSCROLL | WS_BORDER;
+    if (!gw->visible) st &= ~(DWORD)WS_VISIBLE;
+    gw->hwnd = CreateWindowExW(
+        WS_EX_CONTROLPARENT, L"MylangScrollPane", L"", st,
+        gui_scale(win, gw->x), gui_scale(win, gw->y), gui_scale(win, gw->w),
+        gui_scale(win, gw->h), win->hwnd, (HMENU)(intptr_t)gw->id,
+        GetModuleHandleW(NULL), NULL);
+    if (gw->hwnd && (gw->tab_owner_id > 0 || gw->group_owner_id > 0)) {
+      SetWindowPos(gw->hwnd, HWND_TOP, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+  }
+#endif
+  win->scroll_saved_pad = win->pad;
+  win->scroll_saved_cursor_y = win->cursor_y;
+  win->active_scroll_id = gw->id;
+  win->pad = 10;
+  win->cursor_y = 10;
+  return gw->id;
+}
+
+int32_t mylang_gui_widget_scroll_y(void* wp, int32_t id) {
+  GuiWidget* sw = gui_find_widget((MylangGuiWindow*)wp, id);
+  return (sw && sw->kind == GUI_W_SCROLL) ? sw->scroll_y : 0;
+}
+
+void mylang_gui_widget_set_scroll_y(void* wp, int32_t id, int32_t y,
+                                    int32_t fire) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* sw = gui_find_widget(win, id);
+  if (!win || !sw || sw->kind != GUI_W_SCROLL) return;
+  gui_scroll_recompute_content(win, sw);
+  int32_t pane_h = sw->h;
+#ifdef _WIN32
+  if (sw->hwnd) {
+    RECT crc;
+    if (GetClientRect(sw->hwnd, &crc)) {
+      int32_t ch = gui_unscale(win, crc.bottom - crc.top);
+      if (ch > 0) pane_h = ch;
+    }
+  }
+#endif
+  int32_t max_scroll = sw->scroll_content_h - pane_h;
+  if (max_scroll < 0) max_scroll = 0;
+  if (y < 0) y = 0;
+  if (y > max_scroll) y = max_scroll;
+  sw->scroll_y = y;
+#ifdef _WIN32
+  if (sw->hwnd) gui_relayout_scroll_children(win, sw);
+#endif
+  if (fire) gui_ev_push(win, sw->id);
+}
+
+int32_t mylang_gui_widget_scroll_content_height(void* wp, int32_t id) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* sw = gui_find_widget(win, id);
+  if (!win || !sw || sw->kind != GUI_W_SCROLL) return 0;
+  gui_scroll_recompute_content(win, sw);
+  return sw->scroll_content_h;
+}
+
 void mylang_gui_widget_set_stretch(void* wp, int32_t id, int32_t stretch) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   GuiWidget* w = gui_find_widget(win, id);
@@ -3297,8 +3653,11 @@ static HWND gui_ensure_tooltip(MylangGuiWindow* win, int custom) {
         if (g_pfn_set_window_theme) {
           g_pfn_set_window_theme(*slot, L"", L"");
         }
+        RECT tm = {gui_scale(win, 6), gui_scale(win, 4), gui_scale(win, 6),
+                   gui_scale(win, 4)};
+        SendMessageW(*slot, TTM_SETMARGIN, 0, (LPARAM)&tm);
       }
-      SendMessageW(*slot, TTM_SETMAXTIPWIDTH, 0, 320);
+      SendMessageW(*slot, TTM_SETMAXTIPWIDTH, 0, (LPARAM)gui_scale(win, 320));
     }
   }
   return *slot;
@@ -3949,6 +4308,29 @@ int32_t mylang_gui_poll_event(void* wp) {
         GuiWidget* fw = gui_find_by_hwnd(win, msg.hwnd);
         if (fw && (fw->kind == GUI_W_INPUT || fw->kind == GUI_W_TEXTAREA)) {
           SendMessageW(fw->hwnd, EM_SETSEL, 0, -1);
+          continue;
+        }
+      }
+      if (msg.message == WM_MOUSEWHEEL) {
+        POINT pt = {(int)(short)LOWORD(msg.lParam),
+                    (int)(short)HIWORD(msg.lParam)};
+        HWND hunder = WindowFromPoint(pt);
+        if (!hunder) hunder = msg.hwnd;
+        GuiWidget* uw = gui_find_by_hwnd(win, hunder);
+        GuiWidget* target_sw = NULL;
+        if (uw && uw->kind == GUI_W_SCROLL) {
+          target_sw = uw;
+        } else if (uw && uw->scroll_owner_id > 0 &&
+                   uw->kind != GUI_W_TEXTAREA && uw->kind != GUI_W_LISTBOX &&
+                   uw->kind != GUI_W_TREEVIEW && uw->kind != GUI_W_GRID) {
+          target_sw = gui_find_widget(win, uw->scroll_owner_id);
+        }
+        if (target_sw && target_sw->hwnd) {
+          int16_t delta = (int16_t)HIWORD(msg.wParam);
+          int32_t step = -(int32_t)delta * 36 / 120;
+          gui_scroll_apply_delta(win, target_sw, target_sw->scroll_y + step);
+          queued = gui_ev_pop(win);
+          if (queued > 0) return queued;
           continue;
         }
       }

@@ -35,6 +35,11 @@ extern def raw_begin_group as "mylang_gui_begin_group"(win: ptr, title: str, x: 
 extern def raw_end_group as "mylang_gui_end_group"(win: ptr) -> void
 extern def raw_begin_pane as "mylang_gui_begin_pane"(win: ptr, split_id: int, pane: int) -> void
 extern def raw_end_pane as "mylang_gui_end_pane"(win: ptr) -> void
+extern def raw_begin_scroll as "mylang_gui_begin_scroll"(win: ptr, x: int, y: int, w: int, h: int) -> int
+extern def raw_end_scroll as "mylang_gui_end_scroll"(win: ptr) -> void
+extern def raw_scroll_y as "mylang_gui_widget_scroll_y"(win: ptr, id: int) -> int
+extern def raw_set_scroll_y as "mylang_gui_widget_set_scroll_y"(win: ptr, id: int, y: int, fire: bool) -> void
+extern def raw_scroll_content_height as "mylang_gui_widget_scroll_content_height"(win: ptr, id: int) -> int
 
 extern def raw_add_menu as "mylang_gui_add_menu"(win: ptr, title: str) -> int
 extern def raw_add_menu_item as "mylang_gui_add_menu_item"(win: ptr, menu_id: int, label: str) -> int
@@ -253,6 +258,29 @@ end
 
 def Window.end_pane(self) -> void
   raw_end_pane(self.handle)
+end
+
+def Window.begin_scroll(
+  self,
+  x: int = -1,
+  y: int = -1,
+  width: int = 320,
+  height: int = 200,
+  stretch: bool = false,
+  stretch_h: bool = false,
+) -> Widget
+  let id = raw_begin_scroll(self.handle, x, y, width, height)
+  if stretch
+    raw_set_stretch(self.handle, id, true)
+  end
+  if stretch_h
+    raw_set_stretch_h(self.handle, id, true)
+  end
+  return Widget(self.handle, id)
+end
+
+def Window.end_scroll(self) -> void
+  raw_end_scroll(self.handle)
 end
 
 def Window.add_menu(self, title: str) -> int
@@ -1077,4 +1105,16 @@ end
 
 def Widget.tooltip_bg(self) -> str
   return raw_get_tooltip_bg(self.win, self.id)
+end
+
+def Widget.scroll_y(self) -> int
+  return raw_scroll_y(self.win, self.id)
+end
+
+def Widget.set_scroll_y(self, y: int, fire: bool = false) -> void
+  raw_set_scroll_y(self.win, self.id, y, fire)
+end
+
+def Widget.scroll_content_height(self) -> int
+  return raw_scroll_content_height(self.win, self.id)
 end

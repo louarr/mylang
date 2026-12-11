@@ -165,6 +165,15 @@ def main() -> int
   tabs.set_selected(1, fire: true)
   let tab_vis_after = f"{tab0_lbl.is_visible()}/{tab1_lbl.is_visible()}"
 
+  let sc_pane = win.begin_scroll(width: 240, height: 80)
+  let _sc1 = win.label("Row 1", width: 200, height: 36)
+  let _sc2 = win.label("Row 2", width: 200, height: 36)
+  let _sc3 = win.label("Row 3", width: 200, height: 36)
+  win.end_scroll()
+  let sc_h = sc_pane.scroll_content_height()
+  sc_pane.set_scroll_y(9999)
+  let sc_y = sc_pane.scroll_y()
+
   let ticks = [0]
   let tid = win.set_interval(250, fn() -> void
     ticks[0] = ticks[0] + 1
@@ -231,7 +240,7 @@ def main() -> int
   print(f"status={win.status()} size={win.width()}x{win.height()} ticks={ticks[0]} extra={extra[0]},{extra[1]},{extra[2]},{extra[3]} sc={sc_hits[0]} drop={drop_count[0]}:{drop_log[0]} clip={clip_ok}:{clip_val}/{clip_after} mi={m_en_off}/{m_chk}/{m_lbl}")
   print(f"tree=nodes:{tree.item_count()} sel:{tree.selected_text()} parent:{tree.node_parent(n_gui)} children:{tree.node_child_count(n_root)} exp:{tree.is_expanded(n_root)} ev:{tree_ev[0]},{tree_ev[1]}")
   print(f"grid=cols:{grid.column_count()} rows:{grid.row_count()} sel:{grid.selected()}/{grid.selected_text()} cell:{grid.cell(1, 2)} num:{num_order} ev:{grid_ev[0]},{grid_ev[1]}")
-  print(f"tabs=sel:{tabs.selected()}/{tabs.selected_text()} vis:{tab_vis_before}->{tab_vis_after} ev:{tab_changes[0]} split:{split_clamped}->{split.value()}({split_changes[0]})")
+  print(f"tabs=sel:{tabs.selected()}/{tabs.selected_text()} vis:{tab_vis_before}->{tab_vis_after} ev:{tab_changes[0]} split:{split_clamped}->{split.value()}({split_changes[0]}) scroll:{sc_y}/{sc_h}")
   grid.remove_row(0)
   let after_rm = grid.row_count()
   grid.clear_items()

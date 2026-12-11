@@ -559,6 +559,14 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.42.0
+
+- Added native **Scrollable Container** (`GUI_W_SCROLL`) to `lib.gui` (`src/runtime/mylang_gui.c`, `lib/gui.myl`):
+  - `Window.begin_scroll(x, y, width, height, stretch, stretch_h) -> Widget` and `Window.end_scroll()`
+  - `Widget.scroll_y() -> int`, `Widget.set_scroll_y(y, fire: false)`, and `Widget.scroll_content_height() -> int`
+  - Uses a dedicated clipping Win32 `MylangScrollPane` viewport (`WS_CLIPCHILDREN | WS_VSCROLL | WS_BORDER`) with automatic scrollbar range/page sizing, `BeginDeferWindowPos` child scrolling, seamless `WM_COMMAND`/`WM_NOTIFY`/`WM_HSCROLL`/`WM_CONTEXTMENU` forwarding, and mouse-wheel scrolling over both empty space and non-scrollable child controls
+- Added a 4th **Scroll** tab (`Ctrl+4`) to `examples/gui_explorer.myl` and headless scroll height/clamping assertions to `tests/golden/gui_demo.myl`
+
 ### 0.41.0
 
 - Added **Menu & Context Menu Item State** to `lib.gui` (`src/runtime/mylang_gui.c`, `lib/gui.myl`):

@@ -1,4 +1,4 @@
-# Master-detail Project Explorer showcasing lib.gui Splitter, TreeView, TabControl, GroupBox & Grid (v0.41.0).
+# Master-detail Project Explorer showcasing lib.gui Splitter, TreeView, TabControl, GroupBox & Grid (v0.42.0).
 # Exercises: TreeView (Explorer theme, hierarchy, expand/collapse, add/remove nodes),
 # TabControl (3 pages with automatic visibility + stretch relayout inside a flex row),
 # Grid (Explorer theme, numeric-aware sorting + native header arrows, cell get/set),
@@ -66,7 +66,7 @@ def main() -> int
   win.begin_pane(split, 1)
   let grid_lbl = win.label("Workspace View", width: 528, height: 22, stretch: true, size: 10, bold: true, color: "accent")
   let tabs = win.tabs(
-    items: ["Files Grid", "Inspector", "Notes"],
+    items: ["Files Grid", "Inspector", "Notes", "Scroll"],
     selected: 0,
     width: 528,
     height: 420,
@@ -119,6 +119,31 @@ def main() -> int
     stretch: true,
     stretch_h: true,
   )
+  win.end_tab()
+
+  # --- Tab 3: Scrollable Container Demo ---
+  win.begin_tab(tabs, 3)
+  let scroll_pane = win.begin_scroll(width: 506, height: 376, stretch: true, stretch_h: true)
+  let _sc_hdr = win.label("Scrollable Preferences (mouse wheel or scrollbar)", width: 460, height: 24, stretch: true, size: 11, bold: true, color: "accent")
+  let _sc_sub = win.label("All controls below are natively clipped inside a MylangScrollPane viewport.", width: 460, height: 20, stretch: true, color: "muted")
+  let _sc_cb1 = win.checkbox("Enable PerMonitorV2 DPI scaling", checked: true, width: 320, height: 24)
+  let _sc_cb2 = win.checkbox("Double-buffer TabControl header painting", checked: true, width: 320, height: 24)
+  let _sc_cb3 = win.checkbox("Allow file drag-and-drop import", checked: true, width: 320, height: 24)
+  let _sc_cb4 = win.checkbox("Show custom-colored hover tooltips", checked: true, width: 320, height: 24)
+  let _sc_l1 = win.label("Workspace Root Path:", width: 320, height: 20, bold: true)
+  let _sc_in1 = win.input(text: "C:\\Users\\dev\\mylang", placeholder: "Workspace path...", width: 440, height: 26, stretch: true)
+  let _sc_l2 = win.label("Default Compiler Flags:", width: 320, height: 20, bold: true)
+  let _sc_in2 = win.input(text: "--gui", placeholder: "Flags...", width: 440, height: 26, stretch: true)
+  let _sc_l3 = win.label("Auto-Save Interval (seconds):", width: 320, height: 20, bold: true)
+  let _sc_sl = win.slider(min: 5, max: 120, value: 30, width: 440, height: 28, stretch: true)
+  let _sc_cb5 = win.checkbox("Verify golden tests before tagging", checked: true, width: 320, height: 24)
+  let _sc_cb6 = win.checkbox("Keep status bar live on resize", checked: true, width: 320, height: 24)
+  let _sc_cb7 = win.checkbox("Warn on unused variables", checked: false, width: 320, height: 24)
+  win.begin_row(gap: 8)
+  let sc_top_btn = win.button(text: "Scroll to Top", width: 110, height: 26)
+  let _sc_end_lbl = win.label("End of scrollable panel", width: 220, height: 26, stretch: true, color: "muted", italic: true)
+  win.end_row()
+  win.end_scroll()
   win.end_tab()
 
   # Populate project tree
@@ -322,6 +347,14 @@ def main() -> int
   end)
   let _sc_t3 = win.add_shortcut("Ctrl+3", fn() -> void
     tabs.set_selected(2, fire: true)
+  end)
+  let _sc_t4 = win.add_shortcut("Ctrl+4", fn() -> void
+    tabs.set_selected(3, fire: true)
+  end)
+  win.on_click(sc_top_btn, fn() -> void
+    scroll_pane.set_scroll_y(0)
+    last_msg[0] = "Scrolled back to top"
+    refresh_status()
   end)
 
   # --- Right-Click Context Menus ---
