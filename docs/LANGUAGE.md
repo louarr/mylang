@@ -559,6 +559,10 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.20.0
+
+- Structured leveled `lib.log` module (`examples/lib/log.myl`): `Level` (`Debug`/`Info`/`Warn`/`Error`/`Off`), `Format` (`Text`/`Json`), fluent `Logger` builder (`new_logger`, `named`, `.level`, `.format`, `.with_timestamp`, `.to_stdout`, `.to_stderr`, `.to_file`), ISO-8601 UTC timestamps, structured `{str: str}` key-value fields (`debug_kv`, `info_kv`, `warn_kv`, `error_kv`), `parse_level`, and top-level logging helpers
+
 ### 0.19.0
 
 - Linear-time PikeVM `lib.regex` module (`examples/lib/regex.myl`, `src/runtime/mylang_regex.c`): `compile` -> `CompileResult`, `Regex` (`.is_match`, `.full_match`, `.find`, `.find_from`, `.find_all`, `.replace`, `.replace_all`, `.split`, `.free`), `Match` capture groups (`.start`, `.end_pos`, `.text`, `.group`, `.has_group`, `.group_count`, `.free`), one-shot helpers, character classes (`\d`/`\w`/`\s`/`[...]`), anchors (`^`, `$`, `\b`, `\B`), alternation, `(?:...)`, greedy/lazy quantifiers (`*`, `+`, `?`, `{m,n}`), and `$0`–`$15`/`$$` replacement backreferences

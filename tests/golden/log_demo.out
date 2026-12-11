@@ -1,0 +1,7 @@
+INFO [api] server listening
+WARN [api] high latency
+ERROR [api] connection dropped
+INFO [api] bound port=8080
+{"level":"DEBUG","logger":"worker","msg":"job done","port":"8080"}
+file_json=DEBUG|worker|job done|8080
+ts_ok=1

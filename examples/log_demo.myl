@@ -1,0 +1,72 @@
+import lib.log
+import lib.fs
+import lib.os
+import lib.path
+import lib.json
+import lib.str
+
+def main() -> int
+  # 1. Text logger with level filtering and stdout output (no timestamp for deterministic output)
+  let lg = log.named("api")
+  lg = lg.level(log.Level.Info).with_timestamp(false).to_stdout()
+  lg.debug("should be filtered")
+  lg.info("server listening")
+  lg.warn("high latency")
+  lg.error("connection dropped")
+
+  # 2. Structured key-value logging (Text)
+  let kv: {str: str} = {}
+  defer kv.free()
+  kv["port"] = "8080"
+  lg.info_kv("bound", kv)
+
+  # 3. JSON logger + file sink
+  let tmp = path.join(os.temp_dir(), f"mylang_log_demo_{os.pid()}.jsonl")
+  if fs.exists(tmp)
+    fs.remove(tmp)
+  end
+  defer fs.remove(tmp)
+
+  let jlog = log.named("worker")
+  jlog = jlog.level(log.parse_level("DEBUG"))
+  jlog = jlog.format(log.Format.Json)
+  jlog = jlog.with_timestamp(false)
+  jlog = jlog.to_stdout()
+  jlog = jlog.to_file(tmp)
+  jlog.debug_kv("job done", kv)
+
+  match fs.try_read_text(tmp)
+    case fs.TextResult.Err(e):
+      print(f"read err: {e}")
+      return 1
+    case fs.TextResult.Ok(content):
+      let line = str.trim(content)
+      match json.parse(line)
+        case json.JsonResult.Err(je):
+          print(f"json err: {je}")
+          return 1
+        case json.JsonResult.Ok(doc):
+          defer json.free(doc)
+          let lvl = json.as_str(json.get(doc, "level"))
+          let lgr = json.as_str(json.get(doc, "logger"))
+          let msg = json.as_str(json.get(doc, "msg"))
+          let prt = json.as_str(json.get(doc, "port"))
+          print(f"file_json={lvl}|{lgr}|{msg}|{prt}")
+      end
+  end
+
+  # 4. Timestamped logger sanity check (parseable ISO-8601 prefix)
+  let tlog = log.new_logger().with_timestamp(true).format(log.Format.Json)
+  let rec = log.format_record(tlog, 1, "ping", kv, false)
+  match json.parse(rec)
+    case json.JsonResult.Err(e):
+      print(f"ts json err: {e}")
+      return 1
+    case json.JsonResult.Ok(doc):
+      defer json.free(doc)
+      let ts = json.as_str(json.get(doc, "ts"))
+      print(f"ts_ok={len(ts) >= 20}")
+  end
+
+  return 0
+end

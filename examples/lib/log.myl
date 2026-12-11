@@ -1,0 +1,302 @@
+# Structured leveled logger with Text and JSON output, timestamps, and file sinks.
+# Import qualified: import lib.log -> log.info(...), log.new_logger()..., etc.
+
+extern def raw_eprint as "mylang_sys_eprint"(s: str) -> void
+extern def raw_append_text as "mylang_fs_append_text"(path: str, content: str) -> bool
+extern def raw_now_ms as "mylang_time_now_ms"() -> i64
+extern def raw_time_alloc_buf as "mylang_time_alloc_buf"() -> ptr
+extern def raw_time_decompose as "mylang_time_decompose"(unix_ms: i64, tz_offset_min: int, out9: ptr) -> void
+extern def raw_time_slot as "mylang_time_slot"(buf: ptr, idx: int) -> int
+extern def raw_time_format_iso as "mylang_time_format_iso"(year: int, month: int, day: int, hour: int, minute: int, second: int, ms: int, tz_offset_min: int) -> str
+extern def raw_mem_free as "mylang_free"(p: ptr) -> void
+extern def raw_json_object as "mylang_json_object"() -> ptr
+extern def raw_json_str as "mylang_json_str"(s: str) -> ptr
+extern def raw_json_set as "mylang_json_object_set"(obj: ptr, key: str, val: ptr) -> void
+extern def raw_json_stringify as "mylang_json_stringify"(v: ptr) -> str
+extern def raw_json_free as "mylang_json_free"(v: ptr) -> void
+
+def utc_now_iso() -> str
+  let buf = raw_time_alloc_buf()
+  raw_time_decompose(raw_now_ms(), 0, buf)
+  let s = raw_time_format_iso(raw_time_slot(buf, 0), raw_time_slot(buf, 1), raw_time_slot(buf, 2), raw_time_slot(buf, 3), raw_time_slot(buf, 4), raw_time_slot(buf, 5), raw_time_slot(buf, 6), 0)
+  raw_mem_free(buf)
+  return s
+end
+
+enum Level
+  Debug
+  Info
+  Warn
+  Error
+  Off
+end
+
+enum Format
+  Text
+  Json
+end
+
+def level_rank(lvl: Level) -> int
+  match lvl
+    case Level.Debug:
+      return 0
+    case Level.Info:
+      return 1
+    case Level.Warn:
+      return 2
+    case Level.Error:
+      return 3
+    case Level.Off:
+      return 4
+  end
+end
+
+def level_tag(rank: int) -> str
+  match rank
+    case 0:
+      return "DEBUG"
+    case 1:
+      return "INFO"
+    case 2:
+      return "WARN"
+    case 3:
+      return "ERROR"
+    case _:
+      return "OFF"
+  end
+end
+
+def parse_level(s: str) -> Level
+  if s == "debug" or s == "DEBUG"
+    return Level.Debug
+  end
+  if s == "info" or s == "INFO"
+    return Level.Info
+  end
+  if s == "warn" or s == "WARN" or s == "warning" or s == "WARNING"
+    return Level.Warn
+  end
+  if s == "error" or s == "ERROR"
+    return Level.Error
+  end
+  if s == "off" or s == "OFF"
+    return Level.Off
+  end
+  return Level.Info
+end
+
+struct Logger
+  name: str
+  min_rank: int
+  fmt_id: int
+  include_ts: bool
+  use_stderr: bool
+  file_path: str
+end
+
+def new_logger() -> Logger
+  return Logger("", 1, 0, true, true, "")
+end
+
+def named(name: str) -> Logger
+  return Logger(name, 1, 0, true, true, "")
+end
+
+def Logger.level(self, lvl: Level) -> Logger
+  return Logger(self.name, level_rank(lvl), self.fmt_id, self.include_ts, self.use_stderr, self.file_path)
+end
+
+def Logger.format(self, fmt: Format) -> Logger
+  let fid = 0
+  match fmt
+    case Format.Text:
+      fid = 0
+    case Format.Json:
+      fid = 1
+  end
+  return Logger(self.name, self.min_rank, fid, self.include_ts, self.use_stderr, self.file_path)
+end
+
+def Logger.with_timestamp(self, enabled: bool) -> Logger
+  return Logger(self.name, self.min_rank, self.fmt_id, enabled, self.use_stderr, self.file_path)
+end
+
+def Logger.to_stdout(self) -> Logger
+  return Logger(self.name, self.min_rank, self.fmt_id, self.include_ts, false, self.file_path)
+end
+
+def Logger.to_stderr(self) -> Logger
+  return Logger(self.name, self.min_rank, self.fmt_id, self.include_ts, true, self.file_path)
+end
+
+def Logger.to_file(self, path: str) -> Logger
+  return Logger(self.name, self.min_rank, self.fmt_id, self.include_ts, self.use_stderr, path)
+end
+
+def format_plain(lg: Logger, rank: int, msg: str) -> str
+  let tag = level_tag(rank)
+  let ts = ""
+  if lg.include_ts
+    ts = utc_now_iso()
+  end
+
+  if lg.fmt_id == 1
+    let obj = raw_json_object()
+    defer raw_json_free(obj)
+    if lg.include_ts
+      raw_json_set(obj, "ts", raw_json_str(ts))
+    end
+    raw_json_set(obj, "level", raw_json_str(tag))
+    if len(lg.name) > 0
+      raw_json_set(obj, "logger", raw_json_str(lg.name))
+    end
+    raw_json_set(obj, "msg", raw_json_str(msg))
+    return raw_json_stringify(obj)
+  end
+
+  let line = ""
+  if lg.include_ts
+    line = "[" + ts + "] "
+  end
+  line = line + tag
+  if len(lg.name) > 0
+    line = line + " [" + lg.name + "]"
+  end
+  return line + " " + msg
+end
+
+def format_record(lg: Logger, rank: int, msg: str, fields: {str: str}, has_fields: bool) -> str
+  if not has_fields
+    return format_plain(lg, rank, msg)
+  end
+  let tag = level_tag(rank)
+  let ts = ""
+  if lg.include_ts
+    ts = utc_now_iso()
+  end
+
+  if lg.fmt_id == 1
+    let obj = raw_json_object()
+    defer raw_json_free(obj)
+    if lg.include_ts
+      raw_json_set(obj, "ts", raw_json_str(ts))
+    end
+    raw_json_set(obj, "level", raw_json_str(tag))
+    if len(lg.name) > 0
+      raw_json_set(obj, "logger", raw_json_str(lg.name))
+    end
+    raw_json_set(obj, "msg", raw_json_str(msg))
+    for k in fields
+      raw_json_set(obj, k, raw_json_str(fields[k]))
+    end
+    return raw_json_stringify(obj)
+  end
+
+  let line = ""
+  if lg.include_ts
+    line = "[" + ts + "] "
+  end
+  line = line + tag
+  if len(lg.name) > 0
+    line = line + " [" + lg.name + "]"
+  end
+  line = line + " " + msg
+  for k in fields
+    line = line + " " + k + "=" + fields[k]
+  end
+  return line
+end
+
+def emit_plain(lg: Logger, rank: int, msg: str) -> void
+  if rank < lg.min_rank or lg.min_rank >= 4
+    return
+  end
+  let line = format_plain(lg, rank, msg)
+  if lg.use_stderr
+    raw_eprint(line)
+  else
+    print(line)
+  end
+  if len(lg.file_path) > 0
+    raw_append_text(lg.file_path, line + "\n")
+  end
+end
+
+def emit_line(lg: Logger, rank: int, msg: str, fields: {str: str}, has_fields: bool) -> void
+  if rank < lg.min_rank or lg.min_rank >= 4
+    return
+  end
+  let line = format_record(lg, rank, msg, fields, has_fields)
+  if lg.use_stderr
+    raw_eprint(line)
+  else
+    print(line)
+  end
+  if len(lg.file_path) > 0
+    raw_append_text(lg.file_path, line + "\n")
+  end
+end
+
+def Logger.debug(self, msg: str) -> void
+  emit_plain(self, 0, msg)
+end
+
+def Logger.info(self, msg: str) -> void
+  emit_plain(self, 1, msg)
+end
+
+def Logger.warn(self, msg: str) -> void
+  emit_plain(self, 2, msg)
+end
+
+def Logger.error(self, msg: str) -> void
+  emit_plain(self, 3, msg)
+end
+
+def Logger.debug_kv(self, msg: str, fields: {str: str}) -> void
+  emit_line(self, 0, msg, fields, true)
+end
+
+def Logger.info_kv(self, msg: str, fields: {str: str}) -> void
+  emit_line(self, 1, msg, fields, true)
+end
+
+def Logger.warn_kv(self, msg: str, fields: {str: str}) -> void
+  emit_line(self, 2, msg, fields, true)
+end
+
+def Logger.error_kv(self, msg: str, fields: {str: str}) -> void
+  emit_line(self, 3, msg, fields, true)
+end
+
+def debug(msg: str) -> void
+  new_logger().level(Level.Debug).debug(msg)
+end
+
+def info(msg: str) -> void
+  new_logger().info(msg)
+end
+
+def warn(msg: str) -> void
+  new_logger().warn(msg)
+end
+
+def error(msg: str) -> void
+  new_logger().error(msg)
+end
+
+def debug_kv(msg: str, fields: {str: str}) -> void
+  new_logger().level(Level.Debug).debug_kv(msg, fields)
+end
+
+def info_kv(msg: str, fields: {str: str}) -> void
+  new_logger().info_kv(msg, fields)
+end
+
+def warn_kv(msg: str, fields: {str: str}) -> void
+  new_logger().warn_kv(msg, fields)
+end
+
+def error_kv(msg: str, fields: {str: str}) -> void
+  new_logger().error_kv(msg, fields)
+end
