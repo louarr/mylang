@@ -30,12 +30,14 @@ const std::unordered_set<std::string>& compiler_reserved_syms() {
         "mylang_dlclose", "mylang_ffie_null_abort", "print", "len",
         "assert",     "str",         "int",          "i64",
         "float",      "dlopen",
-        "dlsym",      "dlclose",     "is_null",      "null",
+        "dlsym",      "dlclose",     "dlerror",      "is_null",      "null",
         "ptr_to_int", "int_to_ptr",  "ptr_to_usize", "usize_to_ptr",
-        "ptr_to_str", "str_to_ptr",  "ptr_add",      "load_u8",
-        "store_u8",   "load_i32",    "store_i32",    "load_f64",
-        "store_f64",  "load_usize",  "store_usize",  "load_ptr",
-        "store_ptr",  "array_ptr",   "sizeof",       "addr_of",
+        "ptr_to_str", "str_to_ptr",  "ptr_add",      "ptr_diff",     "load_u8",
+        "store_u8",   "load_u16",    "store_u16",    "load_i16",     "store_i16",
+        "load_i32",   "store_i32",   "load_i64",     "store_i64",    "load_f32",
+        "store_f32",  "load_f64",    "store_f64",    "load_usize",   "store_usize",
+        "load_ptr",   "store_ptr",   "array_ptr",    "sizeof",       "alignof",
+        "offsetof",   "addr_of",
         "fn_ptr",     "u8",          "bytes_from_ptr", "cap",
         "push",       "pop",         "splice",         "splice_mut",
         "str_bytes",  "bytes_to_str", "mylang_norm_index", "mylang_arr_slice",
@@ -933,11 +935,14 @@ class Infer {
       if (!c->arg_names.empty()) {
         static const std::unordered_set<std::string> kBuiltinFns = {
             "is_null", "null", "ptr_to_str", "str_to_ptr", "ptr_to_int",
-            "int_to_ptr", "ptr_to_usize", "usize_to_ptr", "ptr_add",
-            "load_u8", "load_i32", "load_f64", "load_usize", "load_ptr",
-            "store_u8", "store_i32", "store_f64", "store_usize", "store_ptr",
-            "array_ptr", "bytes_from_ptr", "u8", "sizeof", "addr_of",
-            "fn_ptr", "dlopen", "dlsym", "dlclose", "print", "len", "has",
+            "int_to_ptr", "ptr_to_usize", "usize_to_ptr", "ptr_add", "ptr_diff",
+            "load_u8", "load_u16", "load_i16", "load_i32", "load_i64",
+            "load_f32", "load_f64", "load_usize", "load_ptr",
+            "store_u8", "store_u16", "store_i16", "store_i32", "store_i64",
+            "store_f32", "store_f64", "store_usize", "store_ptr",
+            "array_ptr", "bytes_from_ptr", "u8", "sizeof", "alignof",
+            "offsetof", "addr_of",
+            "fn_ptr", "dlopen", "dlsym", "dlclose", "dlerror", "print", "len", "has",
             "del", "get", "keys", "values", "cap", "push", "pop", "splice",
             "splice_mut", "str_bytes", "bytes_to_str", "assert", "str",
             "int", "i64", "float"};
@@ -1005,7 +1010,17 @@ class Infer {
         check_usize_arg(infer_expr(env, c->args[1].get()), c->line);
         return Type::make(TypeKind::Ptr);
       }
-      if (qname == "load_u8" || qname == "load_i32") {
+      if (qname == "ptr_diff") {
+        if (c->args.size() != 2)
+          type_error(c->line, "ptr_diff expects two arguments");
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr),
+              c->line);
+        unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Ptr),
+              c->line);
+        return Type::make(TypeKind::I64);
+      }
+      if (qname == "load_u8" || qname == "load_u16" || qname == "load_i16" ||
+          qname == "load_i32") {
         if (c->args.size() != 1)
           type_error(c->line, qname + " expects one argument");
         unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr),
@@ -1020,12 +1035,47 @@ class Infer {
         check_u8_arg(infer_expr(env, c->args[1].get()), c->line);
         return Type::make(TypeKind::Void);
       }
-      if (qname == "store_i32") {
+      if (qname == "store_u16" || qname == "store_i16" ||
+          qname == "store_i32") {
         if (c->args.size() != 2)
-          type_error(c->line, "store_i32 expects two arguments");
+          type_error(c->line, qname + " expects two arguments");
         unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr),
               c->line);
         unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Int),
+              c->line);
+        return Type::make(TypeKind::Void);
+      }
+      if (qname == "load_i64") {
+        if (c->args.size() != 1)
+          type_error(c->line, "load_i64 expects one argument");
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr),
+              c->line);
+        return Type::make(TypeKind::I64);
+      }
+      if (qname == "store_i64") {
+        if (c->args.size() != 2)
+          type_error(c->line, "store_i64 expects two arguments");
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr),
+              c->line);
+        auto vt = resolve(infer_expr(env, c->args[1].get()));
+        if (vt->kind != TypeKind::Int && vt->kind != TypeKind::I64 &&
+            vt->kind != TypeKind::Usize)
+          type_error(c->line, "store_i64 expects int, i64, or usize");
+        return Type::make(TypeKind::Void);
+      }
+      if (qname == "load_f32") {
+        if (c->args.size() != 1)
+          type_error(c->line, "load_f32 expects one argument");
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr),
+              c->line);
+        return Type::make(TypeKind::Float);
+      }
+      if (qname == "store_f32") {
+        if (c->args.size() != 2)
+          type_error(c->line, "store_f32 expects two arguments");
+        unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr),
+              c->line);
+        unify(infer_expr(env, c->args[1].get()), Type::make(TypeKind::Float),
               c->line);
         return Type::make(TypeKind::Void);
       }
@@ -1085,9 +1135,9 @@ class Infer {
         unify(t, arr, c->line);
         return Type::make(TypeKind::Ptr);
       }
-      if (qname == "sizeof") {
+      if (qname == "sizeof" || qname == "alignof") {
         if (c->args.size() != 1)
-          type_error(c->line, "sizeof expects one type argument");
+          type_error(c->line, qname + " expects one type argument");
         std::string tname = callee_name(c->args[0].get());
         if (tname != "int" && tname != "i64" && tname != "u8" &&
             tname != "usize" && tname != "float" && tname != "bool" &&
@@ -1096,8 +1146,30 @@ class Infer {
              !struct_types.count(cur_mod_prefix + tname)) &&
             !find_enum(tname))
           type_error(c->line,
-                     "sizeof expects a type name (int, i64, u8, usize, float, "
+                     qname + " expects a type name (int, i64, u8, usize, float, "
                      "bool, str, ptr, struct, or enum)");
+        return Type::make(TypeKind::Usize);
+      }
+      if (qname == "offsetof") {
+        if (c->args.size() != 2)
+          type_error(c->line, "offsetof expects (StructType, field_name)");
+        std::string tname = callee_name(c->args[0].get());
+        std::string fname = callee_name(c->args[1].get());
+        auto sit = struct_types.find(tname);
+        if (sit == struct_types.end() && !cur_mod_prefix.empty())
+          sit = struct_types.find(cur_mod_prefix + tname);
+        if (sit == struct_types.end())
+          type_error(c->line, "offsetof: unknown struct type '" + tname + "'");
+        bool found = false;
+        for (const auto& fnm : sit->second->field_names) {
+          if (fnm == fname) {
+            found = true;
+            break;
+          }
+        }
+        if (!found)
+          type_error(c->line, "offsetof: struct '" + tname + "' has no field '" +
+                                  fname + "'");
         return Type::make(TypeKind::Usize);
       }
       if (qname == "u8") {
@@ -1172,6 +1244,11 @@ class Infer {
         unify(infer_expr(env, c->args[0].get()), Type::make(TypeKind::Ptr),
               c->line);
         return Type::make(TypeKind::Int);
+      }
+      if (qname == "dlerror") {
+        if (!c->args.empty())
+          type_error(c->line, "dlerror expects no arguments");
+        return Type::make(TypeKind::String);
       }
       if (const RawCallSpec* rc = find_raw_call_spec(qname)) {
         const size_t expected = 1 + rc->params.size();
@@ -2328,7 +2405,7 @@ TypedProgram typecheck(Program& program) {
       auto ret_t = infer.resolve(ft->ret);
       if (!ffi_extern_ret_type(ret_t))
         type_error(fn.line, "extern def '" + fn.name +
-                                 "' return type must be int, usize, float, bool, str, ptr, or void");
+                                 "' return type must be int, i64, u8, usize, float, bool, str, ptr, or void");
       if (fn.is_dyn) {
         ft->params.push_back(Type::make(TypeKind::Ptr));
         ft->param_names.push_back("");
@@ -2341,7 +2418,7 @@ TypedProgram typecheck(Program& program) {
         auto pr = infer.resolve(pt);
         if (!ffi_scalar_type(pr) && pr->kind != TypeKind::Usize)
           type_error(fn.line, "extern def '" + fn.name +
-                                  "' parameters must be int, usize, float, bool, str, or ptr");
+                                  "' parameters must be int, i64, u8, usize, float, bool, str, or ptr");
         ft->params.push_back(pt);
         ft->param_names.push_back(pd.name);
       }

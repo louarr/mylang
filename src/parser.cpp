@@ -21,7 +21,8 @@ class Parser {
         continue;
       }
       if (check(TokKind::Link)) {
-        p.links.push_back(parse_link());
+        std::string lk = parse_link();
+        if (!lk.empty()) p.links.push_back(std::move(lk));
         skip_nl();
         continue;
       }
@@ -87,7 +88,37 @@ class Parser {
 
   std::string parse_link() {
     expect(TokKind::Link, "expected 'link'");
-    return expect(TokKind::String, "expected linker argument string").value;
+    std::string arg =
+        expect(TokKind::String, "expected linker argument string").value;
+    if (match(TokKind::If)) {
+      Token plat = expect(TokKind::Ident,
+                          "expected platform name after 'if' (windows, linux, macos, unix)");
+      const std::string& pv = plat.value;
+      bool active = false;
+      if (pv == "windows" || pv == "win32") {
+#ifdef _WIN32
+        active = true;
+#endif
+      } else if (pv == "linux") {
+#ifdef __linux__
+        active = true;
+#endif
+      } else if (pv == "macos" || pv == "darwin") {
+#ifdef __APPLE__
+        active = true;
+#endif
+      } else if (pv == "unix") {
+#ifndef _WIN32
+        active = true;
+#endif
+      } else {
+        diag::fail(plat.line, plat.col,
+                   "unknown link platform '" + pv +
+                       "' (expected windows, linux, macos, or unix)");
+      }
+      if (!active) return "";
+    }
+    return arg;
   }
 
   ImportDecl parse_import_decl() {

@@ -197,6 +197,7 @@ class ModuleGen {
     out << "declare ptr @mylang_dlopen(ptr)\n";
     out << "declare ptr @mylang_dlsym(ptr, ptr)\n";
     out << "declare i32 @mylang_dlclose(ptr)\n";
+    out << "declare ptr @mylang_dlerror()\n";
     out << "declare void @mylang_ffie_null_abort(ptr)\n";
     out << "declare i32 @mylang_norm_index(i32, i32)\n";
     out << "declare void @mylang_arr_slice(ptr, i32, i32, i32, i32, i32, ptr)\n";
@@ -256,6 +257,8 @@ class ModuleGen {
   std::unordered_map<std::string, TypePtr> structs_;
   std::unordered_map<std::string, int> struct_bytes_;
   std::unordered_map<std::string, int> struct_aligns_;
+  std::unordered_map<std::string, std::unordered_map<std::string, int>>
+      struct_field_offsets_;
   std::unordered_map<std::string, TypePtr> enums_;
   std::unordered_map<std::string, std::pair<TypePtr, Expr*>> consts_;
   std::unordered_map<std::string, int> enum_bytes_;
@@ -370,16 +373,21 @@ class ModuleGen {
         if (!ready) continue;
         int off = 0;
         int max_al = 1;
-        for (auto& f : ts.type->fields) {
+        std::unordered_map<std::string, int> foffs;
+        for (size_t fi = 0; fi < ts.type->fields.size(); ++fi) {
+          auto& f = ts.type->fields[fi];
           int al = field_align_bytes(f);
           int sz = field_size_bytes(f);
           max_al = std::max(max_al, al);
           off = (off + al - 1) / al * al;
+          if (fi < ts.type->field_names.size())
+            foffs[ts.type->field_names[fi]] = off;
           off += sz;
         }
         off = (off + max_al - 1) / max_al * max_al;
         struct_bytes_[ts.def->name] = off;
         struct_aligns_[ts.def->name] = max_al;
+        struct_field_offsets_[ts.def->name] = std::move(foffs);
         progress = true;
       }
       for (auto& te : typed_.enums) {
@@ -3109,6 +3117,85 @@ class ModuleGen {
       cg.lines.push_back("  store i32 " + v + ", ptr " + p);
       return {"void", "0"};
     }
+    if (qname == "ptr_diff") {
+      auto [aty, a] = emit_expr(cg, c->args[0].get());
+      auto [bty, b] = emit_expr(cg, c->args[1].get());
+      (void)aty;
+      (void)bty;
+      std::string ia = cg.fresh();
+      std::string ib = cg.fresh();
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + ia + " = ptrtoint ptr " + a + " to i64");
+      cg.lines.push_back("  " + ib + " = ptrtoint ptr " + b + " to i64");
+      cg.lines.push_back("  " + r + " = sub i64 " + ia + ", " + ib);
+      return {"i64", r};
+    }
+    if (qname == "load_u16") {
+      auto [pty, p] = emit_expr(cg, c->args[0].get());
+      (void)pty;
+      std::string raw = cg.fresh();
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + raw + " = load i16, ptr " + p);
+      cg.lines.push_back("  " + r + " = zext i16 " + raw + " to i32");
+      return {"i32", r};
+    }
+    if (qname == "store_u16" || qname == "store_i16") {
+      auto [pty, p] = emit_expr(cg, c->args[0].get());
+      auto [vty, v] = emit_expr(cg, c->args[1].get());
+      (void)pty;
+      (void)vty;
+      std::string t = cg.fresh();
+      cg.lines.push_back("  " + t + " = trunc i32 " + v + " to i16");
+      cg.lines.push_back("  store i16 " + t + ", ptr " + p);
+      return {"void", "0"};
+    }
+    if (qname == "load_i16") {
+      auto [pty, p] = emit_expr(cg, c->args[0].get());
+      (void)pty;
+      std::string raw = cg.fresh();
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + raw + " = load i16, ptr " + p);
+      cg.lines.push_back("  " + r + " = sext i16 " + raw + " to i32");
+      return {"i32", r};
+    }
+    if (qname == "load_i64") {
+      auto [pty, p] = emit_expr(cg, c->args[0].get());
+      (void)pty;
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = load i64, ptr " + p);
+      return {"i64", r};
+    }
+    if (qname == "store_i64") {
+      auto [pty, p] = emit_expr(cg, c->args[0].get());
+      auto [vty, v] = emit_expr(cg, c->args[1].get());
+      (void)pty;
+      std::string v64 = v;
+      if (vty == "i32") {
+        v64 = cg.fresh();
+        cg.lines.push_back("  " + v64 + " = sext i32 " + v + " to i64");
+      }
+      cg.lines.push_back("  store i64 " + v64 + ", ptr " + p);
+      return {"void", "0"};
+    }
+    if (qname == "load_f32") {
+      auto [pty, p] = emit_expr(cg, c->args[0].get());
+      (void)pty;
+      std::string raw = cg.fresh();
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + raw + " = load float, ptr " + p);
+      cg.lines.push_back("  " + r + " = fpext float " + raw + " to double");
+      return {"double", r};
+    }
+    if (qname == "store_f32") {
+      auto [pty, p] = emit_expr(cg, c->args[0].get());
+      auto [vty, v] = emit_expr(cg, c->args[1].get());
+      (void)pty;
+      (void)vty;
+      std::string t = cg.fresh();
+      cg.lines.push_back("  " + t + " = fptrunc double " + v + " to float");
+      cg.lines.push_back("  store float " + t + ", ptr " + p);
+      return {"void", "0"};
+    }
     if (qname == "load_ptr") {
       auto [pty, p] = emit_expr(cg, c->args[0].get());
       (void)pty;
@@ -3200,6 +3287,47 @@ class ModuleGen {
       }
       return {"i64", std::to_string(sz)};
     }
+    if (qname == "alignof") {
+      std::string tname = callee_name(c->args[0].get());
+      int al = 1;
+      if (tname == "int")
+        al = 4;
+      else if (tname == "i64" || tname == "usize" || tname == "float" ||
+               tname == "str" || tname == "ptr")
+        al = 8;
+      else if (tname == "bool" || tname == "u8")
+        al = 1;
+      else {
+        auto sit = struct_aligns_.find(tname);
+        if (sit == struct_aligns_.end() && !mod_prefix.empty())
+          sit = struct_aligns_.find(mod_prefix + tname);
+        if (sit != struct_aligns_.end()) {
+          al = sit->second;
+        } else {
+          auto eit = enum_aligns_.find(tname);
+          if (eit == enum_aligns_.end() && !mod_prefix.empty())
+            eit = enum_aligns_.find(mod_prefix + tname);
+          if (eit == enum_aligns_.end())
+            throw std::runtime_error("unknown type in alignof: " + tname);
+          al = eit->second;
+        }
+      }
+      return {"i64", std::to_string(al)};
+    }
+    if (qname == "offsetof") {
+      std::string tname = callee_name(c->args[0].get());
+      std::string fname = callee_name(c->args[1].get());
+      auto sit = struct_field_offsets_.find(tname);
+      if (sit == struct_field_offsets_.end() && !mod_prefix.empty())
+        sit = struct_field_offsets_.find(mod_prefix + tname);
+      if (sit == struct_field_offsets_.end())
+        throw std::runtime_error("unknown struct in offsetof: " + tname);
+      auto fit = sit->second.find(fname);
+      if (fit == sit->second.end())
+        throw std::runtime_error("unknown field in offsetof: " + tname + "." +
+                                 fname);
+      return {"i64", std::to_string(fit->second)};
+    }
     if (qname == "u8") {
       auto [aty, aval] = emit_expr(cg, c->args[0].get());
       if (aty == "i8") return {"i8", aval};
@@ -3262,6 +3390,11 @@ class ModuleGen {
       cg.lines.push_back("  " + r + " = call i32 @mylang_dlclose(ptr " + h +
                          ")");
       return {"i32", r};
+    }
+    if (qname == "dlerror") {
+      std::string r = cg.fresh();
+      cg.lines.push_back("  " + r + " = call ptr @mylang_dlerror()");
+      return {"ptr", r};
     }
     if (const RawCallSpec* rc = find_raw_call_spec(qname)) {
       auto [fty, fp] = emit_expr(cg, c->args[0].get());

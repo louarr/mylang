@@ -1,8 +1,24 @@
-# Qualified FFI stubs for the host C runtime (import as c.puts, etc.).
+# Qualified FFI stubs for the host C runtime (import as c_rt.puts, c_rt.malloc, etc.).
 extern def puts(s: str) -> int
 
 extern def malloc(n: usize) -> ptr
 
+extern def calloc(count: usize, size: usize) -> ptr
+
+extern def realloc(p: ptr, n: usize) -> ptr
+
 extern def free(p: ptr) -> void
 
 extern def memcpy(dst: ptr, src: ptr, n: usize) -> ptr
+
+extern def memmove(dst: ptr, src: ptr, n: usize) -> ptr
+
+extern def memset(dst: ptr, val: int, n: usize) -> ptr
+
+extern def memcmp(a: ptr, b: ptr, n: usize) -> int
+
+extern def strlen as "mylang_ffi_str_len"(s: str) -> usize
+
+extern def strcmp as "mylang_ffi_c_strcmp"(a: str, b: str) -> int
+
+extern def strncmp(a: str, b: str, n: usize) -> int

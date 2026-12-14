@@ -35,14 +35,73 @@ void mylang_ffie_null_abort(const char* ctx) {
   exit(1);
 }
 
-void* mylang_dlopen(const char* path) {
-#ifdef _WIN32
-  if (!path || path[0] == '\0')
-    return (void*)LoadLibraryA("ucrtbase.dll");
-  return (void*)LoadLibraryA(path);
+#if defined(_MSC_VER)
+static __declspec(thread) char g_mylang_dl_err[256] = {0};
 #else
-  if (!path || path[0] == '\0') return dlopen("libc.so.6", RTLD_NOW);
-  return dlopen(path, RTLD_NOW);
+static _Thread_local char g_mylang_dl_err[256] = {0};
+#endif
+
+const char* mylang_dlerror(void) { return g_mylang_dl_err; }
+
+static void mylang_dl_set_err(const char* msg) {
+  if (!msg) msg = "";
+  snprintf(g_mylang_dl_err, sizeof(g_mylang_dl_err), "%s", msg);
+}
+
+#ifdef _WIN32
+static void mylang_dl_set_winerr(const char* prefix, DWORD err) {
+  wchar_t wbuf[256];
+  DWORD n = FormatMessageW(
+      FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, err, 0,
+      wbuf, (DWORD)(sizeof(wbuf) / sizeof(wbuf[0])), NULL);
+  while (n > 0 && (wbuf[n - 1] == L'\r' || wbuf[n - 1] == L'\n' ||
+                   wbuf[n - 1] == L' ')) {
+    wbuf[--n] = L'\0';
+  }
+  char msg[192] = {0};
+  if (n > 0) {
+    WideCharToMultiByte(CP_UTF8, 0, wbuf, (int)n, msg, (int)sizeof(msg) - 1,
+                        NULL, NULL);
+  } else {
+    snprintf(msg, sizeof(msg), "Win32 error %lu", (unsigned long)err);
+  }
+  snprintf(g_mylang_dl_err, sizeof(g_mylang_dl_err), "%s: %s",
+           prefix ? prefix : "dl error", msg);
+}
+#endif
+
+void* mylang_dlopen(const char* path) {
+  g_mylang_dl_err[0] = '\0';
+#ifdef _WIN32
+  if (!path || path[0] == '\0') {
+    HMODULE m = LoadLibraryW(L"ucrtbase.dll");
+    if (!m) mylang_dl_set_winerr("dlopen(ucrtbase.dll)", GetLastError());
+    return (void*)m;
+  }
+  int wlen = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
+  if (wlen <= 0) {
+    mylang_dl_set_err("dlopen: invalid UTF-8 path");
+    return (void*)0;
+  }
+  wchar_t* wp = (wchar_t*)malloc((size_t)wlen * sizeof(wchar_t));
+  if (!wp) {
+    mylang_dl_set_err("dlopen: out of memory");
+    return (void*)0;
+  }
+  MultiByteToWideChar(CP_UTF8, 0, path, -1, wp, wlen);
+  HMODULE m = LoadLibraryW(wp);
+  DWORD err = m ? 0 : GetLastError();
+  free(wp);
+  if (!m) mylang_dl_set_winerr("dlopen", err);
+  return (void*)m;
+#else
+  void* h = (!path || path[0] == '\0') ? dlopen("libc.so.6", RTLD_NOW)
+                                       : dlopen(path, RTLD_NOW);
+  if (!h) {
+    const char* e = dlerror();
+    mylang_dl_set_err(e ? e : "dlopen failed");
+  }
+  return h;
 #endif
 }
 
@@ -66,22 +125,216 @@ static void* win_dlsym_fallback(const char* name) {
 #endif
 
 void* mylang_dlsym(void* handle, const char* name) {
-  if (!name) return (void*)0;
+  g_mylang_dl_err[0] = '\0';
+  if (!name) {
+    mylang_dl_set_err("dlsym: null symbol name");
+    return (void*)0;
+  }
 #ifdef _WIN32
-  if (!handle) return win_dlsym_fallback(name);
-  return win_dlsym_one((HMODULE)handle, name);
+  void* p = handle ? win_dlsym_one((HMODULE)handle, name)
+                   : win_dlsym_fallback(name);
+  if (!p) mylang_dl_set_winerr("dlsym", GetLastError());
+  return p;
 #else
-  if (!handle) return dlsym(RTLD_DEFAULT, name);
-  return dlsym(handle, name);
+  dlerror();
+  void* p = handle ? dlsym(handle, name) : dlsym(RTLD_DEFAULT, name);
+  if (!p) {
+    const char* e = dlerror();
+    mylang_dl_set_err(e ? e : "dlsym: symbol not found");
+  }
+  return p;
 #endif
 }
 
 int mylang_dlclose(void* handle) {
   if (!handle) return 0;
 #ifdef _WIN32
-  return FreeLibrary((HMODULE)handle) ? 0 : 1;
+  if (FreeLibrary((HMODULE)handle)) return 0;
+  mylang_dl_set_winerr("dlclose", GetLastError());
+  return 1;
 #else
-  return dlclose(handle);
+  int rc = dlclose(handle);
+  if (rc != 0) {
+    const char* e = dlerror();
+    mylang_dl_set_err(e ? e : "dlclose failed");
+  }
+  return rc;
+#endif
+}
+
+/* ---- FFI memory, C-string, and UTF-16 wide-string helpers ---- */
+
+void* mylang_ffi_alloc(size_t n) { return malloc(n > 0 ? n : 1); }
+void* mylang_ffi_calloc(size_t count, size_t size) {
+  return calloc(count > 0 ? count : 1, size > 0 ? size : 1);
+}
+void* mylang_ffi_realloc(void* p, size_t n) { return realloc(p, n > 0 ? n : 1); }
+void mylang_ffi_free(void* p) { free(p); }
+
+void mylang_ffi_zero(void* p, size_t n) {
+  if (p && n > 0) memset(p, 0, n);
+}
+
+void mylang_ffi_copy(void* dst, const void* src, size_t n) {
+  if (dst && src && n > 0) memcpy(dst, src, n);
+}
+
+void mylang_ffi_move(void* dst, const void* src, size_t n) {
+  if (dst && src && n > 0) memmove(dst, src, n);
+}
+
+int mylang_ffi_cmp(const void* a, const void* b, size_t n) {
+  if (n == 0) return 0;
+  if (!a && !b) return 0;
+  if (!a) return -1;
+  if (!b) return 1;
+  int r = memcmp(a, b, n);
+  return (r < 0) ? -1 : (r > 0 ? 1 : 0);
+}
+
+size_t mylang_ffi_c_strlen(const char* p) { return p ? strlen(p) : 0; }
+size_t mylang_ffi_str_len(const char* s) { return s ? strlen(s) : 0; }
+int mylang_ffi_c_strcmp(const char* a, const char* b) {
+  if (!a && !b) return 0;
+  if (!a) return -1;
+  if (!b) return 1;
+  return strcmp(a, b);
+}
+
+const char* mylang_ffi_copy_str(const char* p) {
+  if (!p) {
+    char* empty = (char*)mylang_alloc(1);
+    if (!empty) exit(1);
+    empty[0] = '\0';
+    return empty;
+  }
+  size_t n = strlen(p);
+  char* out = (char*)mylang_alloc(n + 1);
+  if (!out) exit(1);
+  if (n > 0) memcpy(out, p, n);
+  out[n] = '\0';
+  return out;
+}
+
+const char* mylang_ffi_copy_str_n(const char* p, size_t max_len) {
+  if (!p || max_len == 0) {
+    char* empty = (char*)mylang_alloc(1);
+    if (!empty) exit(1);
+    empty[0] = '\0';
+    return empty;
+  }
+  size_t n = 0;
+  while (n < max_len && p[n] != '\0') n++;
+  char* out = (char*)mylang_alloc(n + 1);
+  if (!out) exit(1);
+  if (n > 0) memcpy(out, p, n);
+  out[n] = '\0';
+  return out;
+}
+
+uint8_t* mylang_ffi_bytes_copy(const void* p, size_t n) {
+  uint8_t* out = (uint8_t*)mylang_alloc(n > 0 ? n : 1);
+  if (!out) exit(1);
+  if (p && n > 0) memcpy(out, p, n);
+  return out;
+}
+
+void* mylang_ffi_to_wide(const char* s) {
+  if (!s) s = "";
+#ifdef _WIN32
+  int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
+  if (n <= 0) n = 1;
+  uint16_t* w = (uint16_t*)malloc((size_t)n * sizeof(uint16_t));
+  if (!w) return NULL;
+  if (MultiByteToWideChar(CP_UTF8, 0, s, -1, (wchar_t*)w, n) <= 0) w[0] = 0;
+  return (void*)w;
+#else
+  size_t slen = strlen(s);
+  uint16_t* w = (uint16_t*)malloc((slen + 1) * sizeof(uint16_t));
+  if (!w) return NULL;
+  size_t i = 0, j = 0;
+  while (i < slen) {
+    uint8_t c = (uint8_t)s[i];
+    uint32_t cp = 0;
+    if (c < 0x80u) {
+      cp = c;
+      i += 1;
+    } else if ((c & 0xE0u) == 0xC0u && i + 1 < slen) {
+      cp = ((uint32_t)(c & 0x1Fu) << 6) | (uint32_t)(s[i + 1] & 0x3Fu);
+      i += 2;
+    } else if ((c & 0xF0u) == 0xE0u && i + 2 < slen) {
+      cp = ((uint32_t)(c & 0x0Fu) << 12) |
+           ((uint32_t)(s[i + 1] & 0x3Fu) << 6) | (uint32_t)(s[i + 2] & 0x3Fu);
+      i += 3;
+    } else if ((c & 0xF8u) == 0xF0u && i + 3 < slen) {
+      cp = ((uint32_t)(c & 0x07u) << 18) |
+           ((uint32_t)(s[i + 1] & 0x3Fu) << 12) |
+           ((uint32_t)(s[i + 2] & 0x3Fu) << 6) | (uint32_t)(s[i + 3] & 0x3Fu);
+      i += 4;
+    } else {
+      cp = 0xFFFDu;
+      i += 1;
+    }
+    if (cp <= 0xFFFFu) {
+      w[j++] = (uint16_t)cp;
+    } else {
+      cp -= 0x10000u;
+      w[j++] = (uint16_t)(0xD800u + (cp >> 10));
+      w[j++] = (uint16_t)(0xDC00u + (cp & 0x3FFu));
+    }
+  }
+  w[j] = 0;
+  return (void*)w;
+#endif
+}
+
+const char* mylang_ffi_from_wide(const void* wp) {
+  if (!wp) {
+    char* empty = (char*)mylang_alloc(1);
+    if (!empty) exit(1);
+    empty[0] = '\0';
+    return empty;
+  }
+#ifdef _WIN32
+  const wchar_t* w = (const wchar_t*)wp;
+  int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+  if (n <= 0) n = 1;
+  char* out = (char*)mylang_alloc((size_t)n);
+  if (!out) exit(1);
+  if (WideCharToMultiByte(CP_UTF8, 0, w, -1, out, n, NULL, NULL) <= 0)
+    out[0] = '\0';
+  return out;
+#else
+  const uint16_t* w = (const uint16_t*)wp;
+  size_t wlen = 0;
+  while (w[wlen] != 0) wlen++;
+  char* out = (char*)mylang_alloc(wlen * 3 + 1);
+  if (!out) exit(1);
+  size_t i = 0, j = 0;
+  while (i < wlen) {
+    uint32_t cp = w[i++];
+    if (cp >= 0xD800u && cp <= 0xDBFFu && i < wlen && w[i] >= 0xDC00u &&
+        w[i] <= 0xDFFFu) {
+      cp = 0x10000u + (((cp - 0xD800u) << 10) | (uint32_t)(w[i++] - 0xDC00u));
+    }
+    if (cp < 0x80u) {
+      out[j++] = (char)cp;
+    } else if (cp < 0x800u) {
+      out[j++] = (char)(0xC0u | (cp >> 6));
+      out[j++] = (char)(0x80u | (cp & 0x3Fu));
+    } else if (cp < 0x10000u) {
+      out[j++] = (char)(0xE0u | (cp >> 12));
+      out[j++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+      out[j++] = (char)(0x80u | (cp & 0x3Fu));
+    } else {
+      out[j++] = (char)(0xF0u | (cp >> 18));
+      out[j++] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
+      out[j++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+      out[j++] = (char)(0x80u | (cp & 0x3Fu));
+    }
+  }
+  out[j] = '\0';
+  return out;
 #endif
 }
 

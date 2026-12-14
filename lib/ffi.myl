@@ -1,0 +1,102 @@
+# High-level FFI ergonomics: dynamic library handles with diagnostics, safe C-string &
+# UTF-16 wide-string conversions, and zero/copy/move/compare memory helpers (backed by mylang_rt.c).
+# Import qualified: import lib.ffi -> ffi.open(...), lib.sym(...), ffi.copy_str(...), ffi.to_wide(...), etc.
+
+extern def alloc as "mylang_ffi_alloc"(n: usize) -> ptr
+extern def calloc as "mylang_ffi_calloc"(count: usize, size: usize) -> ptr
+extern def realloc as "mylang_ffi_realloc"(p: ptr, n: usize) -> ptr
+extern def raw_free as "mylang_ffi_free"(p: ptr) -> void
+
+extern def zero as "mylang_ffi_zero"(p: ptr, n: usize) -> void
+extern def copy as "mylang_ffi_copy"(dst: ptr, src: ptr, n: usize) -> void
+extern def move as "mylang_ffi_move"(dst: ptr, src: ptr, n: usize) -> void
+extern def cmp as "mylang_ffi_cmp"(a: ptr, b: ptr, n: usize) -> int
+
+extern def c_strlen as "mylang_ffi_c_strlen"(p: ptr) -> usize
+extern def copy_str as "mylang_ffi_copy_str"(p: ptr) -> str
+extern def copy_str_n as "mylang_ffi_copy_str_n"(p: ptr, max_len: usize) -> str
+extern def raw_bytes_copy as "mylang_ffi_bytes_copy"(p: ptr, n: usize) -> ptr
+
+extern def to_wide as "mylang_ffi_to_wide"(s: str) -> ptr
+extern def from_wide as "mylang_ffi_from_wide"(wp: ptr) -> str
+
+struct Lib
+  handle: ptr
+  path: str
+end
+
+enum LibResult
+  Ok(Lib)
+  Err(str)
+end
+
+enum PtrResult
+  Ok(ptr)
+  Err(str)
+end
+
+def last_error() -> str
+  return dlerror()
+end
+
+def free_ptr(p: ptr) -> void
+  raw_free(p)
+end
+
+def bytes_copy(p: ptr, n: usize) -> [u8]
+  if is_null(p) or n == 0
+    let empty: [u8] = []
+    return empty
+  end
+  let buf = raw_bytes_copy(p, n)
+  return bytes_from_ptr(buf, n)
+end
+
+def open(path: str) -> LibResult
+  let h = dlopen(path)
+  if is_null(h)
+    let err = dlerror()
+    if len(err) == 0
+      return LibResult.Err(f"ffi.open: failed to load '{path}'")
+    end
+    return LibResult.Err(err)
+  end
+  return LibResult.Ok(Lib(h, path))
+end
+
+def open_self() -> LibResult
+  return open("")
+end
+
+def Lib.is_open(self) -> bool
+  return not is_null(self.handle)
+end
+
+def Lib.sym(self, name: str) -> PtrResult
+  if is_null(self.handle)
+    return PtrResult.Err("ffi.Lib.sym: library handle is null")
+  end
+  let p = dlsym(self.handle, name)
+  if is_null(p)
+    let err = dlerror()
+    if len(err) == 0
+      return PtrResult.Err(f"ffi.Lib.sym: symbol '{name}' not found")
+    end
+    return PtrResult.Err(err)
+  end
+  return PtrResult.Ok(p)
+end
+
+def Lib.has(self, name: str) -> bool
+  if is_null(self.handle)
+    return false
+  end
+  return not is_null(dlsym(self.handle, name))
+end
+
+def Lib.close(self) -> bool
+  if is_null(self.handle)
+    return true
+  end
+  return dlclose(self.handle) == 0
+end

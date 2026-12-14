@@ -115,11 +115,11 @@ extern def mem_alloc as "malloc"(n: usize) -> ptr
 extern def MessageBoxA(hwnd: int, text: str, caption: str, flags: int) -> int
 ```
 
-- `link "…"` adds a string argument to the `clang` link line (for example `-luser32` / `-lkernel32` with LLVM `clang` on Windows, `-lm` on Linux). `link` lines from imported `.myl` files are merged.
+- `link "…"` adds a string argument to the `clang` link line (for example `-luser32` / `-lkernel32` with LLVM `clang` on Windows, `-lm` on Linux). Optional platform guard: `link "…" if windows` / `linux` / `macos` / `unix`. `link` lines from imported `.myl` files are merged.
 - `extern def` has **no body** and no `end` — it is a single-line signature declaration.
 - **`extern def name as "symbol"`** binds a mylang name to a different **linker symbol** (for example `mem_alloc` → `malloc`). The quoted name is the LLVM/C symbol; reserved-name checks apply to that symbol, not the mylang name.
 - Every `extern def` parameter and the return type **must** be annotated. Trailing `...` is allowed after at least one fixed parameter for C variadic functions (e.g. `extern def c_sprintf as "sprintf"(buf: ptr, fmt: str, ...) -> int`).
-- Allowed FFI types: `int`, **`usize`** (C `size_t`, lowered as `i64`), `float`, `bool`, `str`, `ptr`, and `void` (return only).
+- Allowed FFI types: `int`, `i64`, `u8`, **`usize`** (C `size_t`, lowered as `i64`), `float`, `bool`, `str`, `ptr`, and `void` (return only).
 - `int` arguments unify with `usize` parameters; the compiler zero-extends to `i64` at the call.
 - Calls use the host **C calling convention** (same as LLVM’s default C ABI). At the native boundary, `extern` **`bool` parameters and returns use `i32`** (Win32 `BOOL`-friendly); mylang `bool` results are converted via `r != 0`.
 - **`extern dyn def name(params...) -> ret`** declares a **typed dynamic function-pointer signature** (no linker symbol). Call it by passing the `ptr` from `dlsym` or `fn_ptr` as the first argument (`name(fp, args...)`); it performs the same null-pointer abort check and C ABI coercions (`bool`, `usize`, `...`) as `extern def`, replacing ad-hoc `raw_call*` variants.
@@ -138,6 +138,7 @@ Every linked executable includes a tiny C runtime (`mylang_rt.c`). Builtins:
 | `is_null(p)` | `(ptr) -> bool` | whether `p` is null |
 | `null()` | `() -> ptr` | null native pointer |
 | `dlclose(lib)` | `(ptr) -> int` | `FreeLibrary` / `dlclose` (0 = success) |
+| `dlerror()` | `() -> str` | thread-local diagnostic message for the last failed `dlopen` / `dlsym` / `dlclose` |
 | `raw_call0(f)` | `(ptr) -> int` | C cdecl call `int f()` |
 | `raw_call1(f, a)` | `(ptr, int) -> int` | C cdecl `int f(int)` |
 | `raw_call1s(f, s)` | `(ptr, str) -> int` | C cdecl `int f(char*)` |
@@ -162,8 +163,13 @@ Every linked executable includes a tiny C runtime (`mylang_rt.c`). Builtins:
 | `usize_to_ptr(n)` | `(usize) -> ptr` | `inttoptr` from `i64` (`int` args zero-extend) |
 | `ptr_to_str(p)` / `str_to_ptr(s)` | `(ptr) -> str` / `(str) -> ptr` | zero-cost pointer/C-string cast |
 | `ptr_add(p, off)` | `(ptr, int\|usize) -> ptr` | byte-offset pointer arithmetic (`getelementptr i8`) |
+| `ptr_diff(a, b)` | `(ptr, ptr) -> i64` | signed byte difference `a - b` between two pointers |
 | `load_u8(p)` / `store_u8(p, v)` | `(ptr) -> int` / `(ptr, int) -> void` | read/write unsigned byte (`0..255`) at `p` |
+| `load_u16(p)` / `store_u16(p, v)` | `(ptr) -> int` / `(ptr, int) -> void` | read/write unsigned 16-bit integer (`0..65535`, e.g. Win32 `wchar_t`) |
+| `load_i16(p)` / `store_i16(p, v)` | `(ptr) -> int` / `(ptr, int) -> void` | read/write signed 16-bit integer (`-32768..32767`) |
 | `load_i32(p)` / `store_i32(p, v)` | `(ptr) -> int` / `(ptr, int) -> void` | read/write 32-bit `int` at `p` |
+| `load_i64(p)` / `store_i64(p, v)` | `(ptr) -> i64` / `(ptr, int\|i64\|usize) -> void` | read/write signed 64-bit integer at `p` |
+| `load_f32(p)` / `store_f32(p, v)` | `(ptr) -> float` / `(ptr, float) -> void` | read/write 32-bit IEEE 754 `float` (widened to/from `double`) |
 | `load_f64(p)` / `store_f64(p, v)` | `(ptr) -> float` / `(ptr, float) -> void` | read/write 64-bit `float` at `p` |
 | `load_usize(p)` / `store_usize(p, v)` | `(ptr) -> usize` / `(ptr, int\|usize) -> void` | read/write 64-bit `usize` at `p` |
 | `load_ptr(p)` / `store_ptr(p, v)` | `(ptr) -> ptr` / `(ptr, ptr) -> void` | read/write pointer at `p` |
@@ -171,6 +177,8 @@ Every linked executable includes a tiny C runtime (`mylang_rt.c`). Builtins:
 | `bytes_from_ptr(p, n)` | `(ptr, int\|usize) -> [u8]` | wrap a raw byte buffer pointer + length as a packed `[u8]` array |
 | `u8(x)` | `(int\|u8\|usize) -> u8` | truncate integer to unsigned 8-bit byte |
 | `sizeof(T)` | `(Type) -> usize` | C-ABI byte size of scalar or struct type `T` |
+| `alignof(T)` | `(Type) -> usize` | C-ABI alignment in bytes of scalar, struct, or enum type `T` |
+| `offsetof(S, field)` | `(Struct, field) -> usize` | exact C-ABI byte offset of `field` within struct `S` |
 | `addr_of(x)` | `(lvalue) -> ptr` | address of a local variable, struct field, or array element (for C out-params / structs) |
 | `fn_ptr(f)` | `(func) -> ptr` | C-ABI function pointer to a top-level `def` or `extern def` (for callbacks such as `qsort` or `WNDPROC`) |
 
@@ -557,6 +565,16 @@ Not implemented (document when added):
 ---
 
 ## 13. Changelog
+
+### 0.74.0
+
+- Upgraded **Mylang FFI** (`src/parser.cpp`, `src/types.cpp`, `src/codegen.cpp`, `src/runtime/mylang_rt.c`, `lib/c_rt.myl`, `lib/ffi.myl`):
+  - **New compiler FFI builtins**: `load_u16`/`store_u16`, `load_i16`/`store_i16`, `load_i64`/`store_i64`, `load_f32`/`store_f32`, `ptr_diff(a, b) -> i64`, `alignof(T) -> usize`, `offsetof(Struct, field) -> usize`, and `dlerror() -> str`.
+  - **Platform-conditional linking**: `link "arg" if windows` / `linux` / `macos` / `unix` in `src/parser.cpp` for cross-platform FFI wrapper modules.
+  - **Win32 UTF-16 `dlopen` & thread-local `dlerror()`**: `mylang_dlopen` now uses `LoadLibraryW` on Windows with `FormatMessageW` diagnostics (`dlerror()` on POSIX).
+  - **New `lib/ffi.myl`**: `ffi.open(path)` / `ffi.open_self()` -> `LibResult` (`Lib.sym`, `Lib.has`, `Lib.close`), safe managed copies `ffi.copy_str(p)`, `ffi.copy_str_n(p, max_len)`, `ffi.bytes_copy(p, n)`, UTF-16 `ffi.to_wide(s)` / `ffi.from_wide(wp)`, and `alloc`/`calloc`/`realloc`/`free_ptr`/`zero`/`copy`/`move`/`cmp`/`c_strlen`.
+  - **Expanded `lib/c_rt.myl`**: added `calloc`, `realloc`, `memmove`, `memset`, `memcmp`, `strlen`, `strcmp`, and `strncmp`.
+  - Added golden test `tests/golden/ffi_v74_demo.{myl,out}` (90 CTests total).
 
 ### 0.73.0
 

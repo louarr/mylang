@@ -1,0 +1,90 @@
+link "-lkernel32" if windows
+link "-lm" if unix
+
+import lib.c_rt
+import lib.ffi
+
+struct LayoutTest
+  tag: bool
+  id: int
+  big: i64
+  score: float
+end
+
+extern dyn def dyn_strlen(s: str) -> usize
+
+def main() -> int
+  # 1. alignof & offsetof
+  print(f"align_bool={alignof(bool)} align_int={alignof(int)} align_i64={alignof(i64)} align_struct={alignof(LayoutTest)}")
+  print(f"off_tag={offsetof(LayoutTest, tag)} off_id={offsetof(LayoutTest, id)} off_big={offsetof(LayoutTest, big)} off_score={offsetof(LayoutTest, score)}")
+
+  # 2. load/store u16, i16, i64, f32 + ptr_diff
+  let buf = ffi.calloc(1, 32)
+  defer ffi.free_ptr(buf)
+  store_u16(buf, 65000)
+  store_i16(ptr_add(buf, 2), -12345)
+  let big_v: i64 = i64(1000000) * i64(9000000)
+  store_i64(ptr_add(buf, 8), big_v)
+  store_f32(ptr_add(buf, 16), 3.25)
+
+  let got_u16 = load_u16(buf)
+  let got_i16 = load_i16(ptr_add(buf, 2))
+  let got_i64 = load_i64(ptr_add(buf, 8))
+  let got_f32 = load_f32(ptr_add(buf, 16))
+  let diff = ptr_diff(ptr_add(buf, 24), buf)
+  print(f"u16={got_u16} i16={got_i16} i64={got_i64} f32={got_f32} diff={diff}")
+
+  # 3. ffi memory & safe string helpers (copy_str, copy_str_n, bytes_copy, zero, copy, move, cmp)
+  let sbuf = ffi.alloc(16)
+  ffi.zero(sbuf, 16)
+  ffi.copy(sbuf, str_to_ptr("hello_world"), 11)
+  let full_s = ffi.copy_str(sbuf)
+  let part_s = ffi.copy_str_n(sbuf, 5)
+  let raw_len = ffi.c_strlen(sbuf)
+  let bcopy = ffi.bytes_copy(sbuf, 5)
+  ffi.free_ptr(sbuf)
+  # full_s, part_s, bcopy remain valid after sbuf is freed!
+  let b_ok = len(bcopy) == 5 and int(bcopy[0]) == 104 and int(bcopy[4]) == 111
+  print(f"copy_str={full_s} copy_str_n={part_s} c_strlen={raw_len} bytes_copy_ok={b_ok}")
+
+  # 4. UTF-16 wide-string round-trip (including Unicode)
+  let wp = ffi.to_wide("Hello 日本語!")
+  defer ffi.free_ptr(wp)
+  let back_w = ffi.from_wide(wp)
+  let w_ok = back_w == "Hello 日本語!"
+  print(f"wide_ok={w_ok}")
+
+  # 5. Expanded lib.c_rt helpers
+  let sl = c_rt.strlen("mylang")
+  let sc = c_rt.strcmp("abc", "abd") < 0
+  let sn = c_rt.strncmp("abcdef", "abcxyz", 3) == 0
+  print(f"c_rt_ok={sl == 6 and sc and sn}")
+
+  # 6. ffi.Lib + dlerror diagnostics
+  match ffi.open("definitely_nonexistent_library_xyz_12345.dll")
+    case ffi.LibResult.Ok(_):
+      print("missing_lib_err=false")
+    case ffi.LibResult.Err(e):
+      print(f"missing_lib_err={len(e) > 0 and len(dlerror()) > 0}")
+  end
+
+  match ffi.open_self()
+    case ffi.LibResult.Err(e):
+      print(f"self_err={e}")
+      return 1
+    case ffi.LibResult.Ok(lib):
+      defer lib.close()
+      let has_st = lib.has("strlen")
+      let has_no = lib.has("__no_such_symbol_xyz__")
+      match lib.sym("strlen")
+        case ffi.PtrResult.Err(se):
+          print(f"sym_err={se}")
+          return 1
+        case ffi.PtrResult.Ok(fp):
+          let r = dyn_strlen(fp, "ffi_v74")
+          print(f"lib_ok={has_st and not has_no and r == 7}")
+      end
+  end
+
+  return 0
+end

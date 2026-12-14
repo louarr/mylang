@@ -1,0 +1,8 @@
+align_bool=1 align_int=4 align_i64=8 align_struct=8
+off_tag=0 off_id=4 off_big=8 off_score=16
+u16=65000 i16=-12345 i64=9000000000000 f32=3.25 diff=24
+copy_str=hello_world copy_str_n=hello c_strlen=11 bytes_copy_ok=1
+wide_ok=1
+c_rt_ok=1
+missing_lib_err=1
+lib_ok=1
