@@ -558,6 +558,13 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.64.0
+
+- Upgraded **`lib.thread`** (`src/runtime/mylang_thread.c`, `lib/thread.myl`):
+  - **Safe `Thread` Handles & Timed Join**: Replaced raw `MylangThread*` pointers with a generation-tagged refcounted handle table eliminating use-after-free on `is_done()` / double-`join()` after `join()` or `detach()`; added `Thread.join_timeout(ms) -> bool` and `Thread.id() -> i64`
+  - **New Primitives (`RwLock`, `Event`, `Semaphore`, `Once`, `ThreadPool`, `AtomicBool`) & Boilerplate Reduction**: Added `thread.rwlock()` (`read_lock`, `try_read_lock`, `read_unlock`, `with_read_lock`, `write_lock`, `try_write_lock`, `write_unlock`, `with_write_lock`, `free`), manual-reset `thread.event(signaled: bool = false)` (`set`, `reset`, `is_set`, `wait`, `wait_timeout`, `free`), counting `thread.semaphore(permits)` (`acquire`, `try_acquire`, `acquire_timeout`, `release`, `with_permit`, `available`, `free`), one-time `thread.once()` (`call`, `is_done`, `free`), fixed-size `thread.pool(workers: int = 0)` (`submit`, `wait`, `wait_timeout`, `pending`, `workers`, `shutdown`, `free`), `thread.atomic_bool(initial: bool = false)` (`load`, `store`, `swap`, `cas`, `free`), `AtomicInt.inc()`/`dec()`, and `WaitGroup.wait_timeout(ms)` / `WaitGroup.spawn(f)`
+  - **Channel Timeouts, Pointer Passing, Batch Drain & POSIX Monotonic Clocks**: Added `Channel.send_timeout(msg, ms)`, `send_int_timeout(v, ms)`, `recv_int_timeout_result(ms)`, `send_ptr`/`try_send_ptr`/`send_ptr_timeout`/`recv_ptr`/`recv_ptr_timeout`/`try_recv_ptr`/`recv_ptr_result`/`recv_ptr_timeout_result`/`try_recv_ptr_result` (`RecvPtrResult`), `capacity()`, and `drain()` / `drain_int()` / `drain_ptr()`; switched POSIX timed waits to `CLOCK_MONOTONIC` (where supported)
+
 ### 0.63.0
 
 - Upgraded **`lib.process`** (`src/runtime/mylang_process.c`, `lib/process.myl`):

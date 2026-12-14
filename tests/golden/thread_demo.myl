@@ -143,6 +143,156 @@ def main() -> int
   let _aj = at.join()
   let main_depth = mem.arena_depth()
 
+  # 8. Thread join_timeout + id + safe post-join is_done/double-join
+  let gate = thread.event()
+  defer gate.free()
+  let jt = thread.spawn(fn() -> void
+    gate.wait()
+  end)
+  let jt_id_ok = jt.id() != i64(0)
+  let jt_to = jt.join_timeout(20)
+  gate.set()
+  let jt_ok = jt.join_timeout(2000)
+  let jt_done_after = jt.is_done()
+  let jt_double = jt.join()
+
+  # 9. AtomicInt inc/dec + AtomicBool + RwLock + Event wait_timeout + WaitGroup.spawn/wait_timeout
+  let cnt = thread.atomic_int()
+  defer cnt.free()
+  let inc1 = cnt.inc()
+  let inc2 = cnt.inc()
+  let dec1 = cnt.dec()
+  let flag = thread.atomic_bool()
+  defer flag.free()
+  let fb0 = flag.load()
+  let fb_prev = flag.swap(true)
+  let fb_cas = flag.cas(true, false)
+
+  let rwl = thread.rwlock()
+  defer rwl.free()
+  let rw_val = [0]
+  defer rw_val.free()
+  rwl.with_write_lock(fn() -> void
+    rw_val[0] = 42
+  end)
+  let rw_r1 = rwl.try_read_lock()
+  let rw_r2 = rwl.try_read_lock()
+  let rw_w_blocked = rwl.try_write_lock()
+  rwl.read_unlock()
+  rwl.read_unlock()
+  let rw_seen = [0]
+  defer rw_seen.free()
+  rwl.with_read_lock(fn() -> void
+    rw_seen[0] = rw_val[0]
+  end)
+
+  let ev = thread.event()
+  defer ev.free()
+  let ev_to = ev.wait_timeout(15)
+  let wg2 = thread.wait_group()
+  defer wg2.free()
+  wg2.spawn(fn() -> void
+    thread.sleep_ms(20)
+    ev.set()
+  end)
+  let ev_ok = ev.wait_timeout(2000)
+  let wg2_ok = wg2.wait_timeout(2000)
+
+  # 10. Channel send_timeout, recv_int_timeout_result, ptr passing, capacity, drain
+  let bch2 = thread.channel(capacity: 1)
+  defer bch2.free()
+  let cap2 = bch2.capacity()
+  let _s_a = bch2.send("x")
+  let st_fail = bch2.send_timeout("y", 15)
+  let drained = bch2.drain()
+  defer drained.free()
+  let d_len = len(drained)
+
+  let ich2 = thread.channel()
+  defer ich2.free()
+  let ir_to = 0
+  match ich2.recv_int_timeout_result(15)
+    case thread.RecvIntResult.Empty:
+      ir_to = 1
+    case thread.RecvIntResult.Ok(_):
+      ir_to = 2
+    case thread.RecvIntResult.Closed:
+      ir_to = 3
+  end
+  let _di1 = ich2.send_int(i64(10))
+  let _di2 = ich2.send_int(i64(20))
+  let drained_i = ich2.drain_int()
+  defer drained_i.free()
+  let di_len = len(drained_i)
+
+  let pch = thread.channel()
+  defer pch.free()
+  let _ps = pch.send_ptr(cnt.handle)
+  let p_ok = false
+  match pch.try_recv_ptr_result()
+    case thread.RecvPtrResult.Ok(got_p):
+      let got_cnt = thread.AtomicInt(got_p)
+      p_ok = not is_null(got_p) and got_cnt.load() == i64(1)
+    case thread.RecvPtrResult.Empty:
+      p_ok = false
+    case thread.RecvPtrResult.Closed:
+      p_ok = false
+  end
+
+  # 11. Counting Semaphore (try_acquire, acquire_timeout, with_permit, release)
+  let sem = thread.semaphore(2)
+  defer sem.free()
+  let s_a1 = sem.try_acquire()
+  let s_a2 = sem.try_acquire()
+  let s_a3 = sem.try_acquire()
+  let s_to = sem.acquire_timeout(15)
+  sem.release(2)
+  let s_avail = sem.available()
+  let s_wp = [0]
+  defer s_wp.free()
+  sem.with_permit(fn() -> void
+    s_wp[0] = sem.available()
+  end)
+  let s_after = sem.available()
+
+  # 12. Once (8 concurrent callers -> executes exactly once) & ThreadPool (4 workers, 40 tasks)
+  let o = thread.once()
+  defer o.free()
+  let o_runs = thread.atomic_int()
+  defer o_runs.free()
+  let o_wg = thread.wait_group()
+  defer o_wg.free()
+  let oi = 0
+  while oi < 8
+    o_wg.spawn(fn() -> void
+      let _ran = o.call(fn() -> void
+        let _n = o_runs.inc()
+      end)
+    end)
+    oi = oi + 1
+  end
+  o_wg.wait()
+  let o_done = o.is_done()
+
+  let tp = thread.pool(4)
+  defer tp.free()
+  let tp_w = tp.workers()
+  let tp_sum = thread.atomic_int()
+  defer tp_sum.free()
+  let ti = 0
+  while ti < 40
+    let _sub = tp.submit(fn() -> void
+      let _n = tp_sum.inc()
+    end)
+    ti = ti + 1
+  end
+  let tp_wt = tp.wait_timeout(2000)
+  let tp_pend = tp.pending()
+  tp.shutdown()
+  let tp_after_shut = tp.submit(fn() -> void
+    let _n = tp_sum.inc()
+  end)
+
   print(f"sys=cpu:{cpu_ok} tid:{tid_ok} diff:{diff_tid} join:{joined0}")
   print(f"atom=ops:{prev_add},{prev_sub},{prev_swap},{cas_bad},{cas_ok} sum:{atom.load()}")
   print(f"mtx=try:{tl1},{tl2} sum:{shared[0]} wg:{wg_rem}")
@@ -150,5 +300,10 @@ def main() -> int
   print(f"mpsc=count:{recv_cnt} sum:{total_sum}")
   print(f"bounded=try:{b1},{b2},{b3} seq:{bv1},{bv2},{bv3}")
   print(f"arena=worker:{arena_ok.load()} main_depth:{main_depth}")
+  print(f"jt=id:{jt_id_ok} to:{jt_to} ok:{jt_ok} done:{jt_done_after} dbl:{jt_double}")
+  print(f"sync=inc:{inc1},{inc2},{dec1} ab:{fb0},{fb_prev},{fb_cas} rw:{rw_r1},{rw_r2},{rw_w_blocked},{rw_seen[0]} ev:{ev_to},{ev_ok},{wg2_ok}")
+  print(f"ch2=cap:{cap2} sto:{st_fail} drain:{d_len},{di_len} ito:{ir_to} ptr:{p_ok}")
+  print(f"sem=try:{s_a1},{s_a2},{s_a3} to:{s_to} avail:{s_avail},{s_wp[0]},{s_after}")
+  print(f"pool=once:{o_runs.load()},{o_done} w:{tp_w} sum:{tp_sum.load()} wt:{tp_wt} pend:{tp_pend} shut:{tp_after_shut}")
   return 0
 end

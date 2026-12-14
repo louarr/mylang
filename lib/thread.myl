@@ -3,8 +3,10 @@
 
 extern def raw_spawn as "mylang_thread_spawn"(closure_ptr: ptr) -> ptr
 extern def raw_join as "mylang_thread_join"(tp: ptr) -> bool
+extern def raw_join_timeout as "mylang_thread_join_timeout"(tp: ptr, ms: int) -> bool
 extern def raw_detach as "mylang_thread_detach"(tp: ptr) -> bool
 extern def raw_is_done as "mylang_thread_is_done"(tp: ptr) -> bool
+extern def raw_thread_id as "mylang_thread_id"(tp: ptr) -> i64
 extern def sleep_ms as "mylang_thread_sleep_ms"(ms: int) -> void
 extern def yield_now as "mylang_thread_yield"() -> void
 extern def current_id as "mylang_thread_current_id"() -> i64
@@ -27,18 +29,65 @@ extern def raw_atomic_free as "mylang_atomic_free"(ap: ptr) -> void
 extern def raw_wg_new as "mylang_wg_new"() -> ptr
 extern def raw_wg_add as "mylang_wg_add"(wp: ptr, delta: int) -> void
 extern def raw_wg_wait as "mylang_wg_wait"(wp: ptr) -> void
+extern def raw_wg_wait_timeout as "mylang_wg_wait_timeout"(wp: ptr, ms: int) -> bool
 extern def raw_wg_count as "mylang_wg_count"(wp: ptr) -> int
 extern def raw_wg_free as "mylang_wg_free"(wp: ptr) -> void
+
+extern def raw_rwlock_new as "mylang_rwlock_new"() -> ptr
+extern def raw_rwlock_read_lock as "mylang_rwlock_read_lock"(rp: ptr) -> void
+extern def raw_rwlock_try_read_lock as "mylang_rwlock_try_read_lock"(rp: ptr) -> bool
+extern def raw_rwlock_read_unlock as "mylang_rwlock_read_unlock"(rp: ptr) -> void
+extern def raw_rwlock_write_lock as "mylang_rwlock_write_lock"(rp: ptr) -> void
+extern def raw_rwlock_try_write_lock as "mylang_rwlock_try_write_lock"(rp: ptr) -> bool
+extern def raw_rwlock_write_unlock as "mylang_rwlock_write_unlock"(rp: ptr) -> void
+extern def raw_rwlock_free as "mylang_rwlock_free"(rp: ptr) -> void
+
+extern def raw_event_new as "mylang_event_new"(initial: int) -> ptr
+extern def raw_event_set as "mylang_event_set"(ep: ptr) -> void
+extern def raw_event_reset as "mylang_event_reset"(ep: ptr) -> void
+extern def raw_event_is_set as "mylang_event_is_set"(ep: ptr) -> bool
+extern def raw_event_wait as "mylang_event_wait"(ep: ptr) -> void
+extern def raw_event_wait_timeout as "mylang_event_wait_timeout"(ep: ptr, ms: int) -> bool
+extern def raw_event_free as "mylang_event_free"(ep: ptr) -> void
+
+extern def raw_sem_new as "mylang_sem_new"(permits: int) -> ptr
+extern def raw_sem_acquire as "mylang_sem_acquire"(sp: ptr) -> void
+extern def raw_sem_try_acquire as "mylang_sem_try_acquire"(sp: ptr) -> bool
+extern def raw_sem_acquire_timeout as "mylang_sem_acquire_timeout"(sp: ptr, ms: int) -> bool
+extern def raw_sem_release as "mylang_sem_release"(sp: ptr, count: int) -> void
+extern def raw_sem_available as "mylang_sem_available"(sp: ptr) -> int
+extern def raw_sem_free as "mylang_sem_free"(sp: ptr) -> void
+
+extern def raw_once_new as "mylang_once_new"() -> ptr
+extern def raw_once_call as "mylang_once_call"(op: ptr, closure_ptr: ptr) -> bool
+extern def raw_once_is_done as "mylang_once_is_done"(op: ptr) -> bool
+extern def raw_once_free as "mylang_once_free"(op: ptr) -> void
+
+extern def raw_pool_new as "mylang_pool_new"(workers: int) -> ptr
+extern def raw_pool_submit as "mylang_pool_submit"(pp: ptr, closure_ptr: ptr) -> bool
+extern def raw_pool_wait as "mylang_pool_wait"(pp: ptr) -> void
+extern def raw_pool_wait_timeout as "mylang_pool_wait_timeout"(pp: ptr, ms: int) -> bool
+extern def raw_pool_pending as "mylang_pool_pending"(pp: ptr) -> int
+extern def raw_pool_workers as "mylang_pool_workers"(pp: ptr) -> int
+extern def raw_pool_shutdown as "mylang_pool_shutdown"(pp: ptr) -> void
+extern def raw_pool_free as "mylang_pool_free"(pp: ptr) -> void
 
 extern def raw_chan_new as "mylang_chan_new"(capacity: int) -> ptr
 extern def raw_chan_send_str as "mylang_chan_send_str"(cp: ptr, s: str) -> bool
 extern def raw_chan_try_send_str as "mylang_chan_try_send_str"(cp: ptr, s: str) -> bool
+extern def raw_chan_send_str_timeout as "mylang_chan_send_str_timeout"(cp: ptr, s: str, ms: int) -> bool
 extern def raw_chan_send_int as "mylang_chan_send_int"(cp: ptr, v: i64) -> bool
 extern def raw_chan_try_send_int as "mylang_chan_try_send_int"(cp: ptr, v: i64) -> bool
+extern def raw_chan_send_int_timeout as "mylang_chan_send_int_timeout"(cp: ptr, v: i64, ms: int) -> bool
+extern def raw_chan_send_ptr as "mylang_chan_send_ptr"(cp: ptr, p: ptr) -> bool
+extern def raw_chan_try_send_ptr as "mylang_chan_try_send_ptr"(cp: ptr, p: ptr) -> bool
+extern def raw_chan_send_ptr_timeout as "mylang_chan_send_ptr_timeout"(cp: ptr, p: ptr, ms: int) -> bool
 extern def raw_chan_recv_str as "mylang_chan_recv_str"(cp: ptr, timeout_ms: int) -> str
 extern def raw_chan_recv_int as "mylang_chan_recv_int"(cp: ptr, timeout_ms: int) -> i64
+extern def raw_chan_recv_ptr as "mylang_chan_recv_ptr"(cp: ptr, timeout_ms: int) -> ptr
 extern def raw_chan_last_status as "mylang_chan_last_status"(cp: ptr) -> int
 extern def raw_chan_len as "mylang_chan_len"(cp: ptr) -> int
+extern def raw_chan_capacity as "mylang_chan_capacity"(cp: ptr) -> int
 extern def raw_chan_is_closed as "mylang_chan_is_closed"(cp: ptr) -> bool
 extern def raw_chan_close as "mylang_chan_close"(cp: ptr) -> void
 extern def raw_chan_free as "mylang_chan_free"(cp: ptr) -> void
@@ -62,12 +111,20 @@ def Thread.join(self) -> bool
   return raw_join(self.handle)
 end
 
+def Thread.join_timeout(self, ms: int) -> bool
+  return raw_join_timeout(self.handle, ms)
+end
+
 def Thread.detach(self) -> bool
   return raw_detach(self.handle)
 end
 
 def Thread.is_done(self) -> bool
   return raw_is_done(self.handle)
+end
+
+def Thread.id(self) -> i64
+  return raw_thread_id(self.handle)
 end
 
 # ---- Mutex ----
@@ -128,6 +185,14 @@ def AtomicInt.sub(self, delta: i64) -> i64
   return raw_atomic_add(self.handle, i64(0) - delta)
 end
 
+def AtomicInt.inc(self) -> i64
+  return raw_atomic_add(self.handle, i64(1)) + i64(1)
+end
+
+def AtomicInt.dec(self) -> i64
+  return raw_atomic_add(self.handle, i64(-1)) - i64(1)
+end
+
 def AtomicInt.swap(self, v: i64) -> i64
   return raw_atomic_swap(self.handle, v)
 end
@@ -137,6 +202,56 @@ def AtomicInt.cas(self, expected: i64, desired: i64) -> bool
 end
 
 def AtomicInt.free(self) -> void
+  raw_atomic_free(self.handle)
+end
+
+# ---- AtomicBool ----
+
+struct AtomicBool
+  handle: ptr
+end
+
+def atomic_bool(initial: bool = false) -> AtomicBool
+  let v = i64(0)
+  if initial
+    v = i64(1)
+  end
+  return AtomicBool(raw_atomic_new(v))
+end
+
+def AtomicBool.load(self) -> bool
+  return raw_atomic_load(self.handle) != i64(0)
+end
+
+def AtomicBool.store(self, v: bool) -> void
+  if v
+    raw_atomic_store(self.handle, i64(1))
+  else
+    raw_atomic_store(self.handle, i64(0))
+  end
+end
+
+def AtomicBool.swap(self, v: bool) -> bool
+  let iv = i64(0)
+  if v
+    iv = i64(1)
+  end
+  return raw_atomic_swap(self.handle, iv) != i64(0)
+end
+
+def AtomicBool.cas(self, expected: bool, desired: bool) -> bool
+  let ev = i64(0)
+  if expected
+    ev = i64(1)
+  end
+  let dv = i64(0)
+  if desired
+    dv = i64(1)
+  end
+  return raw_atomic_cas(self.handle, ev, dv)
+end
+
+def AtomicBool.free(self) -> void
   raw_atomic_free(self.handle)
 end
 
@@ -162,12 +277,216 @@ def WaitGroup.wait(self) -> void
   raw_wg_wait(self.handle)
 end
 
+def WaitGroup.wait_timeout(self, ms: int) -> bool
+  return raw_wg_wait_timeout(self.handle, ms)
+end
+
+def WaitGroup.spawn(self, f: fn() -> void) -> void
+  raw_wg_add(self.handle, 1)
+  let wp = self.handle
+  let th = spawn(fn() -> void
+    defer raw_wg_add(wp, -1)
+    f()
+  end)
+  let _d = th.detach()
+end
+
 def WaitGroup.count(self) -> int
   return raw_wg_count(self.handle)
 end
 
 def WaitGroup.free(self) -> void
   raw_wg_free(self.handle)
+end
+
+# ---- RwLock ----
+
+struct RwLock
+  handle: ptr
+end
+
+def rwlock() -> RwLock
+  return RwLock(raw_rwlock_new())
+end
+
+def RwLock.read_lock(self) -> void
+  raw_rwlock_read_lock(self.handle)
+end
+
+def RwLock.try_read_lock(self) -> bool
+  return raw_rwlock_try_read_lock(self.handle)
+end
+
+def RwLock.read_unlock(self) -> void
+  raw_rwlock_read_unlock(self.handle)
+end
+
+def RwLock.with_read_lock(self, f: fn() -> void) -> void
+  raw_rwlock_read_lock(self.handle)
+  defer raw_rwlock_read_unlock(self.handle)
+  f()
+end
+
+def RwLock.write_lock(self) -> void
+  raw_rwlock_write_lock(self.handle)
+end
+
+def RwLock.try_write_lock(self) -> bool
+  return raw_rwlock_try_write_lock(self.handle)
+end
+
+def RwLock.write_unlock(self) -> void
+  raw_rwlock_write_unlock(self.handle)
+end
+
+def RwLock.with_write_lock(self, f: fn() -> void) -> void
+  raw_rwlock_write_lock(self.handle)
+  defer raw_rwlock_write_unlock(self.handle)
+  f()
+end
+
+def RwLock.free(self) -> void
+  raw_rwlock_free(self.handle)
+end
+
+# ---- Event ----
+
+struct Event
+  handle: ptr
+end
+
+def event(signaled: bool = false) -> Event
+  let init = 0
+  if signaled
+    init = 1
+  end
+  return Event(raw_event_new(init))
+end
+
+def Event.set(self) -> void
+  raw_event_set(self.handle)
+end
+
+def Event.reset(self) -> void
+  raw_event_reset(self.handle)
+end
+
+def Event.is_set(self) -> bool
+  return raw_event_is_set(self.handle)
+end
+
+def Event.wait(self) -> void
+  raw_event_wait(self.handle)
+end
+
+def Event.wait_timeout(self, ms: int) -> bool
+  return raw_event_wait_timeout(self.handle, ms)
+end
+
+def Event.free(self) -> void
+  raw_event_free(self.handle)
+end
+
+# ---- Semaphore ----
+
+struct Semaphore
+  handle: ptr
+end
+
+def semaphore(permits: int) -> Semaphore
+  return Semaphore(raw_sem_new(permits))
+end
+
+def Semaphore.acquire(self) -> void
+  raw_sem_acquire(self.handle)
+end
+
+def Semaphore.try_acquire(self) -> bool
+  return raw_sem_try_acquire(self.handle)
+end
+
+def Semaphore.acquire_timeout(self, ms: int) -> bool
+  return raw_sem_acquire_timeout(self.handle, ms)
+end
+
+def Semaphore.release(self, count: int = 1) -> void
+  raw_sem_release(self.handle, count)
+end
+
+def Semaphore.with_permit(self, f: fn() -> void) -> void
+  raw_sem_acquire(self.handle)
+  defer raw_sem_release(self.handle, 1)
+  f()
+end
+
+def Semaphore.available(self) -> int
+  return raw_sem_available(self.handle)
+end
+
+def Semaphore.free(self) -> void
+  raw_sem_free(self.handle)
+end
+
+# ---- Once ----
+
+struct Once
+  handle: ptr
+end
+
+def once() -> Once
+  return Once(raw_once_new())
+end
+
+def Once.call(self, f: fn() -> void) -> bool
+  let box = TaskBox(f)
+  return raw_once_call(self.handle, addr_of(box))
+end
+
+def Once.is_done(self) -> bool
+  return raw_once_is_done(self.handle)
+end
+
+def Once.free(self) -> void
+  raw_once_free(self.handle)
+end
+
+# ---- ThreadPool ----
+
+struct ThreadPool
+  handle: ptr
+end
+
+def pool(workers: int = 0) -> ThreadPool
+  return ThreadPool(raw_pool_new(workers))
+end
+
+def ThreadPool.submit(self, f: fn() -> void) -> bool
+  let box = TaskBox(f)
+  return raw_pool_submit(self.handle, addr_of(box))
+end
+
+def ThreadPool.wait(self) -> void
+  raw_pool_wait(self.handle)
+end
+
+def ThreadPool.wait_timeout(self, ms: int) -> bool
+  return raw_pool_wait_timeout(self.handle, ms)
+end
+
+def ThreadPool.pending(self) -> int
+  return raw_pool_pending(self.handle)
+end
+
+def ThreadPool.workers(self) -> int
+  return raw_pool_workers(self.handle)
+end
+
+def ThreadPool.shutdown(self) -> void
+  raw_pool_shutdown(self.handle)
+end
+
+def ThreadPool.free(self) -> void
+  raw_pool_free(self.handle)
 end
 
 # ---- Channel ----
@@ -180,6 +499,12 @@ end
 
 enum RecvIntResult
   Ok(i64)
+  Empty
+  Closed
+end
+
+enum RecvPtrResult
+  Ok(ptr)
   Empty
   Closed
 end
@@ -198,6 +523,10 @@ end
 
 def Channel.try_send(self, msg: str) -> bool
   return raw_chan_try_send_str(self.handle, msg)
+end
+
+def Channel.send_timeout(self, msg: str, ms: int) -> bool
+  return raw_chan_send_str_timeout(self.handle, msg, ms)
 end
 
 def Channel.recv(self) -> str
@@ -253,6 +582,10 @@ def Channel.try_send_int(self, v: i64) -> bool
   return raw_chan_try_send_int(self.handle, v)
 end
 
+def Channel.send_int_timeout(self, v: i64, ms: int) -> bool
+  return raw_chan_send_int_timeout(self.handle, v, ms)
+end
+
 def Channel.recv_int(self) -> i64
   return raw_chan_recv_int(self.handle, -1)
 end
@@ -276,6 +609,17 @@ def Channel.recv_int_result(self) -> RecvIntResult
   return RecvIntResult.Empty
 end
 
+def Channel.recv_int_timeout_result(self, ms: int) -> RecvIntResult
+  let v = raw_chan_recv_int(self.handle, ms)
+  let st = raw_chan_last_status(self.handle)
+  if st == 1
+    return RecvIntResult.Ok(v)
+  elif st == -1
+    return RecvIntResult.Closed
+  end
+  return RecvIntResult.Empty
+end
+
 def Channel.try_recv_int_result(self) -> RecvIntResult
   let v = raw_chan_recv_int(self.handle, 0)
   let st = raw_chan_last_status(self.handle)
@@ -287,8 +631,108 @@ def Channel.try_recv_int_result(self) -> RecvIntResult
   return RecvIntResult.Empty
 end
 
+def Channel.send_ptr(self, p: ptr) -> bool
+  return raw_chan_send_ptr(self.handle, p)
+end
+
+def Channel.try_send_ptr(self, p: ptr) -> bool
+  return raw_chan_try_send_ptr(self.handle, p)
+end
+
+def Channel.send_ptr_timeout(self, p: ptr, ms: int) -> bool
+  return raw_chan_send_ptr_timeout(self.handle, p, ms)
+end
+
+def Channel.recv_ptr(self) -> ptr
+  return raw_chan_recv_ptr(self.handle, -1)
+end
+
+def Channel.recv_ptr_timeout(self, ms: int) -> ptr
+  return raw_chan_recv_ptr(self.handle, ms)
+end
+
+def Channel.try_recv_ptr(self) -> ptr
+  return raw_chan_recv_ptr(self.handle, 0)
+end
+
+def Channel.recv_ptr_result(self) -> RecvPtrResult
+  let p = raw_chan_recv_ptr(self.handle, -1)
+  let st = raw_chan_last_status(self.handle)
+  if st == 1
+    return RecvPtrResult.Ok(p)
+  elif st == -1
+    return RecvPtrResult.Closed
+  end
+  return RecvPtrResult.Empty
+end
+
+def Channel.recv_ptr_timeout_result(self, ms: int) -> RecvPtrResult
+  let p = raw_chan_recv_ptr(self.handle, ms)
+  let st = raw_chan_last_status(self.handle)
+  if st == 1
+    return RecvPtrResult.Ok(p)
+  elif st == -1
+    return RecvPtrResult.Closed
+  end
+  return RecvPtrResult.Empty
+end
+
+def Channel.try_recv_ptr_result(self) -> RecvPtrResult
+  let p = raw_chan_recv_ptr(self.handle, 0)
+  let st = raw_chan_last_status(self.handle)
+  if st == 1
+    return RecvPtrResult.Ok(p)
+  elif st == -1
+    return RecvPtrResult.Closed
+  end
+  return RecvPtrResult.Empty
+end
+
+def Channel.drain(self) -> [str]
+  let out: [str] = []
+  while true
+    let s = raw_chan_recv_str(self.handle, 0)
+    let st = raw_chan_last_status(self.handle)
+    if st != 1
+      break
+    end
+    out.push(s)
+  end
+  return out
+end
+
+def Channel.drain_int(self) -> [i64]
+  let out: [i64] = []
+  while true
+    let v = raw_chan_recv_int(self.handle, 0)
+    let st = raw_chan_last_status(self.handle)
+    if st != 1
+      break
+    end
+    out.push(v)
+  end
+  return out
+end
+
+def Channel.drain_ptr(self) -> [ptr]
+  let out: [ptr] = []
+  while true
+    let p = raw_chan_recv_ptr(self.handle, 0)
+    let st = raw_chan_last_status(self.handle)
+    if st != 1
+      break
+    end
+    out.push(p)
+  end
+  return out
+end
+
 def Channel.len(self) -> int
   return raw_chan_len(self.handle)
+end
+
+def Channel.capacity(self) -> int
+  return raw_chan_capacity(self.handle)
 end
 
 def Channel.has_msg(self) -> bool
