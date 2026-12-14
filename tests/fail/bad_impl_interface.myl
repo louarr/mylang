@@ -1,0 +1,19 @@
+interface Printable
+  def format(self) -> str
+end
+
+struct Broken
+  x: int
+end
+
+impl Printable for Broken
+  def other(self) -> str
+    return "oops"
+  end
+end
+
+def main() -> int
+  let b = Broken(1)
+  print(b.other())
+  return 0
+end

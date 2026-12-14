@@ -147,11 +147,29 @@ class Monomorphizer {
       }
     }
 
+    for (const auto& ic : prog_.impl_checks) {
+      if (ic.type_params.empty() && !generic_structs_.count(ic.target_type) &&
+          !generic_enums_.count(ic.target_type)) {
+        BoundCheck bc;
+        bc.concrete = std::make_unique<TypeAnn>();
+        bc.concrete->name = ic.target_type;
+        bc.iface_name = ic.iface_name;
+        bc.def_mod = mod_prefix_of_name(ic.target_type);
+        bc.tmpl_name = "impl " + ic.iface_name + " for " + ic.target_type;
+        bc.tparam_name = ic.target_type;
+        bc.line = ic.line;
+        bound_checks_.push_back(std::move(bc));
+      } else {
+        generic_impl_checks_[ic.target_type].push_back(ic);
+      }
+    }
+
     if (generic_structs_.empty() && generic_enums_.empty() &&
         generic_funcs_.empty()) {
       prog_.structs = std::move(concrete_structs);
       prog_.enums = std::move(concrete_enums);
       prog_.funcs = std::move(concrete_funcs);
+      verify_interface_bounds();
       return;
     }
 
@@ -211,6 +229,7 @@ class Monomorphizer {
   Program& prog_;
   std::unordered_map<std::string, const InterfaceDef*> interfaces_;
   std::vector<BoundCheck> bound_checks_;
+  std::unordered_map<std::string, std::vector<ImplCheck>> generic_impl_checks_;
   std::unordered_map<std::string, StructDef> generic_structs_;
   std::unordered_map<std::string, EnumDef> generic_enums_;
   std::unordered_map<std::string, FunctionDef> generic_funcs_;
@@ -525,6 +544,20 @@ class Monomorphizer {
                                const std::string& mangled_recv,
                                const std::vector<std::string>& type_params,
                                const std::vector<TypeAnnPtr>& args) {
+    auto icit = generic_impl_checks_.find(tmpl_name);
+    if (icit != generic_impl_checks_.end()) {
+      for (const auto& ic : icit->second) {
+        BoundCheck bc;
+        bc.concrete = std::make_unique<TypeAnn>();
+        bc.concrete->name = mangled_recv;
+        bc.iface_name = ic.iface_name;
+        bc.def_mod = mod_prefix_of_name(ic.target_type);
+        bc.tmpl_name = "impl " + ic.iface_name + " for " + ic.target_type;
+        bc.tparam_name = mangled_recv;
+        bc.line = ic.line;
+        bound_checks_.push_back(std::move(bc));
+      }
+    }
     auto mit = generic_methods_.find(tmpl_name);
     if (mit == generic_methods_.end()) return;
     for (const auto& m : mit->second) {
@@ -534,6 +567,7 @@ class Monomorphizer {
         diag::fail(m.line, 0,
                    "method '" + m.name + "' type parameter count does not match '" +
                        tmpl_name + "'");
+      record_bound_checks(m.name, tps, m.type_bounds, args, m.line);
       for (size_t i = 0; i < tps.size(); ++i) subst[tps[i]] = args[i].get();
 
       std::string suffix = m.name.substr(tmpl_name.size());  // ".method"

@@ -232,6 +232,14 @@ struct InterfaceDef {
   std::string source_file;
 };
 
+struct ImplCheck {
+  std::string iface_name;
+  std::string target_type;
+  std::vector<std::string> type_params;
+  int line = 0;
+  std::string source_file;
+};
+
 struct FunctionDef {
   std::string name;
   std::string recv_type;  // non-empty for methods: Type in def Type[T].m(self)
@@ -277,6 +285,7 @@ struct Program {
   std::vector<StructDef> structs;
   std::vector<EnumDef> enums;
   std::vector<InterfaceDef> interfaces;
+  std::vector<ImplCheck> impl_checks;
   std::vector<ConstDef> consts;
   std::vector<FunctionDef> funcs;
 };

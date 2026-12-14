@@ -249,6 +249,12 @@ static void append_program(Program& dst, Program src, const fs::path& from,
     }
     dst.interfaces.push_back(std::move(copy));
   }
+  for (auto& ic : src.impl_checks) {
+    ImplCheck copy = std::move(ic);
+    if (copy.source_file.empty()) copy.source_file = from.string();
+    if (!prefix.empty()) copy.target_type = prefix + "." + copy.target_type;
+    dst.impl_checks.push_back(std::move(copy));
+  }
   for (auto& c : src.consts) {
     ConstDef copy = std::move(c);
     if (copy.source_file.empty()) copy.source_file = from.string();
@@ -483,6 +489,10 @@ struct ImportRewriter {
         for (auto& pr : ms.params) rewrite_type_ann(pr.ann.get());
         rewrite_type_ann(ms.ret_ann.get());
       }
+    }
+    for (auto& ic : p.impl_checks) {
+      ic.iface_name = rewrite_type_name(ic.iface_name);
+      ic.target_type = rewrite_type_name(ic.target_type);
     }
     for (auto& c : p.consts) {
       rewrite_type_ann(c.ann.get());

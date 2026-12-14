@@ -37,6 +37,8 @@ class Parser {
         p.enums.push_back(parse_enum());
       else if (check(TokKind::Ident) && cur().value == "interface")
         p.interfaces.push_back(parse_interface());
+      else if (check(TokKind::Ident) && cur().value == "impl")
+        parse_impl(p);
       else if (check(TokKind::Const))
         p.consts.push_back(parse_const());
       else if (check(TokKind::Extern))
@@ -45,7 +47,7 @@ class Parser {
         p.funcs.push_back(parse_func());
       else
         diag::fail(cur().line, cur().col,
-                   "expected 'import', 'link', 'extern', 'def', 'struct', 'enum', or 'const'");
+                   "expected 'import', 'link', 'extern', 'def', 'struct', 'enum', 'interface', 'impl', or 'const'");
       skip_nl();
     }
     return p;
@@ -286,6 +288,82 @@ class Parser {
     }
     expect(TokKind::End, "expected 'end' to close interface");
     return id;
+  }
+
+  void parse_impl(Program& p) {
+    Token start = advance();  // contextual 'impl'
+    Token first =
+        expect(TokKind::Ident, "expected type or interface name after 'impl'");
+    std::string first_name = first.value;
+    while (match(TokKind::Dot)) {
+      Token seg = expect(TokKind::Ident,
+                         "expected identifier after '.' in impl header");
+      first_name += "." + seg.value;
+    }
+    std::string iface_name;
+    std::string target_type;
+    std::vector<std::string> tparams;
+    std::vector<std::vector<std::string>> tbounds;
+
+    if (match(TokKind::For)) {
+      iface_name = first_name;
+      Token tt =
+          expect(TokKind::Ident, "expected target type name after 'for'");
+      target_type = tt.value;
+      if (check(TokKind::LBracket)) tparams = parse_type_params(&tbounds);
+    } else {
+      if (first_name.find('.') != std::string::npos)
+        diag::fail(first.line, first.col,
+                   "impl target type '" + first_name +
+                       "' cannot be module-qualified");
+      target_type = first_name;
+      if (check(TokKind::LBracket)) tparams = parse_type_params(&tbounds);
+    }
+
+    if (!iface_name.empty()) {
+      ImplCheck ic;
+      ic.iface_name = iface_name;
+      ic.target_type = target_type;
+      ic.type_params = tparams;
+      ic.line = start.line;
+      p.impl_checks.push_back(std::move(ic));
+    }
+
+    skip_nl();
+    while (!check(TokKind::End) && !at_end()) {
+      if (!check(TokKind::Def))
+        diag::fail(cur().line, cur().col,
+                   "expected 'def' or 'end' inside impl block");
+      FunctionDef fn = parse_func();
+      if (!fn.recv_type.empty())
+        diag::fail(fn.line, 0,
+                   "method inside 'impl " + target_type +
+                       "' should not repeat receiver type prefix");
+      if (!fn.type_params.empty())
+        diag::fail(fn.line, 0,
+                   "method '" + fn.name + "' inside 'impl " + target_type +
+                       "' cannot declare its own type parameters (put them on the impl header)");
+      fn.recv_type = target_type;
+      fn.name = target_type + "." + fn.name;
+      if (!tparams.empty()) {
+        fn.type_params = tparams;
+        fn.type_bounds = tbounds;
+      }
+      if (!fn.params.empty() && fn.params[0].name == "self" &&
+          !fn.params[0].ann) {
+        auto ta = std::make_unique<TypeAnn>();
+        ta->name = target_type;
+        for (const auto& tp : tparams) {
+          auto arg = std::make_unique<TypeAnn>();
+          arg->name = tp;
+          ta->type_args.push_back(std::move(arg));
+        }
+        fn.params[0].ann = std::move(ta);
+      }
+      p.funcs.push_back(std::move(fn));
+      skip_nl();
+    }
+    expect(TokKind::End, "expected 'end' to close impl block");
   }
 
   StructDef parse_struct() {

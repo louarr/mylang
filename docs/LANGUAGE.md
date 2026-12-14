@@ -78,7 +78,7 @@ Spaces and tabs separate tokens. Newlines are significant as statement separator
 
 ## 3. Program structure
 
-A program is a sequence of **top-level** `import`, `from ... import`, `link`, `const`, `extern`, `struct`, `enum`, `interface`, and `def` declarations (any order). There is no top-level executable code outside functions.
+A program is a sequence of **top-level** `import`, `from ... import`, `link`, `const`, `extern`, `struct`, `enum`, `interface`, `impl`, and `def` declarations (any order). There is no top-level executable code outside functions.
 
 Top-level `const` declares an immutable compile-time constant (`int`, `u8`, `usize`, `float`, `bool`, or `str`) from a constant expression (literals, unary/binary ops, and earlier constants, including qualified `mod.CONST`):
 
@@ -505,6 +505,7 @@ end
 - Recursion is allowed
 - First-class lambdas and closures (`fn(x: int) => x + 1` or multiline `fn(...) -> R ... end`). Local variables captured by a closure and mutated (inside any closure or in the enclosing scope) are automatically heap-boxed so closures and the enclosing scope share mutable state transparently.
 - **Compile-time `interface` constraints**: Declare lightweight interfaces (`interface Printable ... end`) with method signatures (supporting `self`, `mut self`, and `Self`) and constrain generic type parameters (`def f[T: Printable + Measurable](x: T)`, `struct Box[T: Printable]`). Bounds are verified at monomorphization time with zero runtime overhead.
+- **`impl` blocks & interface implementations**: Group methods and associated functions (`def new(...) -> Type`, `def m(self)`, `def m(mut self, ...)`) for a struct or enum inside contextual `impl Type ... end` or generic `impl Type[T: Bound] ... end` blocks (100% compatible with standalone `def Type.method(...)`). Use `impl Interface for Type ... end` (or `impl Interface for Type[T] ... end`) to verify at compile time that `Type` satisfies every method signature of `Interface` right at the implementation site.
 
 ---
 
@@ -573,6 +574,10 @@ Not implemented (document when added):
 ## 13. Changelog
 
 ### 0.77.0
+
+- **`impl` blocks & interface implementations (`src/ast.hpp`, `src/parser.cpp`, `src/driver.cpp`, `src/monomorph.cpp`)**:
+  - Added contextual `impl Type ... end` and generic `impl Type[T: Bound] ... end` blocks to group `self` / `mut self` methods and associated functions (`Type.new(...)`) on structs and enums while keeping standalone `def Type.method(...)` syntax and identifiers named `impl` 100% compatible.
+  - Added `impl Interface for Type ... end` (and `impl Interface for Type[T] ... end`) with immediate compile-time verification against all required `interface` method signatures.
 
 - **String literals (`src/lexer.cpp`, `src/parser.cpp`)**:
   - Added raw strings (`r"..."`, `r'...'`), triple-quoted multiline strings (`"""..."""`, `'''...'''`, `r"""..."""`, `f"""..."""`, `rf"..."` / `fr"..."`) with automatic `\r\n` → `\n` normalization, and `\xNN` / `\uNNNN` / `\u{H...}` UTF-8 escapes.

@@ -1,0 +1,99 @@
+interface Printable
+  def format(self) -> str
+end
+
+struct Counter
+  val: int
+end
+
+impl Counter
+  def new(start: int) -> Counter
+    return Counter(start)
+  end
+
+  def inc(mut self, n: int)
+    self.val += n
+  end
+
+  def get(self) -> int
+    return self.val
+  end
+end
+
+impl Printable for Counter
+  def format(self) -> str
+    return f"Counter({self.val})"
+  end
+end
+
+# Standalone method syntax remains 100% compatible alongside impl blocks
+def Counter.reset(mut self)
+  self.val = 0
+end
+
+enum Shape
+  Circle(int)
+  Square(int)
+end
+
+impl Shape
+  def label(self) -> str
+    match self
+      case Shape.Circle(r):
+        return f"circle:{r}"
+      case Shape.Square(s):
+        return f"square:{s}"
+    end
+  end
+end
+
+struct Wrapper[T]
+  item: T
+end
+
+impl Wrapper[T: Printable]
+  def of(v: T) -> Wrapper[T]
+    return Wrapper[T](v)
+  end
+
+  def show(self) -> str
+    return f"[{self.item.format()}]"
+  end
+end
+
+impl Printable for Wrapper[T]
+  def format(self) -> str
+    return f"Wrap<{self.item.format()}>"
+  end
+end
+
+def print_it[T: Printable](x: T)
+  print(x.format())
+end
+
+def double_val(impl: int) -> int
+  return impl * 2
+end
+
+def main() -> int
+  let c = Counter.new(10)
+  c.inc(5)
+  print(c.get())
+  print_it[Counter](c)
+  c.reset()
+  print(c.format())
+
+  let s1 = Shape.Circle(3)
+  let s2 = Shape.Square(4)
+  print(s1.label())
+  print(s2.label())
+
+  let w = Wrapper[Counter].of(Counter.new(7))
+  print(w.show())
+  print_it[Wrapper[Counter]](w)
+
+  # Contextual keyword check: 'impl' remains a valid identifier
+  let impl = 21
+  print(double_val(impl))
+  return 0
+end
