@@ -1,0 +1,663 @@
+# Zero-dependency ZIP archive reader/writer, RFC 1951 DEFLATE/INFLATE, and RFC 1952 GZIP
+# (backed by mylang_zip.c).
+# Import qualified: import lib.zip -> zip.open(...), zip.writer(), zip.pack_dir(...), zip.gzip_text(...), etc.
+
+extern def last_error as "mylang_zip_last_error"() -> str
+extern def is_zip as "mylang_zip_is_zip"(path: str) -> bool
+
+extern def raw_crc32 as "mylang_zip_crc32"(data: ptr, len: usize) -> i64
+extern def crc32_text as "mylang_zip_crc32_str"(s: str) -> i64
+
+extern def raw_deflate as "mylang_zip_deflate"(data: ptr, len: usize, level: int, out_len: ptr) -> ptr
+extern def raw_inflate as "mylang_zip_inflate"(data: ptr, len: usize, out_len: ptr) -> ptr
+extern def raw_gzip as "mylang_zip_gzip"(data: ptr, len: usize, level: int, out_len: ptr) -> ptr
+extern def raw_gzip_str as "mylang_zip_gzip_str"(data: str, level: int, out_len: ptr) -> ptr
+extern def raw_gunzip as "mylang_zip_gunzip"(data: ptr, len: usize, out_len: ptr) -> ptr
+
+extern def raw_open as "mylang_zip_open"(path: str) -> ptr
+extern def raw_from_bytes as "mylang_zip_from_bytes"(data: ptr, len: usize) -> ptr
+extern def raw_free as "mylang_zip_free"(arc: ptr) -> void
+extern def raw_set_max_entry_size as "mylang_zip_set_max_entry_size"(arc: ptr, max_bytes: i64) -> void
+extern def raw_count as "mylang_zip_count"(arc: ptr) -> int
+extern def raw_comment as "mylang_zip_comment"(arc: ptr) -> str
+extern def raw_find as "mylang_zip_find"(arc: ptr, name: str) -> int
+extern def raw_entry_name as "mylang_zip_entry_name"(arc: ptr, idx: int) -> str
+extern def raw_entry_comment as "mylang_zip_entry_comment"(arc: ptr, idx: int) -> str
+extern def raw_entry_size as "mylang_zip_entry_size"(arc: ptr, idx: int) -> i64
+extern def raw_entry_comp_size as "mylang_zip_entry_comp_size"(arc: ptr, idx: int) -> i64
+extern def raw_entry_crc32 as "mylang_zip_entry_crc32"(arc: ptr, idx: int) -> i64
+extern def raw_entry_method as "mylang_zip_entry_method"(arc: ptr, idx: int) -> int
+extern def raw_entry_is_dir as "mylang_zip_entry_is_dir"(arc: ptr, idx: int) -> bool
+extern def raw_entry_mtime as "mylang_zip_entry_mtime"(arc: ptr, idx: int) -> i64
+extern def raw_read_entry as "mylang_zip_read_entry"(arc: ptr, idx: int, out_len: ptr) -> ptr
+extern def raw_extract_entry as "mylang_zip_extract_entry"(arc: ptr, idx: int, dest_path: str) -> bool
+extern def raw_extract_all as "mylang_zip_extract_all"(arc: ptr, dest_dir: str, prefix: str) -> int
+extern def raw_verify as "mylang_zip_verify"(arc: ptr) -> bool
+
+extern def raw_writer_new as "mylang_zip_writer_new"() -> ptr
+extern def raw_writer_free as "mylang_zip_writer_free"(w: ptr) -> void
+extern def raw_writer_set_level as "mylang_zip_writer_set_level"(w: ptr, level: int) -> void
+extern def raw_writer_set_comment as "mylang_zip_writer_set_comment"(w: ptr, comment: str) -> void
+extern def raw_writer_count as "mylang_zip_writer_count"(w: ptr) -> int
+extern def raw_writer_has as "mylang_zip_writer_has"(w: ptr, name: str) -> bool
+extern def raw_writer_add_bytes as "mylang_zip_writer_add_bytes"(w: ptr, name: str, data: ptr, len: usize, mtime: i64) -> bool
+extern def raw_writer_add_text as "mylang_zip_writer_add_text"(w: ptr, name: str, data: str, mtime: i64) -> bool
+extern def raw_writer_add_dir_entry as "mylang_zip_writer_add_dir_entry"(w: ptr, name: str, mtime: i64) -> bool
+extern def raw_writer_add_file as "mylang_zip_writer_add_file"(w: ptr, archive_name: str, disk_path: str) -> bool
+extern def raw_writer_add_dir as "mylang_zip_writer_add_dir"(w: ptr, dir_path: str, prefix: str) -> int
+extern def raw_writer_copy_from as "mylang_zip_writer_copy_from"(w: ptr, arc: ptr, exclude_name: str) -> int
+extern def raw_writer_to_bytes as "mylang_zip_writer_to_bytes"(w: ptr, out_len: ptr) -> ptr
+extern def raw_writer_save as "mylang_zip_writer_save"(w: ptr, path: str) -> bool
+
+extern def raw_sb_new as "mylang_sb_new"(cap: int) -> ptr
+extern def raw_sb_append as "mylang_sb_append"(bp: ptr, s: str) -> void
+extern def raw_sb_to_str as "mylang_sb_to_str"(bp: ptr) -> str
+extern def raw_sb_free as "mylang_sb_free"(bp: ptr) -> void
+extern def raw_str_starts_with as "mylang_str_starts_with"(s: str, prefix: str) -> bool
+extern def raw_str_slice as "mylang_zip_substr"(s: str, start: int, end_i: int) -> str
+
+const STORE: int = 0
+const DEFLATE: int = 8
+
+struct ZipEntry
+  name: str
+  size: i64
+  compressed_size: i64
+  crc32: i64
+  method: int
+  is_dir: bool
+  mtime: i64
+  comment: str
+end
+
+struct ZipArchive
+  handle: ptr
+end
+
+struct ZipWriter
+  handle: ptr
+end
+
+enum ZipResult
+  Ok(ZipArchive)
+  Err(str)
+end
+
+enum EntryResult
+  Ok(ZipEntry)
+  Err(str)
+end
+
+enum TextResult
+  Ok(str)
+  Err(str)
+end
+
+enum BytesResult
+  Ok([u8])
+  Err(str)
+end
+
+enum LinesResult
+  Ok([str])
+  Err(str)
+end
+
+enum NamesResult
+  Ok([str])
+  Err(str)
+end
+
+enum IntResult
+  Ok(int)
+  Err(str)
+end
+
+enum BoolResult
+  Ok(bool)
+  Err(str)
+end
+
+# ---- Checksums & standalone compression ----
+
+def crc32(data: [u8]) -> i64
+  return raw_crc32(array_ptr(data), len(data))
+end
+
+def deflate(data: [u8], level: int = 6) -> BytesResult
+  let n: usize = 0
+  let p = raw_deflate(array_ptr(data), len(data), level, addr_of(n))
+  if is_null(p)
+    return BytesResult.Err(last_error())
+  end
+  return BytesResult.Ok(bytes_from_ptr(p, n))
+end
+
+def inflate(data: [u8]) -> BytesResult
+  let n: usize = 0
+  let p = raw_inflate(array_ptr(data), len(data), addr_of(n))
+  if is_null(p)
+    return BytesResult.Err(last_error())
+  end
+  return BytesResult.Ok(bytes_from_ptr(p, n))
+end
+
+def gzip(data: [u8], level: int = 6) -> BytesResult
+  let n: usize = 0
+  let p = raw_gzip(array_ptr(data), len(data), level, addr_of(n))
+  if is_null(p)
+    return BytesResult.Err(last_error())
+  end
+  return BytesResult.Ok(bytes_from_ptr(p, n))
+end
+
+def gunzip(data: [u8]) -> BytesResult
+  let n: usize = 0
+  let p = raw_gunzip(array_ptr(data), len(data), addr_of(n))
+  if is_null(p)
+    return BytesResult.Err(last_error())
+  end
+  return BytesResult.Ok(bytes_from_ptr(p, n))
+end
+
+def gzip_text(text: str, level: int = 6) -> BytesResult
+  let n: usize = 0
+  let p = raw_gzip_str(text, level, addr_of(n))
+  if is_null(p)
+    return BytesResult.Err(last_error())
+  end
+  return BytesResult.Ok(bytes_from_ptr(p, n))
+end
+
+def gunzip_text(data: [u8]) -> TextResult
+  let n: usize = 0
+  let p = raw_gunzip(array_ptr(data), len(data), addr_of(n))
+  if is_null(p)
+    return TextResult.Err(last_error())
+  end
+  return TextResult.Ok(ptr_to_str(p))
+end
+
+# ---- Archive opening ----
+
+def open(path: str) -> ZipResult
+  let h = raw_open(path)
+  if is_null(h)
+    return ZipResult.Err(last_error())
+  end
+  return ZipResult.Ok(ZipArchive(h))
+end
+
+def from_bytes(data: [u8]) -> ZipResult
+  let h = raw_from_bytes(array_ptr(data), len(data))
+  if is_null(h)
+    return ZipResult.Err(last_error())
+  end
+  return ZipResult.Ok(ZipArchive(h))
+end
+
+# ---- ZipArchive methods ----
+
+def ZipArchive.is_valid(self) -> bool
+  return not is_null(self.handle)
+end
+
+def ZipArchive.free(self) -> void
+  if not is_null(self.handle)
+    raw_free(self.handle)
+  end
+end
+
+def ZipArchive.set_max_entry_size(self, max_bytes: i64) -> void
+  raw_set_max_entry_size(self.handle, max_bytes)
+end
+
+def ZipArchive.count(self) -> int
+  return raw_count(self.handle)
+end
+
+def ZipArchive.is_empty(self) -> bool
+  return raw_count(self.handle) == 0
+end
+
+def ZipArchive.comment(self) -> str
+  return raw_comment(self.handle)
+end
+
+def ZipArchive.has(self, name: str) -> bool
+  return raw_find(self.handle, name) >= 0
+end
+
+def zip_entry_at(h: ptr, idx: int) -> ZipEntry
+  return ZipEntry(
+    raw_entry_name(h, idx),
+    raw_entry_size(h, idx),
+    raw_entry_comp_size(h, idx),
+    raw_entry_crc32(h, idx),
+    raw_entry_method(h, idx),
+    raw_entry_is_dir(h, idx),
+    raw_entry_mtime(h, idx),
+    raw_entry_comment(h, idx)
+  )
+end
+
+def ZipArchive.stat(self, name: str) -> EntryResult
+  let idx = raw_find(self.handle, name)
+  if idx < 0
+    return EntryResult.Err(f"zip: entry not found: {name}")
+  end
+  return EntryResult.Ok(zip_entry_at(self.handle, idx))
+end
+
+def ZipArchive.names(self) -> [str]
+  let out: [str] = []
+  let n = raw_count(self.handle)
+  let i = 0
+  while i < n
+    out.push(raw_entry_name(self.handle, i))
+    i = i + 1
+  end
+  return out
+end
+
+def ZipArchive.files(self) -> [str]
+  let out: [str] = []
+  let n = raw_count(self.handle)
+  let i = 0
+  while i < n
+    if not raw_entry_is_dir(self.handle, i)
+      out.push(raw_entry_name(self.handle, i))
+    end
+    i = i + 1
+  end
+  return out
+end
+
+def ZipArchive.entries(self) -> [ZipEntry]
+  let out: [ZipEntry] = []
+  let n = raw_count(self.handle)
+  let i = 0
+  while i < n
+    out.push(zip_entry_at(self.handle, i))
+    i = i + 1
+  end
+  return out
+end
+
+def ZipArchive.entries_in(self, prefix: str) -> [ZipEntry]
+  let out: [ZipEntry] = []
+  let n = raw_count(self.handle)
+  let i = 0
+  while i < n
+    let nm = raw_entry_name(self.handle, i)
+    if len(prefix) == 0 or raw_str_starts_with(nm, prefix)
+      out.push(zip_entry_at(self.handle, i))
+    end
+    i = i + 1
+  end
+  return out
+end
+
+def ZipArchive.read_bytes(self, name: str) -> BytesResult
+  let idx = raw_find(self.handle, name)
+  if idx < 0
+    return BytesResult.Err(f"zip: entry not found: {name}")
+  end
+  let n: usize = 0
+  let p = raw_read_entry(self.handle, idx, addr_of(n))
+  if is_null(p)
+    return BytesResult.Err(last_error())
+  end
+  return BytesResult.Ok(bytes_from_ptr(p, n))
+end
+
+def ZipArchive.read_text(self, name: str) -> TextResult
+  let idx = raw_find(self.handle, name)
+  if idx < 0
+    return TextResult.Err(f"zip: entry not found: {name}")
+  end
+  let n: usize = 0
+  let p = raw_read_entry(self.handle, idx, addr_of(n))
+  if is_null(p)
+    return TextResult.Err(last_error())
+  end
+  return TextResult.Ok(ptr_to_str(p))
+end
+
+def ZipArchive.read_lines(self, name: str) -> LinesResult
+  match self.read_text(name)
+    case TextResult.Err(e):
+      return LinesResult.Err(e)
+    case TextResult.Ok(txt):
+      let lines: [str] = []
+      let n = len(txt)
+      if n == 0
+        return LinesResult.Ok(lines)
+      end
+      let start = 0
+      let i = 0
+      while i < n
+        if int(txt[i]) == 10
+          let end_i = i
+          if end_i > start and int(txt[end_i - 1]) == 13
+            end_i = end_i - 1
+          end
+          lines.push(raw_str_slice(txt, start, end_i))
+          start = i + 1
+        end
+        i = i + 1
+      end
+      if start < n
+        let tail_end = n
+        if tail_end > start and int(txt[tail_end - 1]) == 13
+          tail_end = tail_end - 1
+        end
+        lines.push(raw_str_slice(txt, start, tail_end))
+      end
+      return LinesResult.Ok(lines)
+  end
+end
+
+def ZipArchive.extract_entry(self, name: str, dest_path: str) -> BoolResult
+  let idx = raw_find(self.handle, name)
+  if idx < 0
+    return BoolResult.Err(f"zip: entry not found: {name}")
+  end
+  if not raw_extract_entry(self.handle, idx, dest_path)
+    return BoolResult.Err(last_error())
+  end
+  return BoolResult.Ok(true)
+end
+
+def ZipArchive.extract_all(self, dest_dir: str) -> IntResult
+  let got = raw_extract_all(self.handle, dest_dir, "")
+  if got < 0
+    return IntResult.Err(last_error())
+  end
+  return IntResult.Ok(got)
+end
+
+def ZipArchive.extract_matching(self, dest_dir: str, prefix: str) -> IntResult
+  let got = raw_extract_all(self.handle, dest_dir, prefix)
+  if got < 0
+    return IntResult.Err(last_error())
+  end
+  return IntResult.Ok(got)
+end
+
+def ZipArchive.verify(self) -> BoolResult
+  if not raw_verify(self.handle)
+    return BoolResult.Err(last_error())
+  end
+  return BoolResult.Ok(true)
+end
+
+def ZipArchive.total_size(self) -> i64
+  let total: i64 = 0
+  let n = raw_count(self.handle)
+  let i = 0
+  while i < n
+    total = total + raw_entry_size(self.handle, i)
+    i = i + 1
+  end
+  return total
+end
+
+def ZipArchive.total_compressed_size(self) -> i64
+  let total: i64 = 0
+  let n = raw_count(self.handle)
+  let i = 0
+  while i < n
+    total = total + raw_entry_comp_size(self.handle, i)
+    i = i + 1
+  end
+  return total
+end
+
+def ZipArchive.compression_ratio(self) -> float
+  let raw_sz = self.total_size()
+  if raw_sz <= 0
+    return 1.0
+  end
+  let comp_sz = self.total_compressed_size()
+  return float(comp_sz) / float(raw_sz)
+end
+
+def pad_right(s: str, width: int) -> str
+  let cur = len(s)
+  if cur >= width
+    return s
+  end
+  let sb = raw_sb_new(width + 1)
+  raw_sb_append(sb, s)
+  let k = cur
+  while k < width
+    raw_sb_append(sb, " ")
+    k = k + 1
+  end
+  let out = raw_sb_to_str(sb)
+  raw_sb_free(sb)
+  return out
+end
+
+def ZipArchive.summary(self) -> str
+  let sb = raw_sb_new(256)
+  raw_sb_append(sb, "Size       Packed     Method  Name\n")
+  raw_sb_append(sb, "---------- ---------- ------- ----\n")
+  let n = raw_count(self.handle)
+  let i = 0
+  while i < n
+    let sz_s = f"{raw_entry_size(self.handle, i)}"
+    let pk_s = f"{raw_entry_comp_size(self.handle, i)}"
+    let m = raw_entry_method(self.handle, i)
+    let m_s = "store"
+    if m == 8
+      m_s = "deflate"
+    elif m != 0
+      m_s = f"m{m}"
+    end
+    let nm = raw_entry_name(self.handle, i)
+    raw_sb_append(sb, pad_right(sz_s, 11))
+    raw_sb_append(sb, pad_right(pk_s, 11))
+    raw_sb_append(sb, pad_right(m_s, 8))
+    raw_sb_append(sb, nm)
+    raw_sb_append(sb, "\n")
+    i = i + 1
+  end
+  let out = raw_sb_to_str(sb)
+  raw_sb_free(sb)
+  return out
+end
+
+# ---- ZipWriter builder ----
+
+def writer() -> ZipWriter
+  return ZipWriter(raw_writer_new())
+end
+
+def writer_from(arc: ZipArchive) -> ZipWriter
+  let w = ZipWriter(raw_writer_new())
+  raw_writer_copy_from(w.handle, arc.handle, "")
+  let cmt = arc.comment()
+  if len(cmt) > 0
+    raw_writer_set_comment(w.handle, cmt)
+  end
+  return w
+end
+
+def ZipWriter.free(self) -> void
+  if not is_null(self.handle)
+    raw_writer_free(self.handle)
+  end
+end
+
+def ZipWriter.set_level(self, level: int) -> void
+  raw_writer_set_level(self.handle, level)
+end
+
+def ZipWriter.set_comment(self, comment: str) -> void
+  raw_writer_set_comment(self.handle, comment)
+end
+
+def ZipWriter.count(self) -> int
+  return raw_writer_count(self.handle)
+end
+
+def ZipWriter.has(self, name: str) -> bool
+  return raw_writer_has(self.handle, name)
+end
+
+def ZipWriter.add_bytes(self, name: str, data: [u8]) -> BoolResult
+  if not raw_writer_add_bytes(self.handle, name, array_ptr(data), len(data), 0)
+    return BoolResult.Err(last_error())
+  end
+  return BoolResult.Ok(true)
+end
+
+def ZipWriter.add_text(self, name: str, text: str) -> BoolResult
+  if not raw_writer_add_text(self.handle, name, text, 0)
+    return BoolResult.Err(last_error())
+  end
+  return BoolResult.Ok(true)
+end
+
+def ZipWriter.add_dir_entry(self, name: str) -> BoolResult
+  if not raw_writer_add_dir_entry(self.handle, name, 0)
+    return BoolResult.Err(last_error())
+  end
+  return BoolResult.Ok(true)
+end
+
+def ZipWriter.add_file(self, archive_name: str, disk_path: str) -> BoolResult
+  if not raw_writer_add_file(self.handle, archive_name, disk_path)
+    return BoolResult.Err(last_error())
+  end
+  return BoolResult.Ok(true)
+end
+
+def ZipWriter.add_dir(self, dir_path: str, prefix: str = "") -> IntResult
+  let added = raw_writer_add_dir(self.handle, dir_path, prefix)
+  if added < 0
+    return IntResult.Err(last_error())
+  end
+  return IntResult.Ok(added)
+end
+
+def ZipWriter.copy_from(self, arc: ZipArchive, exclude_name: str = "") -> IntResult
+  let copied = raw_writer_copy_from(self.handle, arc.handle, exclude_name)
+  if copied < 0
+    return IntResult.Err(last_error())
+  end
+  return IntResult.Ok(copied)
+end
+
+def ZipWriter.to_bytes(self) -> BytesResult
+  let n: usize = 0
+  let p = raw_writer_to_bytes(self.handle, addr_of(n))
+  if is_null(p)
+    return BytesResult.Err(last_error())
+  end
+  return BytesResult.Ok(bytes_from_ptr(p, n))
+end
+
+def ZipWriter.save(self, path: str) -> BoolResult
+  if not raw_writer_save(self.handle, path)
+    return BoolResult.Err(last_error())
+  end
+  return BoolResult.Ok(true)
+end
+
+# ---- One-shot helpers ----
+
+def base_name(p: str) -> str
+  let n = len(p)
+  let i = n - 1
+  while i >= 0
+    let c = int(p[i])
+    if c == 47 or c == 92
+      return raw_str_slice(p, i + 1, n)
+    end
+    i = i - 1
+  end
+  return p
+end
+
+def pack_dir(src_dir: str, out_zip: str, level: int = 6) -> IntResult
+  let w = writer()
+  defer w.free()
+  w.set_level(level)
+  match w.add_dir(src_dir, "")
+    case IntResult.Err(e):
+      return IntResult.Err(e)
+    case IntResult.Ok(cnt):
+      match w.save(out_zip)
+        case BoolResult.Err(se):
+          return IntResult.Err(se)
+        case BoolResult.Ok(_):
+          return IntResult.Ok(cnt)
+      end
+  end
+end
+
+def pack_files(paths: [str], out_zip: str, level: int = 6) -> IntResult
+  let w = writer()
+  defer w.free()
+  w.set_level(level)
+  let i = 0
+  let n = len(paths)
+  while i < n
+    let p = paths[i]
+    match w.add_file(base_name(p), p)
+      case BoolResult.Err(e):
+        return IntResult.Err(e)
+      case BoolResult.Ok(_):
+        i = i + 1
+    end
+  end
+  match w.save(out_zip)
+    case BoolResult.Err(se):
+      return IntResult.Err(se)
+    case BoolResult.Ok(_):
+      return IntResult.Ok(n)
+  end
+end
+
+def unpack(zip_path: str, dest_dir: str) -> IntResult
+  match open(zip_path)
+    case ZipResult.Err(e):
+      return IntResult.Err(e)
+    case ZipResult.Ok(arc):
+      defer arc.free()
+      return arc.extract_all(dest_dir)
+  end
+end
+
+def list(zip_path: str) -> NamesResult
+  match open(zip_path)
+    case ZipResult.Err(e):
+      return NamesResult.Err(e)
+    case ZipResult.Ok(arc):
+      defer arc.free()
+      return NamesResult.Ok(arc.names())
+  end
+end
+
+def read_text(zip_path: str, entry_name: str) -> TextResult
+  match open(zip_path)
+    case ZipResult.Err(e):
+      return TextResult.Err(e)
+    case ZipResult.Ok(arc):
+      defer arc.free()
+      return arc.read_text(entry_name)
+  end
+end
+
+def read_bytes(zip_path: str, entry_name: str) -> BytesResult
+  match open(zip_path)
+    case ZipResult.Err(e):
+      return BytesResult.Err(e)
+    case ZipResult.Ok(arc):
+      defer arc.free()
+      return arc.read_bytes(entry_name)
+  end
+end

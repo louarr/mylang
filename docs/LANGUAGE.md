@@ -558,6 +558,15 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.73.0
+
+- Added **`lib.zip`** (`src/runtime/mylang_zip.c`, `lib/zip.myl`) — zero-dependency ZIP archive reader/writer, RFC 1951 DEFLATE/INFLATE, and RFC 1952 GZIP runtime:
+  - Full RFC 1951 INFLATE (stored, fixed Huffman, dynamic Huffman) and LZ77 + fixed Huffman DEFLATE (`level 0..9`, automatic fallback to STORE for incompressible data), plus IEEE 802.3 CRC-32 (`zip.crc32`, `zip.crc32_text`) and RFC 1952 GZIP (`zip.gzip`, `zip.gunzip`, `zip.gzip_text`, `zip.gunzip_text`).
+  - `ZipArchive` (`zip.open`, `zip.from_bytes`) with `count`, `is_empty`, `names`, `files`, `entries`, `entries_in`, `has`, `stat`, `comment`, `read_text`, `read_bytes`, `read_lines`, `extract_entry`, `extract_all`, `extract_matching`, `verify`, `total_size`, `total_compressed_size`, `compression_ratio`, `summary`, `set_max_entry_size`, and built-in Zip-Slip protection.
+  - `ZipWriter` (`zip.writer`, `zip.writer_from`) with `set_level`, `set_comment`, `count`, `has`, `add_bytes`, `add_text`, `add_dir_entry`, `add_file`, `add_dir`, zero-recompression `copy_from(arc, exclude_name)`, `to_bytes`, and `save` (Win32 UTF-16 file I/O + thread-local error buffer).
+  - One-shot helpers: `zip.pack_dir`, `zip.pack_files`, `zip.unpack`, `zip.list`, `zip.read_text`, `zip.read_bytes`, and `zip.is_zip`.
+  - Registered new golden test `tests/golden/zip_demo.{myl,out}` (89 CTests total).
+
 ### 0.72.0
 
 - Upgraded **`lib.csv`** (`src/runtime/mylang_csv.c`, `lib/csv.myl`):

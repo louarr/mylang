@@ -1,0 +1,215 @@
+import lib.zip
+import lib.fs
+import lib.os
+import lib.str
+
+def main() -> int
+  # 1. IEEE 802.3 CRC-32 standard test vector ("123456789" -> 0xCBF43926 = 3421780262)
+  let c32 = zip.crc32_text("123456789")
+  print(f"crc32={c32}")
+
+  # 2. Raw DEFLATE / INFLATE round-trip + real compression
+  let raw_str = str.repeat("Mylang ZIP compression test line! 0123456789\n", 40)
+  let raw_bytes: [u8] = []
+  let ri = 0
+  while ri < len(raw_str)
+    raw_bytes.push(u8(int(raw_str[ri])))
+    ri = ri + 1
+  end
+  match zip.deflate(raw_bytes, 6)
+    case zip.BytesResult.Err(e):
+      print(f"deflate_err={e}")
+      return 1
+    case zip.BytesResult.Ok(comp):
+      print(f"deflate_smaller={len(comp) < len(raw_bytes) / 3}")
+      match zip.inflate(comp)
+        case zip.BytesResult.Err(ie):
+          print(f"inflate_err={ie}")
+          return 1
+        case zip.BytesResult.Ok(back):
+          print(f"inflate_len_ok={len(back) == len(raw_bytes)}")
+          print(f"inflate_crc_ok={zip.crc32(back) == zip.crc32(raw_bytes)}")
+      end
+  end
+
+  # 3. GZIP / GUNZIP text helpers + RFC 1952 magic bytes
+  let gz_src = str.repeat("Hello from Mylang gzip! ", 25)
+  match zip.gzip_text(gz_src)
+    case zip.BytesResult.Err(e):
+      print(f"gzip_err={e}")
+      return 1
+    case zip.BytesResult.Ok(gz):
+      print(f"gzip_magic={int(gz[0]) == 31 and int(gz[1]) == 139}")
+      print(f"gzip_smaller={len(gz) < len(gz_src) / 4}")
+      match zip.gunzip_text(gz)
+        case zip.TextResult.Err(ge):
+          print(f"gunzip_err={ge}")
+          return 1
+        case zip.TextResult.Ok(gback):
+          print(f"gunzip_ok={gback == gz_src}")
+      end
+  end
+
+  # 4. In-memory ZipWriter -> ZipArchive (compression, upsert, dir entries, lines, summary)
+  let w = zip.writer()
+  defer w.free()
+  w.set_comment("mylang-zip-v0.73")
+  let big_doc = str.repeat("alpha,beta,gamma,delta\n", 30)
+  let _r1 = w.add_dir_entry("docs")
+  let _r2 = w.add_text("docs/readme.txt", "line1\r\nline2\nline3")
+  let _r3 = w.add_text("docs/readme.txt", "first\r\nsecond\nthird")
+  let _r4 = w.add_text("data/table.csv", big_doc)
+  let bin_payload: [u8] = [u8(0), u8(1), u8(2), u8(255), u8(128)]
+  let _r5 = w.add_bytes("raw/bytes.bin", bin_payload)
+  let has_doc = w.has("docs/readme.txt")
+  print(f"writer_count={w.count()} has_doc={has_doc}")
+
+  # Unsafe Zip-Slip entry rejected by writer
+  match w.add_text("../evil.txt", "nope")
+    case zip.BoolResult.Ok(_):
+      print("zipslip_writer_blocked=false")
+    case zip.BoolResult.Err(_):
+      print("zipslip_writer_blocked=true")
+  end
+
+  match w.to_bytes()
+    case zip.BytesResult.Err(e):
+      print(f"to_bytes_err={e}")
+      return 1
+    case zip.BytesResult.Ok(zbytes):
+      match zip.from_bytes(zbytes)
+        case zip.ZipResult.Err(oe):
+          print(f"from_bytes_err={oe}")
+          return 1
+        case zip.ZipResult.Ok(arc):
+          defer arc.free()
+          print(f"arc_count={arc.count()} files_count={len(arc.files())} comment={arc.comment()}")
+          print(f"arc_ratio_lt1={arc.compression_ratio() < 0.5}")
+          match arc.verify()
+            case zip.BoolResult.Ok(v):
+              print(f"verify_ok={v}")
+            case zip.BoolResult.Err(ve):
+              print(f"verify_err={ve}")
+          end
+          match arc.read_lines("docs/readme.txt")
+            case zip.LinesResult.Ok(lines):
+              let l_ok = len(lines) == 3 and lines[0] == "first" and lines[2] == "third"
+              print(f"lines_ok={l_ok}")
+            case zip.LinesResult.Err(le):
+              print(f"lines_err={le}")
+          end
+          match arc.read_bytes("raw/bytes.bin")
+            case zip.BytesResult.Ok(bb):
+              print(f"bin_ok={len(bb) == 5 and int(bb[0]) == 0 and int(bb[3]) == 255}")
+            case zip.BytesResult.Err(be):
+              print(f"bin_err={be}")
+          end
+          match arc.stat("data/table.csv")
+            case zip.EntryResult.Ok(st):
+              print(f"stat_deflate={st.method == zip.DEFLATE and st.compressed_size < st.size}")
+            case zip.EntryResult.Err(se):
+              print(f"stat_err={se}")
+          end
+          let sum = arc.summary()
+          let sum_ok = str.contains(sum, "data/table.csv") and str.contains(sum, "deflate")
+          print(f"summary_ok={sum_ok}")
+
+          # 5. Update archive via writer_from / copy_from
+          let w2 = zip.writer()
+          defer w2.free()
+          match w2.copy_from(arc, "raw/bytes.bin")
+            case zip.IntResult.Ok(copied):
+              let _a = w2.add_text("added.txt", "hello-update")
+              match w2.to_bytes()
+                case zip.BytesResult.Ok(z2):
+                  match zip.from_bytes(z2)
+                    case zip.ZipResult.Ok(arc2):
+                      defer arc2.free()
+                      let upd_ok = copied == 3 and not arc2.has("raw/bytes.bin") and arc2.has("added.txt") and arc2.has("data/table.csv")
+                      print(f"update_ok={upd_ok}")
+                    case zip.ZipResult.Err(_):
+                      print("update_ok=false")
+                  end
+                case zip.BytesResult.Err(_):
+                  print("update_ok=false")
+              end
+            case zip.IntResult.Err(_):
+              print("update_ok=false")
+          end
+      end
+  end
+
+  # 6. Disk round-trip: pack_dir, is_zip, list, read_text, unpack, extract_matching, pack_files
+  let tmp = os.temp_dir()
+  let src_dir = f"{tmp}/mylang_zip_src_test"
+  let out_dir = f"{tmp}/mylang_zip_out_test"
+  let sub_dir = f"{tmp}/mylang_zip_sub_test"
+  let zpath = f"{tmp}/mylang_zip_test.zip"
+  let fzpath = f"{tmp}/mylang_zip_files.zip"
+  let _w1 = fs.write_text_mkdir(f"{src_dir}/root.txt", "root-content")
+  let _w2 = fs.write_text_mkdir(f"{src_dir}/sub/nested.txt", "nested-content")
+
+  match zip.pack_dir(src_dir, zpath)
+    case zip.IntResult.Err(pe):
+      print(f"pack_dir_err={pe}")
+      return 1
+    case zip.IntResult.Ok(packed):
+      print(f"pack_dir_ok={packed == 2 and zip.is_zip(zpath)}")
+  end
+
+  match zip.read_text(zpath, "sub/nested.txt")
+    case zip.TextResult.Ok(nt):
+      print(f"oneshot_read={nt}")
+    case zip.TextResult.Err(re):
+      print(f"oneshot_err={re}")
+  end
+
+  match zip.unpack(zpath, out_dir)
+    case zip.IntResult.Ok(unpacked):
+      let r_root = fs.read_text_or(f"{out_dir}/root.txt", "")
+      let r_nest = fs.read_text_or(f"{out_dir}/sub/nested.txt", "")
+      let up_ok = unpacked == 2 and r_root == "root-content" and r_nest == "nested-content"
+      print(f"unpack_ok={up_ok}")
+    case zip.IntResult.Err(ue):
+      print(f"unpack_err={ue}")
+  end
+
+  match zip.open(zpath)
+    case zip.ZipResult.Ok(arc3):
+      defer arc3.free()
+      match arc3.extract_matching(sub_dir, "sub/")
+        case zip.IntResult.Ok(cnt):
+          let has_nest = fs.exists(f"{sub_dir}/sub/nested.txt")
+          let has_root = fs.exists(f"{sub_dir}/root.txt")
+          print(f"extract_matching_ok={cnt == 1 and has_nest and not has_root}")
+        case zip.IntResult.Err(_):
+          print("extract_matching_ok=false")
+      end
+    case zip.ZipResult.Err(_):
+      print("extract_matching_ok=false")
+  end
+
+  let fpaths: [str] = [f"{src_dir}/root.txt", f"{src_dir}/sub/nested.txt"]
+  match zip.pack_files(fpaths, fzpath)
+    case zip.IntResult.Ok(fc):
+      match zip.list(fzpath)
+        case zip.NamesResult.Ok(names):
+          print(f"pack_files_ok={fc == 2 and len(names) == 2}")
+        case zip.NamesResult.Err(_):
+          print("pack_files_ok=false")
+      end
+    case zip.IntResult.Err(_):
+      print("pack_files_ok=false")
+  end
+
+  # Clean up temp artifacts
+  let _rm1 = fs.remove(zpath)
+  let _rm2 = fs.remove(fzpath)
+  let _rm3 = fs.remove(f"{src_dir}/sub/nested.txt")
+  let _rm4 = fs.remove(f"{src_dir}/root.txt")
+  let _rm5 = fs.remove(f"{out_dir}/sub/nested.txt")
+  let _rm6 = fs.remove(f"{out_dir}/root.txt")
+  let _rm7 = fs.remove(f"{sub_dir}/sub/nested.txt")
+
+  return 0
+end

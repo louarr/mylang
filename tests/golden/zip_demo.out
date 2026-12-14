@@ -1,0 +1,22 @@
+crc32=3421780262
+deflate_smaller=1
+inflate_len_ok=1
+inflate_crc_ok=1
+gzip_magic=1
+gzip_smaller=1
+gunzip_ok=1
+writer_count=4 has_doc=1
+zipslip_writer_blocked=true
+arc_count=4 files_count=3 comment=mylang-zip-v0.73
+arc_ratio_lt1=1
+verify_ok=1
+lines_ok=1
+bin_ok=1
+stat_deflate=1
+summary_ok=1
+update_ok=1
+pack_dir_ok=1
+oneshot_read=nested-content
+unpack_ok=1
+extract_matching_ok=1
+pack_files_ok=1
