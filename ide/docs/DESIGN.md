@@ -50,8 +50,8 @@ ide/src/main.myl  (Win32 IDE Shell + Pure Mylang Editor Control)
 
 ## 4. Roadmap
 
-- **M1 (Current — Core IDE Shell):** Modular project layout, pure `mylang` editor control with configurable themes/fonts/indent/options, `TreeView` Project Explorer, `mylangc check`/`run`/`build`, diagnostic line jump, `Save / Don't Save / Cancel` prompt, and TOML settings persistence.
-- **M2 (Multi-Tab Buffers):** Multiple open documents in a tab strip with per-buffer `GapBuffer`, `UndoStack`, cursor/scroll state, and dirty indicators.
+- **M1 (Completed — Core IDE Shell):** Modular project layout, pure `mylang` editor control with configurable themes/fonts/ligatures/indent/options, `TreeView` Project Explorer, `mylangc check`/`run`/`build`, diagnostic line jump, `Save / Don't Save / Cancel` prompt, and TOML settings persistence.
+- **M2 (Completed — Multi-Tab Buffers):** Theme-matched custom-drawn tab bar (`ide/src/tabs.myl`) with per-tab `GapBuffer`, `UndoStack`, cursor/scroll/selection/breakpoint state, dirty (`*`) indicators, click/middle-click/`×`/`Ctrl+W` close, `+`/`Ctrl+N` new tab, `Ctrl+Tab`/`Ctrl+Shift+Tab` cycling, deduplicated file opening, and multi-tab `Save / Don't Save / Cancel` on exit.
 - **M3 (Problems Panel & Symbol Outline):** Clickable diagnostics list (jump to any error across files) and quick symbol outline (`def` / `struct` / `enum` / `impl` jump list).
 - **M4 (Integrated Debugger):** Wire the editor's existing breakpoint gutter (`breakpoints` map + active `debug_line` highlight) to an external debugger/trace bridge with Step Over / Step Into / Continue / Variables inspector.
 - **M5 (Project Templates & Formatting):** Built-in "New Mylang Project" wizard and automatic `mylang` source formatter.

@@ -1,0 +1,175 @@
+# Multi-tab document buffer model and tab-bar layout/hit-testing for Mylang IDE.
+
+import lib.mylang_syntax as syn
+import lib.os as os
+import lib.path as path
+
+struct TabDoc
+  path: str
+  title: str
+  gb: syn.GapBuffer
+  undo: syn.UndoStack
+  modified: bool
+  is_welcome: bool
+  cur_pos: int
+  sel_anchor: int
+  scroll_y: int
+  scroll_x: int
+  diag_line: int
+  breakpoints: {int: bool}
+end
+
+struct TabRect
+  x: int
+  w: int
+  close_x: int
+  close_w: int
+end
+
+def make_untitled_tab(num: int, initial_text: str, is_welcome: bool = false) -> TabDoc
+  let title = "untitled"
+  if num > 1
+    title = f"untitled-{num}"
+  end
+  let bps: {int: bool} = {}
+  return TabDoc(
+    "",
+    title,
+    syn.gap_buffer_new(initial_text),
+    syn.undo_stack_new(),
+    false,
+    is_welcome,
+    0,
+    -1,
+    0,
+    0,
+    -1,
+    bps,
+  )
+end
+
+def make_file_tab(fpath: str, content: str) -> TabDoc
+  let title = path.basename(fpath)
+  if title.len() == 0
+    title = fpath
+  end
+  let bps: {int: bool} = {}
+  return TabDoc(
+    fpath,
+    title,
+    syn.gap_buffer_new(content),
+    syn.undo_stack_new(),
+    false,
+    false,
+    0,
+    -1,
+    0,
+    0,
+    -1,
+    bps,
+  )
+end
+
+def tab_label(t: TabDoc) -> str
+  if t.modified
+    return t.title + " *"
+  end
+  return t.title
+end
+
+def paths_match(a: str, b: str) -> bool
+  if a.len() == 0 or b.len() == 0
+    return false
+  end
+  let ca = path.clean(a)
+  let cb = path.clean(b)
+  if os.is_windows()
+    return path.eq_ci(ca, cb)
+  end
+  return ca == cb
+end
+
+def set_tab(arr: [TabDoc], idx: int, doc: TabDoc)
+  arr[idx] = doc
+end
+
+def remove_tab(arr: [TabDoc], idx: int) -> [TabDoc]
+  let kept: [TabDoc] = []
+  let i = 0
+  while i < arr.len()
+    if i != idx
+      kept.push(arr[i])
+    end
+    i += 1
+  end
+  return kept
+end
+
+def find_tab_by_path(tabs: [TabDoc], fpath: str) -> int
+  let i = 0
+  while i < tabs.len()
+    if paths_match(tabs[i].path, fpath)
+      return i
+    end
+    i += 1
+  end
+  return -1
+end
+
+def compute_tab_rects(tabs: [TabDoc], cw: int) -> [TabRect]
+  let rects: [TabRect] = []
+  let char_w = cw
+  if char_w <= 0
+    char_w = 8
+  end
+  let x = 2
+  let i = 0
+  while i < tabs.len()
+    let lbl = tab_label(tabs[i])
+    let w = (lbl.len() * char_w) + 34
+    if w < 88
+      w = 88
+    end
+    if w > 220
+      w = 220
+    end
+    let close_w = 18
+    let close_x = x + w - close_w - 4
+    rects.push(TabRect(x, w, close_x, close_w))
+    x += w + 2
+    i += 1
+  end
+  return rects
+end
+
+def plus_button_x(rects: [TabRect]) -> int
+  if rects.len() == 0
+    return 4
+  end
+  let last = rects[rects.len() - 1]
+  return last.x + last.w + 4
+end
+
+def hit_test_close(rects: [TabRect], mx: int) -> int
+  let i = 0
+  while i < rects.len()
+    let r = rects[i]
+    if mx >= r.close_x and mx < r.close_x + r.close_w
+      return i
+    end
+    i += 1
+  end
+  return -1
+end
+
+def hit_test_tab(rects: [TabRect], mx: int) -> int
+  let i = 0
+  while i < rects.len()
+    let r = rects[i]
+    if mx >= r.x and mx < r.x + r.w
+      return i
+    end
+    i += 1
+  end
+  return -1
+end

@@ -13,6 +13,7 @@ import lib.str as str
 import lib.time as time
 import "config.myl" as cfgmod
 import "runner.myl" as runner
+import "tabs.myl" as tabs
 import "workspace.myl" as ws
 
 struct EditorMetrics
@@ -36,6 +37,11 @@ struct SelRange
   has_sel: bool
   a: int
   b: int
+end
+
+def to_crlf(s: str) -> str
+  let norm = str.replace(s, "\r\n", "\n")
+  return str.replace(norm, "\n", "\r\n")
 end
 
 def default_welcome_code() -> str
@@ -220,6 +226,12 @@ def main() -> int
     cursor: "ibeam",
     double_clicks: true,
   ))
+  assert(gui.register_class(
+    "MylangIdeTabBar",
+    bg_color: "none",
+    cursor: "arrow",
+    double_clicks: false,
+  ))
 
   let win = gui.window(
     title: "Mylang IDE",
@@ -260,17 +272,22 @@ def main() -> int
   win.end_pane()
 
   win.begin_pane(split, 1)
-  let file_hdr = win.label("(untitled)", width: 920, height: 20, stretch: true, size: 10, bold: true)
+  let tabbar = win.add_custom(
+    "MylangIdeTabBar",
+    width: 920,
+    height: 30,
+    stretch: true,
+  )
   let ed = win.add_custom(
     "MylangIdeEditor",
     width: 920,
-    height: 490,
+    height: 480,
     stretch: true,
     stretch_h: true,
   )
   let out_hdr = win.label("Output & Diagnostics", width: 920, height: 18, stretch: true, size: 9, bold: true)
   let out_box = win.textarea(
-    text: f"Compiler: {compiler_path}\nReady. Press F7 to check, F5 to run, or F6 to build.",
+    text: to_crlf(f"Compiler: {compiler_path}\nReady. Press F7 to check, F5 to run, or F6 to build."),
     width: 920,
     height: 130,
     stretch: true,
@@ -281,26 +298,148 @@ def main() -> int
 
   let status = win.label("Ready", width: 1200, height: 22, stretch: true)
 
-  # --- Editor & Workspace State ---
+  # --- Editor, Tabs & Workspace State ---
   let SCROLLBAR_W = 14
-  let gb = syn.gap_buffer_new(default_welcome_code())
-  let undo = syn.undo_stack_new()
-  let current_path = ""
-  let modified = false
-  let cur_pos = 0
-  let sel_anchor = -1
-  let scroll_y = 0
-  let scroll_x = 0
+  let open_tabs: [tabs.TabDoc] = []
+  open_tabs.push(tabs.make_untitled_tab(1, default_welcome_code(), true))
+  let active_tab = 0
+  let next_untitled = 2
+  let hover_tab = -1
+  let hover_close = -1
+  let hover_plus = false
+
+  let gb = open_tabs[0].gb
+  let undo = open_tabs[0].undo
+  let current_path = open_tabs[0].path
+  let modified = open_tabs[0].modified
+  let cur_pos = open_tabs[0].cur_pos
+  let sel_anchor = open_tabs[0].sel_anchor
+  let scroll_y = open_tabs[0].scroll_y
+  let scroll_x = open_tabs[0].scroll_x
   let has_focus = false
   let dragging_sb = false
   let dragging_sel = false
   let drag_thumb_offset = 0
-  let breakpoints: {int: bool} = {}
-  let diag_line = -1
+  let breakpoints = open_tabs[0].breakpoints
+  let diag_line = open_tabs[0].diag_line
   let node_paths: {int: str} = {}
   let node_is_dir: {int: bool} = {}
 
+  tabbar.set_font("Segoe UI", 13, bold: false)
   ed.set_font(cfg.font_family, cfg.font_size, bold: cfg.font_bold, ligatures: cfg.ligatures)
+
+  let save_active_to_tab = fn()
+    if active_tab >= 0 and active_tab < open_tabs.len()
+      let title = open_tabs[active_tab].title
+      if current_path.len() > 0
+        title = path.basename(current_path)
+      end
+      let is_wel = open_tabs[active_tab].is_welcome and not modified and current_path.len() == 0
+      tabs.set_tab(open_tabs, active_tab, tabs.TabDoc(
+        current_path,
+        title,
+        gb,
+        undo,
+        modified,
+        is_wel,
+        cur_pos,
+        sel_anchor,
+        scroll_y,
+        scroll_x,
+        diag_line,
+        breakpoints,
+      ))
+    end
+  end
+
+  let load_tab_to_active = fn(idx: int)
+    if idx < 0 or idx >= open_tabs.len()
+      return
+    end
+    active_tab = idx
+    let t = open_tabs[idx]
+    gb = t.gb
+    undo = t.undo
+    current_path = t.path
+    modified = t.modified
+    cur_pos = t.cur_pos
+    sel_anchor = t.sel_anchor
+    scroll_y = t.scroll_y
+    scroll_x = t.scroll_x
+    diag_line = t.diag_line
+    breakpoints = t.breakpoints
+  end
+
+  let render_tabs = fn()
+    save_active_to_tab()
+    let tw = tabbar.width()
+    let th = tabbar.height()
+    if tw <= 0
+      tw = 920
+    end
+    if th <= 0
+      th = 30
+    end
+    let tcw = tabbar.char_width()
+    if tcw <= 0
+      tcw = 7
+    end
+    let rects = tabs.compute_tab_rects(open_tabs, tcw)
+
+    tabbar.begin_frame()
+    tabbar.frame_fill_rect(0, 0, tw, th, theme.gutter_bg)
+    tabbar.frame_draw_line(0, th - 1, tw, th - 1, theme.gutter_border, 1)
+
+    let i = 0
+    while i < open_tabs.len()
+      let r = rects[i]
+      let is_act = i == active_tab
+      let is_hov = i == hover_tab
+      let bg_col = theme.gutter_bg
+      if is_act
+        bg_col = theme.bg
+      elif is_hov
+        bg_col = theme.active_line
+      end
+      tabbar.frame_fill_rect(r.x, 2, r.w, th - 2, bg_col)
+      tabbar.frame_draw_line(r.x + r.w, 4, r.x + r.w, th - 4, theme.gutter_border, 1)
+      if is_act
+        tabbar.frame_fill_rect(r.x, 0, r.w, 2, theme.token_color(syn.TOK_KEYWORD))
+      end
+      let lbl = tabs.tab_label(open_tabs[i])
+      let max_chars = (r.w - 30) / tcw
+      if max_chars < 4
+        max_chars = 4
+      end
+      if lbl.len() > max_chars
+        lbl = lbl[0..max_chars - 2] + ".."
+      end
+      let fg_col = theme.line_num
+      if is_act
+        fg_col = theme.line_num_active
+      end
+      tabbar.frame_text_at(lbl, r.x + 10, 7, fg_col)
+
+      # Close 'x' glyph
+      let x_col = theme.line_num
+      if i == hover_close
+        tabbar.frame_fill_rect(r.close_x, 6, r.close_w, 18, "#4C1D24")
+        x_col = "#F87171"
+      elif is_act
+        x_col = theme.line_num_active
+      end
+      tabbar.frame_text_at("x", r.close_x + 5, 6, x_col)
+      i += 1
+    end
+
+    # '+' New Tab button
+    let px = tabs.plus_button_x(rects)
+    if hover_plus
+      tabbar.frame_fill_rect(px, 4, 24, th - 8, theme.active_line)
+    end
+    tabbar.frame_text_at("+", px + 8, 6, theme.line_num_active)
+    tabbar.end_frame()
+  end
 
   let persist_settings = fn()
     ide_cfg.theme_name = theme.name
@@ -542,8 +681,8 @@ def main() -> int
     if cfg.use_spaces
       ind_mode = "Spaces"
     end
-    file_hdr.set_text(f"{fname}{dirty_mark}")
-    status.set_text(f"{path.basename(fname)}{dirty_mark} | {theme.name} | {ind_mode}:{cfg.tab_width} | {cfg.font_size}pt | Ln {cur_line + 1}, Col {cur_col + 1} | {dt_us} us")
+    render_tabs()
+    status.set_text(f"{fname}{dirty_mark} | {theme.name} | {ind_mode}:{cfg.tab_width} | {cfg.font_size}pt | Ln {cur_line + 1}, Col {cur_col + 1} | {dt_us} us")
   end
 
   let apply_font = fn()
@@ -734,26 +873,82 @@ def main() -> int
     return false
   end
 
+  let switch_to_tab = fn(idx: int)
+    if idx < 0 or idx >= open_tabs.len() or idx == active_tab
+      return
+    end
+    save_active_to_tab()
+    load_tab_to_active(idx)
+    persist_settings()
+    ed.focus()
+    render()
+  end
+
   let open_file_path = fn(fpath: str)
     if fpath.len() == 0 or not fs.exists(fpath)
       return
     end
-    if not confirm_discard_if_dirty("opening another file")
+    save_active_to_tab()
+    let existing = tabs.find_tab_by_path(open_tabs, fpath)
+    if existing >= 0
+      load_tab_to_active(existing)
+      persist_settings()
+      ed.focus()
+      render()
       return
     end
     let content = fs.read_text_or(fpath, "")
-    gb.load(content)
-    undo.clear()
-    current_path = fpath
-    modified = false
-    cur_pos = 0
-    sel_anchor = -1
-    scroll_y = 0
-    scroll_x = 0
-    diag_line = -1
+    let new_doc = tabs.make_file_tab(fpath, content)
+    if open_tabs.len() == 1 and open_tabs[0].path.len() == 0 and not open_tabs[0].modified and (open_tabs[0].is_welcome or open_tabs[0].gb.len() == 0)
+      tabs.set_tab(open_tabs, 0, new_doc)
+      load_tab_to_active(0)
+    else
+      open_tabs.push(new_doc)
+      load_tab_to_active(open_tabs.len() - 1)
+    end
     persist_settings()
     ed.focus()
     render()
+  end
+
+  let close_tab_at = fn(idx: int) -> bool
+    if idx < 0 or idx >= open_tabs.len()
+      return true
+    end
+    save_active_to_tab()
+    if open_tabs[idx].modified
+      load_tab_to_active(idx)
+      render()
+      let choice = win.confirm_save("Unsaved Changes", f"Do you want to save changes to {open_tabs[idx].title}?")
+      if choice == 1
+        do_save()
+        if modified
+          return false
+        end
+      elif choice != 0
+        return false
+      end
+    end
+    open_tabs = tabs.remove_tab(open_tabs, idx)
+    if open_tabs.len() == 0
+      open_tabs.push(tabs.make_untitled_tab(next_untitled, "", false))
+      next_untitled += 1
+      load_tab_to_active(0)
+    else
+      let next_idx = active_tab
+      if active_tab == idx
+        next_idx = idx - 1
+        if next_idx < 0
+          next_idx = 0
+        end
+      elif active_tab > idx
+        next_idx = active_tab - 1
+      end
+      load_tab_to_active(next_idx)
+    end
+    ed.focus()
+    render()
+    return true
   end
 
   let populate_tree = fn(root_dir: str)
@@ -795,18 +990,10 @@ def main() -> int
   end
 
   let do_new_file = fn()
-    if not confirm_discard_if_dirty("creating a new file")
-      return
-    end
-    gb.load("")
-    undo.clear()
-    current_path = ""
-    modified = false
-    cur_pos = 0
-    sel_anchor = -1
-    scroll_y = 0
-    scroll_x = 0
-    diag_line = -1
+    save_active_to_tab()
+    open_tabs.push(tabs.make_untitled_tab(next_untitled, "", false))
+    next_untitled += 1
+    load_tab_to_active(open_tabs.len() - 1)
     ed.focus()
     render()
   end
@@ -836,7 +1023,7 @@ def main() -> int
         body = "(failed with no output)"
       end
     end
-    out_box.set_text(header + body)
+    out_box.set_text(to_crlf(header + body))
     if res.diagnostics.len() > 0
       let d0 = res.diagnostics[0]
       let target_ln = d0.line - 1
@@ -951,11 +1138,12 @@ def main() -> int
 
   # --- Native Menu Bar ---
   let m_file = win.add_menu("File")
-  let _mi_new = win.add_menu_item(m_file, "New", fn() do_new_file() end)
-  let _mi_open = win.add_menu_item(m_file, "Open File...", fn() do_open_file() end)
+  let _mi_new = win.add_menu_item(m_file, "New Tab (Ctrl+N)", fn() do_new_file() end)
+  let _mi_open = win.add_menu_item(m_file, "Open File... (Ctrl+O)", fn() do_open_file() end)
   let _mi_folder = win.add_menu_item(m_file, "Open Folder...", fn() do_open_folder() end)
   let _mi_save = win.add_menu_item(m_file, "Save (Ctrl+S)", fn() do_save() end)
   let _mi_save_as = win.add_menu_item(m_file, "Save As...", fn() do_save_as() end)
+  let _mi_close_tab = win.add_menu_item(m_file, "Close Tab (Ctrl+W)", fn() close_tab_at(active_tab) end)
 
   let m_build = win.add_menu("Build")
   let _mi_chk = win.add_menu_item(m_build, "Check Syntax & Types (F7)", fn() do_check() end)
@@ -1201,10 +1389,18 @@ def main() -> int
     end
 
     let clicked_line = scroll_y + (my / m.lh)
+    if clicked_line < 0
+      clicked_line = 0
+    end
     if m.gutter_w > 0 and mx < m.gutter_w
-      toggle_breakpoint(clicked_line)
-      render()
+      if clicked_line < total_lines
+        toggle_breakpoint(clicked_line)
+        render()
+      end
       return
+    end
+    if clicked_line >= total_lines
+      clicked_line = total_lines - 1
     end
 
     let clicked_vcol = scroll_x + ((mx - m.code_x + (m.cw / 2)) / m.cw)
@@ -1228,7 +1424,13 @@ def main() -> int
     let my = gui.lparam_y(lp)
     let m = get_metrics()
     if mx >= m.gutter_w and mx < m.w - SCROLLBAR_W
+      let total_lines = gb.line_count()
       let clicked_line = scroll_y + (my / m.lh)
+      if clicked_line < 0
+        clicked_line = 0
+      elif clicked_line >= total_lines
+        clicked_line = total_lines - 1
+      end
       let clicked_vcol = scroll_x + ((mx - m.code_x) / m.cw)
       if clicked_vcol < 0
         clicked_vcol = 0
@@ -1272,7 +1474,13 @@ def main() -> int
       return
     end
     if dragging_sel
+      let total_lines = gb.line_count()
       let target_line = scroll_y + (my / m.lh)
+      if target_line < 0
+        target_line = 0
+      elif target_line >= total_lines
+        target_line = total_lines - 1
+      end
       let target_vcol = scroll_x + ((mx - m.code_x + (m.cw / 2)) / m.cw)
       if target_vcol < 0
         target_vcol = 0
@@ -1407,6 +1615,26 @@ def main() -> int
           render()
         end
         return
+      elif vk == 78  # Ctrl+N -> New Tab
+        do_new_file()
+        return
+      elif vk == 87  # Ctrl+W -> Close Tab
+        close_tab_at(active_tab)
+        return
+      elif vk == 9  # Ctrl+Tab / Ctrl+Shift+Tab -> Cycle Tabs
+        if open_tabs.len() > 1
+          let next_i = active_tab + 1
+          if shift
+            next_i = active_tab - 1
+          end
+          if next_i >= open_tabs.len()
+            next_i = 0
+          elif next_i < 0
+            next_i = open_tabs.len() - 1
+          end
+          switch_to_tab(next_i)
+        end
+        return
       elif vk == 83  # Ctrl+S
         do_save()
         return
@@ -1534,6 +1762,72 @@ def main() -> int
     render()
   end)
 
+  # --- Tab Bar Event Handlers ---
+  win.on_msg(tabbar, gui.WM_SIZE, fn(wp: i64, lp: i64)
+    render_tabs()
+  end)
+
+  win.on_msg(tabbar, gui.WM_MOUSEMOVE, fn(wp: i64, lp: i64)
+    let mx = gui.lparam_x(lp)
+    let tcw = tabbar.char_width()
+    if tcw <= 0
+      tcw = 7
+    end
+    let rects = tabs.compute_tab_rects(open_tabs, tcw)
+    let px = tabs.plus_button_x(rects)
+    let nh_close = tabs.hit_test_close(rects, mx)
+    let nh_tab = tabs.hit_test_tab(rects, mx)
+    let nh_plus = mx >= px and mx < px + 24
+    if nh_tab >= 0 or nh_plus
+      tabbar.set_cursor("hand")
+    else
+      tabbar.set_cursor("arrow")
+    end
+    let plus_changed = (nh_plus and not hover_plus) or (not nh_plus and hover_plus)
+    if nh_tab != hover_tab or nh_close != hover_close or plus_changed
+      hover_tab = nh_tab
+      hover_close = nh_close
+      hover_plus = nh_plus
+      render_tabs()
+    end
+  end)
+
+  win.on_msg(tabbar, gui.WM_LBUTTONDOWN, fn(wp: i64, lp: i64)
+    let mx = gui.lparam_x(lp)
+    let tcw = tabbar.char_width()
+    if tcw <= 0
+      tcw = 7
+    end
+    let rects = tabs.compute_tab_rects(open_tabs, tcw)
+    let px = tabs.plus_button_x(rects)
+    if mx >= px and mx < px + 24
+      do_new_file()
+      return
+    end
+    let ci = tabs.hit_test_close(rects, mx)
+    if ci >= 0
+      close_tab_at(ci)
+      return
+    end
+    let ti = tabs.hit_test_tab(rects, mx)
+    if ti >= 0
+      switch_to_tab(ti)
+    end
+  end)
+
+  win.on_msg(tabbar, 519, fn(wp: i64, lp: i64)
+    let mx = gui.lparam_x(lp)
+    let tcw = tabbar.char_width()
+    if tcw <= 0
+      tcw = 7
+    end
+    let rects = tabs.compute_tab_rects(open_tabs, tcw)
+    let ti = tabs.hit_test_tab(rects, mx)
+    if ti >= 0
+      close_tab_at(ti)
+    end
+  end)
+
   # --- TreeView & Toolbar Event Handlers ---
   win.on_double_click(tree.widget(), fn()
     let nid = tree.selected()
@@ -1552,8 +1846,24 @@ def main() -> int
   win.on_submit(find_box, fn() do_find_next() end)
 
   win.on_close(fn() -> bool
-    if not confirm_discard_if_dirty("closing")
-      return false
+    save_active_to_tab()
+    let i = 0
+    while i < open_tabs.len()
+      if open_tabs[i].modified
+        load_tab_to_active(i)
+        render()
+        let choice = win.confirm_save("Unsaved Changes", f"Do you want to save changes to {open_tabs[i].title} before closing?")
+        if choice == 1
+          do_save()
+          if modified
+            return false
+          end
+        elif choice != 0
+          return false
+        end
+        save_active_to_tab()
+      end
+      i += 1
     end
     persist_settings()
     return true
@@ -1569,5 +1879,6 @@ def main() -> int
   win.run()
   win.free()
   gui.unregister_class("MylangIdeEditor")
+  gui.unregister_class("MylangIdeTabBar")
   return 0
 end

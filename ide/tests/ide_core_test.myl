@@ -3,6 +3,7 @@
 
 import "../src/config.myl" as cfgmod
 import "../src/runner.myl" as runner
+import "../src/tabs.myl" as tabs
 import "../src/workspace.myl" as ws
 import lib.fs as fs
 import lib.os as os
@@ -79,6 +80,24 @@ def main() -> int
   assert(ws.is_editable_file("main.myl"))
   assert(ws.is_editable_file("ide_settings.toml"))
   assert(not ws.is_editable_file("mylang_ide.exe"))
+
+  # 5. Multi-tab buffer model & hit-testing
+  let open_tabs: [tabs.TabDoc] = []
+  open_tabs.push(tabs.make_untitled_tab(1, "let a = 1\n", true))
+  open_tabs.push(tabs.make_file_tab("ide/src/main.myl", "def main() -> int\n  return 0\nend\n"))
+  assert(open_tabs[0].title == "untitled")
+  assert(open_tabs[1].title == "main.myl")
+  assert(tabs.tab_label(open_tabs[1]) == "main.myl")
+  open_tabs[1].modified = true
+  assert(tabs.tab_label(open_tabs[1]) == "main.myl *")
+  assert(tabs.find_tab_by_path(open_tabs, "ide/src/main.myl") == 1)
+  assert(tabs.find_tab_by_path(open_tabs, "ide/src/missing.myl") == -1)
+  let rects = tabs.compute_tab_rects(open_tabs, 8)
+  assert(rects.len() == 2)
+  assert(tabs.hit_test_tab(rects, rects[0].x + 10) == 0)
+  assert(tabs.hit_test_tab(rects, rects[1].x + 10) == 1)
+  assert(tabs.hit_test_close(rects, rects[1].close_x + 4) == 1)
+  assert(tabs.plus_button_x(rects) > rects[1].x + rects[1].w)
 
   print("ide_core_test: ok")
   return 0

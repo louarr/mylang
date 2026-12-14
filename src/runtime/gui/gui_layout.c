@@ -213,7 +213,7 @@ static void gui_layout_scroll_pass(MylangGuiWindow* win, GuiWidget* sw,
     int32_t s = (int32_t)(sp - win->widgets);
     int32_t span = sp->split_vertical ? rw[s] : rh[s];
     int32_t eff_pos = gui_clamp_split_pos(sp, sp->value, span);
-    int32_t dx = 0, dy = 0, s_right = right_edge, s_bottom = ry[s] + rh[s];
+    int32_t dx = 0, dy = 0, s_right = right_edge;
     if (gw->split_pane == 0) {
       dx = rx[s] - sp->x;
       dy = ry[s] - sp->y;
@@ -221,7 +221,6 @@ static void gui_layout_scroll_pass(MylangGuiWindow* win, GuiWidget* sw,
         s_right = rx[s] + eff_pos - GUI_SPLIT_GAP;
       } else {
         s_right = rx[s] + rw[s];
-        s_bottom = ry[s] + eff_pos - GUI_SPLIT_GAP;
       }
     } else {
       if (sp->split_vertical) {
@@ -239,9 +238,57 @@ static void gui_layout_scroll_pass(MylangGuiWindow* win, GuiWidget* sw,
       rw[i] = s_right - rx[i];
       if (rw[i] < 40) rw[i] = 40;
     }
-    if (gw->stretch_h) {
-      rh[i] = s_bottom - ry[i];
-      if (rh[i] < 32) rh[i] = 32;
+  }
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* gw = &win->widgets[i];
+    if (gw->scroll_owner_id != sw->id || gw->split_owner_id <= 0 ||
+        gw->tab_owner_id > 0 || gw->group_owner_id > 0 || !gw->stretch_h) {
+      continue;
+    }
+    GuiWidget* sp = gui_find_widget(win, gw->split_owner_id);
+    if (!sp) continue;
+    int32_t s = (int32_t)(sp - win->widgets);
+    int32_t span = sp->split_vertical ? rw[s] : rh[s];
+    int32_t eff_pos = gui_clamp_split_pos(sp, sp->value, span);
+    int32_t s_bottom = ry[s] + rh[s];
+    if (gw->split_pane == 0 && !sp->split_vertical) {
+      s_bottom = ry[s] + eff_pos - GUI_SPLIT_GAP;
+    }
+    int32_t orig_bottom = gw->y + gw->h;
+    int32_t below_max_bottom = orig_bottom;
+    for (int32_t j = 0; j < win->w_len; ++j) {
+      if (j == i) continue;
+      GuiWidget* oj = &win->widgets[j];
+      if (oj->scroll_owner_id != sw->id ||
+          oj->split_owner_id != gw->split_owner_id ||
+          oj->split_pane != gw->split_pane || oj->tab_owner_id > 0 ||
+          oj->group_owner_id > 0) {
+        continue;
+      }
+      if (oj->y >= orig_bottom) {
+        int32_t ob = oj->y + oj->h;
+        if (ob > below_max_bottom) below_max_bottom = ob;
+      }
+    }
+    int32_t below_reserve = below_max_bottom - orig_bottom;
+    int32_t new_h = (s_bottom - below_reserve) - ry[i];
+    if (new_h < 32) new_h = 32;
+    int32_t delta_h = new_h - gw->h;
+    rh[i] = new_h;
+    if (delta_h != 0 && below_reserve > 0) {
+      for (int32_t j = 0; j < win->w_len; ++j) {
+        if (j == i) continue;
+        GuiWidget* oj = &win->widgets[j];
+        if (oj->scroll_owner_id != sw->id ||
+            oj->split_owner_id != gw->split_owner_id ||
+            oj->split_pane != gw->split_pane || oj->tab_owner_id > 0 ||
+            oj->group_owner_id > 0) {
+          continue;
+        }
+        if (oj->y >= orig_bottom) {
+          ry[j] += delta_h;
+        }
+      }
     }
   }
   for (int32_t i = 0; i < win->w_len; ++i) {
@@ -536,7 +583,6 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
       continue;
     }
     int32_t right_edge = client_w - win->pad;
-    int32_t bottom_edge = avail_h - win->pad;
     int32_t dx = 0;
     int32_t dy = 0;
     for (int32_t s = 0; s < win->w_len; ++s) {
@@ -549,10 +595,8 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
           dy = ry[s] - sw->y;
           if (sw->split_vertical) {
             right_edge = rx[s] + eff_pos - GUI_SPLIT_GAP;
-            bottom_edge = ry[s] + rh[s];
           } else {
             right_edge = rx[s] + rw[s];
-            bottom_edge = ry[s] + eff_pos - GUI_SPLIT_GAP;
           }
         } else {
           if (sw->split_vertical) {
@@ -563,7 +607,6 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
             dy = (ry[s] - sw->y) + (eff_pos - sw->split_init_pos);
           }
           right_edge = rx[s] + rw[s];
-          bottom_edge = ry[s] + rh[s];
         }
         break;
       }
@@ -574,9 +617,63 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
       rw[i] = right_edge - rx[i];
       if (rw[i] < 40) rw[i] = 40;
     }
-    if (gw->stretch_h) {
-      rh[i] = bottom_edge - ry[i];
-      if (rh[i] < 32) rh[i] = 32;
+  }
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* gw = &win->widgets[i];
+    if (gw->scroll_owner_id > 0 || gw->split_owner_id <= 0 ||
+        gw->tab_owner_id > 0 || gw->group_owner_id > 0 || !gw->stretch_h) {
+      continue;
+    }
+    int32_t bottom_edge = avail_h - win->pad;
+    for (int32_t s = 0; s < win->w_len; ++s) {
+      if (win->widgets[s].id == gw->split_owner_id) {
+        GuiWidget* sw = &win->widgets[s];
+        int32_t span = sw->split_vertical ? rw[s] : rh[s];
+        int32_t eff_pos = gui_clamp_split_pos(sw, sw->value, span);
+        if (gw->split_pane == 0 && !sw->split_vertical) {
+          bottom_edge = ry[s] + eff_pos - GUI_SPLIT_GAP;
+        } else {
+          bottom_edge = ry[s] + rh[s];
+        }
+        break;
+      }
+    }
+    /* Reserve vertical space for sibling widgets below gw in the same pane
+     * and shift them with gw's height delta so they never get covered. */
+    int32_t orig_bottom = gw->y + gw->h;
+    int32_t below_max_bottom = orig_bottom;
+    for (int32_t j = 0; j < win->w_len; ++j) {
+      if (j == i) continue;
+      GuiWidget* oj = &win->widgets[j];
+      if (oj->scroll_owner_id > 0 || oj->split_owner_id != gw->split_owner_id ||
+          oj->split_pane != gw->split_pane || oj->tab_owner_id > 0 ||
+          oj->group_owner_id > 0) {
+        continue;
+      }
+      if (oj->y >= orig_bottom) {
+        int32_t ob = oj->y + oj->h;
+        if (ob > below_max_bottom) below_max_bottom = ob;
+      }
+    }
+    int32_t below_reserve = below_max_bottom - orig_bottom;
+    int32_t new_h = (bottom_edge - below_reserve) - ry[i];
+    if (new_h < 32) new_h = 32;
+    int32_t delta_h = new_h - gw->h;
+    rh[i] = new_h;
+    if (delta_h != 0 && below_reserve > 0) {
+      for (int32_t j = 0; j < win->w_len; ++j) {
+        if (j == i) continue;
+        GuiWidget* oj = &win->widgets[j];
+        if (oj->scroll_owner_id > 0 ||
+            oj->split_owner_id != gw->split_owner_id ||
+            oj->split_pane != gw->split_pane || oj->tab_owner_id > 0 ||
+            oj->group_owner_id > 0) {
+          continue;
+        }
+        if (oj->y >= orig_bottom) {
+          ry[j] += delta_h;
+        }
+      }
     }
   }
 
@@ -621,7 +718,6 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
       continue;
     }
     int32_t right_edge = client_w - win->pad;
-    int32_t bottom_edge = avail_h - win->pad;
     int32_t tab_dx = 0;
     int32_t tab_dy = 0;
     for (int32_t t = 0; t < win->w_len; ++t) {
@@ -629,7 +725,6 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
         tab_dx = rx[t] - win->widgets[t].x;
         tab_dy = ry[t] - win->widgets[t].y;
         right_edge = rx[t] + rw[t] - 12;
-        bottom_edge = ry[t] + rh[t] - 12;
         break;
       }
     }
@@ -639,9 +734,51 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
       rw[i] = right_edge - rx[i];
       if (rw[i] < 40) rw[i] = 40;
     }
-    if (gw->stretch_h) {
-      rh[i] = bottom_edge - ry[i];
-      if (rh[i] < 32) rh[i] = 32;
+  }
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* gw = &win->widgets[i];
+    if (gw->scroll_owner_id > 0 || gw->tab_owner_id <= 0 ||
+        gw->group_owner_id > 0 || !gw->stretch_h) {
+      continue;
+    }
+    int32_t bottom_edge = avail_h - win->pad;
+    for (int32_t t = 0; t < win->w_len; ++t) {
+      if (win->widgets[t].id == gw->tab_owner_id) {
+        bottom_edge = ry[t] + rh[t] - 12;
+        break;
+      }
+    }
+    int32_t orig_bottom = gw->y + gw->h;
+    int32_t below_max_bottom = orig_bottom;
+    for (int32_t j = 0; j < win->w_len; ++j) {
+      if (j == i) continue;
+      GuiWidget* oj = &win->widgets[j];
+      if (oj->scroll_owner_id > 0 || oj->tab_owner_id != gw->tab_owner_id ||
+          oj->tab_page != gw->tab_page || oj->group_owner_id > 0) {
+        continue;
+      }
+      if (oj->y >= orig_bottom) {
+        int32_t ob = oj->y + oj->h;
+        if (ob > below_max_bottom) below_max_bottom = ob;
+      }
+    }
+    int32_t below_reserve = below_max_bottom - orig_bottom;
+    int32_t new_h = (bottom_edge - below_reserve) - ry[i];
+    if (new_h < 32) new_h = 32;
+    int32_t delta_h = new_h - gw->h;
+    rh[i] = new_h;
+    if (delta_h != 0 && below_reserve > 0) {
+      for (int32_t j = 0; j < win->w_len; ++j) {
+        if (j == i) continue;
+        GuiWidget* oj = &win->widgets[j];
+        if (oj->scroll_owner_id > 0 || oj->tab_owner_id != gw->tab_owner_id ||
+            oj->tab_page != gw->tab_page || oj->group_owner_id > 0) {
+          continue;
+        }
+        if (oj->y >= orig_bottom) {
+          ry[j] += delta_h;
+        }
+      }
     }
   }
 
@@ -669,7 +806,6 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
     GuiWidget* gw = &win->widgets[i];
     if (gw->scroll_owner_id > 0 || gw->group_owner_id <= 0) continue;
     int32_t right_edge = client_w - win->pad;
-    int32_t bottom_edge = avail_h - win->pad;
     int32_t grp_dx = 0;
     int32_t grp_dy = 0;
     for (int32_t g = 0; g < win->w_len; ++g) {
@@ -677,7 +813,6 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
         grp_dx = rx[g] - win->widgets[g].x;
         grp_dy = ry[g] - win->widgets[g].y;
         right_edge = rx[g] + rw[g] - 12;
-        bottom_edge = ry[g] + rh[g] - 12;
         break;
       }
     }
@@ -687,9 +822,49 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
       rw[i] = right_edge - rx[i];
       if (rw[i] < 40) rw[i] = 40;
     }
-    if (gw->stretch_h) {
-      rh[i] = bottom_edge - ry[i];
-      if (rh[i] < 32) rh[i] = 32;
+  }
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* gw = &win->widgets[i];
+    if (gw->scroll_owner_id > 0 || gw->group_owner_id <= 0 || !gw->stretch_h) {
+      continue;
+    }
+    int32_t bottom_edge = avail_h - win->pad;
+    for (int32_t g = 0; g < win->w_len; ++g) {
+      if (win->widgets[g].id == gw->group_owner_id) {
+        bottom_edge = ry[g] + rh[g] - 12;
+        break;
+      }
+    }
+    int32_t orig_bottom = gw->y + gw->h;
+    int32_t below_max_bottom = orig_bottom;
+    for (int32_t j = 0; j < win->w_len; ++j) {
+      if (j == i) continue;
+      GuiWidget* oj = &win->widgets[j];
+      if (oj->scroll_owner_id > 0 || oj->group_owner_id != gw->group_owner_id) {
+        continue;
+      }
+      if (oj->y >= orig_bottom) {
+        int32_t ob = oj->y + oj->h;
+        if (ob > below_max_bottom) below_max_bottom = ob;
+      }
+    }
+    int32_t below_reserve = below_max_bottom - orig_bottom;
+    int32_t new_h = (bottom_edge - below_reserve) - ry[i];
+    if (new_h < 32) new_h = 32;
+    int32_t delta_h = new_h - gw->h;
+    rh[i] = new_h;
+    if (delta_h != 0 && below_reserve > 0) {
+      for (int32_t j = 0; j < win->w_len; ++j) {
+        if (j == i) continue;
+        GuiWidget* oj = &win->widgets[j];
+        if (oj->scroll_owner_id > 0 ||
+            oj->group_owner_id != gw->group_owner_id) {
+          continue;
+        }
+        if (oj->y >= orig_bottom) {
+          ry[j] += delta_h;
+        }
+      }
     }
   }
 
