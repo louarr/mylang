@@ -558,6 +558,13 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.58.0
+
+- Hardened & expanded **`lib.soup`** (`src/runtime/mylang_soup.c`, `lib/soup.myl`):
+  - **Parser, XML & CSS4 Fixes**: Unquoted attributes now stop cleanly before `/>` (e.g. `<input type=text/>`, `<Entry id=42/>`); `set_attr`/`get_attr`/`remove_attr` and `find` preserve exact key/tag casing in XML mode; `prettify()` preserves raw `<script>`/`<style>` content without HTML-escaping and formats empty/short-leaf elements compactly on one line; `:not(...)` now supports comma-separated selector lists (e.g. `:not(.b, .c)`); CSS selectors support XML namespaces (`svg|path`, `[xlink:href]`)
+  - **Doc-Scoped String Pool**: Temporary strings returned by `text()`, `text_clean()`, `get_text()`, `inner_html()`, `outer_html()`, and `prettify()` are now tracked on `MylangSoupDoc` and reclaimed automatically by `doc.free()`
+  - **Ergonomics & Fragment Editing**: Added `Tag.set_html(html)`, `Tag.append_html(html)`, `Tag.set_name(name)`, `Tag.text_clean()`, `Tag.matches(selector)`, `Tag.equals(other)`, `recursive: bool = true` on `find`/`find_all`, `soup.parse_xml_file(path)`, and `Soup.save_file(path, pretty, indent)`
+
 ### 0.57.0
 
 - Added **`lib.soup`** (`lib/soup.myl`, `src/runtime/mylang_soup.c`) — a BeautifulSoup4-inspired HTML/XML DOM parser, CSS4 selector engine, tree navigator, mutator, and serializer:

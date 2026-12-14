@@ -50,6 +50,9 @@ struct MylangSoupDoc {
   SoupNode** detached;
   int32_t det_len;
   int32_t det_cap;
+  char** str_pool;
+  int32_t str_len;
+  int32_t str_cap;
   int32_t xml_mode;
 };
 
@@ -311,6 +314,20 @@ static void soup_doc_untrack_detached(MylangSoupDoc* doc, SoupNode* n) {
   }
 }
 
+static const char* soup_doc_track_str(MylangSoupDoc* doc, char* owned) {
+  if (!owned) return "";
+  if (!doc) return owned;
+  if (doc->str_len >= doc->str_cap) {
+    int32_t ncap = soup_grow_cap(doc->str_cap, 16);
+    char** np = (char**)mylang_realloc(doc->str_pool, (size_t)ncap * sizeof(char*));
+    if (!np) exit(1);
+    doc->str_pool = np;
+    doc->str_cap = ncap;
+  }
+  doc->str_pool[doc->str_len++] = owned;
+  return owned;
+}
+
 static void soup_unlink(SoupNode* n) {
   if (!n || !n->parent) return;
   SoupNode* p = n->parent;
@@ -359,8 +376,12 @@ static void soup_node_set_attr_owned(SoupNode* n, char* key_lower, char* val) {
 
 static const char* soup_node_get_attr(const SoupNode* n, const char* key) {
   if (!n || !key) return NULL;
+  int is_xml = (n->doc && n->doc->xml_mode);
   for (int32_t i = 0; i < n->attr_len; ++i) {
-    if (soup_stricmp(n->attrs[i].key, key) == 0) return n->attrs[i].val;
+    if (is_xml ? (strcmp(n->attrs[i].key, key) == 0)
+               : (soup_stricmp(n->attrs[i].key, key) == 0)) {
+      return n->attrs[i].val;
+    }
   }
   return NULL;
 }
@@ -544,7 +565,10 @@ static void* soup_parse_internal(const char* html, int32_t xml_mode) {
             if (i < len && html[i] == q) ++i;
           } else {
             size_t vstart = i;
-            while (i < len && !soup_is_space(html[i]) && html[i] != '>') ++i;
+            while (i < len && !soup_is_space(html[i]) && html[i] != '>' &&
+                   !(html[i] == '/' && i + 1 < len && html[i + 1] == '>')) {
+              ++i;
+            }
             aval = soup_decode_entities(html + vstart, i - vstart);
           }
         } else {
@@ -608,7 +632,7 @@ void* mylang_soup_parse_xml(const char* xml) {
   return soup_parse_internal(xml, 1);
 }
 
-void* mylang_soup_parse_file(const char* path) {
+static void* soup_parse_file_internal(const char* path, int32_t xml_mode) {
   g_soup_err[0] = '\0';
   if (!path || !path[0]) {
     snprintf(g_soup_err, sizeof(g_soup_err), "empty file path");
@@ -635,9 +659,17 @@ void* mylang_soup_parse_file(const char* path) {
   size_t nr = sz > 0 ? fread(buf, 1, (size_t)sz, f) : 0;
   fclose(f);
   buf[nr] = '\0';
-  void* doc = mylang_soup_parse(buf);
+  void* doc = soup_parse_internal(buf, xml_mode);
   mylang_free(buf);
   return doc;
+}
+
+void* mylang_soup_parse_file(const char* path) {
+  return soup_parse_file_internal(path, 0);
+}
+
+void* mylang_soup_parse_xml_file(const char* path) {
+  return soup_parse_file_internal(path, 1);
 }
 
 void mylang_soup_free(void* dp) {
@@ -648,6 +680,10 @@ void mylang_soup_free(void* dp) {
     soup_node_free_recursive(doc->detached[i]);
   }
   mylang_free(doc->detached);
+  for (int32_t i = 0; i < doc->str_len; ++i) {
+    mylang_free(doc->str_pool[i]);
+  }
+  mylang_free(doc->str_pool);
   mylang_free(doc);
 }
 
@@ -767,18 +803,36 @@ const char* mylang_soup_node_get_attr(void* np, const char* key, const char* fal
   return fallback ? fallback : "";
 }
 
+int32_t mylang_soup_node_equals(void* ap, void* bp) {
+  return (ap != NULL && ap == bp) ? 1 : 0;
+}
+
+void mylang_soup_node_set_name(void* np, const char* name) {
+  SoupNode* n = (SoupNode*)np;
+  if (!n || n->kind != SOUP_NODE_ELEMENT || !name || !name[0]) return;
+  mylang_free(n->tag);
+  int is_xml = (n->doc && n->doc->xml_mode);
+  n->tag = is_xml ? soup_strdup_n(name, strlen(name))
+                  : soup_strdup_lower_n(name, strlen(name));
+}
+
 void mylang_soup_node_set_attr(void* np, const char* key, const char* val) {
   SoupNode* n = (SoupNode*)np;
   if (!n || n->kind != SOUP_NODE_ELEMENT || !key || !key[0]) return;
-  soup_node_set_attr_owned(n, soup_strdup_lower_n(key, strlen(key)),
+  int is_xml = (n->doc && n->doc->xml_mode);
+  char* kdup = is_xml ? soup_strdup_n(key, strlen(key))
+                      : soup_strdup_lower_n(key, strlen(key));
+  soup_node_set_attr_owned(n, kdup,
                            soup_strdup_n(val ? val : "", val ? strlen(val) : 0));
 }
 
 void mylang_soup_node_remove_attr(void* np, const char* key) {
   SoupNode* n = (SoupNode*)np;
   if (!n || !key) return;
+  int is_xml = (n->doc && n->doc->xml_mode);
   for (int32_t i = 0; i < n->attr_len; ++i) {
-    if (soup_stricmp(n->attrs[i].key, key) == 0) {
+    if (is_xml ? (strcmp(n->attrs[i].key, key) == 0)
+               : (soup_stricmp(n->attrs[i].key, key) == 0)) {
       mylang_free(n->attrs[i].key);
       mylang_free(n->attrs[i].val);
       for (int32_t j = i + 1; j < n->attr_len; ++j) {
@@ -893,17 +947,42 @@ static void soup_collect_text(const SoupNode* n, SoupBuf* b, const char* sep, in
   }
 }
 
-char* mylang_soup_node_get_text(void* np, const char* sep, int32_t strip) {
+const char* mylang_soup_node_get_text(void* np, const char* sep, int32_t strip) {
   SoupNode* n = (SoupNode*)np;
+  if (!n) return "";
   SoupBuf b = {0};
-  if (n) {
-    if (n->kind == SOUP_NODE_COMMENT && n->text) {
-      soupb_append(&b, n->text);
+  if (n->kind == SOUP_NODE_COMMENT && n->text) {
+    soupb_append(&b, n->text);
+  } else {
+    soup_collect_text(n, &b, sep ? sep : "", strip ? 1 : 0);
+  }
+  return soup_doc_track_str(n->doc, soupb_finish(&b));
+}
+
+const char* mylang_soup_node_text_clean(void* np) {
+  SoupNode* n = (SoupNode*)np;
+  if (!n) return "";
+  SoupBuf raw = {0};
+  soup_collect_text(n, &raw, " ", 0);
+  const char* s = raw.data ? raw.data : "";
+  SoupBuf out = {0};
+  int in_space = 1; /* skip leading whitespace */
+  for (const char* p = s; *p; ++p) {
+    if (soup_is_space(*p)) {
+      if (!in_space) {
+        soupb_push(&out, ' ');
+        in_space = 1;
+      }
     } else {
-      soup_collect_text(n, &b, sep ? sep : "", strip ? 1 : 0);
+      soupb_push(&out, *p);
+      in_space = 0;
     }
   }
-  return soupb_finish(&b);
+  if (out.len > 0 && out.data[out.len - 1] == ' ') {
+    out.data[--out.len] = '\0';
+  }
+  mylang_free(raw.data);
+  return soup_doc_track_str(n->doc, soupb_finish(&out));
 }
 
 /* ---- HTML serialization & prettify ---- */
@@ -939,6 +1018,8 @@ static void soup_serialize_node(const SoupNode* n, SoupBuf* b, int pretty, int d
   }
   if (n->kind == SOUP_NODE_TEXT) {
     if (!n->text) return;
+    int raw = (n->parent && n->parent->kind == SOUP_NODE_ELEMENT && n->parent->tag &&
+               (strcmp(n->parent->tag, "script") == 0 || strcmp(n->parent->tag, "style") == 0));
     if (pretty) {
       const char* s = n->text;
       size_t len = strlen(s);
@@ -946,13 +1027,15 @@ static void soup_serialize_node(const SoupNode* n, SoupBuf* b, int pretty, int d
       while (len > 0 && soup_is_space(s[len - 1])) { --len; }
       if (len == 0) return;
       for (int k = 0; k < depth * indent; ++k) soupb_push(b, ' ');
-      char* tmp = soup_strdup_n(s, len);
-      soupb_append_escaped_text(b, tmp);
-      mylang_free(tmp);
+      if (raw) {
+        soupb_append_n(b, s, len);
+      } else {
+        char* tmp = soup_strdup_n(s, len);
+        soupb_append_escaped_text(b, tmp);
+        mylang_free(tmp);
+      }
       soupb_push(b, '\n');
     } else {
-      int raw = (n->parent && n->parent->kind == SOUP_NODE_ELEMENT && n->parent->tag &&
-                 (strcmp(n->parent->tag, "script") == 0 || strcmp(n->parent->tag, "style") == 0));
       if (raw) soupb_append(b, n->text);
       else soupb_append_escaped_text(b, n->text);
     }
@@ -997,7 +1080,38 @@ static void soup_serialize_node(const SoupNode* n, SoupBuf* b, int pretty, int d
     return;
   }
 
-  if (pretty) soupb_push(b, '\n');
+  /* Compact single-line pretty printing for empty elements or short single-text leaves */
+  if (pretty) {
+    if (!n->first_child) {
+      soupb_append(b, "</");
+      soupb_append(b, n->tag ? n->tag : "");
+      soupb_append(b, ">\n");
+      return;
+    }
+    if (n->first_child == n->last_child && n->first_child->kind == SOUP_NODE_TEXT &&
+        n->first_child->text) {
+      const char* s = n->first_child->text;
+      size_t len = strlen(s);
+      while (len > 0 && soup_is_space(*s)) { ++s; --len; }
+      while (len > 0 && soup_is_space(s[len - 1])) { --len; }
+      if (len <= 80 && memchr(s, '\n', len) == NULL) {
+        int raw = (n->tag && (strcmp(n->tag, "script") == 0 || strcmp(n->tag, "style") == 0));
+        if (raw) {
+          soupb_append_n(b, s, len);
+        } else if (len > 0) {
+          char* tmp = soup_strdup_n(s, len);
+          soupb_append_escaped_text(b, tmp);
+          mylang_free(tmp);
+        }
+        soupb_append(b, "</");
+        soupb_append(b, n->tag ? n->tag : "");
+        soupb_append(b, ">\n");
+        return;
+      }
+    }
+    soupb_push(b, '\n');
+  }
+
   for (const SoupNode* c = n->first_child; c; c = c->next_sibling) {
     soup_serialize_node(c, b, pretty, depth + 1, indent);
   }
@@ -1010,28 +1124,58 @@ static void soup_serialize_node(const SoupNode* n, SoupBuf* b, int pretty, int d
   if (pretty) soupb_push(b, '\n');
 }
 
-char* mylang_soup_node_outer_html(void* np) {
-  SoupBuf b = {0};
-  soup_serialize_node((SoupNode*)np, &b, 0, 0, 0);
-  return soupb_finish(&b);
-}
-
-char* mylang_soup_node_inner_html(void* np) {
+const char* mylang_soup_node_outer_html(void* np) {
   SoupNode* n = (SoupNode*)np;
+  if (!n) return "";
   SoupBuf b = {0};
-  if (n) {
-    for (SoupNode* c = n->first_child; c; c = c->next_sibling) {
-      soup_serialize_node(c, &b, 0, 0, 0);
-    }
-  }
-  return soupb_finish(&b);
+  soup_serialize_node(n, &b, 0, 0, 0);
+  return soup_doc_track_str(n->doc, soupb_finish(&b));
 }
 
-char* mylang_soup_node_prettify(void* np, int32_t indent) {
+const char* mylang_soup_node_inner_html(void* np) {
+  SoupNode* n = (SoupNode*)np;
+  if (!n) return "";
+  SoupBuf b = {0};
+  for (SoupNode* c = n->first_child; c; c = c->next_sibling) {
+    soup_serialize_node(c, &b, 0, 0, 0);
+  }
+  return soup_doc_track_str(n->doc, soupb_finish(&b));
+}
+
+const char* mylang_soup_node_prettify(void* np, int32_t indent) {
+  SoupNode* n = (SoupNode*)np;
+  if (!n) return "";
   if (indent < 0) indent = 2;
   SoupBuf b = {0};
-  soup_serialize_node((SoupNode*)np, &b, 1, 0, indent);
-  return soupb_finish(&b);
+  soup_serialize_node(n, &b, 1, 0, indent);
+  return soup_doc_track_str(n->doc, soupb_finish(&b));
+}
+
+int32_t mylang_soup_save_file(void* dp, const char* path, int32_t pretty, int32_t indent) {
+  g_soup_err[0] = '\0';
+  MylangSoupDoc* doc = (MylangSoupDoc*)dp;
+  if (!doc || !doc->root || !path || !path[0]) {
+    snprintf(g_soup_err, sizeof(g_soup_err), "invalid document or file path");
+    return 0;
+  }
+  SoupBuf b = {0};
+  soup_serialize_node(doc->root, &b, pretty ? 1 : 0, 0, indent < 0 ? 2 : indent);
+  char* out = soupb_finish(&b);
+  FILE* f = fopen(path, "wb");
+  if (!f) {
+    snprintf(g_soup_err, sizeof(g_soup_err), "cannot write file: %s", path);
+    mylang_free(out);
+    return 0;
+  }
+  size_t len = strlen(out);
+  size_t nw = len > 0 ? fwrite(out, 1, len, f) : 0;
+  int rc = fclose(f);
+  mylang_free(out);
+  if (nw != len || rc != 0) {
+    snprintf(g_soup_err, sizeof(g_soup_err), "failed writing file: %s", path);
+    return 0;
+  }
+  return 1;
 }
 
 /* ---- Tree navigation ---- */
@@ -1313,6 +1457,39 @@ void* mylang_soup_node_clone(void* np) {
   return copy;
 }
 
+static void soup_rebind_doc_recursive(SoupNode* n, MylangSoupDoc* doc) {
+  if (!n) return;
+  n->doc = doc;
+  for (SoupNode* c = n->first_child; c; c = c->next_sibling) {
+    soup_rebind_doc_recursive(c, doc);
+  }
+}
+
+void mylang_soup_node_append_html(void* np, const char* html) {
+  SoupNode* n = (SoupNode*)np;
+  if (!n || !html || !html[0]) return;
+  if (n->kind != SOUP_NODE_ELEMENT && n->kind != SOUP_NODE_DOCUMENT) return;
+  int xml = (n->doc && n->doc->xml_mode) ? 1 : 0;
+  MylangSoupDoc* tmp = (MylangSoupDoc*)soup_parse_internal(html, xml);
+  if (!tmp) return;
+  SoupNode* c = tmp->root->first_child;
+  while (c) {
+    SoupNode* next = c->next_sibling;
+    soup_unlink(c);
+    soup_rebind_doc_recursive(c, n->doc);
+    soup_append_child(n, c);
+    c = next;
+  }
+  mylang_soup_free(tmp);
+}
+
+void mylang_soup_node_set_html(void* np, const char* html) {
+  SoupNode* n = (SoupNode*)np;
+  if (!n) return;
+  mylang_soup_node_clear(np);
+  mylang_soup_node_append_html(np, html);
+}
+
 /* ---- BeautifulSoup find / find_all ---- */
 
 static int soup_node_matches_find(const SoupNode* n, const char* tag,
@@ -1321,7 +1498,9 @@ static int soup_node_matches_find(const SoupNode* n, const char* tag,
                                   const char* text) {
   if (!n || n->kind != SOUP_NODE_ELEMENT) return 0;
   if (tag && tag[0] && strcmp(tag, "*") != 0) {
-    if (!n->tag || soup_stricmp(n->tag, tag) != 0) return 0;
+    if (!n->tag) return 0;
+    int is_xml = (n->doc && n->doc->xml_mode);
+    if (is_xml ? (strcmp(n->tag, tag) != 0) : (soup_stricmp(n->tag, tag) != 0)) return 0;
   }
   if (id && id[0]) {
     const char* v = soup_node_get_attr(n, "id");
@@ -1347,7 +1526,8 @@ static int soup_node_matches_find(const SoupNode* n, const char* tag,
 
 static void soup_find_dfs(SoupNode* n, const char* tag, const char* id,
                           const char* cls, const char* attr, const char* attr_val,
-                          const char* text, int32_t limit, SoupNodeList* out) {
+                          const char* text, int32_t limit, int32_t recursive,
+                          SoupNodeList* out) {
   for (SoupNode* c = n->first_child; c; c = c->next_sibling) {
     if (limit > 0 && out->len >= limit) return;
     if (c->kind == SOUP_NODE_ELEMENT) {
@@ -1355,26 +1535,28 @@ static void soup_find_dfs(SoupNode* n, const char* tag, const char* id,
         soup_list_push(out, c);
         if (limit > 0 && out->len >= limit) return;
       }
-      soup_find_dfs(c, tag, id, cls, attr, attr_val, text, limit, out);
+      if (recursive) {
+        soup_find_dfs(c, tag, id, cls, attr, attr_val, text, limit, 1, out);
+      }
     }
   }
 }
 
 void* mylang_soup_find_all(void* np, const char* tag, const char* id,
                            const char* cls, const char* attr, const char* attr_val,
-                           const char* text, int32_t limit) {
+                           const char* text, int32_t limit, int32_t recursive) {
   SoupNode* n = (SoupNode*)np;
   SoupNodeList* out = soup_list_new();
   if (!n) return out;
-  soup_find_dfs(n, tag, id, cls, attr, attr_val, text, limit, out);
+  soup_find_dfs(n, tag, id, cls, attr, attr_val, text, limit, recursive ? 1 : 0, out);
   return out;
 }
 
 void* mylang_soup_find(void* np, const char* tag, const char* id,
                        const char* cls, const char* attr, const char* attr_val,
-                       const char* text) {
+                       const char* text, int32_t recursive) {
   SoupNodeList* l = (SoupNodeList*)mylang_soup_find_all(
-      np, tag, id, cls, attr, attr_val, text, 1);
+      np, tag, id, cls, attr, attr_val, text, 1, recursive);
   void* res = l->len > 0 ? (void*)l->items[0] : NULL;
   mylang_soup_list_free(l);
   return res;
@@ -1574,9 +1756,42 @@ typedef struct {
 static int soup_parse_css_ident(const char** pp, char* out, size_t max_len) {
   const char* p = *pp;
   size_t k = 0;
-  while (*p && (isalnum((unsigned char)*p) || *p == '-' || *p == '_')) {
-    if (k + 1 < max_len) out[k++] = *p;
-    ++p;
+  while (*p) {
+    if (*p == '\\' && p[1]) {
+      ++p;
+      if (k + 1 < max_len) out[k++] = *p;
+      ++p;
+    } else if (isalnum((unsigned char)*p) || *p == '-' || *p == '_') {
+      if (k + 1 < max_len) out[k++] = *p;
+      ++p;
+    } else {
+      break;
+    }
+  }
+  out[k] = '\0';
+  *pp = p;
+  return (int)k;
+}
+
+static int soup_parse_css_tag_or_attr(const char** pp, char* out, size_t max_len, int allow_colon) {
+  const char* p = *pp;
+  size_t k = 0;
+  while (*p) {
+    if (*p == '\\' && p[1]) {
+      ++p;
+      if (k + 1 < max_len) out[k++] = *p;
+      ++p;
+    } else if (*p == '|' && p[1] != '=' && (isalpha((unsigned char)p[1]) || p[1] == '_')) {
+      /* CSS namespace separator `svg|path` maps to XML `svg:path` */
+      if (k + 1 < max_len) out[k++] = ':';
+      ++p;
+    } else if (isalnum((unsigned char)*p) || *p == '-' || *p == '_' ||
+               (allow_colon && *p == ':')) {
+      if (k + 1 < max_len) out[k++] = *p;
+      ++p;
+    } else {
+      break;
+    }
   }
   out[k] = '\0';
   *pp = p;
@@ -1641,7 +1856,7 @@ static int soup_parse_css_segment(const char** pp, CssSegment* seg, int comb) {
     ++p;
     got = 1;
   } else if (isalpha((unsigned char)*p) || *p == '_') {
-    soup_parse_css_ident(&p, seg->tag, sizeof(seg->tag));
+    soup_parse_css_tag_or_attr(&p, seg->tag, sizeof(seg->tag), 0);
     got = 1;
   }
 
@@ -1665,7 +1880,7 @@ static int soup_parse_css_segment(const char** pp, CssSegment* seg, int comb) {
       while (*p && soup_is_space(*p)) ++p;
       CssAttrCond cond;
       memset(&cond, 0, sizeof(cond));
-      soup_parse_css_ident(&p, cond.key, sizeof(cond.key));
+      soup_parse_css_tag_or_attr(&p, cond.key, sizeof(cond.key), 1);
       while (*p && soup_is_space(*p)) ++p;
       if (*p == '=' || *p == '~' || *p == '^' || *p == '$' || *p == '*' || *p == '|') {
         if (*p == '=') { cond.op = SEL_ATTR_EQ; ++p; }
@@ -1918,9 +2133,15 @@ static int soup_match_segment(const SoupNode* n, const CssSegment* seg) {
   }
   if (seg->not_raw[0]) {
     const char* np = seg->not_raw;
-    CssSegment neg;
-    if (soup_parse_css_segment(&np, &neg, SEL_COMB_NONE)) {
-      if (soup_match_segment(n, &neg)) return 0;
+    while (*np) {
+      while (*np && soup_is_space(*np)) ++np;
+      if (!*np) break;
+      CssSegment neg;
+      if (soup_parse_css_segment(&np, &neg, SEL_COMB_NONE)) {
+        if (soup_match_segment(n, &neg)) return 0;
+      }
+      while (*np && *np != ',') ++np;
+      if (*np == ',') ++np;
     }
   }
   return 1;
@@ -2006,4 +2227,23 @@ void* mylang_soup_select_one(void* np, const char* selector) {
   void* res = l->len > 0 ? (void*)l->items[0] : NULL;
   mylang_soup_list_free(l);
   return res;
+}
+
+int32_t mylang_soup_node_matches(void* np, const char* selector) {
+  SoupNode* n = (SoupNode*)np;
+  if (!n || n->kind != SOUP_NODE_ELEMENT || !selector || !selector[0]) return 0;
+  CssChain chains[16];
+  int nchains = 0;
+  const char* p = selector;
+  while (*p && nchains < 16) {
+    if (soup_parse_css_chain(&p, &chains[nchains])) {
+      nchains++;
+    }
+    while (*p && *p != ',') ++p;
+    if (*p == ',') ++p;
+  }
+  for (int k = 0; k < nchains; ++k) {
+    if (soup_match_chain_at(n, &chains[k], chains[k].len - 1, NULL)) return 1;
+  }
+  return 0;
 }

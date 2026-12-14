@@ -171,14 +171,61 @@ def main() -> int
   l0.replace_with(l0_copy)
   assert(ul.children()[0].text() == "L0-clone")
 
-  # 11. XML mode (case-preserving + self-closing)
-  let xdoc = soup.parse_xml("<?xml version=\"1.0\"?><Feed><Entry id=\"42\"><Title>XML &amp; Soup</Title><Empty/></Entry></Feed>")
+  # 11. XML mode (case-preserving + self-closing + unquoted /> + namespace + set_attr case)
+  let xdoc = soup.parse_xml("<?xml version=\"1.0\"?><Feed><Entry id=42><Title>XML &amp; Soup</Title><svg:path xlink:href=\"#icon\"/><Empty/></Entry></Feed>")
   defer xdoc.free()
   let entry = xdoc.select_one("Feed > Entry[id=\"42\"]")
   assert(entry.exists())
   assert(entry.name() == "Entry")
+  entry.set_attr("viewBox", "0 0 24 24")
+  assert(entry.attr("viewBox") == "0 0 24 24")
+  assert(entry.attr("viewbox") == "")
+  let spath = xdoc.select_one("svg|path[xlink:href=\"#icon\"]")
+  assert(spath.exists())
+  assert(spath.matches("Feed > Entry > svg|path"))
   print(entry.select_one("Title").text())
   print(entry.select_one("Empty").outer_html())
+
+  # 12. v0.58.0: set_html/append_html, set_name, text_clean, :not(a, b), recursive=false, equals, prettify script, save_file/parse_xml_file
+  let d3 = soup.parse("<div id=\"wrap\"><p class=\"a\">  Hello\n   <b>world</b>  </p><p class=\"b\">Skip</p><p class=\"c\">Skip2</p><div id=\"inner\"><p class=\"a\">Nested</p></div><script>if (a < b && c > d) {}</script></div>")
+  defer d3.free()
+
+  let wrap_div = d3.find(id: "wrap")
+  let direct_ps = wrap_div.find_all(tag: "p", recursive: false)
+  assert(len(direct_ps) == 3)
+  let all_ps = wrap_div.find_all(tag: "p")
+  assert(len(all_ps) == 4)
+  assert(direct_ps[0].equals(all_ps[0]))
+  assert(not direct_ps[0].equals(direct_ps[1]))
+  print(direct_ps[0].text_clean())
+
+  let filtered = wrap_div.select("p:not(.b, .c)")
+  assert(len(filtered) == 2)
+  assert(filtered[0].matches("div#wrap > p.a"))
+
+  let inner = d3.find(id: "inner")
+  inner.set_html("<span>One</span>")
+  inner.append_html("<em>Two</em>")
+  let sp1 = inner.find(tag: "span")
+  sp1.set_name("strong")
+  print(inner.inner_html())
+
+  # prettify keeps raw <script> unescaped and compact single-line leaves
+  let pretty_scr = d3.find(tag: "script").prettify(2)
+  assert(pretty_scr == "<script>if (a < b && c > d) {}</script>\n")
+
+  # save_file + parse_xml_file round-trip
+  let xml_tmp = "mylang_soup_xml_test.xml"
+  defer fs.remove(xml_tmp)
+  assert(xdoc.save_file(xml_tmp, true))
+  match soup.parse_xml_file(xml_tmp)
+    case soup.SoupResult.Ok(xrt):
+      defer xrt.free()
+      assert(xrt.select_one("Entry").attr("viewBox") == "0 0 24 24")
+    case soup.SoupResult.Err(_):
+      assert(false)
+  end
+
   print("soup-ok")
 
   return 0
