@@ -558,6 +558,13 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.71.0
+
+- Upgraded **`lib.plot`** (`src/runtime/gui/gui_canvas.c`, `lib/plot.myl`):
+  - **Headless Vector Export**: Added `Chart.to_svg(width, height) -> str`, `Chart.save_svg(path, width, height) -> bool`, and one-shots `plot.save_line_svg` / `plot.save_bar_svg` (XML-escaped, self-contained SVG with zero GUI window required)
+  - **Axis Limits, Dark Theme & Categorical Labels**: Added `Chart.set_x_lim` / `set_y_lim`, `dark: bool` theme & `subtitle: str` (on `plot.chart(...)` and `set_dark` / `set_subtitle`), `Chart.show_values(bool)`, `Chart.set_x_labels([str])`, and `Chart.add_bar_named(label, categories, ys)`
+  - **New Chart Types, Annotations & Polish**: Added `Chart.add_area`, `Chart.add_histogram` (+ `plot.histogram`), `Chart.add_line_y`, `Chart.add_hline` / `add_vline` dashed reference lines, `Chart.series_count()`, `markers: bool` toggle with auto-hide on dense series (`n > 40`), NaN/Inf filtering, 10-color palette, and compact `k`/`M`/`B` tick formatting
+
 ### 0.70.0
 
 - Upgraded **`lib.args`** (`lib/args.myl`):

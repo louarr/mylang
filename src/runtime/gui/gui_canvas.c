@@ -1601,15 +1601,46 @@ typedef struct {
 } MylangPlotSeries;
 
 typedef struct {
+  int32_t is_vertical;
+  double value;
+  char* label;
+  char* color;
+} MylangPlotRefLine;
+
+typedef struct {
   MylangPlotSeries* items;
   int32_t len;
   int32_t cap;
+  int32_t has_xlim;
+  double xlim_min;
+  double xlim_max;
+  int32_t has_ylim;
+  double ylim_min;
+  double ylim_max;
+  int32_t dark;
+  int32_t show_values;
+  char* subtitle;
+  char** x_labels;
+  int32_t x_labels_len;
+  int32_t x_labels_cap;
+  MylangPlotRefLine* refs;
+  int32_t refs_len;
+  int32_t refs_cap;
 } MylangPlotState;
 
 void* mylang_plot_new(void) {
   MylangPlotState* st = (MylangPlotState*)mylang_alloc(sizeof(MylangPlotState));
   if (st) memset(st, 0, sizeof(*st));
   return st;
+}
+
+void mylang_plot_clear_x_labels(void* p) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  if (!st) return;
+  for (int32_t i = 0; i < st->x_labels_len; i++) {
+    mylang_free(st->x_labels[i]);
+  }
+  st->x_labels_len = 0;
 }
 
 void mylang_plot_clear(void* p) {
@@ -1623,12 +1654,21 @@ void mylang_plot_clear(void* p) {
     mylang_free(st->items[i].ys);
   }
   st->len = 0;
+  for (int32_t i = 0; i < st->refs_len; i++) {
+    mylang_free(st->refs[i].label);
+    mylang_free(st->refs[i].color);
+  }
+  st->refs_len = 0;
+  mylang_plot_clear_x_labels(st);
 }
 
 void mylang_plot_free(void* p) {
   MylangPlotState* st = (MylangPlotState*)p;
   if (!st) return;
   mylang_plot_clear(st);
+  mylang_free(st->subtitle);
+  mylang_free(st->x_labels);
+  mylang_free(st->refs);
   mylang_free(st->items);
   mylang_free(st);
 }
@@ -1723,4 +1763,154 @@ double mylang_plot_series_width(void* p, int32_t idx) {
   MylangPlotState* st = (MylangPlotState*)p;
   if (!st || idx < 0 || idx >= st->len) return 2.0;
   return st->items[idx].width;
+}
+
+void mylang_plot_set_xlim(void* p, double lo, double hi) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  if (!st) return;
+  st->has_xlim = 1;
+  st->xlim_min = lo;
+  st->xlim_max = hi;
+}
+
+int32_t mylang_plot_has_xlim(void* p) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  return st ? st->has_xlim : 0;
+}
+
+double mylang_plot_xlim_min(void* p) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  return st ? st->xlim_min : 0.0;
+}
+
+double mylang_plot_xlim_max(void* p) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  return st ? st->xlim_max : 1.0;
+}
+
+void mylang_plot_set_ylim(void* p, double lo, double hi) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  if (!st) return;
+  st->has_ylim = 1;
+  st->ylim_min = lo;
+  st->ylim_max = hi;
+}
+
+int32_t mylang_plot_has_ylim(void* p) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  return st ? st->has_ylim : 0;
+}
+
+double mylang_plot_ylim_min(void* p) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  return st ? st->ylim_min : 0.0;
+}
+
+double mylang_plot_ylim_max(void* p) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  return st ? st->ylim_max : 1.0;
+}
+
+void mylang_plot_set_dark(void* p, int32_t dark) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  if (st) st->dark = dark ? 1 : 0;
+}
+
+int32_t mylang_plot_is_dark(void* p) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  return st ? st->dark : 0;
+}
+
+void mylang_plot_set_show_values(void* p, int32_t show) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  if (st) st->show_values = show ? 1 : 0;
+}
+
+int32_t mylang_plot_show_values(void* p) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  return st ? st->show_values : 0;
+}
+
+void mylang_plot_set_subtitle(void* p, const char* s) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  if (!st) return;
+  mylang_free(st->subtitle);
+  st->subtitle = gui_strdup(s ? s : "");
+}
+
+const char* mylang_plot_subtitle(void* p) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  return gui_strdup((st && st->subtitle) ? st->subtitle : "");
+}
+
+void mylang_plot_push_x_label(void* p, const char* s) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  if (!st) return;
+  if (st->x_labels_len >= st->x_labels_cap) {
+    int32_t ncap = st->x_labels_cap ? (st->x_labels_cap + (st->x_labels_cap >> 1) + 4) : 8;
+    char** nl = (char**)mylang_realloc(st->x_labels, (size_t)ncap * sizeof(char*));
+    if (!nl) return;
+    st->x_labels = nl;
+    st->x_labels_cap = ncap;
+  }
+  st->x_labels[st->x_labels_len++] = gui_strdup(s ? s : "");
+}
+
+int32_t mylang_plot_x_label_count(void* p) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  return st ? st->x_labels_len : 0;
+}
+
+const char* mylang_plot_x_label_get(void* p, int32_t i) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  if (!st || i < 0 || i >= st->x_labels_len) return gui_strdup("");
+  return gui_strdup(st->x_labels[i] ? st->x_labels[i] : "");
+}
+
+void mylang_plot_add_ref(void* p, int32_t is_vert, double val,
+                         const char* label, const char* color) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  if (!st) return;
+  if (st->refs_len >= st->refs_cap) {
+    int32_t ncap = st->refs_cap ? (st->refs_cap + (st->refs_cap >> 1) + 4) : 8;
+    MylangPlotRefLine* nr = (MylangPlotRefLine*)mylang_realloc(
+        st->refs, (size_t)ncap * sizeof(MylangPlotRefLine));
+    if (!nr) return;
+    st->refs = nr;
+    st->refs_cap = ncap;
+  }
+  MylangPlotRefLine* r = &st->refs[st->refs_len++];
+  r->is_vertical = is_vert ? 1 : 0;
+  r->value = val;
+  r->label = gui_strdup(label ? label : "");
+  r->color = gui_strdup((color && color[0]) ? color : "#EF4444");
+}
+
+int32_t mylang_plot_ref_count(void* p) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  return st ? st->refs_len : 0;
+}
+
+int32_t mylang_plot_ref_is_vert(void* p, int32_t i) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  if (!st || i < 0 || i >= st->refs_len) return 0;
+  return st->refs[i].is_vertical;
+}
+
+double mylang_plot_ref_val(void* p, int32_t i) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  if (!st || i < 0 || i >= st->refs_len) return 0.0;
+  return st->refs[i].value;
+}
+
+const char* mylang_plot_ref_label(void* p, int32_t i) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  if (!st || i < 0 || i >= st->refs_len) return gui_strdup("");
+  return gui_strdup(st->refs[i].label ? st->refs[i].label : "");
+}
+
+const char* mylang_plot_ref_color(void* p, int32_t i) {
+  MylangPlotState* st = (MylangPlotState*)p;
+  if (!st || i < 0 || i >= st->refs_len) return gui_strdup("#EF4444");
+  return gui_strdup(st->refs[i].color ? st->refs[i].color : "#EF4444");
 }

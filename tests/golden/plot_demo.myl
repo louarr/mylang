@@ -1,5 +1,7 @@
+import lib.fs
 import lib.gui
 import lib.plot
+import lib.str
 
 def main() -> int
   let win = gui.window(title: "Plot Test", width: 560, height: 380, visible: false)
@@ -29,5 +31,29 @@ def main() -> int
   let png_headless = cv.save_png("")
 
   print(f"multi={multi_cmds > 20} line={line_cmds > 10} scatter={scatter_cmds > 10} bar={bar_cmds > 10} img={after_img == bar_cmds + 1} png0={png_headless}")
+
+  # 4. v0.71.0 upgrades: headless SVG export, dark theme, subtitle, categorical bars, area, histogram, hline/vline, limits, show_values
+  let sv = plot.chart(title: "Revenue & Target", x_label: "Quarter", y_label: "USD", subtitle: "FY26", dark: true)
+  defer sv.free()
+  sv.set_y_lim(0.0, 100.0)
+  sv.show_values(true)
+  sv.add_bar_named("Sales", ["Q1", "Q2", "Q3", "Q4"], [25.0, 48.0, 72.0, 91.0])
+  sv.add_area("Trend", [0.0, 1.0, 2.0, 3.0], [20.0, 40.0, 65.0, 85.0])
+  sv.add_hline(60.0, label: "Goal")
+  sv.add_vline(2.0, label: "Launch")
+  let svg = sv.to_svg(width: 640.0, height: 400.0)
+  let svg_ok = str.starts_with(svg, "<svg ") and str.contains(svg, "Revenue &amp; Target") and str.contains(svg, "Q1") and str.contains(svg, "polygon") and str.contains(svg, "stroke-dasharray") and str.contains(svg, "#0F172A")
+
+  let spath = "mylang_plot71_test.svg"
+  defer fs.remove(spath)
+  let save_ok = plot.save_bar_svg(spath, ["A", "B", "C"], [10.0, 20.0, 15.0], title: "Bars") and fs.exists(spath)
+
+  let hc = plot.chart(title: "Dist")
+  defer hc.free()
+  hc.add_histogram("Samples", [1.0, 1.5, 2.0, 2.2, 2.8, 3.1, 5.0, 5.5, 9.0], bins: 4)
+  hc.add_line_y("Avg", [1.0, 2.0, 1.5, 1.0], markers: false)
+  let hist_ok = hc.series_count() == 2 and str.contains(hc.to_svg(), "<rect ")
+
+  print(f"plot71=svg:{svg_ok} save:{save_ok} hist:{hist_ok}")
   return 0
 end
