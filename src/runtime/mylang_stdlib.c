@@ -8,11 +8,33 @@
 #include <direct.h>
 #include <io.h>
 #include <process.h>
+
+static wchar_t* mylang_path_utf8_to_wide(const char* s) {
+  if (!s) s = "";
+  int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
+  if (n <= 0) n = 1;
+  wchar_t* w = (wchar_t*)mylang_alloc((size_t)n * sizeof(wchar_t));
+  if (!w) exit(1);
+  if (MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n) <= 0) w[0] = L'\0';
+  return w;
+}
+
+static char* mylang_path_wide_to_utf8(const wchar_t* w) {
+  if (!w) w = L"";
+  int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+  if (n <= 0) n = 1;
+  char* out = (char*)mylang_alloc((size_t)n);
+  if (!out) exit(1);
+  if (WideCharToMultiByte(CP_UTF8, 0, w, -1, out, n, NULL, NULL) <= 0)
+    out[0] = '\0';
+  return out;
+}
 #else
 #include <dirent.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+extern char** environ;
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
@@ -35,30 +57,76 @@ const char* mylang_os_argv(int32_t i) {
 
 const char* mylang_os_env(const char* name) {
   if (!name || !name[0]) return NULL;
+#ifdef _WIN32
+  wchar_t* wname = mylang_path_utf8_to_wide(name);
+  DWORD need = GetEnvironmentVariableW(wname, NULL, 0);
+  if (need == 0) {
+    DWORD err = GetLastError();
+    mylang_free(wname);
+    if (err == ERROR_ENVVAR_NOT_FOUND) return NULL;
+    char* empty = (char*)mylang_alloc(1);
+    empty[0] = '\0';
+    return empty;
+  }
+  wchar_t* wbuf = (wchar_t*)mylang_alloc((size_t)need * sizeof(wchar_t));
+  DWORD got = GetEnvironmentVariableW(wname, wbuf, need);
+  mylang_free(wname);
+  if (got == 0 && GetLastError() == ERROR_ENVVAR_NOT_FOUND) {
+    mylang_free(wbuf);
+    return NULL;
+  }
+  char* out = mylang_path_wide_to_utf8(wbuf);
+  mylang_free(wbuf);
+  return out;
+#else
   return getenv(name);
+#endif
 }
 
 char* mylang_os_cwd(void) {
+#ifdef _WIN32
+  wchar_t* wbuf = _wgetcwd(NULL, 0);
+  if (!wbuf) return NULL;
+  char* out = mylang_path_wide_to_utf8(wbuf);
+  free(wbuf);
+  return out;
+#else
   size_t cap = 256;
   for (;;) {
     char* buf = (char*)mylang_alloc(cap);
     if (!buf) return NULL;
-#ifdef _WIN32
-    if (_getcwd(buf, (int)cap) != NULL) return buf;
-#else
     if (getcwd(buf, cap) != NULL) return buf;
-#endif
     mylang_free(buf);
     if (errno != ERANGE || cap > (size_t)65536) return NULL;
     cap = (cap * 1618 + 999) / 1000;
   }
+#endif
 }
 
 void mylang_os_exit(int32_t code) { exit((int)code); }
 
+int64_t mylang_os_clock_ns(void) {
+#ifdef _WIN32
+  static LARGE_INTEGER freq = {{0, 0}};
+  if (freq.QuadPart == 0) QueryPerformanceFrequency(&freq);
+  LARGE_INTEGER cnt;
+  QueryPerformanceCounter(&cnt);
+  if (freq.QuadPart <= 0) return (int64_t)GetTickCount64() * 1000000LL;
+  int64_t secs = cnt.QuadPart / freq.QuadPart;
+  int64_t rem = cnt.QuadPart % freq.QuadPart;
+  return secs * 1000000000LL + (rem * 1000000000LL) / freq.QuadPart;
+#else
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+  return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+#endif
+}
+
+int64_t mylang_os_clock_us(void) { return mylang_os_clock_ns() / 1000LL; }
+
 int64_t mylang_os_clock_ms(void) {
 #ifdef _WIN32
-  return (int64_t)GetTickCount64();
+  return mylang_os_clock_ns() / 1000000LL;
 #else
   struct timespec ts;
   if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
@@ -740,29 +808,6 @@ void mylang_sb_free(void* bp) {
 
 /* ---- Path & directory stdlib helpers ---- */
 
-#ifdef _WIN32
-static wchar_t* mylang_path_utf8_to_wide(const char* s) {
-  if (!s) s = "";
-  int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
-  if (n <= 0) n = 1;
-  wchar_t* w = (wchar_t*)mylang_alloc((size_t)n * sizeof(wchar_t));
-  if (!w) exit(1);
-  if (MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n) <= 0) w[0] = L'\0';
-  return w;
-}
-
-static char* mylang_path_wide_to_utf8(const wchar_t* w) {
-  if (!w) w = L"";
-  int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
-  if (n <= 0) n = 1;
-  char* out = (char*)mylang_alloc((size_t)n);
-  if (!out) exit(1);
-  if (WideCharToMultiByte(CP_UTF8, 0, w, -1, out, n, NULL, NULL) <= 0)
-    out[0] = '\0';
-  return out;
-}
-#endif
-
 const char* mylang_path_sep(void) {
 #ifdef _WIN32
   return "\\";
@@ -1152,7 +1197,13 @@ int32_t mylang_os_set_env(const char* name, const char* val) {
   if (!name || !name[0]) return 0;
   if (!val) val = "";
 #ifdef _WIN32
-  return _putenv_s(name, val) == 0 ? 1 : 0;
+  wchar_t* wname = mylang_path_utf8_to_wide(name);
+  wchar_t* wval = mylang_path_utf8_to_wide(val);
+  int ok = SetEnvironmentVariableW(wname, wval) != 0 ? 1 : 0;
+  if (val[0]) (void)_wputenv_s(wname, wval);
+  mylang_free(wname);
+  mylang_free(wval);
+  return ok;
 #else
   return setenv(name, val, 1) == 0 ? 1 : 0;
 #endif
@@ -1161,7 +1212,11 @@ int32_t mylang_os_set_env(const char* name, const char* val) {
 int32_t mylang_os_unset_env(const char* name) {
   if (!name || !name[0]) return 0;
 #ifdef _WIN32
-  return _putenv_s(name, "") == 0 ? 1 : 0;
+  wchar_t* wname = mylang_path_utf8_to_wide(name);
+  int ok = SetEnvironmentVariableW(wname, NULL) != 0 ? 1 : 0;
+  (void)_wputenv_s(wname, L"");
+  mylang_free(wname);
+  return ok;
 #else
   return unsetenv(name) == 0 ? 1 : 0;
 #endif
@@ -1170,7 +1225,10 @@ int32_t mylang_os_unset_env(const char* name) {
 int32_t mylang_os_chdir(const char* dir) {
   if (!dir || !dir[0]) return 0;
 #ifdef _WIN32
-  return _chdir(dir) == 0 ? 1 : 0;
+  wchar_t* wdir = mylang_path_utf8_to_wide(dir);
+  int rc = _wchdir(wdir);
+  mylang_free(wdir);
+  return rc == 0 ? 1 : 0;
 #else
   return chdir(dir) == 0 ? 1 : 0;
 #endif
@@ -1225,15 +1283,12 @@ int32_t mylang_os_cpu_count(void) {
 
 char* mylang_os_temp_dir(void) {
 #ifdef _WIN32
-  char buf[MAX_PATH + 2];
-  DWORD n = GetTempPathA(MAX_PATH + 1, buf);
+  wchar_t wbuf[MAX_PATH + 2];
+  DWORD n = GetTempPathW(MAX_PATH + 1, wbuf);
   if (n > 0 && n <= MAX_PATH) {
-    while (n > 1 && (buf[n - 1] == '\\' || buf[n - 1] == '/')) --n;
-    char* out = (char*)mylang_alloc((size_t)n + 1);
-    if (!out) exit(1);
-    memcpy(out, buf, (size_t)n);
-    out[n] = '\0';
-    return out;
+    while (n > 1 && (wbuf[n - 1] == L'\\' || wbuf[n - 1] == L'/')) --n;
+    wbuf[n] = L'\0';
+    return mylang_path_wide_to_utf8(wbuf);
   }
   const char* fallback = ".";
 #else
@@ -1251,16 +1306,10 @@ char* mylang_os_temp_dir(void) {
 
 char* mylang_os_home_dir(void) {
 #ifdef _WIN32
-  const char* h = getenv("USERPROFILE");
-  if (h && h[0]) {
-    size_t n = strlen(h);
-    char* out = (char*)mylang_alloc(n + 1);
-    if (!out) exit(1);
-    memcpy(out, h, n + 1);
-    return out;
-  }
-  const char* drv = getenv("HOMEDRIVE");
-  const char* hp = getenv("HOMEPATH");
+  const char* up = mylang_os_env("USERPROFILE");
+  if (up && up[0]) return (char*)up;
+  const char* drv = mylang_os_env("HOMEDRIVE");
+  const char* hp = mylang_os_env("HOMEPATH");
   if (drv && hp) {
     size_t n1 = strlen(drv), n2 = strlen(hp);
     char* out = (char*)mylang_alloc(n1 + n2 + 1);
@@ -1269,6 +1318,8 @@ char* mylang_os_home_dir(void) {
     memcpy(out + n1, hp, n2 + 1);
     return out;
   }
+  const char* hm = mylang_os_env("HOME");
+  if (hm && hm[0]) return (char*)hm;
   return NULL;
 #else
   const char* h = getenv("HOME");
@@ -1278,6 +1329,310 @@ char* mylang_os_home_dir(void) {
   if (!out) exit(1);
   memcpy(out, h, n + 1);
   return out;
+#endif
+}
+
+typedef struct {
+  char* key;
+  char* val;
+} MylangEnvPair;
+
+typedef struct {
+  MylangEnvPair* items;
+  int32_t count;
+  int32_t cap;
+} MylangEnvList;
+
+static int mylang_env_pair_cmp(const void* a, const void* b) {
+  const MylangEnvPair* pa = (const MylangEnvPair*)a;
+  const MylangEnvPair* pb = (const MylangEnvPair*)b;
+  return strcmp(pa->key, pb->key);
+}
+
+static void mylang_env_list_push(MylangEnvList* el, char* k, char* v) {
+  if (el->count >= el->cap) {
+    int32_t ncap = el->cap == 0 ? 16 : (el->cap * 1618 + 999) / 1000;
+    if (ncap <= el->cap) ncap = el->cap + 16;
+    MylangEnvPair* ni =
+        (MylangEnvPair*)realloc(el->items, (size_t)ncap * sizeof(*ni));
+    if (!ni) exit(1);
+    el->items = ni;
+    el->cap = ncap;
+  }
+  el->items[el->count].key = k;
+  el->items[el->count].val = v;
+  el->count += 1;
+}
+
+void* mylang_os_env_open(void) {
+  MylangEnvList* el = (MylangEnvList*)calloc(1, sizeof(MylangEnvList));
+  if (!el) exit(1);
+#ifdef _WIN32
+  LPWCH block = GetEnvironmentStringsW();
+  if (block) {
+    const wchar_t* p = block;
+    while (*p) {
+      size_t len = wcslen(p);
+      if (p[0] != L'=') {
+        const wchar_t* eq = wcschr(p, L'=');
+        if (eq && eq > p) {
+          size_t klen = (size_t)(eq - p);
+          wchar_t* wk = (wchar_t*)malloc((klen + 1) * sizeof(wchar_t));
+          memcpy(wk, p, klen * sizeof(wchar_t));
+          wk[klen] = L'\0';
+          char* uk = mylang_path_wide_to_utf8(wk);
+          char* uv = mylang_path_wide_to_utf8(eq + 1);
+          free(wk);
+          mylang_env_list_push(el, uk, uv);
+        }
+      }
+      p += len + 1;
+    }
+    FreeEnvironmentStringsW(block);
+  }
+#else
+  if (environ) {
+    for (char** ep = environ; *ep; ++ep) {
+      const char* eq = strchr(*ep, '=');
+      if (!eq || eq == *ep) continue;
+      size_t klen = (size_t)(eq - *ep);
+      size_t vlen = strlen(eq + 1);
+      char* uk = (char*)mylang_alloc(klen + 1);
+      char* uv = (char*)mylang_alloc(vlen + 1);
+      memcpy(uk, *ep, klen);
+      uk[klen] = '\0';
+      memcpy(uv, eq + 1, vlen + 1);
+      mylang_env_list_push(el, uk, uv);
+    }
+  }
+#endif
+  if (el->count > 1) {
+    qsort(el->items, (size_t)el->count, sizeof(MylangEnvPair),
+          mylang_env_pair_cmp);
+  }
+  return (void*)el;
+}
+
+int32_t mylang_os_env_count(void* h) {
+  return h ? ((MylangEnvList*)h)->count : 0;
+}
+
+char* mylang_os_env_key(void* h, int32_t i) {
+  MylangEnvList* el = (MylangEnvList*)h;
+  if (!el || i < 0 || i >= el->count) {
+    char* e = (char*)mylang_alloc(1);
+    e[0] = '\0';
+    return e;
+  }
+  size_t n = strlen(el->items[i].key);
+  char* out = (char*)mylang_alloc(n + 1);
+  memcpy(out, el->items[i].key, n + 1);
+  return out;
+}
+
+char* mylang_os_env_val(void* h, int32_t i) {
+  MylangEnvList* el = (MylangEnvList*)h;
+  if (!el || i < 0 || i >= el->count) {
+    char* e = (char*)mylang_alloc(1);
+    e[0] = '\0';
+    return e;
+  }
+  size_t n = strlen(el->items[i].val);
+  char* out = (char*)mylang_alloc(n + 1);
+  memcpy(out, el->items[i].val, n + 1);
+  return out;
+}
+
+void mylang_os_env_close(void* h) {
+  MylangEnvList* el = (MylangEnvList*)h;
+  if (!el) return;
+  for (int32_t i = 0; i < el->count; ++i) {
+    mylang_free(el->items[i].key);
+    mylang_free(el->items[i].val);
+  }
+  free(el->items);
+  free(el);
+}
+
+char* mylang_os_hostname(void) {
+#ifdef _WIN32
+  wchar_t wbuf[256];
+  DWORD sz = (DWORD)(sizeof(wbuf) / sizeof(wbuf[0]));
+  if (GetComputerNameExW(ComputerNameDnsHostname, wbuf, &sz)) {
+    return mylang_path_wide_to_utf8(wbuf);
+  }
+  char* e = (char*)mylang_alloc(1);
+  e[0] = '\0';
+  return e;
+#else
+  char buf[256];
+  if (gethostname(buf, sizeof(buf)) == 0) {
+    buf[sizeof(buf) - 1] = '\0';
+    size_t n = strlen(buf);
+    char* out = (char*)mylang_alloc(n + 1);
+    memcpy(out, buf, n + 1);
+    return out;
+  }
+  char* e = (char*)mylang_alloc(1);
+  e[0] = '\0';
+  return e;
+#endif
+}
+
+char* mylang_os_username(void) {
+#ifdef _WIN32
+  const char* u = mylang_os_env("USERNAME");
+  if (u && u[0]) return (char*)u;
+#else
+  const char* u = getenv("USER");
+  if (!u || !u[0]) u = getenv("LOGNAME");
+  if (u && u[0]) {
+    size_t n = strlen(u);
+    char* out = (char*)mylang_alloc(n + 1);
+    memcpy(out, u, n + 1);
+    return out;
+  }
+#endif
+  char* e = (char*)mylang_alloc(1);
+  e[0] = '\0';
+  return e;
+}
+
+char* mylang_os_config_dir(void) {
+#ifdef _WIN32
+  const char* ad = mylang_os_env("APPDATA");
+  if (ad && ad[0]) return (char*)ad;
+  char* hm = mylang_os_home_dir();
+  if (hm && hm[0]) {
+    const char* suf = "\\AppData\\Roaming";
+    size_t n1 = strlen(hm), n2 = strlen(suf);
+    char* out = (char*)mylang_alloc(n1 + n2 + 1);
+    memcpy(out, hm, n1);
+    memcpy(out + n1, suf, n2 + 1);
+    return out;
+  }
+#elif defined(__APPLE__)
+  char* hm = mylang_os_home_dir();
+  if (hm && hm[0]) {
+    const char* suf = "/Library/Application Support";
+    size_t n1 = strlen(hm), n2 = strlen(suf);
+    char* out = (char*)mylang_alloc(n1 + n2 + 1);
+    memcpy(out, hm, n1);
+    memcpy(out + n1, suf, n2 + 1);
+    return out;
+  }
+#else
+  const char* xdg = getenv("XDG_CONFIG_HOME");
+  if (xdg && xdg[0]) {
+    size_t n = strlen(xdg);
+    char* out = (char*)mylang_alloc(n + 1);
+    memcpy(out, xdg, n + 1);
+    return out;
+  }
+  char* hm = mylang_os_home_dir();
+  if (hm && hm[0]) {
+    const char* suf = "/.config";
+    size_t n1 = strlen(hm), n2 = strlen(suf);
+    char* out = (char*)mylang_alloc(n1 + n2 + 1);
+    memcpy(out, hm, n1);
+    memcpy(out + n1, suf, n2 + 1);
+    return out;
+  }
+#endif
+  char* e = (char*)mylang_alloc(1);
+  e[0] = '\0';
+  return e;
+}
+
+char* mylang_os_cache_dir(void) {
+#ifdef _WIN32
+  const char* ld = mylang_os_env("LOCALAPPDATA");
+  if (ld && ld[0]) return (char*)ld;
+  char* hm = mylang_os_home_dir();
+  if (hm && hm[0]) {
+    const char* suf = "\\AppData\\Local";
+    size_t n1 = strlen(hm), n2 = strlen(suf);
+    char* out = (char*)mylang_alloc(n1 + n2 + 1);
+    memcpy(out, hm, n1);
+    memcpy(out + n1, suf, n2 + 1);
+    return out;
+  }
+#elif defined(__APPLE__)
+  char* hm = mylang_os_home_dir();
+  if (hm && hm[0]) {
+    const char* suf = "/Library/Caches";
+    size_t n1 = strlen(hm), n2 = strlen(suf);
+    char* out = (char*)mylang_alloc(n1 + n2 + 1);
+    memcpy(out, hm, n1);
+    memcpy(out + n1, suf, n2 + 1);
+    return out;
+  }
+#else
+  const char* xdg = getenv("XDG_CACHE_HOME");
+  if (xdg && xdg[0]) {
+    size_t n = strlen(xdg);
+    char* out = (char*)mylang_alloc(n + 1);
+    memcpy(out, xdg, n + 1);
+    return out;
+  }
+  char* hm = mylang_os_home_dir();
+  if (hm && hm[0]) {
+    const char* suf = "/.cache";
+    size_t n1 = strlen(hm), n2 = strlen(suf);
+    char* out = (char*)mylang_alloc(n1 + n2 + 1);
+    memcpy(out, hm, n1);
+    memcpy(out + n1, suf, n2 + 1);
+    return out;
+  }
+#endif
+  char* e = (char*)mylang_alloc(1);
+  e[0] = '\0';
+  return e;
+}
+
+int64_t mylang_os_total_memory_mb(void) {
+#ifdef _WIN32
+  MEMORYSTATUSEX st;
+  st.dwLength = sizeof(st);
+  if (GlobalMemoryStatusEx(&st)) {
+    return (int64_t)(st.ullTotalPhys / (1024ULL * 1024ULL));
+  }
+  return 0;
+#else
+  long pages = sysconf(_SC_PHYS_PAGES);
+  long psz = sysconf(_SC_PAGE_SIZE);
+  if (pages > 0 && psz > 0) {
+    return ((int64_t)pages * (int64_t)psz) / (1024LL * 1024LL);
+  }
+  return 0;
+#endif
+}
+
+int64_t mylang_os_avail_memory_mb(void) {
+#ifdef _WIN32
+  MEMORYSTATUSEX st;
+  st.dwLength = sizeof(st);
+  if (GlobalMemoryStatusEx(&st)) {
+    return (int64_t)(st.ullAvailPhys / (1024ULL * 1024ULL));
+  }
+  return 0;
+#elif defined(_SC_AVPHYS_PAGES)
+  long pages = sysconf(_SC_AVPHYS_PAGES);
+  long psz = sysconf(_SC_PAGE_SIZE);
+  if (pages > 0 && psz > 0) {
+    return ((int64_t)pages * (int64_t)psz) / (1024LL * 1024LL);
+  }
+  return mylang_os_total_memory_mb();
+#else
+  return mylang_os_total_memory_mb();
+#endif
+}
+
+int32_t mylang_os_is_tty(void) {
+#ifdef _WIN32
+  return _isatty(_fileno(stdout)) ? 1 : 0;
+#else
+  return isatty(STDOUT_FILENO) ? 1 : 0;
 #endif
 }
 

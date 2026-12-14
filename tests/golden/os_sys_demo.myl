@@ -49,5 +49,47 @@ def main() -> int
     sys.write("stream:")
     sys.writeln("ok")
     sys.flush()
+
+    # 6. v0.67.0 lib.os upgrades: UTF-8 env, env_int/bool, env_keys/all, expand_env, clock_us/ns, system info, with_cwd, supports_color
+    let _su = os.set_env("MYLANG_UTF8_ENV", "日本語")
+    let u8_ok = os.env_or("MYLANG_UTF8_ENV", "") == "日本語"
+    let _si = os.set_env("MYLANG_PORT", "8080")
+    let _sb = os.set_env("MYLANG_DBG", "yes")
+    let ei = os.env_int("MYLANG_PORT", 3000)
+    let eb = os.env_bool("MYLANG_DBG", false)
+    let eb_def = os.env_bool("MYLANG_MISSING_XYZ", true)
+    let eks = os.env_keys()
+    defer eks.free()
+    let eall = os.env_all()
+    let exp = os.expand_env("p=$MYLANG_PORT/d=${MYLANG_DBG}/m=${MYLANG_MISS:-def}/$$")
+    let _u1 = os.unset_env("MYLANG_UTF8_ENV")
+    let _u2 = os.unset_env("MYLANG_PORT")
+    let _u3 = os.unset_env("MYLANG_DBG")
+
+    let c_us0 = os.clock_us()
+    let c_ns0 = os.clock_ns()
+    let c_us1 = os.clock_us()
+    let c_ns1 = os.clock_ns()
+    let clk_ok = c_us0 > i64(0) and c_us1 >= c_us0 and c_ns1 >= c_ns0
+
+    let info_ok = len(os.hostname()) > 0 and len(os.username()) > 0 and len(os.config_dir()) > 0 and len(os.cache_dir()) > 0 and os.total_memory_mb() > i64(0) and os.avail_memory_mb() >= i64(0)
+    let plat_ok = os.is_windows() or os.is_linux() or os.is_macos()
+
+    let inside_tmp = [0]
+    defer inside_tmp.free()
+    let wc_ok = os.with_cwd(tmp, fn() -> void
+        if os.cwd() != orig
+            inside_tmp[0] = 1
+        end
+    end)
+    let restored = os.cwd() == orig
+
+    let _nc = os.set_env("NO_COLOR", "1")
+    let col_off = not os.supports_color()
+    let _unc = os.unset_env("NO_COLOR")
+
+    let eall_ok = eall["MYLANG_PORT"] == "8080"
+    print(f"os67=u8:{u8_ok} int:{ei} b:{eb},{eb_def} env:{eks.len() > 0},{eall_ok} exp:{exp}")
+    print(f"os67b=clk:{clk_ok} info:{info_ok} plat:{plat_ok} wc:{wc_ok},{inside_tmp[0]},{restored} nocol:{col_off}")
     return 0
 end

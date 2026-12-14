@@ -558,6 +558,13 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.67.0
+
+- Upgraded **`lib.os`** (`src/runtime/mylang_stdlib.c`, `lib/os.myl`):
+  - **Windows UTF-16 OS Runtime**: Upgraded `env`, `set_env`, `unset_env`, `cwd`, `chdir`, `temp_dir`, and `home_dir` to UTF-16 Win32 APIs (`GetEnvironmentVariableW`, `SetEnvironmentVariableW` + `_wputenv_s`, `_wgetcwd`, `_wchdir`, `GetTempPathW`) for full Unicode support
+  - **Environment Enumeration, Expansion & Typed Readers**: Added `os.env_keys() -> [str]`, `os.env_all() -> {str: str}`, `os.expand_env(s)` (`$VAR`, `${VAR}`, `${VAR:-default}`, `$$`), `os.env_int(name, default)`, and `os.env_bool(name, default)`
+  - **High-Res Clocks, System Introspection & CLI Helpers**: Added `os.clock_us()` / `os.clock_ns()` (`QueryPerformanceCounter` on Win32 / `CLOCK_MONOTONIC` on POSIX), `os.hostname()`, `os.username()`, `os.config_dir()`, `os.cache_dir()`, `os.is_windows()` / `os.is_linux()` / `os.is_macos()`, `os.total_memory_mb()`, `os.avail_memory_mb()`, `os.is_tty()`, `os.supports_color()`, `os.prompt(msg)`, and `os.with_cwd(dir, f)`
+
 ### 0.66.0
 
 - Upgraded **`lib.str`** (`src/runtime/mylang_stdlib.c`, `lib/str.myl`):

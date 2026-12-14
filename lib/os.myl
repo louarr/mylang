@@ -12,11 +12,35 @@ extern def exit as "mylang_os_exit"(code: int) -> void
 extern def pid as "mylang_os_pid"() -> int
 extern def sleep_ms as "mylang_os_sleep_ms"(ms: int) -> void
 extern def clock_ms as "mylang_os_clock_ms"() -> i64
+extern def clock_us as "mylang_os_clock_us"() -> i64
+extern def clock_ns as "mylang_os_clock_ns"() -> i64
 extern def time_ms as "mylang_os_time_ms"() -> i64
 extern def cpu_count as "mylang_os_cpu_count"() -> int
 extern def platform as "mylang_os_platform"() -> str
 extern def raw_temp_dir as "mylang_os_temp_dir"() -> ptr
 extern def raw_home_dir as "mylang_os_home_dir"() -> ptr
+extern def hostname as "mylang_os_hostname"() -> str
+extern def username as "mylang_os_username"() -> str
+extern def config_dir as "mylang_os_config_dir"() -> str
+extern def cache_dir as "mylang_os_cache_dir"() -> str
+extern def total_memory_mb as "mylang_os_total_memory_mb"() -> i64
+extern def avail_memory_mb as "mylang_os_avail_memory_mb"() -> i64
+extern def is_tty as "mylang_os_is_tty"() -> bool
+extern def raw_env_open as "mylang_os_env_open"() -> ptr
+extern def raw_env_count as "mylang_os_env_count"(h: ptr) -> int
+extern def raw_env_key as "mylang_os_env_key"(h: ptr, i: int) -> str
+extern def raw_env_val as "mylang_os_env_val"(h: ptr, i: int) -> str
+extern def raw_env_close as "mylang_os_env_close"(h: ptr) -> void
+extern def raw_parse_i64 as "mylang_str_parse_i64"(s: str, out: ptr) -> bool
+extern def raw_trim as "mylang_str_trim"(s: str) -> str
+extern def raw_eq_ci as "mylang_str_eq_ci"(a: str, b: str) -> bool
+extern def raw_sb_new as "mylang_sb_new"(cap: int) -> ptr
+extern def raw_sb_append as "mylang_sb_append"(bp: ptr, s: str) -> void
+extern def raw_sb_append_byte as "mylang_sb_append_byte"(bp: ptr, b: u8) -> void
+extern def raw_sb_to_str as "mylang_sb_to_str"(bp: ptr) -> str
+extern def raw_sb_free as "mylang_sb_free"(bp: ptr) -> void
+extern def raw_sys_write as "mylang_sys_write"(s: str) -> void
+extern def raw_sys_flush as "mylang_sys_flush"() -> void
 extern def raw_read_line as "mylang_os_read_line"() -> ptr
 extern def exec as "mylang_os_exec"(cmd: str) -> int
 extern def raw_exec_capture as "mylang_os_exec_capture"(cmd: str, out_code: ptr) -> ptr
@@ -105,4 +129,178 @@ def exec_capture(cmd: str) -> ExecResult
     return ExecResult(code, "", false)
   end
   return ExecResult(code, ptr_to_str(p), code == 0)
+end
+
+def is_windows() -> bool
+  return platform() == "windows"
+end
+
+def is_linux() -> bool
+  return platform() == "linux"
+end
+
+def is_macos() -> bool
+  return platform() == "macos"
+end
+
+def env_keys() -> [str]
+  let out: [str] = []
+  let h = raw_env_open()
+  if is_null(h)
+    return out
+  end
+  defer raw_env_close(h)
+  let n = raw_env_count(h)
+  for i in 0..n
+    out.push(raw_env_key(h, i))
+  end
+  return out
+end
+
+def env_all() -> {str: str}
+  let out: {str: str} = {}
+  let h = raw_env_open()
+  if is_null(h)
+    return out
+  end
+  defer raw_env_close(h)
+  let n = raw_env_count(h)
+  for i in 0..n
+    out[raw_env_key(h, i)] = raw_env_val(h, i)
+  end
+  return out
+end
+
+def env_int(name: str, default: int) -> int
+  let p = raw_env(name)
+  if is_null(p)
+    return default
+  end
+  let v: i64 = 0
+  if raw_parse_i64(ptr_to_str(p), addr_of(v))
+    return int(v)
+  end
+  return default
+end
+
+def env_bool(name: str, default: bool) -> bool
+  let p = raw_env(name)
+  if is_null(p)
+    return default
+  end
+  let t = raw_trim(ptr_to_str(p))
+  if raw_eq_ci(t, "true") or t == "1" or raw_eq_ci(t, "yes") or raw_eq_ci(t, "on")
+    return true
+  end
+  if raw_eq_ci(t, "false") or t == "0" or raw_eq_ci(t, "no") or raw_eq_ci(t, "off")
+    return false
+  end
+  return default
+end
+
+def is_env_name_char(b: u8) -> bool
+  return (b >= u8(65) and b <= u8(90)) or (b >= u8(97) and b <= u8(122)) or (b >= u8(48) and b <= u8(57)) or b == u8(95)
+end
+
+def expand_env(s: str) -> str
+  let n = len(s)
+  if n == 0
+    return ""
+  end
+  let sb = raw_sb_new(n + 16)
+  defer raw_sb_free(sb)
+  let i = 0
+  while i < n
+    let b = s[i]
+    if b == u8(36) and i + 1 < n
+      let nxt = s[i + 1]
+      if nxt == u8(36)
+        raw_sb_append_byte(sb, u8(36))
+        i += 2
+        continue
+      end
+      if nxt == u8(123)
+        let j = i + 2
+        let def_pos = -1
+        while j < n and s[j] != u8(125)
+          if def_pos < 0 and s[j] == u8(58) and j + 1 < n and s[j + 1] == u8(45)
+            def_pos = j
+          end
+          j += 1
+        end
+        if j < n and s[j] == u8(125)
+          let key = ""
+          let fallback = ""
+          let has_fb = false
+          if def_pos >= 0
+            key = s[i + 2..def_pos]
+            fallback = s[def_pos + 2..j]
+            has_fb = true
+          else
+            key = s[i + 2..j]
+          end
+          let p = raw_env(key)
+          if not is_null(p)
+            let val = ptr_to_str(p)
+            if len(val) > 0 or not has_fb
+              raw_sb_append(sb, val)
+            else
+              raw_sb_append(sb, fallback)
+            end
+          elif has_fb
+            raw_sb_append(sb, fallback)
+          end
+          i = j + 1
+          continue
+        end
+      elif is_env_name_char(nxt) and not (nxt >= u8(48) and nxt <= u8(57))
+        let j = i + 1
+        while j < n and is_env_name_char(s[j])
+          j += 1
+        end
+        let key = s[i + 1..j]
+        let p = raw_env(key)
+        if not is_null(p)
+          raw_sb_append(sb, ptr_to_str(p))
+        end
+        i = j
+        continue
+      end
+    end
+    raw_sb_append_byte(sb, b)
+    i += 1
+  end
+  return raw_sb_to_str(sb)
+end
+
+def supports_color() -> bool
+  if has_env("NO_COLOR")
+    return false
+  end
+  if has_env("FORCE_COLOR")
+    let fc = env_or("FORCE_COLOR", "")
+    if fc != "0" and len(fc) > 0
+      return true
+    end
+  end
+  if raw_eq_ci(env_or("TERM", ""), "dumb")
+    return false
+  end
+  return is_tty()
+end
+
+def prompt(msg: str) -> LineResult
+  raw_sys_write(msg)
+  raw_sys_flush()
+  return read_line()
+end
+
+def with_cwd(dir: str, f: fn() -> void) -> bool
+  let orig = cwd()
+  if not chdir(dir)
+    return false
+  end
+  defer chdir(orig)
+  f()
+  return true
 end

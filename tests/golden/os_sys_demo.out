@@ -16,7 +16,7 @@ fallback
 1
 0
 hello_subproc
-0.66.0
+0.67.0
 1
 1
 1
@@ -25,3 +25,5 @@ hello_subproc
 1
 1
 stream:ok
+os67=u8:1 int:8080 b:1,1 env:1,1 exp:p=8080/d=yes/m=def/$
+os67b=clk:1 info:1 plat:1 wc:1,1,1 nocol:1
