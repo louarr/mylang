@@ -156,10 +156,12 @@ extern def raw_double_click as "mylang_gui_widget_double_click"(win: ptr, id: in
 
 extern def alert as "mylang_gui_alert"(title: str, message: str) -> void
 extern def confirm as "mylang_gui_confirm"(title: str, message: str) -> bool
+extern def confirm_save as "mylang_gui_confirm_save"(title: str, message: str) -> int
 extern def raw_open_file as "mylang_gui_open_file"(title: str, filter_desc: str, filter_pat: str) -> str
 extern def raw_save_file as "mylang_gui_save_file"(title: str, filter_desc: str, filter_pat: str) -> str
 extern def raw_win_alert as "mylang_gui_window_alert"(win: ptr, title: str, message: str) -> void
 extern def raw_win_confirm as "mylang_gui_window_confirm"(win: ptr, title: str, message: str) -> bool
+extern def raw_win_confirm_save as "mylang_gui_window_confirm_save"(win: ptr, title: str, message: str) -> int
 extern def raw_win_open_file as "mylang_gui_window_open_file"(win: ptr, title: str, filter_desc: str, filter_pat: str) -> str
 extern def raw_win_save_file as "mylang_gui_window_save_file"(win: ptr, title: str, filter_desc: str, filter_pat: str) -> str
 extern def raw_open_files as "mylang_gui_open_files"(title: str, filter_desc: str, filter_pat: str) -> int
@@ -289,6 +291,7 @@ extern def raw_custom_create_caret as "mylang_gui_custom_create_caret"(win: ptr,
 extern def raw_custom_set_caret_pos as "mylang_gui_custom_set_caret_pos"(win: ptr, id: int, x: int, y: int) -> void
 extern def raw_custom_show_caret as "mylang_gui_custom_show_caret"(win: ptr, id: int, show: int) -> void
 extern def raw_custom_destroy_caret as "mylang_gui_custom_destroy_caret"(win: ptr, id: int) -> void
+extern def raw_custom_set_cursor as "mylang_gui_custom_set_cursor"(win: ptr, id: int, cursor: str) -> void
 extern def raw_custom_set_scroll_info as "mylang_gui_custom_set_scroll_info"(win: ptr, id: int, vert: int, min_v: int, max_v: int, page: int, pos: int) -> int
 extern def raw_custom_scroll_track_pos as "mylang_gui_custom_scroll_track_pos"(win: ptr, id: int, vert: int) -> int
 extern def raw_is_ctrl_down as "mylang_gui_is_ctrl_down"() -> int
@@ -692,6 +695,10 @@ impl CustomControl
 
   def destroy_caret(self)
     raw_custom_destroy_caret(self.win, self.id)
+  end
+
+  def set_cursor(self, cursor: str)
+    raw_custom_set_cursor(self.win, self.id, cursor)
   end
 
   def set_scroll_info(self, vertical: bool, min_val: int, max_val: int, page: int, pos: int) -> int
@@ -1717,6 +1724,10 @@ end
 
 def Window.confirm(self, title: str, message: str) -> bool
   return raw_win_confirm(self.handle, title, message)
+end
+
+def Window.confirm_save(self, title: str, message: str) -> int
+  return raw_win_confirm_save(self.handle, title, message)
 end
 
 def Window.open_file(self, title: str = "Open File", filter_desc: str = "All Files", filter_pat: str = "*.*") -> str

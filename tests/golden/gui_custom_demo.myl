@@ -125,6 +125,24 @@ def main() -> int
   assert(ust.redo(ugb) == 9)
   assert(ugb.to_str() == "def greet(x: int) -> int")
 
+  # 8. EditorTheme, EditorConfig, and tab expansion helpers
+  let th_d = syn.theme_dark()
+  let th_l = syn.theme_light()
+  let th_m = syn.theme_monokai()
+  assert(th_d.token_color(syn.TOK_KEYWORD) == "#C084FC")
+  assert(th_l.name == "Light")
+  assert(th_m.name == "Monokai")
+  let cfg = syn.editor_config_default()
+  assert(cfg.indent_unit() == "  ")
+  cfg.tab_width = 4
+  assert(cfg.indent_unit() == "    ")
+  cfg.use_spaces = false
+  assert(cfg.indent_unit() == "\t")
+  assert(syn.visual_col("\tabc", 1, 4) == 4)
+  assert(syn.visual_col("\tabc", 4, 4) == 7)
+  assert(syn.byte_col_from_visual("\tabc", 5, 4) == 2)
+  assert(syn.expand_tabs_segment("\tx", 0, 4) == "    x")
+
   # 6. Per-message on_msg + catch-all on_custom_msg + on_notify through Window.run()
   ctrl.subscribe_msgs([gui.WM_LBUTTONDOWN, gui.WM_RBUTTONDOWN])
   ctrl.unsubscribe_msg(gui.WM_RBUTTONDOWN)

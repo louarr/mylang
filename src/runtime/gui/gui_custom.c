@@ -45,6 +45,9 @@ typedef struct GuiCustomState {
   int32_t font_bold;
   int32_t char_w;
   int32_t line_h;
+  int32_t caret_created;
+  int32_t caret_visible;
+  char cursor_name[32];
   GuiFrameCmd* frame_cmds;
   int32_t frame_len;
   int32_t frame_cap;
@@ -134,6 +137,30 @@ static LRESULT CALLBACK mylang_gui_custom_wndproc(HWND hwnd, UINT msg,
   GuiCustomState* cs = (gw && gw->kind == GUI_W_CUSTOM)
                            ? (GuiCustomState*)gw->custom_state
                            : NULL;
+  if (cs && msg == WM_GETDLGCODE) {
+    int wants_keys = 0;
+    for (int32_t i = 0; i < cs->sub_len; ++i) {
+      if (cs->sub_msgs[i] == WM_CHAR || cs->sub_msgs[i] == WM_KEYDOWN) {
+        wants_keys = 1;
+        break;
+      }
+    }
+    if (wants_keys) {
+      return DLGC_WANTALLKEYS | DLGC_WANTARROWS | DLGC_WANTCHARS | DLGC_WANTTAB;
+    }
+  }
+  if (cs && msg == WM_LBUTTONDOWN) {
+    SetFocus(hwnd);
+  }
+  if (cs && msg == WM_KILLFOCUS) {
+    cs->caret_created = 0;
+    cs->caret_visible = 0;
+  }
+  if (cs && msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT &&
+      cs->cursor_name[0]) {
+    SetCursor(LoadCursorW(NULL, gui_custom_cursor_id(cs->cursor_name)));
+    return TRUE;
+  }
   if (cs && !win->suppress_events) {
     for (int32_t i = 0; i < cs->sub_len; ++i) {
       if (cs->sub_msgs[i] == (int32_t)msg) {
@@ -1077,12 +1104,18 @@ void mylang_gui_custom_create_caret(void* wp, int32_t id, int32_t w, int32_t h) 
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   GuiWidget* gw = gui_find_widget(win, id);
   if (!gw || gw->kind != GUI_W_CUSTOM) return;
+  GuiCustomState* cs = (GuiCustomState*)gw->custom_state;
 #ifdef _WIN32
   if (gw->hwnd && GetFocus() == gw->hwnd) {
     CreateCaret(gw->hwnd, NULL, w > 0 ? w : 2, h > 0 ? h : 16);
     ShowCaret(gw->hwnd);
+    if (cs) {
+      cs->caret_created = 1;
+      cs->caret_visible = 1;
+    }
   }
 #else
+  (void)cs;
   (void)w;
   (void)h;
 #endif
@@ -1106,12 +1139,29 @@ void mylang_gui_custom_show_caret(void* wp, int32_t id, int32_t show) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   GuiWidget* gw = gui_find_widget(win, id);
   if (!gw || gw->kind != GUI_W_CUSTOM) return;
+  GuiCustomState* cs = (GuiCustomState*)gw->custom_state;
 #ifdef _WIN32
   if (gw->hwnd && GetFocus() == gw->hwnd) {
-    if (show) ShowCaret(gw->hwnd);
-    else HideCaret(gw->hwnd);
+    if (show) {
+      if (cs && !cs->caret_created) {
+        int32_t ch = cs->line_h > 0 ? cs->line_h : 16;
+        CreateCaret(gw->hwnd, NULL, 2, ch);
+        cs->caret_created = 1;
+        cs->caret_visible = 0;
+      }
+      if (!cs || !cs->caret_visible) {
+        ShowCaret(gw->hwnd);
+        if (cs) cs->caret_visible = 1;
+      }
+    } else {
+      if (!cs || (cs->caret_created && cs->caret_visible)) {
+        HideCaret(gw->hwnd);
+        if (cs) cs->caret_visible = 0;
+      }
+    }
   }
 #else
+  (void)cs;
   (void)show;
 #endif
 }
@@ -1120,8 +1170,32 @@ void mylang_gui_custom_destroy_caret(void* wp, int32_t id) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   GuiWidget* gw = gui_find_widget(win, id);
   if (!gw || gw->kind != GUI_W_CUSTOM) return;
+  GuiCustomState* cs = (GuiCustomState*)gw->custom_state;
 #ifdef _WIN32
-  if (gw->hwnd) DestroyCaret();
+  if (gw->hwnd && (!cs || cs->caret_created)) DestroyCaret();
+#endif
+  if (cs) {
+    cs->caret_created = 0;
+    cs->caret_visible = 0;
+  }
+}
+
+void mylang_gui_custom_set_cursor(void* wp, int32_t id, const char* cursor) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, id);
+  if (!gw || gw->kind != GUI_W_CUSTOM) return;
+  GuiCustomState* cs = (GuiCustomState*)gw->custom_state;
+  if (!cs) return;
+  const char* name = (cursor && cursor[0]) ? cursor : "";
+  if (strncmp(cs->cursor_name, name, sizeof(cs->cursor_name) - 1) == 0 &&
+      strlen(cs->cursor_name) == strlen(name)) {
+    return;
+  }
+  snprintf(cs->cursor_name, sizeof(cs->cursor_name), "%s", name);
+#ifdef _WIN32
+  if (gw->hwnd && cs->cursor_name[0]) {
+    SetCursor(LoadCursorW(NULL, gui_custom_cursor_id(cs->cursor_name)));
+  }
 #endif
 }
 

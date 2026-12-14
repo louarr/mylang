@@ -20,10 +20,9 @@ const VK_DELETE = 46
 const VK_F3 = 114
 const VK_F9 = 120
 const VK_F10 = 121
+const VK_OEM_PLUS = 187
+const VK_OEM_MINUS = 189
 
-const MARKER_W = 24
-const GUTTER_W = 78
-const CODE_X = 86
 const SCROLLBAR_W = 14
 
 struct EditorMetrics
@@ -31,6 +30,9 @@ struct EditorMetrics
   h: int
   cw: int
   lh: int
+  marker_w: int
+  gutter_w: int
+  code_x: int
   vis: int
   vis_cols: int
   max_sc: int
@@ -49,8 +51,8 @@ end
 
 def initial_sample() -> str
   return """# mylang Pure Custom-Control Code Editor
-# Shortcuts: Ctrl+S Save | Ctrl+O Open | Ctrl+F / F3 Find | Ctrl+Z/Y Undo/Redo
-#            Ctrl+A/X/C/V Select/Cut/Copy/Paste | F9 Breakpoint | F10 Step
+# Use the menus (View / Font / Indent / Options) to customize live!
+# Try typing 'def foo()' + Enter, then 'end' (auto-deindents), or Tab / Shift+Tab.
 
 import lib.gui as gui
 
@@ -91,6 +93,10 @@ end
 
 def is_block_opener(trimmed: str) -> bool
   return str.starts_with(trimmed, "def ") or str.starts_with(trimmed, "if ") or str.starts_with(trimmed, "elif ") or trimmed == "else" or str.starts_with(trimmed, "while ") or str.starts_with(trimmed, "for ") or str.starts_with(trimmed, "struct ") or str.starts_with(trimmed, "enum ") or str.starts_with(trimmed, "impl ") or str.starts_with(trimmed, "match ") or str.starts_with(trimmed, "case ")
+end
+
+def is_deindent_keyword(trimmed: str) -> bool
+  return trimmed == "end" or trimmed == "else" or trimmed == "elif"
 end
 
 def find_matching_bracket(gb: syn.GapBuffer, pos: int) -> int
@@ -165,7 +171,7 @@ def main() -> int
     double_clicks: true,
   ))
 
-  let win = gui.window(title: "mylang Pure Custom-Control Editor", width: 1000, height: 680)
+  let win = gui.window(title: "mylang Pure Custom-Control Editor", width: 1020, height: 690)
 
   win.begin_row()
   let btn_open = win.button("Open...", width: 70)
@@ -173,21 +179,24 @@ def main() -> int
   let btn_stress = win.button("10k Lines", width: 80)
   let btn_step = win.button("Step", width: 54)
   let btn_stop = win.button("Stop", width: 54)
-  let find_box = win.input(placeholder: "Find (Ctrl+F)...", width: 180)
-  let btn_find = win.button("Next (F3)", width: 80)
-  let status = win.label("Ready", width: 320, stretch: true)
+  let find_box = win.input(placeholder: "Find (Ctrl+F)...", width: 170)
+  let btn_find = win.button("Next (F3)", width: 78)
+  let status = win.label("Ready", width: 340, stretch: true)
   win.end_row()
 
   let ed = win.add_custom(
     class_name: "MylangCodeEditor",
-    width: 960,
-    height: 580,
+    width: 980,
+    height: 590,
     style: gui.WS_TABSTOP,
     ex_style: gui.WS_EX_CLIENTEDGE,
     stretch: true,
     stretch_h: true,
   )
-  ed.set_font("Consolas", 16, bold: false)
+
+  let cfg = syn.editor_config_default()
+  let theme = syn.theme_dark()
+  ed.set_font(cfg.font_family, cfg.font_size, bold: cfg.font_bold)
 
   let gb = syn.gap_buffer_new(initial_sample())
   let undo = syn.undo_stack_new()
@@ -220,10 +229,10 @@ def main() -> int
     let w = ed.width()
     let h = ed.height()
     if w <= 0
-      w = 960
+      w = 980
     end
     if h <= 0
-      h = 580
+      h = 590
     end
     let cw = ed.char_width()
     let lh = ed.line_height()
@@ -233,11 +242,21 @@ def main() -> int
     if lh <= 0
       lh = 18
     end
+    let marker_w = 0
+    if cfg.show_markers
+      marker_w = 24
+    end
+    let num_w = 0
+    if cfg.show_line_numbers
+      num_w = 54
+    end
+    let gutter_w = marker_w + num_w
+    let code_x = gutter_w + 8
     let vis = h / lh
     if vis < 1
       vis = 1
     end
-    let code_w = (w - SCROLLBAR_W) - CODE_X
+    let code_w = (w - SCROLLBAR_W) - code_x
     let vis_cols = code_w / cw
     if vis_cols < 10
       vis_cols = 10
@@ -247,7 +266,7 @@ def main() -> int
     if max_sc < 0
       max_sc = 0
     end
-    return EditorMetrics(w, h, cw, lh, vis, vis_cols, max_sc)
+    return EditorMetrics(w, h, cw, lh, marker_w, gutter_w, code_x, vis, vis_cols, max_sc)
   end
 
   let calc_thumb = fn(h: int, total: int, vis: int, max_sc: int, cur_sc: int) -> ThumbGeom
@@ -283,24 +302,38 @@ def main() -> int
 
     let cur_line = gb.line_at_pos(cur_pos)
     let cur_col = gb.col_at_pos(cur_pos)
+    let cur_line_str = gb.line_text(cur_line)
+    let cur_vcol = syn.visual_col(cur_line_str, cur_col, cfg.tab_width)
+
     let sel = get_sel()
-    let match_pos = find_matching_bracket(gb, cur_pos)
+    let match_pos = -1
+    if cfg.highlight_brackets
+      match_pos = find_matching_bracket(gb, cur_pos)
+    end
     let match_line = -1
-    let match_col = -1
+    let match_vcol = -1
     if match_pos >= 0
       match_line = gb.line_at_pos(match_pos)
-      match_col = gb.col_at_pos(match_pos)
+      match_vcol = syn.visual_col(gb.line_text(match_line), gb.col_at_pos(match_pos), cfg.tab_width)
     end
 
     let sb_x = m.w - SCROLLBAR_W
     let content_right = sb_x
 
     ed.begin_frame()
-    ed.frame_fill_rect(0, 0, m.w, m.h, "#0F172A")
-    ed.frame_fill_rect(0, 0, MARKER_W, m.h, "#162032")
-    ed.frame_fill_rect(MARKER_W, 0, GUTTER_W - MARKER_W, m.h, "#1E293B")
-    ed.frame_draw_line(MARKER_W, 0, MARKER_W, m.h, "#273549", 1)
-    ed.frame_draw_line(GUTTER_W, 0, GUTTER_W, m.h, "#334155", 1)
+    ed.frame_fill_rect(0, 0, m.w, m.h, theme.bg)
+    if m.marker_w > 0
+      ed.frame_fill_rect(0, 0, m.marker_w, m.h, theme.marker_bg)
+    end
+    if m.gutter_w > m.marker_w
+      ed.frame_fill_rect(m.marker_w, 0, m.gutter_w - m.marker_w, m.h, theme.gutter_bg)
+    end
+    if m.marker_w > 0 and m.gutter_w > m.marker_w
+      ed.frame_draw_line(m.marker_w, 0, m.marker_w, m.h, theme.gutter_sep, 1)
+    end
+    if m.gutter_w > 0
+      ed.frame_draw_line(m.gutter_w, 0, m.gutter_w, m.h, theme.gutter_border, 1)
+    end
 
     let first_line = scroll_y
     let last_line = first_line + m.vis + 1
@@ -316,84 +349,93 @@ def main() -> int
       let is_dbg = li == debug_line
 
       if is_dbg
-        ed.frame_fill_rect(GUTTER_W + 1, y, content_right - GUTTER_W - 1, m.lh, "#332E14")
+        ed.frame_fill_rect(m.gutter_w + 1, y, content_right - m.gutter_w - 1, m.lh, theme.dbg_line_bg)
       elif has_bp
-        ed.frame_fill_rect(GUTTER_W + 1, y, content_right - GUTTER_W - 1, m.lh, "#2D161E")
-      elif li == cur_line and not sel.has_sel
-        ed.frame_fill_rect(GUTTER_W + 1, y, content_right - GUTTER_W - 1, m.lh, "#1E293B")
+        ed.frame_fill_rect(m.gutter_w + 1, y, content_right - m.gutter_w - 1, m.lh, theme.bp_line_bg)
+      elif cfg.highlight_current_line and li == cur_line and not sel.has_sel
+        ed.frame_fill_rect(m.gutter_w + 1, y, content_right - m.gutter_w - 1, m.lh, theme.active_line)
       end
 
-      let mid_y = y + (m.lh / 2)
-      if has_bp
-        ed.frame_fill_circle(12, mid_y, 5, "#EF4444")
-      elif has_bm
-        ed.frame_fill_circle(12, mid_y, 4, "#38BDF8")
-      end
-      if is_dbg
-        ed.frame_fill_circle(12, mid_y, 3, "#FACC15")
+      if m.marker_w > 0
+        let mid_y = y + (m.lh / 2)
+        if has_bp
+          ed.frame_fill_circle(12, mid_y, 5, theme.bp_dot)
+        elif has_bm
+          ed.frame_fill_circle(12, mid_y, 4, theme.bm_dot)
+        end
+        if is_dbg
+          ed.frame_fill_circle(12, mid_y, 3, theme.dbg_dot)
+        end
       end
 
-      let lnum = f"{li + 1}"
-      let lx = GUTTER_W - 6 - (lnum.len() * m.cw)
-      if lx < MARKER_W + 2
-        lx = MARKER_W + 2
+      if cfg.show_line_numbers
+        let lnum = f"{li + 1}"
+        let lx = m.gutter_w - 6 - (lnum.len() * m.cw)
+        if lx < m.marker_w + 2
+          lx = m.marker_w + 2
+        end
+        let lcolor = theme.line_num
+        if is_dbg
+          lcolor = theme.line_num_dbg
+        elif has_bp
+          lcolor = theme.line_num_bp
+        elif li == cur_line
+          lcolor = theme.line_num_active
+        end
+        ed.frame_text_at(lnum, lx, y, lcolor)
       end
-      let lcolor = "#64748B"
-      if is_dbg
-        lcolor = "#FACC15"
-      elif has_bp
-        lcolor = "#FCA5A5"
-      elif li == cur_line
-        lcolor = "#E2E8F0"
-      end
-      ed.frame_text_at(lnum, lx, y, lcolor)
 
       let ls = gb.line_start(li)
       let le = gb.line_end(li)
       let line_len = le - ls
+      let line_str = gb.line_text(li)
 
-      # Selection highlight on this line
       if sel.has_sel and sel.b > ls and sel.a <= le
         let sc0 = sel.a - ls
         if sc0 < 0
           sc0 = 0
         end
         let sc1 = sel.b - ls
+        let vc0 = syn.visual_col(line_str, sc0, cfg.tab_width)
+        let vc1 = 0
         if sc1 > line_len
-          sc1 = line_len + 1
+          vc1 = syn.visual_col(line_str, line_len, cfg.tab_width) + 1
+        else
+          vc1 = syn.visual_col(line_str, sc1, cfg.tab_width)
         end
-        let sx0 = CODE_X + ((sc0 - scroll_x) * m.cw)
-        let sx1 = CODE_X + ((sc1 - scroll_x) * m.cw)
-        if sx0 < GUTTER_W + 1
-          sx0 = GUTTER_W + 1
+        let sx0 = m.code_x + ((vc0 - scroll_x) * m.cw)
+        let sx1 = m.code_x + ((vc1 - scroll_x) * m.cw)
+        if sx0 < m.gutter_w + 1
+          sx0 = m.gutter_w + 1
         end
         if sx1 > content_right
           sx1 = content_right
         end
         if sx1 > sx0
-          ed.frame_fill_rect(sx0, y, sx1 - sx0, m.lh, "#264F78")
+          ed.frame_fill_rect(sx0, y, sx1 - sx0, m.lh, theme.selection)
         end
       end
 
-      # Matching bracket highlight
-      if li == match_line and match_col >= scroll_x
-        let bx = CODE_X + ((match_col - scroll_x) * m.cw)
-        if bx >= GUTTER_W + 1 and bx + m.cw <= content_right
-          ed.frame_draw_rect(bx, y, m.cw, m.lh, "#64748B", 1)
+      if li == match_line and match_vcol >= scroll_x
+        let bx = m.code_x + ((match_vcol - scroll_x) * m.cw)
+        if bx >= m.gutter_w + 1 and bx + m.cw <= content_right
+          ed.frame_draw_rect(bx, y, m.cw, m.lh, theme.bracket_box, 1)
         end
       end
 
-      let line_str = gb.line_text(li)
       if line_str.len() > 0
-        ed.frame_clip(GUTTER_W + 1, y, content_right - GUTTER_W - 1, m.lh)
+        ed.frame_clip(m.gutter_w + 1, y, content_right - m.gutter_w - 1, m.lh)
         let toks = syn.tokenize_line(line_str, gb.line_start_state(li))
+        let cur_vc = 0
         for sp in toks.spans
-          let sx = CODE_X + ((sp.start_col - scroll_x) * m.cw)
-          let ex = CODE_X + ((sp.end_col - scroll_x) * m.cw)
-          if ex > GUTTER_W + 1 and sx < content_right
-            let seg = line_str[sp.start_col..sp.end_col]
-            ed.frame_text_at(seg, sx, y, syn.token_color(sp.kind))
+          let raw_seg = line_str[sp.start_col..sp.end_col]
+          let disp_seg = syn.expand_tabs_segment(raw_seg, cur_vc, cfg.tab_width)
+          let sx = m.code_x + ((cur_vc - scroll_x) * m.cw)
+          let ex = sx + (disp_seg.len() * m.cw)
+          if ex > m.gutter_w + 1 and sx < content_right
+            ed.frame_text_at(disp_seg, sx, y, theme.token_color(sp.kind))
           end
+          cur_vc += disp_seg.len()
         end
         ed.frame_clear_clip()
       end
@@ -401,12 +443,12 @@ def main() -> int
       li += 1
     end
 
-    ed.frame_fill_rect(sb_x, 0, SCROLLBAR_W, m.h, "#1E293B")
-    ed.frame_draw_line(sb_x, 0, sb_x, m.h, "#334155", 1)
+    ed.frame_fill_rect(sb_x, 0, SCROLLBAR_W, m.h, theme.sb_bg)
+    ed.frame_draw_line(sb_x, 0, sb_x, m.h, theme.sb_border, 1)
     let tg = calc_thumb(m.h, total_lines, m.vis, m.max_sc, scroll_y)
-    let thumb_color = "#475569"
+    let thumb_color = theme.sb_thumb
     if dragging_sb
-      thumb_color = "#94A3B8"
+      thumb_color = theme.sb_thumb_drag
     end
     ed.frame_fill_rect(sb_x + 2, tg.y + 1, SCROLLBAR_W - 4, tg.h - 2, thumb_color)
 
@@ -414,8 +456,8 @@ def main() -> int
 
     if has_focus
       let cy = (cur_line - scroll_y) * m.lh
-      let cx = CODE_X + ((cur_col - scroll_x) * m.cw)
-      if cy >= 0 and cy < m.h and cx >= GUTTER_W and cx < content_right
+      let cx = m.code_x + ((cur_vcol - scroll_x) * m.cw)
+      if cy >= 0 and cy < m.h and cx >= m.gutter_w and cx < content_right
         ed.set_caret_pos(cx, cy)
         ed.show_caret(true)
       else
@@ -432,13 +474,25 @@ def main() -> int
     if modified
       dirty_mark = "*"
     end
-    status.set_text(f"{fname}{dirty_mark} | Ln {cur_line + 1}, Col {cur_col + 1} | {total_lines}L | {dt_us} us")
+    let ind_mode = "Tabs"
+    if cfg.use_spaces
+      ind_mode = "Spaces"
+    end
+    status.set_text(f"{fname}{dirty_mark} | {theme.name} | {ind_mode}:{cfg.tab_width} | {cfg.font_size}pt | Ln {cur_line + 1}, Col {cur_col + 1} | {dt_us} us")
+  end
+
+  let apply_font = fn()
+    ed.set_font(cfg.font_family, cfg.font_size, bold: cfg.font_bold)
+    if has_focus
+      ed.create_caret(2, ed.line_height())
+    end
+    render()
   end
 
   let ensure_cursor_visible = fn()
     let m = get_metrics()
     let cl = gb.line_at_pos(cur_pos)
-    let cc = gb.col_at_pos(cur_pos)
+    let cc = syn.visual_col(gb.line_text(cl), gb.col_at_pos(cur_pos), cfg.tab_width)
     if cl < scroll_y
       scroll_y = cl
     elif cl >= scroll_y + m.vis
@@ -475,20 +529,117 @@ def main() -> int
     end
   end
 
-  let do_open = fn()
-    let path = gui.open_file("Open mylang file", "mylang files (*.myl)", "*.myl")
-    if path.len() > 0
-      let content = fs.read_text_or(path, "")
-      gb.load(content)
-      undo.clear()
-      current_path = path
-      modified = false
-      cur_pos = 0
-      sel_anchor = -1
-      scroll_y = 0
-      scroll_x = 0
-      debug_line = -1
-      render()
+  # De-indent a single line or all lines in the active selection (Shift+Tab)
+  let deindent_selection_or_line = fn()
+    let sel = get_sel()
+    let start_line = gb.line_at_pos(sel.a)
+    let end_line = gb.line_at_pos(sel.b)
+    if sel.has_sel and end_line > start_line and sel.b == gb.line_start(end_line)
+      end_line -= 1
+    end
+    let block_start = gb.line_start(start_line)
+    let block_end = gb.line_end(end_line)
+    let old_block = gb.slice_str(block_start, block_end)
+    let sb = str.raw_sb_new(old_block.len() + 1)
+    let removed_first = 0
+    let total_removed = 0
+    let li = start_line
+    while li <= end_line
+      let ls = gb.line_text(li)
+      let rm = 0
+      if ls.len() > 0 and int(ls[0]) == 9
+        rm = 1
+      else
+        while rm < ls.len() and rm < cfg.tab_width and int(ls[rm]) == 32
+          rm += 1
+        end
+      end
+      if li == start_line
+        removed_first = rm
+      end
+      total_removed += rm
+      if rm < ls.len()
+        str.raw_sb_append(sb, ls[rm..ls.len()])
+      end
+      if li < end_line
+        str.raw_sb_append_byte(sb, u8(10))
+      end
+      li += 1
+    end
+    let new_block = str.raw_sb_to_str(sb)
+    str.raw_sb_free(sb)
+    if total_removed > 0
+      let next_cur = cur_pos - total_removed
+      if next_cur < block_start
+        next_cur = block_start
+      end
+      apply_edit(block_start, block_end - block_start, new_block, next_cur)
+      if sel.has_sel and end_line > start_line
+        let na = sel.a - removed_first
+        if na < block_start
+          na = block_start
+        end
+        sel_anchor = na
+        cur_pos = sel.b - total_removed
+      end
+    end
+  end
+
+  # Indent all lines in a multi-line selection (Tab)
+  let indent_selection = fn()
+    let sel = get_sel()
+    let start_line = gb.line_at_pos(sel.a)
+    let end_line = gb.line_at_pos(sel.b)
+    if end_line > start_line and sel.b == gb.line_start(end_line)
+      end_line -= 1
+    end
+    let unit = cfg.indent_unit()
+    let block_start = gb.line_start(start_line)
+    let block_end = gb.line_end(end_line)
+    let sb = str.raw_sb_new((block_end - block_start) + (end_line - start_line + 1) * unit.len() + 4)
+    let added = 0
+    let li = start_line
+    while li <= end_line
+      str.raw_sb_append(sb, unit)
+      str.raw_sb_append(sb, gb.line_text(li))
+      added += unit.len()
+      if li < end_line
+        str.raw_sb_append_byte(sb, u8(10))
+      end
+      li += 1
+    end
+    let new_block = str.raw_sb_to_str(sb)
+    str.raw_sb_free(sb)
+    apply_edit(block_start, block_end - block_start, new_block, sel.b + added)
+    sel_anchor = sel.a + unit.len()
+  end
+
+  # Auto-deindent current line when 'end' / 'else' / 'elif' is typed on an indented line
+  let maybe_auto_deindent_keyword = fn()
+    if not cfg.auto_deindent_end
+      return
+    end
+    let cl = gb.line_at_pos(cur_pos)
+    let ls = gb.line_text(cl)
+    let trimmed = str.trim(ls)
+    if not is_deindent_keyword(trimmed)
+      return
+    end
+    let line_s = gb.line_start(cl)
+    let rm = 0
+    if ls.len() > 0 and int(ls[0]) == 9
+      rm = 1
+    else
+      while rm < ls.len() and rm < cfg.tab_width and int(ls[rm]) == 32
+        rm += 1
+      end
+    end
+    if rm > 0
+      let next_cur = cur_pos - rm
+      if next_cur < line_s
+        next_cur = line_s
+      end
+      apply_edit(line_s, rm, "", next_cur)
     end
   end
 
@@ -501,6 +652,36 @@ def main() -> int
       fs.write_text(path, gb.to_str())
       current_path = path
       modified = false
+      ed.focus()
+      render()
+    end
+  end
+
+  let do_open = fn()
+    if modified
+      let choice = win.confirm_save("Unsaved Changes", "Do you want to save changes before opening another file?")
+      if choice == 1
+        do_save()
+        if modified
+          return
+        end
+      elif choice != 0
+        return
+      end
+    end
+    let path = gui.open_file("Open mylang file", "mylang files (*.myl)", "*.myl")
+    if path.len() > 0
+      let content = fs.read_text_or(path, "")
+      gb.load(content)
+      undo.clear()
+      current_path = path
+      modified = false
+      cur_pos = 0
+      sel_anchor = -1
+      scroll_y = 0
+      scroll_x = 0
+      debug_line = -1
+      ed.focus()
       render()
     end
   end
@@ -552,6 +733,170 @@ def main() -> int
     cur_pos = new_pos
   end
 
+  # --- Native Menu Bar for Live Properties (Theme / Font / Indent / Options) ---
+  let m_file = win.add_menu("File")
+  let _mi_open = win.add_menu_item(m_file, "Open...", fn() do_open() end)
+  let _mi_save = win.add_menu_item(m_file, "Save", fn() do_save() end)
+  let _mi_10k = win.add_menu_item(m_file, "Load 10,000-Line Stress Buffer", fn()
+    gb.load(build_stress_sample(10000))
+    undo.clear()
+    current_path = "<10,000-line stress buffer>"
+    modified = false
+    cur_pos = 0
+    sel_anchor = -1
+    scroll_y = 0
+    scroll_x = 0
+    debug_line = -1
+    ed.focus()
+    render()
+  end)
+
+  let m_view = win.add_menu("View")
+  let mi_dark = 0
+  let mi_light = 0
+  let mi_monokai = 0
+  let sync_theme_checks = fn()
+    win.set_menu_item_checked(mi_dark, theme.name == "Dark Slate")
+    win.set_menu_item_checked(mi_light, theme.name == "Light")
+    win.set_menu_item_checked(mi_monokai, theme.name == "Monokai")
+  end
+  mi_dark = win.add_menu_item(m_view, "Theme: Dark Slate", fn()
+    theme = syn.theme_dark()
+    sync_theme_checks()
+    render()
+  end, checked: true)
+  mi_light = win.add_menu_item(m_view, "Theme: Light", fn()
+    theme = syn.theme_light()
+    sync_theme_checks()
+    render()
+  end)
+  mi_monokai = win.add_menu_item(m_view, "Theme: Monokai", fn()
+    theme = syn.theme_monokai()
+    sync_theme_checks()
+    render()
+  end)
+  let mi_lnum = 0
+  mi_lnum = win.add_menu_item(m_view, "Show Line Numbers", fn()
+    cfg.show_line_numbers = not cfg.show_line_numbers
+    win.set_menu_item_checked(mi_lnum, cfg.show_line_numbers)
+    render()
+  end, checked: true)
+  let mi_marks = 0
+  mi_marks = win.add_menu_item(m_view, "Show Gutter Markers", fn()
+    cfg.show_markers = not cfg.show_markers
+    win.set_menu_item_checked(mi_marks, cfg.show_markers)
+    render()
+  end, checked: true)
+  let mi_curline = 0
+  mi_curline = win.add_menu_item(m_view, "Highlight Active Line", fn()
+    cfg.highlight_current_line = not cfg.highlight_current_line
+    win.set_menu_item_checked(mi_curline, cfg.highlight_current_line)
+    render()
+  end, checked: true)
+  let mi_brackets = 0
+  mi_brackets = win.add_menu_item(m_view, "Highlight Matching Brackets", fn()
+    cfg.highlight_brackets = not cfg.highlight_brackets
+    win.set_menu_item_checked(mi_brackets, cfg.highlight_brackets)
+    render()
+  end, checked: true)
+
+  let m_font = win.add_menu("Font")
+  let mi_f_cons = 0
+  let mi_f_casc = 0
+  let mi_f_cour = 0
+  let sync_font_checks = fn()
+    win.set_menu_item_checked(mi_f_cons, cfg.font_family == "Consolas")
+    win.set_menu_item_checked(mi_f_casc, cfg.font_family == "Cascadia Mono")
+    win.set_menu_item_checked(mi_f_cour, cfg.font_family == "Courier New")
+  end
+  mi_f_cons = win.add_menu_item(m_font, "Consolas", fn()
+    cfg.font_family = "Consolas"
+    sync_font_checks()
+    apply_font()
+  end, checked: true)
+  mi_f_casc = win.add_menu_item(m_font, "Cascadia Mono", fn()
+    cfg.font_family = "Cascadia Mono"
+    sync_font_checks()
+    apply_font()
+  end)
+  mi_f_cour = win.add_menu_item(m_font, "Courier New", fn()
+    cfg.font_family = "Courier New"
+    sync_font_checks()
+    apply_font()
+  end)
+  let _mi_sz_up = win.add_menu_item(m_font, "Increase Size (Ctrl+=)", fn()
+    if cfg.font_size < 32
+      cfg.font_size += 2
+      apply_font()
+    end
+  end)
+  let _mi_sz_dn = win.add_menu_item(m_font, "Decrease Size (Ctrl+-)", fn()
+    if cfg.font_size > 10
+      cfg.font_size -= 2
+      apply_font()
+    end
+  end)
+  let mi_bold = 0
+  mi_bold = win.add_menu_item(m_font, "Bold Font", fn()
+    cfg.font_bold = not cfg.font_bold
+    win.set_menu_item_checked(mi_bold, cfg.font_bold)
+    apply_font()
+  end)
+
+  let m_indent = win.add_menu("Indent")
+  let mi_sp = 0
+  let mi_tb = 0
+  let mi_tw2 = 0
+  let mi_tw4 = 0
+  let mi_tw8 = 0
+  let sync_indent_checks = fn()
+    win.set_menu_item_checked(mi_sp, cfg.use_spaces)
+    win.set_menu_item_checked(mi_tb, not cfg.use_spaces)
+    win.set_menu_item_checked(mi_tw2, cfg.tab_width == 2)
+    win.set_menu_item_checked(mi_tw4, cfg.tab_width == 4)
+    win.set_menu_item_checked(mi_tw8, cfg.tab_width == 8)
+  end
+  mi_sp = win.add_menu_item(m_indent, "Use Spaces", fn()
+    cfg.use_spaces = true
+    sync_indent_checks()
+    render()
+  end, checked: true)
+  mi_tb = win.add_menu_item(m_indent, "Use Hard Tabs", fn()
+    cfg.use_spaces = false
+    sync_indent_checks()
+    render()
+  end)
+  mi_tw2 = win.add_menu_item(m_indent, "Tab Width: 2", fn()
+    cfg.tab_width = 2
+    sync_indent_checks()
+    render()
+  end, checked: true)
+  mi_tw4 = win.add_menu_item(m_indent, "Tab Width: 4", fn()
+    cfg.tab_width = 4
+    sync_indent_checks()
+    render()
+  end)
+  mi_tw8 = win.add_menu_item(m_indent, "Tab Width: 8", fn()
+    cfg.tab_width = 8
+    sync_indent_checks()
+    render()
+  end)
+
+  let m_opts = win.add_menu("Options")
+  let mi_ai = 0
+  mi_ai = win.add_menu_item(m_opts, "Auto-Indent on Enter", fn()
+    cfg.auto_indent = not cfg.auto_indent
+    win.set_menu_item_checked(mi_ai, cfg.auto_indent)
+    render()
+  end, checked: true)
+  let mi_ad = 0
+  mi_ad = win.add_menu_item(m_opts, "Auto-Deindent 'end' / 'else' / 'elif'", fn()
+    cfg.auto_deindent_end = not cfg.auto_deindent_end
+    win.set_menu_item_checked(mi_ad, cfg.auto_deindent_end)
+    render()
+  end, checked: true)
+
+  # --- Editor CustomControl Event Handlers ---
   win.on_msg(ed, gui.WM_SETFOCUS, fn(wp: i64, lp: i64)
     has_focus = true
     let lh = ed.line_height()
@@ -604,16 +949,18 @@ def main() -> int
     end
 
     let clicked_line = scroll_y + (my / m.lh)
-    if mx < GUTTER_W
+    if m.gutter_w > 0 and mx < m.gutter_w
       toggle_breakpoint(clicked_line)
       render()
       return
     end
 
-    let clicked_col = scroll_x + ((mx - CODE_X + (m.cw / 2)) / m.cw)
-    if clicked_col < 0
-      clicked_col = 0
+    let clicked_vcol = scroll_x + ((mx - m.code_x + (m.cw / 2)) / m.cw)
+    if clicked_vcol < 0
+      clicked_vcol = 0
     end
+    let line_s = gb.line_text(clicked_line)
+    let clicked_col = syn.byte_col_from_visual(line_s, clicked_vcol, cfg.tab_width)
     let next_pos = gb.line_col_to_pos(clicked_line, clicked_col)
     move_cursor(next_pos, gui.is_shift_down())
     if sel_anchor < 0
@@ -628,17 +975,16 @@ def main() -> int
     let mx = gui.lparam_x(lp)
     let my = gui.lparam_y(lp)
     let m = get_metrics()
-    if mx >= GUTTER_W and mx < m.w - SCROLLBAR_W
+    if mx >= m.gutter_w and mx < m.w - SCROLLBAR_W
       let clicked_line = scroll_y + (my / m.lh)
-      let clicked_col = scroll_x + ((mx - CODE_X) / m.cw)
-      if clicked_col < 0
-        clicked_col = 0
+      let clicked_vcol = scroll_x + ((mx - m.code_x) / m.cw)
+      if clicked_vcol < 0
+        clicked_vcol = 0
       end
+      let clicked_col = syn.byte_col_from_visual(gb.line_text(clicked_line), clicked_vcol, cfg.tab_width)
       let p = gb.line_col_to_pos(clicked_line, clicked_col)
-      let ws = gb.word_start_at(p)
-      let we = gb.word_end_at(p)
-      sel_anchor = ws
-      cur_pos = we
+      sel_anchor = gb.word_start_at(p)
+      cur_pos = gb.word_end_at(p)
       render()
     end
   end)
@@ -647,6 +993,11 @@ def main() -> int
     let mx = gui.lparam_x(lp)
     let my = gui.lparam_y(lp)
     let m = get_metrics()
+    if dragging_sb or mx >= m.w - SCROLLBAR_W or (m.gutter_w > 0 and mx < m.gutter_w)
+      ed.set_cursor("arrow")
+    else
+      ed.set_cursor("ibeam")
+    end
     if dragging_sb
       let total_lines = gb.line_count()
       if m.max_sc > 0
@@ -670,10 +1021,11 @@ def main() -> int
     end
     if dragging_sel
       let target_line = scroll_y + (my / m.lh)
-      let target_col = scroll_x + ((mx - CODE_X + (m.cw / 2)) / m.cw)
-      if target_col < 0
-        target_col = 0
+      let target_vcol = scroll_x + ((mx - m.code_x + (m.cw / 2)) / m.cw)
+      if target_vcol < 0
+        target_vcol = 0
       end
+      let target_col = syn.byte_col_from_visual(gb.line_text(target_line), target_vcol, cfg.tab_width)
       let next_pos = gb.line_col_to_pos(target_line, target_col)
       if next_pos != cur_pos
         cur_pos = next_pos
@@ -697,12 +1049,9 @@ def main() -> int
   win.on_msg(ed, gui.WM_RBUTTONDOWN, fn(wp: i64, lp: i64)
     let mx = gui.lparam_x(lp)
     let my = gui.lparam_y(lp)
-    if mx < GUTTER_W
-      let lh = ed.line_height()
-      if lh <= 0
-        lh = 18
-      end
-      let li = scroll_y + (my / lh)
+    let m = get_metrics()
+    if m.gutter_w > 0 and mx < m.gutter_w
+      let li = scroll_y + (my / m.lh)
       if li >= 0 and li < gb.line_count()
         if bookmarks.has(li) and bookmarks[li]
           bookmarks[li] = false
@@ -716,7 +1065,16 @@ def main() -> int
 
   win.on_msg(ed, gui.WM_MOUSEWHEEL, fn(wp: i64, lp: i64)
     let delta = gui.wheel_delta(wp)
-    if gui.is_shift_down()
+    if gui.is_ctrl_down()
+      if delta > 0 and cfg.font_size < 32
+        cfg.font_size += 1
+        apply_font()
+      elif delta < 0 and cfg.font_size > 10
+        cfg.font_size -= 1
+        apply_font()
+      end
+      return
+    elif gui.is_shift_down()
       if delta > 0
         scroll_x -= 4
       elif delta < 0
@@ -735,23 +1093,19 @@ def main() -> int
   win.on_msg(ed, gui.WM_CHAR, fn(wp: i64, lp: i64)
     let ch = int(wp)
     if ch == 1
-      # Ctrl+A Select All
       sel_anchor = 0
       cur_pos = gb.len()
       render()
       return
     elif ch == 3
-      # Ctrl+C Copy selection (or current line)
       let sel = get_sel()
       if sel.has_sel
         gui.clipboard_set(gb.slice_str(sel.a, sel.b))
       else
-        let cl = gb.line_at_pos(cur_pos)
-        gui.clipboard_set(gb.line_text(cl))
+        gui.clipboard_set(gb.line_text(gb.line_at_pos(cur_pos)))
       end
       return
     elif ch == 24
-      # Ctrl+X Cut selection (or current line)
       let sel = get_sel()
       if sel.has_sel
         gui.clipboard_set(gb.slice_str(sel.a, sel.b))
@@ -761,7 +1115,6 @@ def main() -> int
       end
       return
     elif ch == 22
-      # Ctrl+V Paste
       let clip = gui.clipboard_get()
       if clip.len() > 0
         replace_selection_with(clip)
@@ -770,7 +1123,6 @@ def main() -> int
       end
       return
     elif ch == 26
-      # Ctrl+Z Undo
       let np = undo.undo(gb)
       if np >= 0
         cur_pos = np
@@ -781,7 +1133,6 @@ def main() -> int
       end
       return
     elif ch == 25
-      # Ctrl+Y Redo
       let np = undo.redo(gb)
       if np >= 0
         cur_pos = np
@@ -792,39 +1143,46 @@ def main() -> int
       end
       return
     elif ch == 19
-      # Ctrl+S Save
       do_save()
       return
     elif ch == 15
-      # Ctrl+O Open
       do_open()
       return
     elif ch == 6
-      # Ctrl+F Focus Find bar
       find_box.focus()
       return
     elif ch == 13
-      # Enter with smart auto-indent
-      let cl = gb.line_at_pos(cur_pos)
-      let line_s = gb.line_text(cl)
-      let indent_len = 0
-      while indent_len < line_s.len() and int(line_s[indent_len]) == 32
-        indent_len += 1
-      end
       let indent = ""
-      if indent_len > 0
-        indent = line_s[0..indent_len]
-      end
-      let trimmed = str.trim(line_s)
-      if is_block_opener(trimmed)
-        indent = indent + "  "
+      if cfg.auto_indent
+        let cl = gb.line_at_pos(cur_pos)
+        let line_s = gb.line_text(cl)
+        let indent_len = 0
+        while indent_len < line_s.len() and (int(line_s[indent_len]) == 32 or int(line_s[indent_len]) == 9)
+          indent_len += 1
+        end
+        if indent_len > 0
+          indent = line_s[0..indent_len]
+        end
+        let trimmed = str.trim(line_s)
+        if is_block_opener(trimmed)
+          indent = indent + cfg.indent_unit()
+        end
       end
       replace_selection_with("\n" + indent)
       ensure_cursor_visible()
       render()
       return
     elif ch == 9
-      replace_selection_with("  ")
+      # Shift+Tab is handled in WM_KEYDOWN; ignore WM_CHAR when Shift is held
+      if gui.is_shift_down()
+        return
+      end
+      let sel = get_sel()
+      if sel.has_sel and gb.line_at_pos(sel.a) < gb.line_at_pos(sel.b)
+        indent_selection()
+      else
+        replace_selection_with(cfg.indent_unit())
+      end
       ensure_cursor_visible()
       render()
       return
@@ -847,6 +1205,10 @@ def main() -> int
       let s = str.raw_sb_to_str(sb)
       str.raw_sb_free(sb)
       replace_selection_with(s)
+      if ch == 100 or ch == 101 or ch == 102
+        # 'd' (end), 'e' (else), 'f' (elif) -> check automatic de-indent
+        maybe_auto_deindent_keyword()
+      end
       ensure_cursor_visible()
       render()
     end
@@ -858,7 +1220,25 @@ def main() -> int
     let ctrl = gui.is_ctrl_down()
     let cl = gb.line_at_pos(cur_pos)
     let cc = gb.col_at_pos(cur_pos)
-    if vk == VK_LEFT
+
+    if vk == VK_TAB and shift
+      deindent_selection_or_line()
+      ensure_cursor_visible()
+      render()
+      return
+    elif ctrl and vk == VK_OEM_PLUS
+      if cfg.font_size < 32
+        cfg.font_size += 2
+        apply_font()
+      end
+      return
+    elif ctrl and vk == VK_OEM_MINUS
+      if cfg.font_size > 10
+        cfg.font_size -= 2
+        apply_font()
+      end
+      return
+    elif vk == VK_LEFT
       if ctrl
         move_cursor(gb.word_left(cur_pos), shift)
       elif cur_pos > 0
@@ -876,11 +1256,15 @@ def main() -> int
       end
     elif vk == VK_UP
       if cl > 0
-        move_cursor(gb.line_col_to_pos(cl - 1, cc), shift)
+        let vcol = syn.visual_col(gb.line_text(cl), cc, cfg.tab_width)
+        let tc = syn.byte_col_from_visual(gb.line_text(cl - 1), vcol, cfg.tab_width)
+        move_cursor(gb.line_col_to_pos(cl - 1, tc), shift)
       end
     elif vk == VK_DOWN
       if cl + 1 < gb.line_count()
-        move_cursor(gb.line_col_to_pos(cl + 1, cc), shift)
+        let vcol = syn.visual_col(gb.line_text(cl), cc, cfg.tab_width)
+        let tc = syn.byte_col_from_visual(gb.line_text(cl + 1), vcol, cfg.tab_width)
+        move_cursor(gb.line_col_to_pos(cl + 1, tc), shift)
       end
     elif vk == VK_HOME
       if ctrl
@@ -955,6 +1339,7 @@ def main() -> int
     scroll_y = 0
     scroll_x = 0
     debug_line = -1
+    ed.focus()
     render()
   end)
   win.on_click(btn_step, fn()
@@ -980,9 +1365,18 @@ def main() -> int
     if not modified
       return true
     end
-    return win.confirm("Unsaved Changes", "You have unsaved edits. Close anyway?")
+    let choice = win.confirm_save("Unsaved Changes", "Do you want to save changes before closing?")
+    if choice == 1
+      do_save()
+      return not modified
+    end
+    if choice == 0
+      return true
+    end
+    return false
   end)
 
+  ed.focus()
   render()
   win.run()
   win.free()

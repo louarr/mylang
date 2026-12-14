@@ -736,6 +736,12 @@ int32_t mylang_gui_poll_event(void* wp) {
           SendMessageW(uw->hwnd, WM_MOUSEWHEEL, msg.wParam, msg.lParam);
           continue;
         }
+        if (uw && uw->kind == GUI_W_CUSTOM && uw->hwnd) {
+          SendMessageW(uw->hwnd, WM_MOUSEWHEEL, msg.wParam, msg.lParam);
+          queued = gui_ev_pop(win);
+          if (queued > 0) return queued;
+          continue;
+        }
         GuiWidget* target_sw = NULL;
         if (uw && uw->kind == GUI_W_SCROLL) {
           target_sw = uw;

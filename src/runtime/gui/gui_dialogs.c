@@ -49,6 +49,58 @@ int32_t mylang_gui_confirm(const char* title, const char* message) {
 }
 
 #ifdef _WIN32
+static HHOOK g_gui_confirm_save_hook = NULL;
+static LRESULT CALLBACK gui_confirm_save_cbt_proc(int code, WPARAM wp,
+                                                  LPARAM lp) {
+  if (code == HCBT_ACTIVATE) {
+    HWND dlg = (HWND)wp;
+    SetDlgItemTextW(dlg, IDYES, L"Save");
+    SetDlgItemTextW(dlg, IDNO, L"Don't Save");
+    SetDlgItemTextW(dlg, IDCANCEL, L"Cancel");
+    if (g_gui_confirm_save_hook) {
+      UnhookWindowsHookEx(g_gui_confirm_save_hook);
+      g_gui_confirm_save_hook = NULL;
+    }
+  }
+  return CallNextHookEx(g_gui_confirm_save_hook, code, wp, lp);
+}
+#endif
+
+/* Returns 1 for Save, 0 for Don't Save, -1 for Cancel. */
+int32_t mylang_gui_window_confirm_save(void* wp, const char* title,
+                                       const char* message) {
+  if (!title) title = "Unsaved Changes";
+  if (!message) message = "Do you want to save your changes?";
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (win && !win->visible) return -1;
+#ifdef _WIN32
+  HWND owner = (win && win->hwnd) ? win->hwnd : NULL;
+  wchar_t* wt = gui_utf8_to_wide(title);
+  wchar_t* wm = gui_utf8_to_wide(message);
+  g_gui_confirm_save_hook = SetWindowsHookExW(
+      WH_CBT, gui_confirm_save_cbt_proc, NULL, GetCurrentThreadId());
+  int res = MessageBoxW(owner, wm, wt, MB_YESNOCANCEL | MB_ICONWARNING);
+  if (g_gui_confirm_save_hook) {
+    UnhookWindowsHookEx(g_gui_confirm_save_hook);
+    g_gui_confirm_save_hook = NULL;
+  }
+  mylang_free(wt);
+  mylang_free(wm);
+  if (res == IDYES) return 1;
+  if (res == IDNO) return 0;
+  return -1;
+#else
+  (void)win;
+  fprintf(stderr, "[confirm_save:%s] %s\n", title, message);
+  return -1;
+#endif
+}
+
+int32_t mylang_gui_confirm_save(const char* title, const char* message) {
+  return mylang_gui_window_confirm_save(NULL, title, message);
+}
+
+#ifdef _WIN32
 static char* gui_file_dialog(HWND owner, int is_save, const char* title,
                              const char* filter_desc, const char* filter_pat) {
   wchar_t buf[4096];

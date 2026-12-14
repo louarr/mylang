@@ -779,3 +779,223 @@ impl UndoStack
     return op.cursor_after
   end
 end
+
+struct EditorTheme
+  name: str
+  bg: str
+  marker_bg: str
+  gutter_bg: str
+  gutter_sep: str
+  gutter_border: str
+  active_line: str
+  selection: str
+  bracket_box: str
+  line_num: str
+  line_num_active: str
+  line_num_bp: str
+  line_num_dbg: str
+  bp_dot: str
+  bp_line_bg: str
+  bm_dot: str
+  dbg_dot: str
+  dbg_line_bg: str
+  sb_bg: str
+  sb_border: str
+  sb_thumb: str
+  sb_thumb_drag: str
+  tok_plain: str
+  tok_keyword: str
+  tok_type: str
+  tok_string: str
+  tok_number: str
+  tok_comment: str
+  tok_builtin: str
+  tok_op: str
+end
+
+impl EditorTheme
+  def token_color(self, kind: int) -> str
+    if kind == TOK_KEYWORD
+      return self.tok_keyword
+    elif kind == TOK_TYPE
+      return self.tok_type
+    elif kind == TOK_STRING
+      return self.tok_string
+    elif kind == TOK_NUMBER
+      return self.tok_number
+    elif kind == TOK_COMMENT
+      return self.tok_comment
+    elif kind == TOK_BUILTIN
+      return self.tok_builtin
+    elif kind == TOK_OP
+      return self.tok_op
+    end
+    return self.tok_plain
+  end
+end
+
+def theme_dark() -> EditorTheme
+  return EditorTheme(
+    "Dark Slate",
+    "#0F172A", "#162032", "#1E293B", "#273549", "#334155",
+    "#1E293B", "#264F78", "#64748B",
+    "#64748B", "#E2E8F0", "#FCA5A5", "#FACC15",
+    "#EF4444", "#2D161E", "#38BDF8", "#FACC15", "#332E14",
+    "#1E293B", "#334155", "#475569", "#94A3B8",
+    "#E2E8F0", "#C084FC", "#38BDF8", "#4ADE80", "#FB923C", "#64748B", "#FACC15", "#94A3B8",
+  )
+end
+
+def theme_light() -> EditorTheme
+  return EditorTheme(
+    "Light",
+    "#FFFFFF", "#F1F5F9", "#F8FAFC", "#E2E8F0", "#CBD5E1",
+    "#F1F5F9", "#BFDBFE", "#94A3B8",
+    "#94A3B8", "#0F172A", "#DC2626", "#CA8A04",
+    "#EF4444", "#FEE2E2", "#0284C7", "#EAB308", "#FEF9C3",
+    "#F1F5F9", "#CBD5E1", "#94A3B8", "#64748B",
+    "#0F172A", "#7C3AED", "#0284C7", "#15803D", "#C2410C", "#64748B", "#B45309", "#475569",
+  )
+end
+
+def theme_monokai() -> EditorTheme
+  return EditorTheme(
+    "Monokai",
+    "#272822", "#22231E", "#2F3129", "#3B3D34", "#49483E",
+    "#3E3D32", "#49483E", "#A6E22E",
+    "#75715E", "#F8F8F2", "#F92672", "#E6DB74",
+    "#F92672", "#3D1E2A", "#66D9EF", "#E6DB74", "#3E3B1E",
+    "#2F3129", "#49483E", "#75715E", "#A59F85",
+    "#F8F8F2", "#F92672", "#66D9EF", "#E6DB74", "#AE81FF", "#75715E", "#A6E22E", "#F8F8F2",
+  )
+end
+
+struct EditorConfig
+  font_family: str
+  font_size: int
+  font_bold: bool
+  tab_width: int
+  use_spaces: bool
+  auto_indent: bool
+  auto_deindent_end: bool
+  show_line_numbers: bool
+  show_markers: bool
+  highlight_current_line: bool
+  highlight_brackets: bool
+end
+
+def editor_config_default() -> EditorConfig
+  return EditorConfig(
+    "Consolas",
+    16,
+    false,
+    2,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+  )
+end
+
+impl EditorConfig
+  def indent_unit(self) -> str
+    if not self.use_spaces
+      return "\t"
+    end
+    let w = self.tab_width
+    if w < 1
+      w = 2
+    end
+    return str.repeat(" ", w)
+  end
+end
+
+def visual_col(line: str, byte_col: int, tab_width: int) -> int
+  let tw = tab_width
+  if tw < 1
+    tw = 2
+  end
+  let n = line.len()
+  let lim = byte_col
+  if lim > n
+    lim = n
+  end
+  let v = 0
+  let i = 0
+  while i < lim
+    if int(line[i]) == 9
+      v += tw - (v % tw)
+    else
+      v += 1
+    end
+    i += 1
+  end
+  return v
+end
+
+def byte_col_from_visual(line: str, target_vcol: int, tab_width: int) -> int
+  let tw = tab_width
+  if tw < 1
+    tw = 2
+  end
+  let n = line.len()
+  let v = 0
+  let i = 0
+  while i < n
+    let step = 1
+    if int(line[i]) == 9
+      step = tw - (v % tw)
+    end
+    if target_vcol < v + (step + 1) / 2
+      return i
+    end
+    v += step
+    i += 1
+  end
+  return n
+end
+
+def expand_tabs_segment(seg: str, start_vcol: int, tab_width: int) -> str
+  let tw = tab_width
+  if tw < 1
+    tw = 2
+  end
+  let n = seg.len()
+  let has_tab = false
+  let i = 0
+  while i < n
+    if int(seg[i]) == 9
+      has_tab = true
+      break
+    end
+    i += 1
+  end
+  if not has_tab
+    return seg
+  end
+  let sb = str.raw_sb_new(n + tw * 2)
+  let v = start_vcol
+  let k = 0
+  while k < n
+    let b = int(seg[k])
+    if b == 9
+      let spaces = tw - (v % tw)
+      let s = 0
+      while s < spaces
+        str.raw_sb_append_byte(sb, u8(32))
+        s += 1
+      end
+      v += spaces
+    else
+      str.raw_sb_append_byte(sb, u8(b))
+      v += 1
+    end
+    k += 1
+  end
+  let out = str.raw_sb_to_str(sb)
+  str.raw_sb_free(sb)
+  return out
+end
