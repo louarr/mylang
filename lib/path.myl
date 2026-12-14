@@ -5,9 +5,17 @@ extern def sep as "mylang_path_sep"() -> str
 extern def exists as "mylang_path_exists"(p: str) -> bool
 extern def is_file as "mylang_path_is_file"(p: str) -> bool
 extern def is_dir as "mylang_path_is_dir"(p: str) -> bool
+extern def is_symlink as "mylang_path_is_symlink"(p: str) -> bool
+extern def size as "mylang_path_size"(p: str) -> i64
+extern def mtime_ms as "mylang_path_mtime_ms"(p: str) -> i64
 extern def mkdir as "mylang_path_mkdir"(p: str) -> bool
 extern def rmdir as "mylang_path_rmdir"(p: str) -> bool
+extern def rm_all as "mylang_path_rm_all"(p: str) -> bool
+extern def raw_resolve as "mylang_path_resolve"(p: str) -> str
+extern def raw_home_dir as "mylang_path_home_dir"() -> str
 extern def raw_cwd as "mylang_os_cwd"() -> ptr
+extern def raw_temp_dir as "mylang_os_temp_dir"() -> ptr
+extern def raw_clock_ms as "mylang_os_clock_ms"() -> i64
 extern def raw_replace as "mylang_str_replace"(s: str, old_s: str, new_s: str) -> str
 extern def raw_dir_open as "mylang_dir_open"(p: str) -> ptr
 extern def raw_dir_count as "mylang_dir_count"(d: ptr) -> int
@@ -22,6 +30,33 @@ const BYTE_A_UP: u8 = 65
 const BYTE_Z_UP: u8 = 90
 const BYTE_A_LO: u8 = 97
 const BYTE_Z_LO: u8 = 122
+const BYTE_TILDE: u8 = 126
+const BYTE_STAR: u8 = 42
+const BYTE_QMARK: u8 = 63
+const BYTE_LBRACK: u8 = 91
+const BYTE_RBRACK: u8 = 93
+const BYTE_BANG: u8 = 33
+const BYTE_CARET: u8 = 94
+const BYTE_DASH: u8 = 45
+
+def ascii_lower_byte(b: u8) -> u8
+  if b >= BYTE_A_UP and b <= BYTE_Z_UP
+    return b + u8(32)
+  end
+  return b
+end
+
+def eq_ci(a: str, b: str) -> bool
+  if len(a) != len(b)
+    return false
+  end
+  for i in 0..len(a)
+    if ascii_lower_byte(a[i]) != ascii_lower_byte(b[i])
+      return false
+    end
+  end
+  return true
+end
 
 def is_ascii_alpha(b: u8) -> bool
   return (b >= BYTE_A_UP and b <= BYTE_Z_UP) or (b >= BYTE_A_LO and b <= BYTE_Z_LO)
@@ -64,12 +99,18 @@ def clean(p: str) -> str
   let norm = to_posix(p)
   let drive = ""
   let idx = 0
+  let is_unc = false
   if has_drive_prefix(norm)
     drive = norm[..2]
     idx = 2
+  elif len(norm) >= 2 and norm[0] == BYTE_SLASH and norm[1] == BYTE_SLASH
+    is_unc = true
+    while idx < len(norm) and norm[idx] == BYTE_SLASH
+      idx += 1
+    end
   end
-  let rooted = false
-  if idx < len(norm) and norm[idx] == BYTE_SLASH
+  let rooted = is_unc
+  if not is_unc and idx < len(norm) and norm[idx] == BYTE_SLASH
     rooted = true
     while idx < len(norm) and norm[idx] == BYTE_SLASH
       idx += 1
@@ -77,6 +118,7 @@ def clean(p: str) -> str
   end
 
   let stack: [str] = []
+  defer stack.free()
   let n = len(norm)
   while idx < n
     let start = idx
@@ -92,7 +134,11 @@ def clean(p: str) -> str
     end
     if part == ".."
       let slen = stack.len()
-      if slen > 0 and stack[slen - 1] != ".."
+      if is_unc
+        if slen > 2
+          let _ignored = stack.pop()
+        end
+      elif slen > 0 and stack[slen - 1] != ".."
         let _ignored = stack.pop()
       elif not rooted
         stack.push("..")
@@ -103,6 +149,9 @@ def clean(p: str) -> str
   end
 
   if stack.len() == 0
+    if is_unc
+      return "//"
+    end
     if rooted
       return drive + "/"
     end
@@ -113,7 +162,9 @@ def clean(p: str) -> str
   end
 
   let out = drive
-  if rooted
+  if is_unc
+    out = "//"
+  elif rooted
     out = out + "/"
   end
   for i in 0..stack.len()
@@ -221,13 +272,16 @@ def stem(p: str) -> str
   return b[..len(b) - len(e)]
 end
 
-def has_ext(p: str, want: str) -> bool
+def has_ext(p: str, want: str, ignore_case: bool = false) -> bool
   if len(want) == 0
     return len(ext(p)) == 0
   end
   let target = want
   if target[0] != BYTE_DOT
     target = "." + target
+  end
+  if ignore_case
+    return eq_ci(ext(p), target)
   end
   return ext(p) == target
 end
@@ -250,6 +304,19 @@ def with_ext(p: str, new_ext: str) -> str
   return join(d, base_no_ext + suffix)
 end
 
+def with_name(p: str, name: str) -> str
+  let d = dirname(p)
+  if d == "."
+    return clean(name)
+  end
+  return join(d, name)
+end
+
+def with_stem(p: str, new_stem: str) -> str
+  let e = ext(p)
+  return with_name(p, new_stem + e)
+end
+
 def split(p: str) -> [str]
   let c = clean(p)
   let out: [str] = []
@@ -262,6 +329,9 @@ def split(p: str) -> [str]
       out.push(c[..2])
       idx = 2
     end
+  elif len(c) >= 2 and c[0] == BYTE_SLASH and c[1] == BYTE_SLASH
+    out.push("//")
+    idx = 2
   elif len(c) >= 1 and c[0] == BYTE_SLASH
     out.push("/")
     idx = 1
@@ -280,6 +350,13 @@ def split(p: str) -> [str]
   return out
 end
 
+def root_eq(a: str, b: str) -> bool
+  if has_drive_prefix(a) and has_drive_prefix(b)
+    return eq_ci(a, b)
+  end
+  return a == b
+end
+
 def relative(base: str, target: str) -> str
   let cb = clean(base)
   let ct = clean(target)
@@ -287,20 +364,30 @@ def relative(base: str, target: str) -> str
     return "."
   end
   let bp = split(cb)
+  defer bp.free()
   let tp = split(ct)
+  defer tp.free()
   let ba = is_abs(cb)
   let ta = is_abs(ct)
   if (ba and not ta) or (not ba and ta)
     return ct
   end
-  if is_abs(cb) and bp.len() > 0 and tp.len() > 0 and bp[0] != tp[0]
+  if ba and bp.len() > 0 and tp.len() > 0 and not root_eq(bp[0], tp[0])
     return ct
   end
   let common = 0
-  while common < bp.len() and common < tp.len() and bp[common] == tp[common]
+  while common < bp.len() and common < tp.len()
+    let eq = bp[common] == tp[common]
+    if common == 0 and ba
+      eq = root_eq(bp[0], tp[0])
+    end
+    if not eq
+      break
+    end
     common += 1
   end
   let out: [str] = []
+  defer out.free()
   for i in common..bp.len()
     if bp[i] != "."
       out.push("..")
@@ -317,6 +404,179 @@ def relative(base: str, target: str) -> str
   return join_all(out)
 end
 
+def is_subpath(p: str, base: str) -> bool
+  let cp = clean(p)
+  let cb = clean(base)
+  let pa = is_abs(cp)
+  let ba = is_abs(cb)
+  if (pa and not ba) or (not pa and ba)
+    return false
+  end
+  let pp = split(cp)
+  defer pp.free()
+  let bp = split(cb)
+  defer bp.free()
+  if bp.len() == 1 and bp[0] == "."
+    return pp.len() == 0 or pp[0] != ".."
+  end
+  if pp.len() < bp.len()
+    return false
+  end
+  for i in 0..bp.len()
+    let eq = pp[i] == bp[i]
+    if i == 0 and pa
+      eq = root_eq(pp[0], bp[0])
+    end
+    if not eq
+      return false
+    end
+  end
+  return true
+end
+
+def common_prefix(paths: [str]) -> str
+  if paths.len() == 0
+    return ""
+  end
+  let first = clean(paths[0])
+  if paths.len() == 1
+    return first
+  end
+  let first_abs = is_abs(first)
+  let acc = split(first)
+  defer acc.free()
+  let limit = acc.len()
+  for k in 1..paths.len()
+    let cur = clean(paths[k])
+    let cur_abs = is_abs(cur)
+    if (cur_abs and not first_abs) or (not cur_abs and first_abs)
+      return ""
+    end
+    let parts = split(cur)
+    defer parts.free()
+    let m = limit
+    if parts.len() < m
+      m = parts.len()
+    end
+    let eq_len = 0
+    while eq_len < m
+      let eq = acc[eq_len] == parts[eq_len]
+      if eq_len == 0 and first_abs
+        eq = root_eq(acc[0], parts[0])
+      end
+      if not eq
+        break
+      end
+      eq_len += 1
+    end
+    limit = eq_len
+    if limit == 0
+      return ""
+    end
+  end
+  if limit == 0
+    return ""
+  end
+  let out = acc[0]
+  for i in 1..limit
+    if out == "/" or out == "//" or (has_drive_prefix(out) and len(out) == 3)
+      out = out + acc[i]
+    else
+      out = out + "/" + acc[i]
+    end
+  end
+  return out
+end
+
+def glob_match_at(pat: str, pi: int, txt: str, ti: int) -> bool
+  let pn = len(pat)
+  let tn = len(txt)
+  if pi == pn
+    return ti == tn
+  end
+  if pat[pi] == BYTE_STAR
+    if pi + 1 < pn and pat[pi + 1] == BYTE_STAR
+      let next_pi = pi + 2
+      while next_pi < pn and pat[next_pi] == BYTE_STAR
+        next_pi += 1
+      end
+      if glob_match_at(pat, next_pi, txt, ti)
+        return true
+      end
+      if next_pi < pn and pat[next_pi] == BYTE_SLASH
+        if glob_match_at(pat, next_pi + 1, txt, ti)
+          return true
+        end
+      end
+      if ti < tn
+        return glob_match_at(pat, pi, txt, ti + 1)
+      end
+      return false
+    end
+    if glob_match_at(pat, pi + 1, txt, ti)
+      return true
+    end
+    if ti < tn and txt[ti] != BYTE_SLASH
+      return glob_match_at(pat, pi, txt, ti + 1)
+    end
+    return false
+  end
+  if ti == tn
+    return false
+  end
+  if pat[pi] == BYTE_QMARK
+    if txt[ti] == BYTE_SLASH
+      return false
+    end
+    return glob_match_at(pat, pi + 1, txt, ti + 1)
+  end
+  if pat[pi] == BYTE_LBRACK
+    if txt[ti] == BYTE_SLASH
+      return false
+    end
+    let j = pi + 1
+    let neg = false
+    if j < pn and (pat[j] == BYTE_BANG or pat[j] == BYTE_CARET)
+      neg = true
+      j += 1
+    end
+    let matched = false
+    let ch = txt[ti]
+    let first = true
+    while j < pn and (first or pat[j] != BYTE_RBRACK)
+      first = false
+      if j + 2 < pn and pat[j + 1] == BYTE_DASH and pat[j + 2] != BYTE_RBRACK
+        if ch >= pat[j] and ch <= pat[j + 2]
+          matched = true
+        end
+        j += 3
+      else
+        if ch == pat[j]
+          matched = true
+        end
+        j += 1
+      end
+    end
+    if j < pn and pat[j] == BYTE_RBRACK
+      if neg
+        matched = not matched
+      end
+      if not matched
+        return false
+      end
+      return glob_match_at(pat, j + 1, txt, ti + 1)
+    end
+  end
+  if pat[pi] == txt[ti]
+    return glob_match_at(pat, pi + 1, txt, ti + 1)
+  end
+  return false
+end
+
+def matches(pattern: str, target: str) -> bool
+  return glob_match_at(to_posix(pattern), 0, to_posix(target), 0)
+end
+
 def abs(p: str) -> str
   if is_abs(p)
     return clean(p)
@@ -328,22 +588,56 @@ def abs(p: str) -> str
   return join(ptr_to_str(cp), p)
 end
 
+def resolve(p: str) -> str
+  let r = raw_resolve(p)
+  if len(r) == 0
+    return abs(p)
+  end
+  return clean(r)
+end
+
+def home_dir() -> str
+  let h = raw_home_dir()
+  if len(h) == 0
+    return ""
+  end
+  return clean(h)
+end
+
+def expand_user(p: str) -> str
+  if len(p) == 0 or p[0] != BYTE_TILDE
+    return p
+  end
+  let h = home_dir()
+  if len(h) == 0
+    return p
+  end
+  if len(p) == 1
+    return h
+  end
+  if p[1] == BYTE_SLASH or p[1] == BYTE_BSLASH
+    return join(h, p[2..])
+  end
+  return p
+end
+
 def mkdir_all(p: str) -> bool
   let c = clean(p)
   if c == "." or c == "/" or is_dir(c)
     return true
   end
   let parts = split(c)
+  defer parts.free()
   let cur = ""
   for i in 0..parts.len()
     if i == 0
       cur = parts[0]
-    elif cur == "/" or (has_drive_prefix(cur) and len(cur) == 3)
+    elif cur == "/" or cur == "//" or (has_drive_prefix(cur) and len(cur) == 3)
       cur = cur + parts[i]
     else
       cur = cur + "/" + parts[i]
     end
-    if cur == "/" or cur == "." or (has_drive_prefix(cur) and len(cur) == 3)
+    if cur == "/" or cur == "//" or cur == "." or (has_drive_prefix(cur) and len(cur) == 3)
       continue
     end
     if not is_dir(cur)
@@ -369,14 +663,258 @@ def list_dir(p: str) -> [str]
   return out
 end
 
+def is_empty_dir(p: str) -> bool
+  if not is_dir(p)
+    return false
+  end
+  let d = raw_dir_open(p)
+  if is_null(d)
+    return false
+  end
+  defer raw_dir_close(d)
+  return raw_dir_count(d) == 0
+end
+
+def list_dir_full(p: str) -> [str]
+  let names = list_dir(p)
+  defer names.free()
+  let out: [str] = []
+  for name in names
+    out.push(join(p, name))
+  end
+  return out
+end
+
+def list_files(p: str) -> [str]
+  let names = list_dir(p)
+  defer names.free()
+  let out: [str] = []
+  for name in names
+    let full = join(p, name)
+    if is_file(full)
+      out.push(full)
+    end
+  end
+  return out
+end
+
+def list_dirs(p: str) -> [str]
+  let names = list_dir(p)
+  defer names.free()
+  let out: [str] = []
+  for name in names
+    let full = join(p, name)
+    if is_dir(full)
+      out.push(full)
+    end
+  end
+  return out
+end
+
 def walk(root: str, on_entry: fn(str, bool) -> void)
   let entries = list_dir(root)
+  defer entries.free()
   for name in entries
     let full = join(root, name)
     let dir_flag = is_dir(full)
     on_entry(full, dir_flag)
-    if dir_flag
+    if dir_flag and not is_symlink(full)
       walk(full, on_entry)
     end
   end
+end
+
+def walk_filter(root: str, on_entry: fn(str, bool) -> bool)
+  let entries = list_dir(root)
+  defer entries.free()
+  for name in entries
+    let full = join(root, name)
+    let dir_flag = is_dir(full)
+    let descend = on_entry(full, dir_flag)
+    if dir_flag and descend and not is_symlink(full)
+      walk_filter(full, on_entry)
+    end
+  end
+end
+
+def glob_walk(root: str, cur: str, pat: str) -> [str]
+  let out: [str] = []
+  let entries = list_dir(cur)
+  defer entries.free()
+  for name in entries
+    let full = join(cur, name)
+    let rel = relative(root, full)
+    if matches(pat, rel)
+      out.push(full)
+    end
+    if is_dir(full) and not is_symlink(full)
+      let sub = glob_walk(root, full, pat)
+      defer sub.free()
+      for item in sub
+        out.push(item)
+      end
+    end
+  end
+  return out
+end
+
+def glob(root: str, pattern: str) -> [str]
+  let croot = clean(root)
+  if not is_dir(croot)
+    let empty: [str] = []
+    return empty
+  end
+  return glob_walk(croot, croot, to_posix(pattern))
+end
+
+def make_temp_dir(prefix: str = "mylang_") -> str
+  let tp = raw_temp_dir()
+  let base = "."
+  if not is_null(tp)
+    base = ptr_to_str(tp)
+  end
+  let ts = raw_clock_ms()
+  for i in 0..1000
+    let cand = join(base, f"{prefix}{ts}_{i}")
+    if not exists(cand)
+      if mkdir(cand)
+        return cand
+      end
+    end
+  end
+  return ""
+end
+
+# ---- Fluent Path Struct Wrapper ----
+
+struct Path
+  raw: str
+end
+
+def of(p: str) -> Path
+  return Path(p)
+end
+
+def Path.to_str(self) -> str
+  return self.raw
+end
+
+def Path.clean(self) -> Path
+  return Path(clean(self.raw))
+end
+
+def Path.to_posix(self) -> Path
+  return Path(to_posix(self.raw))
+end
+
+def Path.to_native(self) -> str
+  return to_native(self.raw)
+end
+
+def Path.join(self, other: str) -> Path
+  return Path(join(self.raw, other))
+end
+
+def Path.parent(self) -> Path
+  return Path(dirname(self.raw))
+end
+
+def Path.basename(self) -> str
+  return basename(self.raw)
+end
+
+def Path.ext(self) -> str
+  return ext(self.raw)
+end
+
+def Path.stem(self) -> str
+  return stem(self.raw)
+end
+
+def Path.has_ext(self, want: str, ignore_case: bool = false) -> bool
+  return has_ext(self.raw, want, ignore_case)
+end
+
+def Path.with_ext(self, new_ext: str) -> Path
+  return Path(with_ext(self.raw, new_ext))
+end
+
+def Path.with_name(self, name: str) -> Path
+  return Path(with_name(self.raw, name))
+end
+
+def Path.with_stem(self, new_stem: str) -> Path
+  return Path(with_stem(self.raw, new_stem))
+end
+
+def Path.is_abs(self) -> bool
+  return is_abs(self.raw)
+end
+
+def Path.abs(self) -> Path
+  return Path(abs(self.raw))
+end
+
+def Path.resolve(self) -> Path
+  return Path(resolve(self.raw))
+end
+
+def Path.relative_to(self, base: str) -> Path
+  return Path(relative(base, self.raw))
+end
+
+def Path.is_subpath_of(self, base: str) -> bool
+  return is_subpath(self.raw, base)
+end
+
+def Path.exists(self) -> bool
+  return exists(self.raw)
+end
+
+def Path.is_file(self) -> bool
+  return is_file(self.raw)
+end
+
+def Path.is_dir(self) -> bool
+  return is_dir(self.raw)
+end
+
+def Path.is_symlink(self) -> bool
+  return is_symlink(self.raw)
+end
+
+def Path.size(self) -> i64
+  return size(self.raw)
+end
+
+def Path.mtime_ms(self) -> i64
+  return mtime_ms(self.raw)
+end
+
+def Path.mkdir(self) -> bool
+  return mkdir(self.raw)
+end
+
+def Path.mkdir_all(self) -> bool
+  return mkdir_all(self.raw)
+end
+
+def Path.rmdir(self) -> bool
+  return rmdir(self.raw)
+end
+
+def Path.rm_all(self) -> bool
+  return rm_all(self.raw)
+end
+
+def Path.list_dir(self) -> [str]
+  return list_dir(self.raw)
+end
+
+def Path.glob(self, pattern: str) -> [str]
+  return glob(self.raw, pattern)
+end
+
+def Path.matches(self, pattern: str) -> bool
+  return matches(pattern, self.raw)
 end

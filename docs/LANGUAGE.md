@@ -558,6 +558,13 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.65.0
+
+- Upgraded **`lib.path`** (`src/runtime/mylang_stdlib.c`, `lib/path.myl`):
+  - **Windows UTF-16 Filesystem Runtime**: Upgraded `exists`, `is_file`, `is_dir`, `mkdir`, `rmdir`, and `list_dir` from ANSI (`_stat`/`FindFirstFileA`) to UTF-16 (`_wstat64`/`_wmkdir`/`_wrmdir`/`FindFirstFileW`) for full Unicode path and >2 GiB file support
+  - **Filesystem Operations & Metadata**: Added `path.rm_all(p)` (recursive removal, safe against symlink loops), `path.resolve(p)`, `path.home_dir()`, `path.expand_user(p)`, `path.is_symlink(p)`, `path.size(p)`, `path.mtime_ms(p)`, `path.is_empty_dir(p)`, `path.list_dir_full(p)`, `path.list_files(p)`, `path.list_dirs(p)`, `path.walk_filter(root, fn(str, bool) -> bool)`, `path.glob(root, pattern)`, and `path.make_temp_dir(prefix: "mylang_")`; guarded `walk()` against symlink recursion and added `defer` cleanup on internal arrays
+  - **Lexical Fixes & Fluent `Path` Wrapper**: Preserved UNC roots (`//server/share`) in `clean()`/`split()`, added case-insensitive drive comparison in `relative()` and `ignore_case: bool = false` on `has_ext()`, added `path.matches(pattern, target)` (`*`, `?`, `[...]`, `**`), `path.with_name`, `path.with_stem`, `path.is_subpath`, `path.common_prefix`, and fluent `path.of(p) -> Path` struct wrapper
+
 ### 0.64.0
 
 - Upgraded **`lib.thread`** (`src/runtime/mylang_thread.c`, `lib/thread.myl`):

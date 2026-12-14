@@ -83,5 +83,63 @@ def main() -> int
     let _r4 = path.rmdir(path.join(root, "nested"))
     let _r5 = path.rmdir(root)
     print(path.exists(root))
+
+    # 7. UNC, case-insensitive drive/ext, with_name/with_stem, is_subpath, common_prefix, match
+    print(path.clean("\\\\server\\share\\a\\..\\b"))
+    print(path.relative("C:/a/b", "c:/a/d"))
+    print(path.has_ext("README.MD", "md", ignore_case: true))
+    print(path.with_name("src/old.c", "new.h"))
+    print(path.with_stem("src/old.c", "fresh"))
+    print(path.is_subpath("/foo/bar", "/foo"))
+    print(path.is_subpath("/foo/bar", "/fo"))
+    print(path.common_prefix(["/a/b/c", "/a/b/d/e", "/a/b"]))
+    print(path.matches("**/*.myl", "src/lib/path.myl"))
+    print(path.matches("**/*.myl", "main.myl"))
+    print(path.matches("a/[bc]?.txt", "a/bx.txt"))
+    print(path.matches("a/*.txt", "a/b/c.txt"))
+
+    # 8. make_temp_dir, UTF-8 filenames, metadata, list_files/dirs, walk_filter, glob, Path wrapper, rm_all, expand_user/resolve
+    let td = path.make_temp_dir("mylang_path_v65_")
+    let empty0 = path.is_empty_dir(td)
+    let skip_dir = path.join(td, "skip_me")
+    let keep_dir = path.join(td, "keep")
+    let _mk1 = path.mkdir_all(skip_dir)
+    let _mk2 = path.mkdir_all(keep_dir)
+    let _wf1 = fs.write_text(path.join(skip_dir, "ignored.myl"), "x")
+    let _wf2 = fs.write_text(path.join(keep_dir, "hello.myl"), "12345")
+    let _wf3 = fs.write_text(path.join(td, "日本語.txt"), "utf8")
+    let empty1 = path.is_empty_dir(td)
+
+    let sz = path.size(path.join(keep_dir, "hello.myl"))
+    let mt_ok = path.mtime_ms(path.join(keep_dir, "hello.myl")) > i64(0)
+    let sym = path.is_symlink(keep_dir)
+    let utf8_ok = path.is_file(path.join(td, "日本語.txt"))
+    let files_top = path.list_files(td)
+    defer files_top.free()
+    let dirs_top = path.list_dirs(td)
+    defer dirs_top.free()
+
+    let seen_wf = [0]
+    defer seen_wf.free()
+    path.walk_filter(td, fn(entry: str, is_d: bool) -> bool
+        if is_d and path.basename(entry) == "skip_me"
+            return false
+        end
+        if not is_d
+            seen_wf[0] = seen_wf[0] + 1
+        end
+        return true
+    end)
+
+    let globs = path.glob(td, "**/*.myl")
+    defer globs.free()
+
+    let po = path.of(td).join("keep").join("hello.myl")
+    let po_ok = po.exists() and po.is_file() and po.with_ext("c").basename() == "hello.c" and po.is_subpath_of(td)
+    let res = path.resolve(td)
+    let eu = path.expand_user("~/docs")
+    let rm_ok = path.rm_all(td)
+    let gone = not path.exists(td)
+    print(f"fs2=e:{empty0},{empty1} sz:{sz} mt:{mt_ok} sym:{sym} u8:{utf8_ok} lf:{files_top.len()} ld:{dirs_top.len()} wf:{seen_wf[0]} gl:{globs.len()} po:{po_ok} res:{path.is_abs(res)} eu:{path.is_abs(eu)} rm:{rm_ok},{gone}")
     return 0
 end

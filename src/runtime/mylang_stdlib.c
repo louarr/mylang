@@ -254,6 +254,29 @@ int32_t mylang_str_parse_float(const char* s, double* out) {
 
 /* ---- Path & directory stdlib helpers ---- */
 
+#ifdef _WIN32
+static wchar_t* mylang_path_utf8_to_wide(const char* s) {
+  if (!s) s = "";
+  int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
+  if (n <= 0) n = 1;
+  wchar_t* w = (wchar_t*)mylang_alloc((size_t)n * sizeof(wchar_t));
+  if (!w) exit(1);
+  if (MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n) <= 0) w[0] = L'\0';
+  return w;
+}
+
+static char* mylang_path_wide_to_utf8(const wchar_t* w) {
+  if (!w) w = L"";
+  int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+  if (n <= 0) n = 1;
+  char* out = (char*)mylang_alloc((size_t)n);
+  if (!out) exit(1);
+  if (WideCharToMultiByte(CP_UTF8, 0, w, -1, out, n, NULL, NULL) <= 0)
+    out[0] = '\0';
+  return out;
+}
+#endif
+
 const char* mylang_path_sep(void) {
 #ifdef _WIN32
   return "\\";
@@ -265,8 +288,11 @@ const char* mylang_path_sep(void) {
 int32_t mylang_path_exists(const char* p) {
   if (!p || !p[0]) return 0;
 #ifdef _WIN32
-  struct _stat st;
-  return _stat(p, &st) == 0 ? 1 : 0;
+  wchar_t* wp = mylang_path_utf8_to_wide(p);
+  struct __stat64 st;
+  int rc = _wstat64(wp, &st);
+  mylang_free(wp);
+  return rc == 0 ? 1 : 0;
 #else
   struct stat st;
   return stat(p, &st) == 0 ? 1 : 0;
@@ -276,8 +302,11 @@ int32_t mylang_path_exists(const char* p) {
 int32_t mylang_path_is_file(const char* p) {
   if (!p || !p[0]) return 0;
 #ifdef _WIN32
-  struct _stat st;
-  if (_stat(p, &st) != 0) return 0;
+  wchar_t* wp = mylang_path_utf8_to_wide(p);
+  struct __stat64 st;
+  int rc = _wstat64(wp, &st);
+  mylang_free(wp);
+  if (rc != 0) return 0;
   return (st.st_mode & _S_IFREG) != 0 ? 1 : 0;
 #else
   struct stat st;
@@ -289,8 +318,11 @@ int32_t mylang_path_is_file(const char* p) {
 int32_t mylang_path_is_dir(const char* p) {
   if (!p || !p[0]) return 0;
 #ifdef _WIN32
-  struct _stat st;
-  if (_stat(p, &st) != 0) return 0;
+  wchar_t* wp = mylang_path_utf8_to_wide(p);
+  struct __stat64 st;
+  int rc = _wstat64(wp, &st);
+  mylang_free(wp);
+  if (rc != 0) return 0;
   return (st.st_mode & _S_IFDIR) != 0 ? 1 : 0;
 #else
   struct stat st;
@@ -299,11 +331,61 @@ int32_t mylang_path_is_dir(const char* p) {
 #endif
 }
 
+int32_t mylang_path_is_symlink(const char* p) {
+  if (!p || !p[0]) return 0;
+#ifdef _WIN32
+  wchar_t* wp = mylang_path_utf8_to_wide(p);
+  DWORD attr = GetFileAttributesW(wp);
+  mylang_free(wp);
+  if (attr == INVALID_FILE_ATTRIBUTES) return 0;
+  return (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ? 1 : 0;
+#else
+  struct stat st;
+  if (lstat(p, &st) != 0) return 0;
+  return S_ISLNK(st.st_mode) ? 1 : 0;
+#endif
+}
+
+int64_t mylang_path_size(const char* p) {
+  if (!p || !p[0]) return -1;
+#ifdef _WIN32
+  wchar_t* wp = mylang_path_utf8_to_wide(p);
+  struct __stat64 st;
+  int rc = _wstat64(wp, &st);
+  mylang_free(wp);
+  if (rc != 0) return -1;
+  return (int64_t)st.st_size;
+#else
+  struct stat st;
+  if (stat(p, &st) != 0) return -1;
+  return (int64_t)st.st_size;
+#endif
+}
+
+int64_t mylang_path_mtime_ms(const char* p) {
+  if (!p || !p[0]) return -1;
+#ifdef _WIN32
+  wchar_t* wp = mylang_path_utf8_to_wide(p);
+  struct __stat64 st;
+  int rc = _wstat64(wp, &st);
+  mylang_free(wp);
+  if (rc != 0) return -1;
+  return (int64_t)st.st_mtime * 1000LL;
+#else
+  struct stat st;
+  if (stat(p, &st) != 0) return -1;
+  return (int64_t)st.st_mtime * 1000LL;
+#endif
+}
+
 int32_t mylang_path_mkdir(const char* p) {
   if (!p || !p[0]) return 0;
   if (mylang_path_is_dir(p)) return 1;
 #ifdef _WIN32
-  return _mkdir(p) == 0 ? 1 : (mylang_path_is_dir(p) ? 1 : 0);
+  wchar_t* wp = mylang_path_utf8_to_wide(p);
+  int rc = _wmkdir(wp);
+  mylang_free(wp);
+  return rc == 0 ? 1 : (mylang_path_is_dir(p) ? 1 : 0);
 #else
   return mkdir(p, 0755) == 0 ? 1 : (mylang_path_is_dir(p) ? 1 : 0);
 #endif
@@ -312,9 +394,165 @@ int32_t mylang_path_mkdir(const char* p) {
 int32_t mylang_path_rmdir(const char* p) {
   if (!p || !p[0]) return 0;
 #ifdef _WIN32
-  return _rmdir(p) == 0 ? 1 : 0;
+  wchar_t* wp = mylang_path_utf8_to_wide(p);
+  int rc = _wrmdir(wp);
+  mylang_free(wp);
+  return rc == 0 ? 1 : 0;
 #else
   return rmdir(p) == 0 ? 1 : 0;
+#endif
+}
+
+char* mylang_path_resolve(const char* p) {
+  if (!p || !p[0]) {
+    char* empty = (char*)mylang_alloc(1);
+    empty[0] = '\0';
+    return empty;
+  }
+#ifdef _WIN32
+  wchar_t* wp = mylang_path_utf8_to_wide(p);
+  wchar_t* full = _wfullpath(NULL, wp, 0);
+  mylang_free(wp);
+  if (!full) {
+    char* empty = (char*)mylang_alloc(1);
+    empty[0] = '\0';
+    return empty;
+  }
+  char* out = mylang_path_wide_to_utf8(full);
+  free(full);
+  for (char* c = out; *c; ++c) {
+    if (*c == '\\') *c = '/';
+  }
+  return out;
+#else
+  char* real = realpath(p, NULL);
+  if (!real) {
+    char* empty = (char*)mylang_alloc(1);
+    empty[0] = '\0';
+    return empty;
+  }
+  size_t n = strlen(real);
+  char* out = (char*)mylang_alloc(n + 1);
+  memcpy(out, real, n + 1);
+  free(real);
+  return out;
+#endif
+}
+
+char* mylang_path_home_dir(void) {
+#ifdef _WIN32
+  const wchar_t* up = _wgetenv(L"USERPROFILE");
+  if (up && up[0]) {
+    char* out = mylang_path_wide_to_utf8(up);
+    for (char* c = out; *c; ++c) {
+      if (*c == '\\') *c = '/';
+    }
+    return out;
+  }
+  const wchar_t* hm = _wgetenv(L"HOME");
+  if (hm && hm[0]) {
+    char* out = mylang_path_wide_to_utf8(hm);
+    for (char* c = out; *c; ++c) {
+      if (*c == '\\') *c = '/';
+    }
+    return out;
+  }
+  char* empty = (char*)mylang_alloc(1);
+  empty[0] = '\0';
+  return empty;
+#else
+  const char* hm = getenv("HOME");
+  if (!hm) hm = "";
+  size_t n = strlen(hm);
+  char* out = (char*)mylang_alloc(n + 1);
+  memcpy(out, hm, n + 1);
+  return out;
+#endif
+}
+
+int32_t mylang_path_rm_all(const char* p) {
+  if (!p || !p[0]) return 0;
+#ifdef _WIN32
+  wchar_t* wp = mylang_path_utf8_to_wide(p);
+  DWORD attr = GetFileAttributesW(wp);
+  if (attr == INVALID_FILE_ATTRIBUTES) {
+    mylang_free(wp);
+    return 1;
+  }
+  if ((attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+    int ok = (attr & FILE_ATTRIBUTE_DIRECTORY) ? (_wrmdir(wp) == 0)
+                                               : (DeleteFileW(wp) != 0);
+    mylang_free(wp);
+    return ok ? 1 : 0;
+  }
+  if ((attr & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+    if (attr & FILE_ATTRIBUTE_READONLY) {
+      SetFileAttributesW(wp, attr & ~(DWORD)FILE_ATTRIBUTE_READONLY);
+    }
+    int ok = DeleteFileW(wp) != 0;
+    mylang_free(wp);
+    return ok ? 1 : 0;
+  }
+  size_t wlen = wcslen(wp);
+  wchar_t* pat = (wchar_t*)mylang_alloc((wlen + 3) * sizeof(wchar_t));
+  memcpy(pat, wp, wlen * sizeof(wchar_t));
+  if (wlen > 0 && wp[wlen - 1] != L'/' && wp[wlen - 1] != L'\\') {
+    pat[wlen] = L'\\';
+    pat[wlen + 1] = L'*';
+    pat[wlen + 2] = L'\0';
+  } else {
+    pat[wlen] = L'*';
+    pat[wlen + 1] = L'\0';
+  }
+  WIN32_FIND_DATAW ffd;
+  HANDLE h = FindFirstFileW(pat, &ffd);
+  mylang_free(pat);
+  int32_t ok = 1;
+  if (h != INVALID_HANDLE_VALUE) {
+    do {
+      if (wcscmp(ffd.cFileName, L".") == 0 || wcscmp(ffd.cFileName, L"..") == 0)
+        continue;
+      char* child_name = mylang_path_wide_to_utf8(ffd.cFileName);
+      size_t plen = strlen(p);
+      size_t clen = strlen(child_name);
+      char* full = (char*)mylang_alloc(plen + clen + 2);
+      memcpy(full, p, plen);
+      full[plen] = '/';
+      memcpy(full + plen + 1, child_name, clen + 1);
+      mylang_free(child_name);
+      if (!mylang_path_rm_all(full)) ok = 0;
+      mylang_free(full);
+    } while (FindNextFileW(h, &ffd));
+    FindClose(h);
+  }
+  if (_wrmdir(wp) != 0) ok = 0;
+  mylang_free(wp);
+  return ok;
+#else
+  struct stat st;
+  if (lstat(p, &st) != 0) return 1;
+  if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) {
+    return unlink(p) == 0 ? 1 : 0;
+  }
+  DIR* d = opendir(p);
+  if (!d) return 0;
+  int32_t ok = 1;
+  struct dirent* ent;
+  size_t plen = strlen(p);
+  while ((ent = readdir(d)) != NULL) {
+    if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
+      continue;
+    size_t clen = strlen(ent->d_name);
+    char* full = (char*)mylang_alloc(plen + clen + 2);
+    memcpy(full, p, plen);
+    full[plen] = '/';
+    memcpy(full + plen + 1, ent->d_name, clen + 1);
+    if (!mylang_path_rm_all(full)) ok = 0;
+    mylang_free(full);
+  }
+  closedir(d);
+  if (rmdir(p) != 0) ok = 0;
+  return ok;
 #endif
 }
 
@@ -351,33 +589,33 @@ void* mylang_dir_open(const char* p) {
   MylangDirList* dl = (MylangDirList*)mylang_calloc(1, sizeof(MylangDirList));
   if (!dl) return NULL;
 #ifdef _WIN32
-  size_t plen = strlen(p);
-  char* pat = (char*)mylang_alloc(plen + 3);
-  if (!pat) {
-    mylang_free(dl);
-    return NULL;
-  }
-  memcpy(pat, p, plen);
-  if (plen > 0 && p[plen - 1] != '/' && p[plen - 1] != '\\') {
-    pat[plen] = '\\';
-    pat[plen + 1] = '*';
-    pat[plen + 2] = '\0';
+  wchar_t* wp = mylang_path_utf8_to_wide(p);
+  size_t wlen = wcslen(wp);
+  wchar_t* pat = (wchar_t*)mylang_alloc((wlen + 3) * sizeof(wchar_t));
+  memcpy(pat, wp, wlen * sizeof(wchar_t));
+  mylang_free(wp);
+  if (wlen > 0 && pat[wlen - 1] != L'/' && pat[wlen - 1] != L'\\') {
+    pat[wlen] = L'\\';
+    pat[wlen + 1] = L'*';
+    pat[wlen + 2] = L'\0';
   } else {
-    pat[plen] = '*';
-    pat[plen + 1] = '\0';
+    pat[wlen] = L'*';
+    pat[wlen + 1] = L'\0';
   }
-  WIN32_FIND_DATAA ffd;
-  HANDLE h = FindFirstFileA(pat, &ffd);
+  WIN32_FIND_DATAW ffd;
+  HANDLE h = FindFirstFileW(pat, &ffd);
   mylang_free(pat);
   if (h == INVALID_HANDLE_VALUE) {
     mylang_free(dl);
     return NULL;
   }
   do {
-    if (strcmp(ffd.cFileName, ".") == 0 || strcmp(ffd.cFileName, "..") == 0)
+    if (wcscmp(ffd.cFileName, L".") == 0 || wcscmp(ffd.cFileName, L"..") == 0)
       continue;
-    mylang_dir_push(dl, ffd.cFileName);
-  } while (FindNextFileA(h, &ffd));
+    char* utf8 = mylang_path_wide_to_utf8(ffd.cFileName);
+    mylang_dir_push(dl, utf8);
+    mylang_free(utf8);
+  } while (FindNextFileW(h, &ffd));
   FindClose(h);
 #else
   DIR* d = opendir(p);
