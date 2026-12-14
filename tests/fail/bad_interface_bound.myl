@@ -1,0 +1,11 @@
+interface Printable
+    def show(self) -> str
+end
+
+def render[T: Printable](x: T) -> str
+    return x.show()
+end
+
+def main()
+    print(render[int](42))
+end

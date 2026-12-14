@@ -122,6 +122,7 @@ mylang_golden(html_demo tests/golden/html_demo.myl tests/golden/html_demo.out)
 mylang_golden(soup_demo tests/golden/soup_demo.myl tests/golden/soup_demo.out)
 mylang_golden(zip_demo tests/golden/zip_demo.myl tests/golden/zip_demo.out)
 mylang_golden(ffi_v74_demo tests/golden/ffi_v74_demo.myl tests/golden/ffi_v74_demo.out)
+mylang_golden(v77_ergonomics_demo tests/golden/v77_ergonomics_demo.myl tests/golden/v77_ergonomics_demo.out)
 if(WIN32)
   mylang_golden(ffi_kernel32 tests/golden/ffi_kernel32.myl tests/golden/ffi_kernel32.out)
   mylang_golden(ffi_win32_window tests/golden/ffi_win32_window.myl tests/golden/ffi_win32_window.out)
@@ -251,6 +252,29 @@ add_test(
   COMMAND ${MYLANG_EXPECT_FAIL_CARET}
           $<TARGET_FILE:mylangc>
           ${CMAKE_SOURCE_DIR}/tests/fail/bad_default_order.myl
+)
+add_test(
+  NAME compile_fail_mut_non_lval
+  COMMAND ${MYLANG_EXPECT_FAIL}
+          $<TARGET_FILE:mylangc>
+          ${CMAKE_SOURCE_DIR}/tests/fail/bad_mut_non_lval.myl
+)
+add_test(
+  NAME compile_fail_interface_bound
+  COMMAND ${MYLANG_EXPECT_FAIL}
+          $<TARGET_FILE:mylangc>
+          ${CMAKE_SOURCE_DIR}/tests/fail/bad_interface_bound.myl
+)
+add_test(
+  NAME compile_fail_selective_import
+  COMMAND ${MYLANG_EXPECT_FAIL}
+          $<TARGET_FILE:mylangc>
+          ${CMAKE_SOURCE_DIR}/tests/fail/bad_selective_import.myl
+)
+add_test(
+  NAME run_with_args
+  COMMAND $<TARGET_FILE:mylangc> run ${CMAKE_SOURCE_DIR}/examples/help_viewer.myl
+          -- --headless --dir ${CMAKE_SOURCE_DIR}/docs/help --topic gui
 )
 
 add_test(

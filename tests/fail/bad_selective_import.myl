@@ -1,0 +1,5 @@
+from lib.path import does_not_exist
+
+def main()
+    print(1)
+end

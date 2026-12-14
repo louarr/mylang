@@ -147,6 +147,7 @@ class Infer {
       for (auto& p : t->params) out->params.push_back(resolve(p));
       out->param_names = t->param_names;
       out->param_defaults = t->param_defaults;
+      out->param_mut = t->param_mut;
       out->def_mod_prefix = t->def_mod_prefix;
       out->ret = resolve(t->ret);
       out->is_variadic = t->is_variadic;
@@ -1558,7 +1559,7 @@ class Infer {
           const std::string& m = fg->field;
           if (bt->kind == TypeKind::Array) {
             if (m == "len" || m == "cap" || m == "push" || m == "pop" ||
-                m == "free")
+                m == "clear" || m == "free")
               reject_named("builtin method '." + m + "'");
             if (m == "len" || m == "cap") {
               if (!c->args.empty())
@@ -1585,15 +1586,15 @@ class Infer {
                 type_error(c->line, ".pop() expects no arguments");
               return resolve(bt->elem);
             }
-            if (m == "free") {
+            if (m == "clear" || m == "free") {
               if (!c->args.empty())
-                type_error(c->line, ".free() expects no arguments");
+                type_error(c->line, "." + m + "() expects no arguments");
               return Type::make(TypeKind::Void);
             }
           }
           if (bt->kind == TypeKind::Map) {
             if (m == "len" || m == "has" || m == "del" || m == "get" ||
-                m == "keys" || m == "values" || m == "free")
+                m == "keys" || m == "values" || m == "clear" || m == "free")
               reject_named("builtin method '." + m + "'");
             if (m == "len") {
               if (!c->args.empty())
@@ -1654,9 +1655,9 @@ class Infer {
               arr->elem = resolve(bt->val);
               return arr;
             }
-            if (m == "free") {
+            if (m == "clear" || m == "free") {
               if (!c->args.empty())
-                type_error(c->line, ".free() expects no arguments");
+                type_error(c->line, "." + m + "() expects no arguments");
               return Type::make(TypeKind::Void);
             }
           }
@@ -1679,8 +1680,30 @@ class Infer {
                             ft->def_mod_prefix, 1, "method '" + mkey + "'");
               if (ft->params.size() != c->args.size() + 1)
                 type_error(c->line, "wrong arity calling method '" + mkey + "'");
+              auto is_mut_lval = [&](const Expr* ex) {
+                if (auto* nm = dynamic_cast<const Name*>(ex))
+                  return const_types.count(nm->id) == 0 &&
+                         (cur_mod_prefix.empty() ||
+                          const_types.count(cur_mod_prefix + nm->id) == 0);
+                return dynamic_cast<const FieldGet*>(ex) != nullptr ||
+                       dynamic_cast<const Index*>(ex) != nullptr;
+              };
+              if (!ft->param_mut.empty() && ft->param_mut[0] &&
+                  !is_mut_lval(fg->base.get()))
+                type_error(c->line,
+                           "method '" + mkey +
+                               "' requires a mutable receiver variable or field");
               unify(bt, ft->params[0], c->line);
               for (size_t i = 0; i < c->args.size(); ++i) {
+                if (i + 1 < ft->param_mut.size() && ft->param_mut[i + 1] &&
+                    !is_mut_lval(c->args[i].get()))
+                  type_error(c->line,
+                             "mut parameter '" +
+                                 (i + 1 < ft->param_names.size()
+                                      ? ft->param_names[i + 1]
+                                      : std::to_string(i + 1)) +
+                                 "' of method '" + mkey +
+                                 "' requires a variable, field, or index");
                 auto pt = resolve(ft->params[i + 1]);
                 TypePtr at;
                 if (auto* lam = dynamic_cast<Lambda*>(c->args[i].get());
@@ -1778,7 +1801,23 @@ class Infer {
                     "'" + qname + "'");
       if (ft->params.size() != c->args.size())
         type_error(c->line, "wrong arity calling '" + qname + "'");
+      auto is_mut_lval_fn = [&](const Expr* ex) {
+        if (auto* nm = dynamic_cast<const Name*>(ex))
+          return const_types.count(nm->id) == 0 &&
+                 (cur_mod_prefix.empty() ||
+                  const_types.count(cur_mod_prefix + nm->id) == 0);
+        return dynamic_cast<const FieldGet*>(ex) != nullptr ||
+               dynamic_cast<const Index*>(ex) != nullptr;
+      };
       for (size_t i = 0; i < c->args.size(); ++i) {
+        if (i < ft->param_mut.size() && ft->param_mut[i] &&
+            !is_mut_lval_fn(c->args[i].get()))
+          type_error(c->line,
+                     "mut parameter '" +
+                         (i < ft->param_names.size() ? ft->param_names[i]
+                                                     : std::to_string(i + 1)) +
+                         "' of '" + qname +
+                         "' requires a variable, field, or index");
         auto pt = resolve(ft->params[i]);
         TypePtr at;
         if (auto* lam = dynamic_cast<Lambda*>(c->args[i].get());
@@ -2469,6 +2508,7 @@ TypedProgram typecheck(Program& program) {
         ft->params.push_back(infer.fresh());
       ft->param_names.push_back(pd.name);
       ft->param_defaults.push_back(pd.default_val.get());
+      ft->param_mut.push_back(pd.is_mut);
     }
     if (fn.ret_ann)
       ft->ret = infer.resolve_ann(fn.ret_ann.get(), fn.line);

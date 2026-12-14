@@ -13,7 +13,7 @@ static void usage() {
       << "mylangc — mylang compiler (C++)\n"
       << "  mylangc build <input.myl> -o <out.exe> [--emit-ir <out.ll>] [--gui]\n"
       << "  mylangc ir <input.myl> [-o <out.ll>]\n"
-      << "  mylangc run <input.myl>\n"
+      << "  mylangc run <input.myl> [-- args...]\n"
       << "  mylangc check <input.myl>\n";
 }
 
@@ -98,11 +98,16 @@ int main(int argc, char** argv) {
       return 0;
     }
     if (args[0] == "run") {
-      if (args.size() != 2) {
+      if (args.size() < 2) {
         usage();
         return 1;
       }
-      return run_program_file(need_input(1));
+      std::vector<std::string> prog_args;
+      if (args.size() > 2) {
+        size_t start = (args[2] == "--") ? 3 : 2;
+        for (size_t i = start; i < args.size(); ++i) prog_args.push_back(args[i]);
+      }
+      return run_program_file(need_input(1), prog_args);
     }
     usage();
     return 1;

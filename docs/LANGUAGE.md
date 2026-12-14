@@ -76,7 +76,7 @@ Spaces and tabs separate tokens. Newlines are significant as statement separator
 
 ## 3. Program structure
 
-A program is a sequence of **top-level** `import`, `link`, `const`, `extern`, `struct`, `enum`, and `def` declarations (any order). There is no top-level executable code outside functions.
+A program is a sequence of **top-level** `import`, `from ... import`, `link`, `const`, `extern`, `struct`, `enum`, `interface`, and `def` declarations (any order). There is no top-level executable code outside functions.
 
 Top-level `const` declares an immutable compile-time constant (`int`, `u8`, `usize`, `float`, `bool`, or `str`) from a constant expression (literals, unary/binary ops, and earlier constants, including qualified `mod.CONST`):
 
@@ -92,14 +92,18 @@ const ALL = FLAG_A | FLAG_B
 import math
 import "lib/helpers.myl"
 import lib.math
+import lib.str as s
+from lib.path import join, dirname as dir_of
 ```
 
 - `import math` loads `math.myl` from the **same directory** as the file being compiled (flat merge)
 - `import "path"` loads a path relative to that directory (`.myl` appended if missing); paths are **not** dotted-to-slash rewritten
-- `import lib.math` loads `lib/math.myl` and exposes that file’s `def` / `struct` names under the **last** path segment as a qualifier (`math.square`, `math.Point`, …)
+- `import lib.math` loads `lib/math.myl` and exposes that file’s `def` / `struct` / `enum` / `interface` / `const` names under the **last** path segment as a qualifier (`math.square`, `math.Point`, …)
+- **Aliased imports**: `import lib.str as s` (or `import "path.myl" as p`) binds a file-scoped alias for the module qualifier without reloading or duplicating the module
+- **Selective imports**: `from lib.path import join, basename as base_name` (optional parenthesized multiline list `( ... )`) imports only the named symbols into the importing file's scope while keeping the module's internal helpers qualified; missing symbols are rejected at compile time
 - Flat imports merge symbols into the global program scope
 - Imported files are processed first (depth-first)
-- Duplicate `struct` / `def` names across files are an error
+- Duplicate `struct` / `enum` / `interface` / `def` names across files are an error
 - Import cycles are rejected
 
 ### 3.2 Native libraries (FFI)
@@ -493,11 +497,12 @@ def add(a, b)
 end
 ```
 
-- Parameters are positional only
+- Positional and named arguments, plus optional trailing default values (`def f(a: int, b: int = 1)`)
+- **`mut` reference parameters & `mut self` methods**: Prefix any parameter with contextual `mut` (`def bump(mut x: int)`, `def Counter.inc(mut self, n: int)`) to pass a caller variable, field, or array element by mutable reference (`ptr`) and mutate it in place (including `self.val += n` and `xs.push(...)`). Passing a non-lvalue or `const` to a `mut` parameter is a compile-time error.
 - Trailing commas allowed in parameter lists
 - Recursion is allowed
-- Nested function definitions are **not** supported
-- Closures are **not** supported
+- First-class lambdas and closures (`fn(x: int) => x + 1` or multiline `fn(...) -> R ... end`). Local variables captured by a closure and mutated (inside any closure or in the enclosing scope) are automatically heap-boxed so closures and the enclosing scope share mutable state transparently.
+- **Compile-time `interface` constraints**: Declare lightweight interfaces (`interface Printable ... end`) with method signatures (supporting `self`, `mut self`, and `Self`) and constrain generic type parameters (`def f[T: Printable + Measurable](x: T)`, `struct Box[T: Printable]`). Bounds are verified at monomorphization time with zero runtime overhead.
 
 ---
 
@@ -532,12 +537,12 @@ end
 ```text
 mylangc build <file.myl> -o <out.exe> [--emit-ir <out.ll>]
 mylangc ir <file.myl> [-o <out.ll>]
-mylangc run <file.myl>
+mylangc run <file.myl> [-- args...]
 mylangc check <file.myl>
 ```
 
 - `build` / `ir`: compile the entry file and its import graph  
-- `run`: compile to a temp executable, execute it, and propagate the process exit code (program stdout/stderr pass through)
+- `run`: compile to a temp executable, forward any arguments after `--` (or trailing program arguments) to `sys.args()`, execute it, and propagate the process exit code (program stdout/stderr pass through)
 - `check`: parse, resolve imports, and typecheck only (prints `ok` on success)
 
 Pipeline: lex → parse → (resolve imports) → monomorphize → typecheck/infer → emit LLVM IR → LLVM verify → `clang -O2` link.
@@ -555,9 +560,8 @@ Environment:
 
 Not implemented (document when added):
 
-- Selective imports (import only some symbols from a module)
 - Classes / inheritance
-- Traits / interfaces / dynamic dispatch (compile-time monomorphized generics are supported)
+- Runtime dynamic dispatch / vtables (compile-time monomorphized generics with `interface` bounds are supported)
 - Sets
 - Exceptions
 - Package manager
@@ -565,6 +569,24 @@ Not implemented (document when added):
 ---
 
 ## 13. Changelog
+
+### 0.77.0
+
+- **`mylangc run` argument forwarding**: `mylangc run <file.myl> [-- args...]` forwards trailing arguments directly to the compiled program (`sys.args()`), with proper Windows/POSIX quoting and exit-code propagation.
+- **Postfix, parser & collection ergonomics**:
+  - Multiline `.method()` chaining (`expr\n  .method()`).
+  - Augmented field/index assignment (`self.val += n`, `arr[i] += 1`, etc.).
+  - Indexed array method calls (`grid[0].push(...)`, `grid[0].len()`, `grid[0].pop()`, `grid[0].clear()`, `grid[0].free()`) with nested `[[T]]` element-type propagation.
+  - Built-in `.clear()` on arrays (`[T]`) and dicts (`{K: V}`).
+- **Aliased & selective imports**:
+  - `import lib.str as s` (and `import "file.myl" as alias`) for file-scoped module aliases.
+  - `from lib.path import join, basename as base_name` (including parenthesized multiline lists) with compile-time missing-symbol validation and zero global namespace pollution.
+- **`mut` reference parameters & `mut self` methods**:
+  - Contextual `mut` modifier on function and method parameters (`def bump(mut x: int)`, `def Counter.inc(mut self, n: int)`) passed by pointer for in-place mutation, with compile-time lvalue checking.
+- **Shared mutable closure captures**:
+  - Local variables captured by closures and mutated (in any closure or enclosing scope) are automatically heap-boxed so closures and enclosing scopes share mutable state seamlessly (scalars, structs, arrays) without manual wrapper boxes.
+- **Lightweight `interface` constraints for generics**:
+  - Contextual `interface Name ... end` declarations and generic bounds (`def f[T: Printable + Measurable](x: T)`, `struct Box[T: Printable]`) checked at monomorphization time (including builtin `.len()`/`.clear()` methods).
 
 ### 0.76.0
 

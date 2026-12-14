@@ -261,10 +261,18 @@ void* mylang_thread_spawn(const void* closure_ptr) {
 #else
   pthread_mutex_init(&t->lock, NULL);
   mylang_cond_init(&t->done_cv);
-  if (pthread_create(&t->tid, NULL, mylang_thread_trampoline, t) != 0) {
+  pthread_t pt;
+  if (pthread_create(&pt, NULL, mylang_thread_trampoline, t) != 0) {
     mylang_thread_destroy(t);
     return NULL;
   }
+  uint64_t pt_id = 0;
+  size_t pt_n = sizeof(pt) < sizeof(pt_id) ? sizeof(pt) : sizeof(pt_id);
+  memcpy(&pt_id, &pt, pt_n);
+  pthread_mutex_lock(&t->lock);
+  t->tid = pt;
+  if (t->thread_id == 0) t->thread_id = (int64_t)pt_id;
+  pthread_mutex_unlock(&t->lock);
 #endif
   return mylang_thread_reg_alloc(t);
 }

@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <set>
 #include <sstream>
 #include <string>
@@ -21,6 +22,7 @@
 #endif
 #include <windows.h>
 #else
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
@@ -84,11 +86,41 @@ static bool clang_is_mingw_target(const std::string& clang_exe) {
          out.find("windows-gnu") != std::string::npos;
 }
 
+static std::string quote_win_arg(const std::string& a) {
+  if (a.empty()) return "\"\"";
+  bool need = false;
+  for (char c : a) {
+    if (c == ' ' || c == '\t' || c == '"') {
+      need = true;
+      break;
+    }
+  }
+  if (!need) return a;
+  std::string out = "\"";
+  size_t bs = 0;
+  for (char c : a) {
+    if (c == '\\') {
+      bs++;
+    } else if (c == '"') {
+      out.append(bs * 2 + 1, '\\');
+      out.push_back('"');
+      bs = 0;
+    } else {
+      out.append(bs, '\\');
+      bs = 0;
+      out.push_back(c);
+    }
+  }
+  out.append(bs * 2, '\\');
+  out.push_back('"');
+  return out;
+}
+
 static int run_process(const std::string& exe,
                        const std::vector<std::string>& args) {
   std::ostringstream cmd;
   cmd << "\"" << exe << "\"";
-  for (const auto& a : args) cmd << " \"" << a << "\"";
+  for (const auto& a : args) cmd << " " << quote_win_arg(a);
   std::string cmdline = cmd.str();
   STARTUPINFOA si{};
   si.cb = sizeof(si);
@@ -107,12 +139,26 @@ static int run_process(const std::string& exe,
   return static_cast<int>(code);
 }
 #else
+static std::string quote_sh_arg(const std::string& a) {
+  std::string out = "'";
+  for (char c : a) {
+    if (c == '\'')
+      out += "'\\''";
+    else
+      out.push_back(c);
+  }
+  out.push_back('\'');
+  return out;
+}
+
 static int run_process(const std::string& exe,
                        const std::vector<std::string>& args) {
   std::ostringstream cmd;
-  cmd << "\"" << exe << "\"";
-  for (const auto& a : args) cmd << " \"" << a << "\"";
-  return std::system(cmd.str().c_str());
+  cmd << quote_sh_arg(exe);
+  for (const auto& a : args) cmd << " " << quote_sh_arg(a);
+  int st = std::system(cmd.str().c_str());
+  if (WIFEXITED(st)) return WEXITSTATUS(st);
+  return st == 0 ? 0 : 1;
 }
 #endif
 
@@ -192,6 +238,17 @@ static void append_program(Program& dst, Program src, const fs::path& from,
     }
     dst.enums.push_back(std::move(copy));
   }
+  for (auto& id : src.interfaces) {
+    InterfaceDef copy = std::move(id);
+    if (copy.source_file.empty()) copy.source_file = from.string();
+    if (!prefix.empty()) copy.name = prefix + "." + copy.name;
+    for (auto& existing : dst.interfaces) {
+      if (existing.name == copy.name)
+        diag::fail(0, 0, "duplicate interface '" + copy.name + "' from " +
+                             from.string());
+    }
+    dst.interfaces.push_back(std::move(copy));
+  }
   for (auto& c : src.consts) {
     ConstDef copy = std::move(c);
     if (copy.source_file.empty()) copy.source_file = from.string();
@@ -228,66 +285,320 @@ static Program parse_file(const fs::path& canon) {
   return parse(text);
 }
 
-static void process_imports(const Program& local, const fs::path& base,
-                            Program& out, std::set<fs::path>& visiting,
-                            std::set<fs::path>& loaded);
+struct ImportLoaderState {
+  std::set<fs::path> visiting;
+  std::map<fs::path, std::string> loaded_mod;  // canon -> canonical prefix ("" if flat)
+  std::map<fs::path, std::set<std::string>> module_exports;
+};
 
-static void load_qualified_module(const fs::path& file, const std::string& spec,
-                                  Program& out, std::set<fs::path>& visiting,
-                                  std::set<fs::path>& loaded) {
+struct ImportRewriter {
+  const std::map<std::string, std::string>& mod_aliases;
+  const std::map<std::string, std::pair<std::string, std::string>>& selective;
+
+  std::string rewrite_type_name(const std::string& name) const {
+    auto dot = name.find('.');
+    if (dot != std::string::npos) {
+      std::string head = name.substr(0, dot);
+      auto it = mod_aliases.find(head);
+      if (it != mod_aliases.end()) return it->second + name.substr(dot);
+      return name;
+    }
+    auto sit = selective.find(name);
+    if (sit != selective.end()) {
+      if (sit->second.first.empty()) return sit->second.second;
+      return sit->second.first + "." + sit->second.second;
+    }
+    return name;
+  }
+
+  void rewrite_type_ann(TypeAnn* t) const {
+    if (!t) return;
+    if (!t->name.empty()) t->name = rewrite_type_name(t->name);
+    for (auto& a : t->type_args) rewrite_type_ann(a.get());
+    rewrite_type_ann(t->elem.get());
+    rewrite_type_ann(t->key.get());
+    rewrite_type_ann(t->val.get());
+    for (auto& p : t->fn_params) rewrite_type_ann(p.get());
+    rewrite_type_ann(t->fn_ret.get());
+  }
+
+  void rewrite_expr(ExprPtr& ep, const std::set<std::string>& shadowed) const {
+    if (!ep) return;
+    Expr* e = ep.get();
+    if (auto* nm = dynamic_cast<Name*>(e)) {
+      if (!shadowed.count(nm->id)) {
+        auto sit = selective.find(nm->id);
+        if (sit != selective.end()) {
+          if (sit->second.first.empty()) {
+            nm->id = sit->second.second;
+          } else {
+            auto fg = std::make_unique<FieldGet>();
+            fg->line = nm->line;
+            auto base = std::make_unique<Name>();
+            base->line = nm->line;
+            base->id = sit->second.first;
+            fg->base = std::move(base);
+            fg->field = sit->second.second;
+            ep = std::move(fg);
+          }
+        }
+      }
+      return;
+    }
+    if (auto* fg = dynamic_cast<FieldGet*>(e)) {
+      if (auto* bnm = dynamic_cast<Name*>(fg->base.get())) {
+        if (!shadowed.count(bnm->id)) {
+          auto ait = mod_aliases.find(bnm->id);
+          if (ait != mod_aliases.end()) {
+            bnm->id = ait->second;
+            return;
+          }
+        }
+      }
+      rewrite_expr(fg->base, shadowed);
+      return;
+    }
+    if (auto* u = dynamic_cast<UnaryOp*>(e)) {
+      rewrite_expr(u->operand, shadowed);
+    } else if (auto* b = dynamic_cast<BinOp*>(e)) {
+      rewrite_expr(b->left, shadowed);
+      rewrite_expr(b->right, shadowed);
+    } else if (auto* c = dynamic_cast<Call*>(e)) {
+      rewrite_expr(c->func, shadowed);
+      for (auto& a : c->args) rewrite_expr(a, shadowed);
+    } else if (auto* ix = dynamic_cast<Index*>(e)) {
+      rewrite_expr(ix->base, shadowed);
+      rewrite_expr(ix->index, shadowed);
+    } else if (auto* sl = dynamic_cast<Slice*>(e)) {
+      rewrite_expr(sl->base, shadowed);
+      rewrite_expr(sl->start, shadowed);
+      rewrite_expr(sl->end_excl, shadowed);
+    } else if (auto* tr = dynamic_cast<TryExpr*>(e)) {
+      rewrite_expr(tr->operand, shadowed);
+    } else if (auto* gi = dynamic_cast<GenericInst*>(e)) {
+      rewrite_expr(gi->base, shadowed);
+      for (auto& ta : gi->type_args) rewrite_type_ann(ta.get());
+    } else if (auto* al = dynamic_cast<ArrayLit*>(e)) {
+      for (auto& el : al->elems) rewrite_expr(el, shadowed);
+    } else if (auto* dl = dynamic_cast<DictLit*>(e)) {
+      for (auto& kv : dl->entries) {
+        rewrite_expr(kv.first, shadowed);
+        rewrite_expr(kv.second, shadowed);
+      }
+    } else if (auto* rng = dynamic_cast<Range*>(e)) {
+      rewrite_expr(rng->start, shadowed);
+      rewrite_expr(rng->end_excl, shadowed);
+    } else if (auto* lam = dynamic_cast<Lambda*>(e)) {
+      std::set<std::string> inner = shadowed;
+      for (auto& p : lam->params) {
+        rewrite_type_ann(p.ann.get());
+        rewrite_expr(p.default_val, inner);
+        inner.insert(p.name);
+      }
+      rewrite_type_ann(lam->ret_ann.get());
+      rewrite_block(lam->body, inner);
+    }
+  }
+
+  void rewrite_block(std::vector<StmtPtr>& stmts,
+                     std::set<std::string> shadowed) const {
+    for (auto& sp : stmts) {
+      if (!sp) continue;
+      Stmt* s = sp.get();
+      if (auto* es = dynamic_cast<ExprStmt*>(s)) {
+        rewrite_expr(es->expr, shadowed);
+      } else if (auto* l = dynamic_cast<Let*>(s)) {
+        rewrite_type_ann(l->ann.get());
+        rewrite_expr(l->value, shadowed);
+        shadowed.insert(l->name);
+      } else if (auto* a = dynamic_cast<Assign*>(s)) {
+        rewrite_expr(a->value, shadowed);
+      } else if (auto* ia = dynamic_cast<IndexAssign*>(s)) {
+        rewrite_expr(ia->base, shadowed);
+        rewrite_expr(ia->index, shadowed);
+        rewrite_expr(ia->value, shadowed);
+      } else if (auto* fa = dynamic_cast<FieldAssign*>(s)) {
+        rewrite_expr(fa->base, shadowed);
+        rewrite_expr(fa->value, shadowed);
+      } else if (auto* aa = dynamic_cast<AugAssign*>(s)) {
+        rewrite_expr(aa->value, shadowed);
+      } else if (auto* r = dynamic_cast<Return*>(s)) {
+        rewrite_expr(r->value, shadowed);
+      } else if (auto* d = dynamic_cast<Defer*>(s)) {
+        std::vector<StmtPtr> one;
+        one.push_back(std::move(d->stmt));
+        rewrite_block(one, shadowed);
+        d->stmt = std::move(one[0]);
+      } else if (auto* iff = dynamic_cast<If*>(s)) {
+        rewrite_expr(iff->cond, shadowed);
+        rewrite_block(iff->then_body, shadowed);
+        for (auto& ef : iff->elifs) {
+          rewrite_expr(ef.first, shadowed);
+          rewrite_block(ef.second, shadowed);
+        }
+        rewrite_block(iff->else_body, shadowed);
+      } else if (auto* w = dynamic_cast<While*>(s)) {
+        rewrite_expr(w->cond, shadowed);
+        rewrite_block(w->body, shadowed);
+      } else if (auto* f = dynamic_cast<For*>(s)) {
+        rewrite_expr(f->iterable, shadowed);
+        auto inner = shadowed;
+        inner.insert(f->var);
+        rewrite_block(f->body, inner);
+      } else if (auto* m = dynamic_cast<Match*>(s)) {
+        rewrite_expr(m->scrutinee, shadowed);
+        for (auto& arm : m->arms) {
+          if (arm.pat.kind == PatternKind::Variant) {
+            arm.pat.enum_name = rewrite_type_name(arm.pat.enum_name);
+            for (auto& ta : arm.pat.enum_type_args) rewrite_type_ann(ta.get());
+          }
+          auto inner = shadowed;
+          for (const auto& b : arm.pat.bindings) inner.insert(b);
+          rewrite_block(arm.body, inner);
+        }
+      }
+    }
+  }
+
+  void rewrite_program(Program& p) const {
+    if (mod_aliases.empty() && selective.empty()) return;
+    std::set<std::string> empty_shadow;
+    for (auto& s : p.structs) {
+      for (auto& bs : s.type_bounds)
+        for (auto& b : bs) b = rewrite_type_name(b);
+      for (auto& f : s.fields) {
+        rewrite_type_ann(f.ann.get());
+        rewrite_expr(f.default_val, empty_shadow);
+      }
+    }
+    for (auto& e : p.enums) {
+      for (auto& bs : e.type_bounds)
+        for (auto& b : bs) b = rewrite_type_name(b);
+      for (auto& v : e.variants) {
+        for (auto& ft : v.fields) rewrite_type_ann(ft.get());
+      }
+    }
+    for (auto& id : p.interfaces) {
+      for (auto& ms : id.methods) {
+        for (auto& pr : ms.params) rewrite_type_ann(pr.ann.get());
+        rewrite_type_ann(ms.ret_ann.get());
+      }
+    }
+    for (auto& c : p.consts) {
+      rewrite_type_ann(c.ann.get());
+      rewrite_expr(c.value, empty_shadow);
+    }
+    for (auto& fn : p.funcs) {
+      for (auto& bs : fn.type_bounds)
+        for (auto& b : bs) b = rewrite_type_name(b);
+      if (!fn.recv_type.empty()) fn.recv_type = rewrite_type_name(fn.recv_type);
+      std::set<std::string> shadowed;
+      for (auto& pr : fn.params) {
+        rewrite_type_ann(pr.ann.get());
+        rewrite_expr(pr.default_val, shadowed);
+        shadowed.insert(pr.name);
+      }
+      rewrite_type_ann(fn.ret_ann.get());
+      rewrite_block(fn.body, shadowed);
+    }
+  }
+};
+
+static std::set<std::string> collect_exports(const Program& p) {
+  std::set<std::string> ex;
+  for (const auto& s : p.structs) ex.insert(s.name);
+  for (const auto& e : p.enums) ex.insert(e.name);
+  for (const auto& id : p.interfaces) ex.insert(id.name);
+  for (const auto& c : p.consts) ex.insert(c.name);
+  for (const auto& f : p.funcs) {
+    if (f.recv_type.empty()) ex.insert(f.name);
+  }
+  return ex;
+}
+
+static void process_imports(Program& local, const fs::path& base,
+                            Program& out, ImportLoaderState& st);
+
+static std::string load_qualified_module(const fs::path& file,
+                                         const std::string& spec,
+                                         bool path_literal, Program& out,
+                                         ImportLoaderState& st) {
   fs::path canon = fs::weakly_canonical(file);
-  if (visiting.count(canon))
+  if (st.visiting.count(canon))
     diag::fail(0, 0, "import cycle involving " + canon.string());
-  if (loaded.count(canon)) return;
-  visiting.insert(canon);
+  auto lit = st.loaded_mod.find(canon);
+  if (lit != st.loaded_mod.end()) return lit->second;
+  st.visiting.insert(canon);
 
   Program local = parse_file(canon);
-  process_imports(local, canon.parent_path(), out, visiting, loaded);
-  visiting.erase(canon);
-  loaded.insert(canon);
-  const std::string mod = module_name_from_spec(spec);
+  st.module_exports[canon] = collect_exports(local);
+  process_imports(local, canon.parent_path(), out, st);
+  st.visiting.erase(canon);
+  const std::string mod =
+      path_literal ? canon.stem().string() : module_name_from_spec(spec);
+  st.loaded_mod[canon] = mod;
   append_program(out, std::move(local), canon, mod);
+  return mod;
 }
 
 static void load_flat(const fs::path& file, Program& out,
-                      std::set<fs::path>& visiting,
-                      std::set<fs::path>& loaded) {
+                      ImportLoaderState& st) {
   fs::path canon = fs::weakly_canonical(file);
-  if (visiting.count(canon))
+  if (st.visiting.count(canon))
     diag::fail(0, 0, "import cycle involving " + canon.string());
-  if (loaded.count(canon)) return;
-  visiting.insert(canon);
+  if (st.loaded_mod.count(canon)) return;
+  st.visiting.insert(canon);
 
   Program local = parse_file(canon);
-  process_imports(local, canon.parent_path(), out, visiting, loaded);
-  visiting.erase(canon);
-  loaded.insert(canon);
+  st.module_exports[canon] = collect_exports(local);
+  process_imports(local, canon.parent_path(), out, st);
+  st.visiting.erase(canon);
+  st.loaded_mod[canon] = "";
   append_program(out, std::move(local), canon);
 }
 
-static void process_imports(const Program& local, const fs::path& base,
-                            Program& out, std::set<fs::path>& visiting,
-                            std::set<fs::path>& loaded) {
+static void process_imports(Program& local, const fs::path& base,
+                            Program& out, ImportLoaderState& st) {
+  std::map<std::string, std::string> mod_aliases;
+  std::map<std::string, std::pair<std::string, std::string>> selective;
   for (const auto& imp : local.imports) {
     fs::path child = resolve_import(base, imp);
-    if (imp.mode == ImportMode::Qualified)
-      load_qualified_module(child, imp.spec, out, visiting, loaded);
-    else
-      load_flat(child, out, visiting, loaded);
+    fs::path canon = fs::weakly_canonical(child);
+    if (imp.mode == ImportMode::Qualified) {
+      std::string mod =
+          load_qualified_module(child, imp.spec, imp.path_literal, out, st);
+      if (!imp.alias.empty() && imp.alias != mod) {
+        mod_aliases[imp.alias] = mod;
+      }
+    } else if (imp.mode == ImportMode::Selective) {
+      std::string mod =
+          load_qualified_module(child, imp.spec, imp.path_literal, out, st);
+      const auto& ex = st.module_exports[canon];
+      for (const auto& item : imp.selective) {
+        if (!ex.count(item.orig)) {
+          diag::fail(0, 0, "module '" + imp.spec + "' has no symbol '" +
+                               item.orig + "'");
+        }
+        std::string local_name = item.alias.empty() ? item.orig : item.alias;
+        selective[local_name] = {mod, item.orig};
+      }
+    } else {
+      load_flat(child, out, st);
+    }
   }
+  ImportRewriter rw{mod_aliases, selective};
+  rw.rewrite_program(local);
 }
 
 static void load_entry(const fs::path& file, Program& out,
-                       std::set<fs::path>& visiting,
-                       std::set<fs::path>& loaded) {
-  load_flat(file, out, visiting, loaded);
+                       ImportLoaderState& st) {
+  load_flat(file, out, st);
 }
 
 Program load_program(const fs::path& entry) {
   Program out;
-  std::set<fs::path> visiting;
-  std::set<fs::path> loaded;
-  load_entry(entry, out, visiting, loaded);
+  ImportLoaderState st;
+  load_entry(entry, out, st);
   return out;
 }
 
@@ -503,7 +814,8 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
                          std::to_string(rc) + ")");
 }
 
-int run_program_file(const fs::path& entry) {
+int run_program_file(const fs::path& entry,
+                     const std::vector<std::string>& prog_args) {
   fs::path tmp_dir = fs::temp_directory_path() / "mylangc";
   fs::create_directories(tmp_dir);
   std::string stem = unique_temp_stem("run");
@@ -513,7 +825,7 @@ int run_program_file(const fs::path& entry) {
   fs::path exe = tmp_dir / stem;
 #endif
   build_executable_from_file(entry, exe, nullptr);
-  int rc = run_process(exe.string(), {});
+  int rc = run_process(exe.string(), prog_args);
   std::error_code ec;
   fs::remove(exe, ec);
   return rc;

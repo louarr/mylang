@@ -1689,6 +1689,24 @@ void mylang_map_values(void* mp, MylangArray* out) {
   out->data = buf;
 }
 
+void mylang_map_clear(void* mp) {
+  MylangMap* m = (MylangMap*)mp;
+  if (!m) return;
+  if (m->key_kind == MYLANG_KEY_STR && m->states && m->keys) {
+    for (int32_t i = 0; i < m->cap; ++i) {
+      if (m->states[i] == 1) {
+        char* dup = NULL;
+        memcpy(&dup, (char*)m->keys + (size_t)i * (size_t)m->key_sz,
+               sizeof(char*));
+        mylang_free(dup);
+      }
+    }
+  }
+  if (m->states && m->cap > 0) memset(m->states, 0, (size_t)m->cap);
+  m->len = 0;
+  m->used = 0;
+}
+
 void mylang_map_free(void* mp) {
   MylangMap* m = (MylangMap*)mp;
   if (!m) return;

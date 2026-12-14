@@ -39,6 +39,7 @@ struct Type {
   std::vector<std::shared_ptr<Type>> params;  // Func
   std::vector<std::string> param_names;       // Func (optional parameter names)
   std::vector<const Expr*> param_defaults;    // Func optional default exprs
+  std::vector<bool> param_mut;                // Func parallel mut-by-ref flags
   std::string def_mod_prefix;                 // Defining module prefix for defaults
   std::shared_ptr<Type> ret;                  // Func
   bool is_variadic = false;                   // Func (extern only)

@@ -1,0 +1,7 @@
+def bump(mut x: int)
+    x += 1
+end
+
+def main()
+    bump(42)
+end

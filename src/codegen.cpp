@@ -110,6 +110,7 @@ struct FnGen {
       locals;  // name -> (llvm_ty, slot_or_value)
   std::unordered_map<std::string, std::string> array_elem;  // var -> elem llvm ty
   std::unordered_map<std::string, TypePtr> local_types;     // var -> semantic TypePtr (for maps/arrays)
+  std::unordered_set<std::string> boxed_vars;               // captured + mutated locals (heap-boxed)
   int tmp = 0;
   int lab = 0;
   std::vector<std::string> lines;
@@ -193,6 +194,7 @@ class ModuleGen {
     out << "declare void @mylang_init_args(i32, ptr)\n";
     out << "declare ptr @mylang_alloc(i64)\n";
     out << "declare void @mylang_arr_free(ptr)\n";
+    out << "declare void @mylang_map_clear(ptr)\n";
     out << "declare void @mylang_map_free(ptr)\n";
     out << "declare ptr @mylang_dlopen(ptr)\n";
     out << "declare ptr @mylang_dlsym(ptr, ptr)\n";
@@ -481,6 +483,180 @@ class ModuleGen {
     return d.str();
   }
 
+  static std::string root_var_name(const Expr* e) {
+    while (e) {
+      if (auto* nm = dynamic_cast<const Name*>(e)) return nm->id;
+      if (auto* fg = dynamic_cast<const FieldGet*>(e)) {
+        e = fg->base.get();
+        continue;
+      }
+      if (auto* ix = dynamic_cast<const Index*>(e)) {
+        e = ix->base.get();
+        continue;
+      }
+      break;
+    }
+    return "";
+  }
+
+  void scan_captures_and_mutations(const Expr* e,
+                                   std::unordered_set<std::string>& captured,
+                                   std::unordered_set<std::string>& mutated) const {
+    if (!e) return;
+    if (auto* lam = dynamic_cast<const Lambda*>(e)) {
+      auto it = typed_.lambda_info.find(lam);
+      if (it != typed_.lambda_info.end()) {
+        for (const auto& cap : it->second.captures) captured.insert(cap.first);
+      }
+      for (const auto& st : lam->body)
+        scan_stmt_captures_and_mutations(st.get(), captured, mutated);
+      return;
+    }
+    if (auto* c = dynamic_cast<const Call*>(e)) {
+      if (auto* fg = dynamic_cast<const FieldGet*>(c->func.get())) {
+        if (fg->field == "push" || fg->field == "pop" || fg->field == "clear" ||
+            fg->field == "free") {
+          std::string rv = root_var_name(fg->base.get());
+          if (!rv.empty()) mutated.insert(rv);
+        } else {
+          // Conservatively mark receiver if any method with this name takes mut self
+          for (const auto& [fn_name, fty] : sigs_) {
+            auto dot = fn_name.rfind('.');
+            if (dot != std::string::npos && fn_name.substr(dot + 1) == fg->field &&
+                fty && !fty->param_mut.empty() && fty->param_mut[0]) {
+              std::string rv = root_var_name(fg->base.get());
+              if (!rv.empty()) mutated.insert(rv);
+              break;
+            }
+          }
+          for (const auto& [fn_name, fty] : sigs_) {
+            auto dot = fn_name.rfind('.');
+            if (dot != std::string::npos && fn_name.substr(dot + 1) == fg->field &&
+                fty) {
+              for (size_t i = 0; i < c->args.size(); ++i) {
+                if (i + 1 < fty->param_mut.size() && fty->param_mut[i + 1]) {
+                  std::string rv = root_var_name(c->args[i].get());
+                  if (!rv.empty()) mutated.insert(rv);
+                }
+              }
+            }
+          }
+        }
+      } else if (auto* nm = dynamic_cast<const Name*>(c->func.get())) {
+        auto sit = sigs_.find(nm->id);
+        if (sit != sigs_.end() && sit->second) {
+          for (size_t i = 0; i < c->args.size(); ++i) {
+            if (i < sit->second->param_mut.size() && sit->second->param_mut[i]) {
+              std::string rv = root_var_name(c->args[i].get());
+              if (!rv.empty()) mutated.insert(rv);
+            }
+          }
+        }
+      }
+      scan_captures_and_mutations(c->func.get(), captured, mutated);
+      for (const auto& a : c->args)
+        scan_captures_and_mutations(a.get(), captured, mutated);
+      return;
+    }
+    if (auto* u = dynamic_cast<const UnaryOp*>(e)) {
+      scan_captures_and_mutations(u->operand.get(), captured, mutated);
+    } else if (auto* b = dynamic_cast<const BinOp*>(e)) {
+      scan_captures_and_mutations(b->left.get(), captured, mutated);
+      scan_captures_and_mutations(b->right.get(), captured, mutated);
+    } else if (auto* ix = dynamic_cast<const Index*>(e)) {
+      scan_captures_and_mutations(ix->base.get(), captured, mutated);
+      scan_captures_and_mutations(ix->index.get(), captured, mutated);
+    } else if (auto* sl = dynamic_cast<const Slice*>(e)) {
+      scan_captures_and_mutations(sl->base.get(), captured, mutated);
+      scan_captures_and_mutations(sl->start.get(), captured, mutated);
+      scan_captures_and_mutations(sl->end_excl.get(), captured, mutated);
+    } else if (auto* fg = dynamic_cast<const FieldGet*>(e)) {
+      scan_captures_and_mutations(fg->base.get(), captured, mutated);
+    } else if (auto* tr = dynamic_cast<const TryExpr*>(e)) {
+      scan_captures_and_mutations(tr->operand.get(), captured, mutated);
+    } else if (auto* gi = dynamic_cast<const GenericInst*>(e)) {
+      scan_captures_and_mutations(gi->base.get(), captured, mutated);
+    } else if (auto* al = dynamic_cast<const ArrayLit*>(e)) {
+      for (const auto& el : al->elems)
+        scan_captures_and_mutations(el.get(), captured, mutated);
+    } else if (auto* dl = dynamic_cast<const DictLit*>(e)) {
+      for (const auto& kv : dl->entries) {
+        scan_captures_and_mutations(kv.first.get(), captured, mutated);
+        scan_captures_and_mutations(kv.second.get(), captured, mutated);
+      }
+    } else if (auto* rng = dynamic_cast<const Range*>(e)) {
+      scan_captures_and_mutations(rng->start.get(), captured, mutated);
+      scan_captures_and_mutations(rng->end_excl.get(), captured, mutated);
+    }
+  }
+
+  void scan_stmt_captures_and_mutations(
+      const Stmt* s, std::unordered_set<std::string>& captured,
+      std::unordered_set<std::string>& mutated) const {
+    if (!s) return;
+    if (auto* es = dynamic_cast<const ExprStmt*>(s)) {
+      scan_captures_and_mutations(es->expr.get(), captured, mutated);
+    } else if (auto* l = dynamic_cast<const Let*>(s)) {
+      scan_captures_and_mutations(l->value.get(), captured, mutated);
+    } else if (auto* a = dynamic_cast<const Assign*>(s)) {
+      mutated.insert(a->name);
+      scan_captures_and_mutations(a->value.get(), captured, mutated);
+    } else if (auto* aa = dynamic_cast<const AugAssign*>(s)) {
+      mutated.insert(aa->name);
+      scan_captures_and_mutations(aa->value.get(), captured, mutated);
+    } else if (auto* fa = dynamic_cast<const FieldAssign*>(s)) {
+      std::string rv = root_var_name(fa->base.get());
+      if (!rv.empty()) mutated.insert(rv);
+      scan_captures_and_mutations(fa->base.get(), captured, mutated);
+      scan_captures_and_mutations(fa->value.get(), captured, mutated);
+    } else if (auto* ia = dynamic_cast<const IndexAssign*>(s)) {
+      std::string rv = root_var_name(ia->base.get());
+      if (!rv.empty()) mutated.insert(rv);
+      scan_captures_and_mutations(ia->base.get(), captured, mutated);
+      scan_captures_and_mutations(ia->index.get(), captured, mutated);
+      scan_captures_and_mutations(ia->value.get(), captured, mutated);
+    } else if (auto* r = dynamic_cast<const Return*>(s)) {
+      scan_captures_and_mutations(r->value.get(), captured, mutated);
+    } else if (auto* d = dynamic_cast<const Defer*>(s)) {
+      scan_stmt_captures_and_mutations(d->stmt.get(), captured, mutated);
+    } else if (auto* iff = dynamic_cast<const If*>(s)) {
+      scan_captures_and_mutations(iff->cond.get(), captured, mutated);
+      for (const auto& st : iff->then_body)
+        scan_stmt_captures_and_mutations(st.get(), captured, mutated);
+      for (const auto& ef : iff->elifs) {
+        scan_captures_and_mutations(ef.first.get(), captured, mutated);
+        for (const auto& st : ef.second)
+          scan_stmt_captures_and_mutations(st.get(), captured, mutated);
+      }
+      for (const auto& st : iff->else_body)
+        scan_stmt_captures_and_mutations(st.get(), captured, mutated);
+    } else if (auto* w = dynamic_cast<const While*>(s)) {
+      scan_captures_and_mutations(w->cond.get(), captured, mutated);
+      for (const auto& st : w->body)
+        scan_stmt_captures_and_mutations(st.get(), captured, mutated);
+    } else if (auto* f = dynamic_cast<const For*>(s)) {
+      scan_captures_and_mutations(f->iterable.get(), captured, mutated);
+      for (const auto& st : f->body)
+        scan_stmt_captures_and_mutations(st.get(), captured, mutated);
+    } else if (auto* m = dynamic_cast<const Match*>(s)) {
+      scan_captures_and_mutations(m->scrutinee.get(), captured, mutated);
+      for (const auto& arm : m->arms) {
+        for (const auto& st : arm.body)
+          scan_stmt_captures_and_mutations(st.get(), captured, mutated);
+      }
+    }
+  }
+
+  void compute_boxed_vars(const std::vector<StmtPtr>& body,
+                          std::unordered_set<std::string>& out) const {
+    std::unordered_set<std::string> captured, mutated;
+    for (const auto& st : body)
+      scan_stmt_captures_and_mutations(st.get(), captured, mutated);
+    for (const auto& v : captured) {
+      if (mutated.count(v)) out.insert(v);
+    }
+  }
+
   void emit_function(FunctionDef& fn, TypePtr ft) {
     val_types_.clear();
     array_elem_ty_.clear();
@@ -488,6 +664,7 @@ class ModuleGen {
     cg.name = fn.name;
     cg.ret_type = ft->ret;
     cg.ret_ty = llvm_type(ft->ret);
+    compute_boxed_vars(fn.body, cg.boxed_vars);
 
     std::ostringstream hdr;
     if (fn.name == "main" && fn.params.empty()) {
@@ -502,8 +679,14 @@ class ModuleGen {
         if (i) hdr << ", ";
         std::string pname = fn.params[i].name;
         std::string ty = llvm_type(ft->params[i]);
-        hdr << ty << " %" << pname;
-        cg.locals[pname] = {ty, "%" + pname};
+        if (fn.params[i].is_mut) {
+          std::string slot = "%loc." + pname;
+          hdr << "ptr " << slot;
+          cg.locals[pname] = {ty, slot};
+        } else {
+          hdr << ty << " %" << pname;
+          cg.locals[pname] = {ty, "%" + pname};
+        }
         cg.local_types[pname] = ft->params[i];
         if (ft->params[i]->kind == TypeKind::Array) {
           cg.array_elem[pname] = llvm_type(ft->params[i]->elem);
@@ -512,6 +695,12 @@ class ModuleGen {
       hdr << ") {";
       cg.lines.push_back(hdr.str());
       cg.lines.push_back("fn.entry:");
+      for (size_t i = 0; i < fn.params.size(); ++i) {
+        const std::string& pname = fn.params[i].name;
+        if (!fn.params[i].is_mut && cg.boxed_vars.count(pname)) {
+          ensure_local(cg, pname, llvm_type(ft->params[i]));
+        }
+      }
     }
 
     for (auto& st : fn.body) {
@@ -641,12 +830,21 @@ class ModuleGen {
 
   std::string ensure_local(FnGen& cg, const std::string& name,
                            const std::string& ty) {
+    bool is_boxed = cg.boxed_vars.count(name) != 0;
+    auto alloc_line = [&](const std::string& slot) {
+      if (is_boxed) {
+        int sz = std::max(8, elem_byte_size(ty));
+        return "  " + slot + " = call ptr @mylang_alloc(i64 " +
+               std::to_string(sz) + ")";
+      }
+      return "  " + slot + " = alloca " + ty;
+    };
     auto it = cg.locals.find(name);
     if (it != cg.locals.end()) {
       if (!it->second.second.starts_with("%loc.")) {
-        // promote param to alloca in entry block so it dominates all branches
+        // promote param to slot in entry block so it dominates all branches
         std::string slot = "%loc." + name;
-        std::string init_a = "  " + slot + " = alloca " + ty;
+        std::string init_a = alloc_line(slot);
         std::string init_s =
             "  store " + ty + " " + it->second.second + ", ptr " + slot;
         cg.lines.insert(cg.lines.begin() + 2, {init_a, init_s});
@@ -656,7 +854,7 @@ class ModuleGen {
       return it->second.second;
     }
     std::string slot = "%loc." + name;
-    cg.lines.insert(cg.lines.begin() + 2, "  " + slot + " = alloca " + ty);
+    cg.lines.insert(cg.lines.begin() + 2, alloc_line(slot));
     cg.locals[name] = {ty, slot};
     return slot;
   }
@@ -919,15 +1117,57 @@ class ModuleGen {
     return "";
   }
 
+  TypePtr resolve_expr_type(const FnGen& cg, Expr* e) const {
+    if (!e) return nullptr;
+    if (auto* nm = dynamic_cast<Name*>(e)) {
+      auto it = cg.local_types.find(nm->id);
+      if (it != cg.local_types.end()) return it->second;
+      return nullptr;
+    }
+    if (auto* fg = dynamic_cast<FieldGet*>(e)) {
+      TypePtr bt = resolve_expr_type(cg, fg->base.get());
+      if (bt && bt->kind == TypeKind::Struct) {
+        auto sit = structs_.find(bt->struct_name);
+        if (sit != structs_.end()) {
+          for (size_t i = 0; i < sit->second->field_names.size(); ++i) {
+            if (sit->second->field_names[i] == fg->field)
+              return sit->second->fields[i];
+          }
+        }
+      }
+      for (const auto& [sn, st] : structs_) {
+        (void)sn;
+        for (size_t i = 0; i < st->field_names.size(); ++i) {
+          if (st->field_names[i] == fg->field) return st->fields[i];
+        }
+      }
+      return nullptr;
+    }
+    if (auto* ix = dynamic_cast<Index*>(e)) {
+      TypePtr bt = resolve_expr_type(cg, ix->base.get());
+      if (bt && bt->kind == TypeKind::Array) return bt->elem;
+      if (bt && bt->kind == TypeKind::Map) return bt->val;
+      return nullptr;
+    }
+    return nullptr;
+  }
+
   std::string resolve_array_elem_ty(const FnGen& cg, Expr* arr_expr,
                                     const std::string& arr_val) const {
     if (!arr_val.empty()) {
       auto it = array_elem_ty_.find(arr_val);
       if (it != array_elem_ty_.end() && !it->second.empty()) return it->second;
+      auto vit = val_types_.find(arr_val);
+      if (vit != val_types_.end() && vit->second &&
+          vit->second->kind == TypeKind::Array && vit->second->elem)
+        return llvm_type(vit->second->elem);
     }
     if (auto* nm = dynamic_cast<Name*>(arr_expr)) {
       auto it = cg.array_elem.find(nm->id);
       if (it != cg.array_elem.end() && !it->second.empty()) return it->second;
+    }
+    if (TypePtr et = resolve_expr_type(cg, arr_expr)) {
+      if (et->kind == TypeKind::Array && et->elem) return llvm_type(et->elem);
     }
     if (auto* fg = dynamic_cast<FieldGet*>(arr_expr)) {
       for (const auto& [sn, st] : structs_) {
@@ -1064,6 +1304,16 @@ class ModuleGen {
           cg.local_types[l->name] = at;
       } else if (val_types_.count(val)) {
         cg.local_types[l->name] = val_types_[val];
+      }
+      if (!cg.loops.empty() && cg.boxed_vars.count(l->name)) {
+        int sz = std::max(8, elem_byte_size(ty));
+        std::string slot =
+            "%loc.box." + std::to_string(cg.tmp++) + "." + l->name;
+        cg.lines.push_back("  " + slot + " = call ptr @mylang_alloc(i64 " +
+                           std::to_string(sz) + ")");
+        cg.locals[l->name] = {ty, slot};
+        cg.lines.push_back("  store " + ty + " " + val + ", ptr " + slot);
+        return;
       }
       auto slot = ensure_local(cg, l->name, ty);
       cg.lines.push_back("  store " + ty + " " + val + ", ptr " + slot);
@@ -1800,18 +2050,18 @@ class ModuleGen {
                          ", ptr " + data + ", i32 " + nidx);
       std::string v = cg.fresh();
       cg.lines.push_back("  " + v + " = load " + elem_ty + ", ptr " + ptr);
-      if (elem_ty == "%Closure") {
+      {
         TypePtr arr_t;
         if (val_types_.count(base) && val_types_[base] &&
             val_types_[base]->kind == TypeKind::Array)
           arr_t = val_types_[base];
-        else if (auto* nm = dynamic_cast<Name*>(ix->base.get())) {
-          auto lit = cg.local_types.find(nm->id);
-          if (lit != cg.local_types.end() && lit->second &&
-              lit->second->kind == TypeKind::Array)
-            arr_t = lit->second;
+        else
+          arr_t = resolve_expr_type(cg, ix->base.get());
+        if (arr_t && arr_t->kind == TypeKind::Array && arr_t->elem) {
+          val_types_[v] = arr_t->elem;
+          if (arr_t->elem->kind == TypeKind::Array && arr_t->elem->elem)
+            array_elem_ty_[v] = llvm_type(arr_t->elem->elem);
         }
-        if (arr_t && arr_t->elem) val_types_[v] = arr_t->elem;
       }
       return {elem_ty, v};
     }
@@ -2462,7 +2712,7 @@ class ModuleGen {
   std::pair<std::string, std::string> emit_method_call(
       FnGen& cg, FieldGet* fg, const std::vector<ExprPtr>& call_args) {
     const std::string& m = fg->field;
-    if (m == "push" || m == "pop" || m == "free") {
+    if (m == "push" || m == "pop" || m == "clear" || m == "free") {
       bool is_arr_lval = false;
       if (auto* nm = dynamic_cast<Name*>(fg->base.get())) {
         auto it = cg.locals.find(nm->id);
@@ -2480,8 +2730,27 @@ class ModuleGen {
           }
           if (is_arr_lval) break;
         }
+      } else if (auto* ix = dynamic_cast<Index*>(fg->base.get())) {
+        TypePtr bt = resolve_expr_type(cg, ix->base.get());
+        if (bt && bt->kind == TypeKind::Array && bt->elem &&
+            bt->elem->kind == TypeKind::Array) {
+          is_arr_lval = true;
+        } else if (!bt && resolve_array_elem_ty(cg, ix->base.get(), "") ==
+                              "%Array") {
+          is_arr_lval = true;
+        }
       }
       if (is_arr_lval) {
+        if (m == "clear") {
+          auto [aty, arr_ptr] = emit_lvalue_ptr(cg, fg->base.get());
+          (void)aty;
+          std::string lp = cg.fresh();
+          cg.lines.push_back(
+              "  " + lp + " = getelementptr inbounds %Array, ptr " + arr_ptr +
+              ", i32 0, i32 0");
+          cg.lines.push_back("  store i32 0, ptr " + lp);
+          return {"void", "0"};
+        }
         if (m == "free") {
           auto [aty, arr_ptr] = emit_lvalue_ptr(cg, fg->base.get());
           (void)aty;
@@ -2587,9 +2856,21 @@ class ModuleGen {
       const TypePtr& fty = it->second;
       std::string call_target = llvm_link_name(fq);
       std::ostringstream args;
-      args << bty << " " << bval;
+      if (!fty->param_mut.empty() && fty->param_mut[0]) {
+        auto [lty, lptr] = emit_lvalue_ptr(cg, fg->base.get());
+        (void)lty;
+        args << "ptr " << lptr;
+      } else {
+        args << bty << " " << bval;
+      }
       for (size_t i = 0; i < call_args.size(); ++i) {
         args << ", ";
+        if (i + 1 < fty->param_mut.size() && fty->param_mut[i + 1]) {
+          auto [lty, lptr] = emit_lvalue_ptr(cg, call_args[i].get());
+          (void)lty;
+          args << "ptr " << lptr;
+          continue;
+        }
         auto [ty, v] = emit_expr(cg, call_args[i].get());
         const TypePtr& pt = fty->params[i + 1];
         if (pt->kind == TypeKind::Usize && ty == "i32") {
@@ -2650,6 +2931,10 @@ class ModuleGen {
           cg.lines.push_back("  " + n + " = call i32 @mylang_map_len(ptr " +
                              bval + ")");
           return {"i32", n};
+        }
+        if (m == "clear") {
+          cg.lines.push_back("  call void @mylang_map_clear(ptr " + bval + ")");
+          return {"void", "0"};
         }
         if (m == "free") {
           cg.lines.push_back("  call void @mylang_map_free(ptr " + bval + ")");
@@ -2810,19 +3095,31 @@ class ModuleGen {
     std::string env_ty = "%__env_" + std::to_string(cid);
     std::string env_ptr = "null";
 
+    std::vector<bool> cap_is_boxed(info.captures.size(), false);
     if (!info.captures.empty()) {
       std::ostringstream td;
       td << env_ty << " = type { ";
       int off = 0, max_al = 1;
       for (size_t i = 0; i < info.captures.size(); ++i) {
         if (i) td << ", ";
+        const std::string& cname = info.captures[i].first;
         const TypePtr& ct = info.captures[i].second;
-        td << llvm_type(ct);
-        int al = field_align_bytes(ct);
-        int sz = field_size_bytes(ct);
-        max_al = std::max(max_al, al);
-        off = (off + al - 1) / al * al;
-        off += sz;
+        bool boxed = cg.boxed_vars.count(cname) != 0;
+        cap_is_boxed[i] = boxed;
+        if (boxed) {
+          td << "ptr";
+          int al = 8, sz = 8;
+          max_al = std::max(max_al, al);
+          off = (off + al - 1) / al * al;
+          off += sz;
+        } else {
+          td << llvm_type(ct);
+          int al = field_align_bytes(ct);
+          int sz = field_size_bytes(ct);
+          max_al = std::max(max_al, al);
+          off = (off + al - 1) / al * al;
+          off += sz;
+        }
       }
       off = (off + max_al - 1) / max_al * max_al;
       if (off < 8) off = 8;
@@ -2834,12 +3131,17 @@ class ModuleGen {
                          std::to_string(off) + ")");
       for (size_t i = 0; i < info.captures.size(); ++i) {
         const std::string& cname = info.captures[i].first;
-        auto [cty, cval] = load_var(cg, cname);
         std::string gp = cg.fresh();
         cg.lines.push_back("  " + gp + " = getelementptr inbounds " + env_ty +
                            ", ptr " + env_ptr + ", i32 0, i32 " +
                            std::to_string(i));
-        cg.lines.push_back("  store " + cty + " " + cval + ", ptr " + gp);
+        if (cap_is_boxed[i]) {
+          std::string box_ptr = ensure_local(cg, cname, llvm_type(info.captures[i].second));
+          cg.lines.push_back("  store ptr " + box_ptr + ", ptr " + gp);
+        } else {
+          auto [cty, cval] = load_var(cg, cname);
+          cg.lines.push_back("  store " + cty + " " + cval + ", ptr " + gp);
+        }
       }
     }
 
@@ -2852,6 +3154,7 @@ class ModuleGen {
     icg.name = cg.name;  // preserve module prefix for qualified lookups
     icg.ret_type = ft->ret;
     icg.ret_ty = llvm_type(ft->ret);
+    compute_boxed_vars(lam->body, icg.boxed_vars);
     std::ostringstream hdr;
     hdr << "define " << icg.ret_ty << " " << fn_sym << "(ptr %__env";
     for (size_t i = 0; i < lam->params.size(); ++i) {
@@ -2866,14 +3169,28 @@ class ModuleGen {
     hdr << ") {";
     icg.lines.push_back(hdr.str());
     icg.lines.push_back("fn.entry:");
+    for (size_t i = 0; i < lam->params.size(); ++i) {
+      const std::string& pname = lam->params[i].name;
+      if (icg.boxed_vars.count(pname)) {
+        ensure_local(icg, pname, llvm_type(ft->params[i]));
+      }
+    }
 
     for (size_t i = 0; i < info.captures.size(); ++i) {
       const std::string& cname = info.captures[i].first;
       const TypePtr& ct = info.captures[i].second;
       std::string cty = llvm_type(ct);
       std::string slot = "%loc.cap." + std::to_string(i) + "." + cname;
-      icg.lines.push_back("  " + slot + " = getelementptr inbounds " + env_ty +
-                          ", ptr %__env, i32 0, i32 " + std::to_string(i));
+      if (cap_is_boxed[i]) {
+        std::string gp = icg.fresh();
+        icg.lines.push_back("  " + gp + " = getelementptr inbounds " + env_ty +
+                            ", ptr %__env, i32 0, i32 " + std::to_string(i));
+        icg.lines.push_back("  " + slot + " = load ptr, ptr " + gp);
+        icg.boxed_vars.insert(cname);
+      } else {
+        icg.lines.push_back("  " + slot + " = getelementptr inbounds " + env_ty +
+                            ", ptr %__env, i32 0, i32 " + std::to_string(i));
+      }
       icg.locals[cname] = {cty, slot};
       icg.local_types[cname] = ct;
       if (ct->kind == TypeKind::Array)
@@ -3889,6 +4206,12 @@ class ModuleGen {
     std::ostringstream args;
     for (size_t i = arg_start; i < c->args.size(); ++i) {
       if (i > arg_start) args << ", ";
+      if (!is_extern && i < fty->param_mut.size() && fty->param_mut[i]) {
+        auto [lty, lptr] = emit_lvalue_ptr(cg, c->args[i].get());
+        (void)lty;
+        args << "ptr " << lptr;
+        continue;
+      }
       auto [ty, v] = emit_expr(cg, c->args[i].get());
       if (is_extern) {
         if (i < fty->params.size()) {

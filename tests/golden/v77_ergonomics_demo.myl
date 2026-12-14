@@ -1,0 +1,166 @@
+import lib.str as s
+from lib.path import (
+    join,
+    basename as base_name,
+)
+
+interface Printable
+    def show(self) -> str
+end
+
+interface Measurable
+    def size(self) -> int
+end
+
+interface HasLen
+    def len(self) -> int
+end
+
+struct Counter
+    label: str
+    val: int = 0
+end
+
+def Counter.inc(mut self, n: int)
+    self.val += n
+end
+
+def Counter.inc_twice(mut self, n: int)
+    self.inc(n)
+    self.inc(n)
+end
+
+def Counter.show(self) -> str
+    return f"{self.label}={self.val}"
+end
+
+def Counter.size(self) -> int
+    return self.val
+end
+
+def describe[T: Printable + Measurable](x: T) -> str
+    return f"{x.show()} (size={x.size()})"
+end
+
+def measure_len[T: HasLen](x: T) -> int
+    return x.len()
+end
+
+struct Wrapper[T: Printable]
+    item: T
+end
+
+def Wrapper[T].format(self) -> str
+    return f"[{self.item.show()}]"
+end
+
+def bump(mut x: int, delta: int)
+    x += delta
+end
+
+def append_twice(mut xs: [int], v: int)
+    xs.push(v)
+    xs.push(v)
+end
+
+def make_shared_pair(start: int) -> [fn() -> int]
+    let n = start
+    let inc = fn() -> int
+        n += 1
+        return n
+    end
+    let peek = fn() -> int
+        return n
+    end
+    return [inc, peek]
+end
+
+def main() -> int
+    # 1. Aliased & selective imports
+    let trimmed = s.trim("  hello world  ")
+    print(trimmed)
+    let p = join("alpha", "beta")
+    print(base_name(p))
+
+    # 2. Multiline method chaining
+    let chained_len = s.trim("  abcdefg  ")
+        .len()
+    print(chained_len)
+
+    # 3. Indexed array methods & array/dict .clear()
+    let grid: [[int]] = [[1, 2], [3]]
+    grid[0].push(99)
+    print(grid[0].len())
+    print(grid[0].pop())
+    grid[0].clear()
+    print(grid[0].len())
+    grid[0].free()
+    grid[1].free()
+
+    let d = {"a": 1, "b": 2}
+    print(d.len())
+    d.clear()
+    print(d.len())
+    d["c"] = 3
+    print(d.len())
+    d.free()
+
+    # 4. mut parameters & mut self methods
+    let x = 10
+    bump(x, 5)
+    print(x)
+
+    let nums: [int] = [1]
+    append_twice(nums, 7)
+    print(nums.len())
+    print(nums[2])
+
+    let c = Counter("hits", 1)
+    c.inc(2)
+    c.inc_twice(3)
+    print(c.show())
+
+    # 5. Shared mutable closure captures
+    let total = 0
+    let add_to = fn(v: int) -> void
+        total += v
+    end
+    let read_total = fn() -> int
+        return total
+    end
+    add_to(10)
+    add_to(25)
+    print(read_total())
+    print(total)
+
+    let log_arr: [int] = []
+    let push_log = fn(v: int) -> void
+        log_arr.push(v)
+    end
+    push_log(4)
+    push_log(8)
+    print(log_arr.len())
+    print(log_arr[1])
+
+    let shared_c = Counter("clicks", 0)
+    let click = fn() -> void
+        shared_c.inc(1)
+    end
+    click()
+    click()
+    click()
+    print(shared_c.val)
+
+    let pair = make_shared_pair(100)
+    print(pair[0]())
+    print(pair[0]())
+    print(pair[1]())
+
+    # 6. Interface-constrained generics
+    print(describe[Counter](c))
+    let w = Wrapper[Counter](c)
+    print(w.format())
+    print(measure_len[str]("hello"))
+    print(measure_len[[int]](nums))
+    return 0
+end

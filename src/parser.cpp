@@ -20,6 +20,11 @@ class Parser {
         skip_nl();
         continue;
       }
+      if (check(TokKind::Ident) && cur().value == "from") {
+        p.imports.push_back(parse_from_import_decl());
+        skip_nl();
+        continue;
+      }
       if (check(TokKind::Link)) {
         std::string lk = parse_link();
         if (!lk.empty()) p.links.push_back(std::move(lk));
@@ -30,6 +35,8 @@ class Parser {
         p.structs.push_back(parse_struct());
       else if (check(TokKind::Enum))
         p.enums.push_back(parse_enum());
+      else if (check(TokKind::Ident) && cur().value == "interface")
+        p.interfaces.push_back(parse_interface());
       else if (check(TokKind::Const))
         p.consts.push_back(parse_const());
       else if (check(TokKind::Extern))
@@ -128,6 +135,10 @@ class Parser {
       imp.spec = tokens_[pos_ - 1].value;
       imp.mode = ImportMode::Flat;
       imp.path_literal = true;
+      if (match(TokKind::As)) {
+        imp.alias = expect(TokKind::Ident, "expected alias after 'as'").value;
+        imp.mode = ImportMode::Qualified;
+      }
       return imp;
     }
     std::string first = expect(TokKind::Ident, "expected module name or string path").value;
@@ -139,10 +150,55 @@ class Parser {
         if (!match(TokKind::Dot)) break;
       }
       imp.mode = ImportMode::Qualified;
+      if (match(TokKind::As)) {
+        imp.alias = expect(TokKind::Ident, "expected alias after 'as'").value;
+      }
       return imp;
     }
     imp.spec = first;
     imp.mode = ImportMode::Flat;
+    if (match(TokKind::As)) {
+      imp.alias = expect(TokKind::Ident, "expected alias after 'as'").value;
+      imp.mode = ImportMode::Qualified;
+    }
+    return imp;
+  }
+
+  ImportDecl parse_from_import_decl() {
+    advance();  // consume contextual 'from'
+    ImportDecl imp;
+    imp.mode = ImportMode::Selective;
+    if (match(TokKind::String)) {
+      imp.spec = tokens_[pos_ - 1].value;
+      imp.path_literal = true;
+    } else {
+      imp.spec = expect(TokKind::Ident, "expected module name after 'from'").value;
+      while (match(TokKind::Dot)) {
+        imp.spec += ".";
+        imp.spec += expect(TokKind::Ident, "expected identifier after '.'").value;
+      }
+    }
+    expect(TokKind::Import, "expected 'import' after module path in 'from' import");
+    bool paren = match(TokKind::LParen);
+    if (paren) skip_nl();
+    while (true) {
+      SelectiveItem item;
+      item.orig = expect(TokKind::Ident, "expected symbol name in selective import").value;
+      if (match(TokKind::As)) {
+        item.alias = expect(TokKind::Ident, "expected alias after 'as'").value;
+      }
+      imp.selective.push_back(std::move(item));
+      if (paren) skip_nl();
+      if (!match(TokKind::Comma)) break;
+      if (paren) {
+        skip_nl();
+        if (check(TokKind::RParen)) break;
+      }
+    }
+    if (paren) {
+      skip_nl();
+      expect(TokKind::RParen, "expected ')' after selective import list");
+    }
     return imp;
   }
 
@@ -158,7 +214,8 @@ class Parser {
     return cd;
   }
 
-  std::vector<std::string> parse_type_params() {
+  std::vector<std::string> parse_type_params(
+      std::vector<std::vector<std::string>>* bounds_out = nullptr) {
     expect(TokKind::LBracket, "expected '[' for type parameters");
     std::vector<std::string> params;
     std::set<std::string> seen;
@@ -170,6 +227,21 @@ class Parser {
         diag::fail(tp.line, tp.col,
                    "duplicate type parameter '" + tp.value + "'");
       params.push_back(tp.value);
+      std::vector<std::string> bnds;
+      if (match(TokKind::Colon)) {
+        while (true) {
+          std::string bn =
+              expect(TokKind::Ident, "expected interface name after ':'").value;
+          while (match(TokKind::Dot)) {
+            bn += ".";
+            bn += expect(TokKind::Ident, "expected interface name after '.'")
+                      .value;
+          }
+          bnds.push_back(std::move(bn));
+          if (!match(TokKind::Plus)) break;
+        }
+      }
+      if (bounds_out) bounds_out->push_back(std::move(bnds));
       if (!match(TokKind::Comma)) break;
       if (check(TokKind::RBracket)) break;
     }
@@ -177,15 +249,56 @@ class Parser {
     return params;
   }
 
+  InterfaceDef parse_interface() {
+    Token start = advance();  // consume contextual 'interface'
+    Token name = expect(TokKind::Ident, "expected interface name");
+    skip_nl();
+    InterfaceDef id;
+    id.name = name.value;
+    id.line = start.line;
+    while (!check(TokKind::End) && !at_end()) {
+      Token dtok =
+          expect(TokKind::Def, "expected 'def' for interface method signature");
+      InterfaceMethodSig ms;
+      ms.line = dtok.line;
+      ms.name = expect(TokKind::Ident, "expected method name").value;
+      expect(TokKind::LParen, "expected '(' after interface method name");
+      if (!check(TokKind::RParen)) {
+        while (true) {
+          ParamDef pd;
+          if (check(TokKind::Ident) && cur().value == "mut" &&
+              pos_ + 1 < tokens_.size() &&
+              tokens_[pos_ + 1].kind == TokKind::Ident) {
+            advance();
+            pd.is_mut = true;
+          }
+          pd.name = expect(TokKind::Ident, "expected parameter name").value;
+          if (match(TokKind::Colon)) pd.ann = parse_type_ann();
+          ms.params.push_back(std::move(pd));
+          if (!match(TokKind::Comma)) break;
+          if (check(TokKind::RParen)) break;
+        }
+      }
+      expect(TokKind::RParen, "expected ')' after interface method parameters");
+      if (match(TokKind::Arrow)) ms.ret_ann = parse_type_ann();
+      id.methods.push_back(std::move(ms));
+      skip_nl();
+    }
+    expect(TokKind::End, "expected 'end' to close interface");
+    return id;
+  }
+
   StructDef parse_struct() {
     Token start = expect(TokKind::Struct, "expected 'struct'");
     Token name = expect(TokKind::Ident, "expected struct name");
     std::vector<std::string> tparams;
-    if (check(TokKind::LBracket)) tparams = parse_type_params();
+    std::vector<std::vector<std::string>> tbounds;
+    if (check(TokKind::LBracket)) tparams = parse_type_params(&tbounds);
     skip_nl();
     StructDef sd;
     sd.name = name.value;
     sd.type_params = std::move(tparams);
+    sd.type_bounds = std::move(tbounds);
     sd.line = start.line;
     while (!check(TokKind::End) && !at_end()) {
       FieldDef fd;
@@ -205,11 +318,13 @@ class Parser {
     Token start = expect(TokKind::Enum, "expected 'enum'");
     Token name = expect(TokKind::Ident, "expected enum name");
     std::vector<std::string> tparams;
-    if (check(TokKind::LBracket)) tparams = parse_type_params();
+    std::vector<std::vector<std::string>> tbounds;
+    if (check(TokKind::LBracket)) tparams = parse_type_params(&tbounds);
     skip_nl();
     EnumDef ed;
     ed.name = name.value;
     ed.type_params = std::move(tparams);
+    ed.type_bounds = std::move(tbounds);
     ed.line = start.line;
     std::set<std::string> seen;
     while (!check(TokKind::End) && !at_end()) {
@@ -254,8 +369,9 @@ class Parser {
     std::string recv_type;
     std::string full_name = name.value;
     std::vector<std::string> tparams;
+    std::vector<std::vector<std::string>> tbounds;
     if (!extern_fn && check(TokKind::LBracket)) {
-      tparams = parse_type_params();
+      tparams = parse_type_params(&tbounds);
       if (match(TokKind::Dot)) {
         Token mname = expect(TokKind::Ident, "expected method name after '.'");
         recv_type = name.value;
@@ -307,6 +423,12 @@ class Parser {
           break;
         }
         ParamDef pd;
+        if (!extern_fn && check(TokKind::Ident) && cur().value == "mut" &&
+            pos_ + 1 < tokens_.size() &&
+            tokens_[pos_ + 1].kind == TokKind::Ident) {
+          advance();
+          pd.is_mut = true;
+        }
         Token ptok = expect(TokKind::Ident, "expected parameter");
         pd.name = ptok.value;
         if (match(TokKind::Colon)) pd.ann = parse_type_ann();
@@ -314,6 +436,10 @@ class Parser {
           if (extern_fn)
             diag::fail(ptok.line, ptok.col,
                        "extern def parameters cannot have default values");
+          if (pd.is_mut)
+            diag::fail(ptok.line, ptok.col,
+                       "'mut' parameter '" + pd.name +
+                           "' cannot have a default value");
           pd.default_val = parse_expr();
           seen_default = true;
         } else if (seen_default) {
@@ -335,6 +461,7 @@ class Parser {
     fn.name = std::move(full_name);
     fn.recv_type = recv_type;
     fn.type_params = tparams;
+    fn.type_bounds = std::move(tbounds);
     if (!recv_type.empty() && !params.empty() && params[0].name == "self" &&
         !params[0].ann) {
       auto ta = std::make_unique<TypeAnn>();
@@ -491,6 +618,7 @@ class Parser {
       pos_ = save;
     }
 
+    size_t expr_start = pos_;
     ExprPtr e = parse_expr();
     if (match(TokKind::Eq)) {
       if (auto* idx = dynamic_cast<Index*>(e.get())) {
@@ -510,6 +638,45 @@ class Parser {
         return s;
       }
       diag::fail(line, 0, "invalid assignment target");
+    }
+    for (auto [tk, op] : {std::pair{TokKind::PlusEq, "+"},
+                          {TokKind::MinusEq, "-"},
+                          {TokKind::StarEq, "*"},
+                          {TokKind::SlashEq, "/"},
+                          {TokKind::AmpEq, "&"},
+                          {TokKind::PipeEq, "|"},
+                          {TokKind::CaretEq, "^"},
+                          {TokKind::ShlEq, "<<"},
+                          {TokKind::ShrEq, ">>"}}) {
+      if (match(tk)) {
+        ExprPtr rhs = parse_expr();
+        size_t after_rhs = pos_;
+        pos_ = expr_start;
+        ExprPtr lhs_copy = parse_expr();
+        pos_ = after_rhs;
+        auto bin = std::make_unique<BinOp>();
+        bin->line = line;
+        bin->op = op;
+        bin->left = std::move(lhs_copy);
+        bin->right = std::move(rhs);
+        if (auto* idx = dynamic_cast<Index*>(e.get())) {
+          auto s = std::make_unique<IndexAssign>();
+          s->line = line;
+          s->base = std::move(idx->base);
+          s->index = std::move(idx->index);
+          s->value = std::move(bin);
+          return s;
+        }
+        if (auto* fg = dynamic_cast<FieldGet*>(e.get())) {
+          auto s = std::make_unique<FieldAssign>();
+          s->line = line;
+          s->base = std::move(fg->base);
+          s->field = fg->field;
+          s->value = std::move(bin);
+          return s;
+        }
+        diag::fail(line, 0, "invalid augmented assignment target");
+      }
     }
     auto s = std::make_unique<ExprStmt>();
     s->line = line;
@@ -959,6 +1126,20 @@ class Parser {
         tr->line = e->line;
         tr->operand = std::move(e);
         e = std::move(tr);
+      } else if (check(TokKind::Newline)) {
+        size_t j = pos_;
+        while (j < tokens_.size() && tokens_[j].kind == TokKind::Newline) ++j;
+        if (j < tokens_.size() && tokens_[j].kind == TokKind::Dot) {
+          pos_ = j + 1;
+          auto fg = std::make_unique<FieldGet>();
+          fg->line = e->line;
+          fg->base = std::move(e);
+          fg->field =
+              expect(TokKind::Ident, "expected field name after '.'").value;
+          e = std::move(fg);
+        } else {
+          break;
+        }
       } else
         break;
     }

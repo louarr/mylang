@@ -85,6 +85,7 @@ struct ParamDef {
   std::string name;
   TypeAnnPtr ann;
   ExprPtr default_val;  // optional default value expression
+  bool is_mut = false;  // true for `mut x: T` / `mut self`
 };
 
 struct Lambda : Expr {
@@ -196,6 +197,7 @@ struct VariantDef {
 struct EnumDef {
   std::string name;
   std::vector<std::string> type_params;
+  std::vector<std::vector<std::string>> type_bounds;  // parallel to type_params
   std::vector<VariantDef> variants;
   int line = 0;
   std::string source_file;
@@ -210,7 +212,22 @@ struct FieldDef {
 struct StructDef {
   std::string name;
   std::vector<std::string> type_params;
+  std::vector<std::vector<std::string>> type_bounds;  // parallel to type_params
   std::vector<FieldDef> fields;
+  int line = 0;
+  std::string source_file;
+};
+
+struct InterfaceMethodSig {
+  std::string name;
+  std::vector<ParamDef> params;
+  TypeAnnPtr ret_ann;  // nullptr => void
+  int line = 0;
+};
+
+struct InterfaceDef {
+  std::string name;
+  std::vector<InterfaceMethodSig> methods;
   int line = 0;
   std::string source_file;
 };
@@ -219,6 +236,7 @@ struct FunctionDef {
   std::string name;
   std::string recv_type;  // non-empty for methods: Type in def Type[T].m(self)
   std::vector<std::string> type_params;
+  std::vector<std::vector<std::string>> type_bounds;  // parallel to type_params
   std::vector<ParamDef> params;
   TypeAnnPtr ret_ann;
   std::vector<StmtPtr> body;
@@ -230,12 +248,19 @@ struct FunctionDef {
   std::string source_file;
 };
 
-enum class ImportMode { Flat, Qualified };
+enum class ImportMode { Flat, Qualified, Selective };
+
+struct SelectiveItem {
+  std::string orig;
+  std::string alias;  // empty => same as orig
+};
 
 struct ImportDecl {
   std::string spec;  // e.g. lib.math, math, or path from string literal
   ImportMode mode = ImportMode::Flat;
   bool path_literal = false;  // true when spec came from import "..."
+  std::string alias;          // non-empty for `import lib.str as s`
+  std::vector<SelectiveItem> selective;  // for `from lib.path import a, b as c`
 };
 
 struct ConstDef {
@@ -251,6 +276,7 @@ struct Program {
   std::vector<std::string> links;  // linker inputs from link "..."
   std::vector<StructDef> structs;
   std::vector<EnumDef> enums;
+  std::vector<InterfaceDef> interfaces;
   std::vector<ConstDef> consts;
   std::vector<FunctionDef> funcs;
 };

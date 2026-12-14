@@ -111,6 +111,8 @@ class Monomorphizer {
   explicit Monomorphizer(Program& prog) : prog_(prog) {}
 
   void run() {
+    for (const auto& id : prog_.interfaces) interfaces_[id.name] = &id;
+
     std::vector<StructDef> concrete_structs;
     std::vector<EnumDef> concrete_enums;
     std::vector<FunctionDef> concrete_funcs;
@@ -193,10 +195,22 @@ class Monomorphizer {
         prog_.funcs.push_back(std::move(fd));
       }
     }
+    verify_interface_bounds();
   }
 
  private:
+  struct BoundCheck {
+    TypeAnnPtr concrete;
+    std::string iface_name;
+    std::string def_mod;
+    std::string tmpl_name;
+    std::string tparam_name;
+    int line = 0;
+  };
+
   Program& prog_;
+  std::unordered_map<std::string, const InterfaceDef*> interfaces_;
+  std::vector<BoundCheck> bound_checks_;
   std::unordered_map<std::string, StructDef> generic_structs_;
   std::unordered_map<std::string, EnumDef> generic_enums_;
   std::unordered_map<std::string, FunctionDef> generic_funcs_;
@@ -534,6 +548,7 @@ class Monomorphizer {
       for (const auto& p : m.params) {
         ParamDef np;
         np.name = p.name;
+        np.is_mut = p.is_mut;
         np.ann = clone_type_ann(p.ann.get(), subst);
         if (p.default_val) np.default_val = clone_expr(p.default_val.get(), subst);
         nf.params.push_back(std::move(np));
@@ -554,6 +569,8 @@ class Monomorphizer {
                  "generic struct '" + tmpl_name + "' expects " +
                      std::to_string(tmpl.type_params.size()) +
                      " type argument(s), got " + std::to_string(args.size()));
+    record_bound_checks(tmpl_name, tmpl.type_params, tmpl.type_bounds, args,
+                        line);
     std::string mangled = mangle_inst(tmpl_name, args);
     if (inst_structs_.insert(mangled).second) {
       SubstMap subst;
@@ -576,6 +593,165 @@ class Monomorphizer {
     return mangled;
   }
 
+  static std::string type_ann_readable(const TypeAnn* a,
+                                       const std::string& self_name = "") {
+    if (!a) return "void";
+    if (a->is_func) {
+      std::string s = "fn(";
+      for (size_t i = 0; i < a->fn_params.size(); ++i) {
+        if (i) s += ", ";
+        s += type_ann_readable(a->fn_params[i].get(), self_name);
+      }
+      s += ")";
+      if (a->fn_ret) s += " -> " + type_ann_readable(a->fn_ret.get(), self_name);
+      return s;
+    }
+    if (a->elem) return "[" + type_ann_readable(a->elem.get(), self_name) + "]";
+    if (a->key && a->val)
+      return "{" + type_ann_readable(a->key.get(), self_name) + ": " +
+             type_ann_readable(a->val.get(), self_name) + "}";
+    std::string nm = (a->name == "Self" && !self_name.empty()) ? self_name : a->name;
+    if (!a->type_args.empty()) {
+      nm += "[";
+      for (size_t i = 0; i < a->type_args.size(); ++i) {
+        if (i) nm += ", ";
+        nm += type_ann_readable(a->type_args[i].get(), self_name);
+      }
+      nm += "]";
+    }
+    return nm;
+  }
+
+  void record_bound_checks(
+      const std::string& tmpl_name,
+      const std::vector<std::string>& type_params,
+      const std::vector<std::vector<std::string>>& type_bounds,
+      const std::vector<TypeAnnPtr>& args, int line) {
+    if (type_bounds.empty()) return;
+    std::string dm = mod_prefix_of_name(tmpl_name);
+    SubstMap empty;
+    for (size_t i = 0; i < type_params.size() && i < type_bounds.size(); ++i) {
+      for (const auto& bname : type_bounds[i]) {
+        BoundCheck bc;
+        bc.concrete = clone_type_ann(args[i].get(), empty);
+        bc.iface_name = bname;
+        bc.def_mod = dm;
+        bc.tmpl_name = tmpl_name;
+        bc.tparam_name = type_params[i];
+        bc.line = line;
+        bound_checks_.push_back(std::move(bc));
+      }
+    }
+  }
+
+  static bool builtin_satisfies_method(const TypeAnn* concrete,
+                                       const InterfaceMethodSig& req) {
+    if (!concrete) return false;
+    std::string ret_s = type_ann_readable(req.ret_ann.get());
+    if (concrete->elem) {
+      if ((req.name == "len" || req.name == "cap") && req.params.size() == 1 &&
+          (ret_s == "int" || !req.ret_ann))
+        return true;
+      if ((req.name == "clear" || req.name == "free") && req.params.size() == 1 &&
+          (ret_s == "void" || !req.ret_ann))
+        return true;
+      if (req.name == "push" && req.params.size() == 2) return true;
+      if (req.name == "pop" && req.params.size() == 1) return true;
+    } else if (concrete->key && concrete->val) {
+      if (req.name == "len" && req.params.size() == 1 &&
+          (ret_s == "int" || !req.ret_ann))
+        return true;
+      if ((req.name == "clear" || req.name == "free") && req.params.size() == 1 &&
+          (ret_s == "void" || !req.ret_ann))
+        return true;
+    } else if (!concrete->is_func && concrete->name == "str") {
+      if (req.name == "len" && req.params.size() == 1 &&
+          (ret_s == "int" || !req.ret_ann))
+        return true;
+    }
+    return false;
+  }
+
+  void verify_interface_bounds() const {
+    if (bound_checks_.empty()) return;
+    std::unordered_map<std::string, const FunctionDef*> fn_map;
+    for (const auto& f : prog_.funcs) fn_map[f.name] = &f;
+
+    for (const auto& bc : bound_checks_) {
+      const InterfaceDef* iface = nullptr;
+      auto it = interfaces_.find(bc.iface_name);
+      if (it != interfaces_.end()) {
+        iface = it->second;
+      } else if (!bc.def_mod.empty()) {
+        auto it2 = interfaces_.find(bc.def_mod + bc.iface_name);
+        if (it2 != interfaces_.end()) iface = it2->second;
+      }
+      if (!iface) {
+        diag::fail(bc.line, 0,
+                   "unknown interface '" + bc.iface_name + "' in bound on '" +
+                       bc.tmpl_name + "'");
+      }
+      std::string cname = type_ann_readable(bc.concrete.get());
+      for (const auto& req : iface->methods) {
+        if (builtin_satisfies_method(bc.concrete.get(), req)) continue;
+        std::string mkey =
+            (!bc.concrete->elem && !bc.concrete->key && !bc.concrete->is_func)
+                ? (bc.concrete->name + "." + req.name)
+                : "";
+        auto fit = mkey.empty() ? fn_map.end() : fn_map.find(mkey);
+        if (fit == fn_map.end()) {
+          diag::fail(bc.line, 0,
+                     "type '" + cname + "' does not satisfy interface '" +
+                         bc.iface_name + "': missing method '" + req.name +
+                         "'");
+        }
+        const FunctionDef* impl = fit->second;
+        if (impl->params.size() != req.params.size()) {
+          diag::fail(bc.line, 0,
+                     "type '" + cname + "' does not satisfy interface '" +
+                         bc.iface_name + "': method '" + req.name + "' has " +
+                         std::to_string(impl->params.size()) +
+                         " parameter(s), expected " +
+                         std::to_string(req.params.size()));
+        }
+        for (size_t k = 0; k < req.params.size(); ++k) {
+          if (impl->params[k].is_mut != req.params[k].is_mut) {
+            diag::fail(bc.line, 0,
+                       "type '" + cname + "' does not satisfy interface '" +
+                           bc.iface_name + "': method '" + req.name +
+                           "' parameter '" + impl->params[k].name +
+                           "' mutability mismatch");
+          }
+          if (k > 0 && req.params[k].ann && impl->params[k].ann) {
+            std::string want_p =
+                type_ann_readable(req.params[k].ann.get(), bc.concrete->name);
+            std::string got_p = type_ann_readable(impl->params[k].ann.get());
+            if (want_p != got_p) {
+              diag::fail(bc.line, 0,
+                         "type '" + cname + "' does not satisfy interface '" +
+                             bc.iface_name + "': method '" + req.name +
+                             "' parameter '" + impl->params[k].name +
+                             "' has type '" + got_p + "', expected '" +
+                             want_p + "'");
+            }
+          }
+        }
+        if (req.ret_ann) {
+          std::string want_r =
+              type_ann_readable(req.ret_ann.get(), bc.concrete->name);
+          std::string got_r = type_ann_readable(impl->ret_ann.get());
+          if (want_r != got_r) {
+            diag::fail(bc.line, 0,
+                       "type '" + cname + "' does not satisfy interface '" +
+                           bc.iface_name + "': method '" + req.name +
+                           "' returns '" + got_r + "', expected '" + want_r +
+                           "'");
+          }
+        }
+      }
+    }
+  }
+
   std::string instantiate_enum(const std::string& tmpl_name,
                                const std::vector<TypeAnnPtr>& args, int line) {
     const EnumDef& tmpl = generic_enums_.at(tmpl_name);
@@ -584,6 +760,8 @@ class Monomorphizer {
                  "generic enum '" + tmpl_name + "' expects " +
                      std::to_string(tmpl.type_params.size()) +
                      " type argument(s), got " + std::to_string(args.size()));
+    record_bound_checks(tmpl_name, tmpl.type_params, tmpl.type_bounds, args,
+                        line);
     std::string mangled = mangle_inst(tmpl_name, args);
     if (inst_enums_.insert(mangled).second) {
       SubstMap subst;
@@ -615,6 +793,8 @@ class Monomorphizer {
                  "generic function '" + tmpl_name + "' expects " +
                      std::to_string(tmpl.type_params.size()) +
                      " type argument(s), got " + std::to_string(args.size()));
+    record_bound_checks(tmpl_name, tmpl.type_params, tmpl.type_bounds, args,
+                        line);
     std::string mangled = mangle_inst(tmpl_name, args);
     if (inst_funcs_.insert(mangled).second) {
       SubstMap subst;
@@ -627,6 +807,7 @@ class Monomorphizer {
       for (const auto& p : tmpl.params) {
         ParamDef np;
         np.name = p.name;
+        np.is_mut = p.is_mut;
         np.ann = clone_type_ann(p.ann.get(), subst);
         if (p.default_val) np.default_val = clone_expr(p.default_val.get(), subst);
         nf.params.push_back(std::move(np));
