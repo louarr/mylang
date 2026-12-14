@@ -80,5 +80,94 @@ def main() -> int
       print("parse-error-ok")
   end
 
+  # 5. v0.61.0: Typed Json wrapper, fluent builders, path queries, mutators,
+  # clone/equals, file I/O, and RFC 8259 surrogate/NaN/Infinity handling.
+  let cfg = json.new_object()
+  defer cfg.free()
+  cfg.set_str("host", "localhost")
+  cfg.set_int("port", 8080)
+  cfg.set_bool("tls", true)
+  cfg.set_null("proxy")
+  let users = json.new_array()
+  let u0 = json.new_object()
+  u0.set_str("name", "Alice")
+  u0.set_int("age", 30)
+  users.push(u0)
+  let u1 = json.new_object()
+  u1.set_str("name", "Bob")
+  u1.set_int("age", 25)
+  users.push(u1)
+  cfg.set("users", users)
+
+  let scores = json.new_array()
+  scores.push_int(10)
+  scores.push_int(20)
+  scores.push_int(30)
+  assert(scores.set_at(1, json.of_int(25)))
+  assert(scores.pop())
+  cfg.set("scores", scores)
+
+  # Path queries & typed defaults
+  assert(cfg.is_valid() and cfg.is_object())
+  assert(cfg.get("proxy").is_valid() and cfg.get("proxy").is_null())
+  assert(not cfg.get("missing").is_valid())
+  assert(cfg.get_str("host") == "localhost")
+  assert(cfg.get_str("missing", "fallback") == "fallback")
+  assert(cfg.get_int("port") == 8080)
+  assert(cfg.get_int("missing", 443) == 443)
+  assert(cfg.get_bool("tls"))
+  assert(cfg.path_str("users.0.name") == "Alice")
+  assert(cfg.path_str("users.-1.name") == "Bob")
+  assert(cfg.path_int("users.1.age") == 25)
+  assert(cfg.path_int("users.9.age", -1) == -1)
+
+  # keys() and list helpers
+  let ks = cfg.keys()
+  assert(ks.len() == 6)
+  let sc = cfg.get("scores").as_int_list()
+  assert(sc.len() == 2 and sc[0] == 10 and sc[1] == 25)
+
+  # clone, merge, remove, equals
+  let copy = cfg.clone()
+  defer copy.free()
+  assert(cfg.equals(copy))
+  let patch = json.loads("{\"port\":9090,\"region\":\"jp\"}")
+  defer patch.free()
+  assert(patch.is_valid())
+  copy.merge(patch)
+  assert(not cfg.equals(copy))
+  assert(copy.get_int("port") == 9090)
+  assert(copy.get_str("region") == "jp")
+  assert(copy.remove("proxy"))
+  assert(not copy.has("proxy"))
+
+  # save_file & parse_doc_file round-trip
+  let fpath = "mylang_json_v61_test.json"
+  defer fs.remove(fpath)
+  assert(copy.save_file(fpath, indent: 2))
+  match json.parse_doc_file(fpath)
+    case json.DocResult.Ok(loaded):
+      defer loaded.free()
+      assert(loaded.equals(copy))
+      print(f"v61=ok host={loaded.get_str("host")} port={loaded.get_int("port")} u={loaded.path_str("users.0.name")}/{loaded.path_str("users.-1.name")} region={loaded.get_str("region")}")
+    case json.DocResult.Err(e):
+      print(e)
+      assert(false)
+  end
+
+  # RFC 8259: unpaired UTF-16 surrogates rejected; NaN/Inf serialize as null
+  let bad_hi = json.loads("\"\\uD800\"")
+  assert(not bad_hi.is_valid())
+  let bad_lo = json.loads("\"\\uDC00\"")
+  assert(not bad_lo.is_valid())
+  let nf = json.new_array()
+  defer nf.free()
+  nf.push_float(0.0 / 0.0)
+  nf.push_float(1.0 / 0.0)
+  nf.push_float(-0.0)
+  let nf_s = nf.stringify()
+  defer c_rt.free(str_to_ptr(nf_s))
+  print(f"rfc={nf_s}")
+
   return 0
 end

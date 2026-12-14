@@ -2,8 +2,11 @@
 # Import qualified: import lib.json -> json.parse(...), json.stringify(...), etc.
 
 extern def raw_parse as "mylang_json_parse"(text: str) -> ptr
+extern def raw_parse_file as "mylang_json_parse_file"(path: str) -> ptr
+extern def raw_save_file as "mylang_json_save_file"(path: str, v: ptr, indent: int) -> bool
 extern def last_error as "mylang_json_last_error"() -> str
 extern def free as "mylang_json_free"(v: ptr) -> void
+extern def raw_free as "mylang_json_free"(v: ptr) -> void
 extern def stringify as "mylang_json_stringify"(v: ptr) -> str
 extern def stringify_pretty as "mylang_json_stringify_pretty"(v: ptr, indent: int) -> str
 
@@ -14,9 +17,13 @@ extern def as_float as "mylang_json_as_float"(v: ptr) -> float
 extern def as_str as "mylang_json_as_str"(v: ptr) -> str
 
 extern def len as "mylang_json_len"(v: ptr) -> int
+extern def raw_len as "mylang_json_len"(v: ptr) -> int
 extern def at as "mylang_json_at"(v: ptr, idx: int) -> ptr
+extern def raw_at as "mylang_json_at"(v: ptr, idx: int) -> ptr
 extern def get as "mylang_json_get"(v: ptr, key: str) -> ptr
+extern def raw_get as "mylang_json_get"(v: ptr, key: str) -> ptr
 extern def has as "mylang_json_has"(v: ptr, key: str) -> bool
+extern def raw_has as "mylang_json_has"(v: ptr, key: str) -> bool
 extern def key_at as "mylang_json_key_at"(v: ptr, idx: int) -> str
 
 extern def null_val as "mylang_json_null"() -> ptr
@@ -27,7 +34,19 @@ extern def str_val as "mylang_json_str"(s: str) -> ptr
 extern def array as "mylang_json_array"() -> ptr
 extern def object as "mylang_json_object"() -> ptr
 extern def push as "mylang_json_array_push"(arr: ptr, val: ptr) -> void
+extern def raw_push as "mylang_json_array_push"(arr: ptr, val: ptr) -> void
 extern def set as "mylang_json_object_set"(obj: ptr, key: str, val: ptr) -> void
+extern def raw_set as "mylang_json_object_set"(obj: ptr, key: str, val: ptr) -> void
+extern def remove as "mylang_json_object_remove"(obj: ptr, key: str) -> bool
+extern def raw_remove as "mylang_json_object_remove"(obj: ptr, key: str) -> bool
+extern def merge as "mylang_json_object_merge"(dst: ptr, src: ptr) -> void
+extern def set_at as "mylang_json_array_set"(arr: ptr, idx: int, val: ptr) -> bool
+extern def remove_at as "mylang_json_array_remove"(arr: ptr, idx: int) -> bool
+extern def clear as "mylang_json_clear"(v: ptr) -> void
+extern def raw_clear as "mylang_json_clear"(v: ptr) -> void
+extern def clone as "mylang_json_clone"(v: ptr) -> ptr
+extern def equals as "mylang_json_equals"(a: ptr, b: ptr) -> bool
+extern def get_path as "mylang_json_get_path"(v: ptr, path: str) -> ptr
 
 enum JsonKind
   Null
@@ -68,4 +87,350 @@ def kind(v: ptr) -> JsonKind
     case _:
       return JsonKind.Null
   end
+end
+
+def parse_file(path: str) -> JsonResult
+  let v = raw_parse_file(path)
+  if is_null(v)
+    return JsonResult.Err(last_error())
+  end
+  return JsonResult.Ok(v)
+end
+
+def save_file(path: str, v: ptr, indent: int = 2) -> bool
+  return raw_save_file(path, v, indent)
+end
+
+# ---- Typed Json wrapper & fluent method API ----
+
+struct Json
+  raw: ptr
+end
+
+enum DocResult
+  Ok(Json)
+  Err(str)
+end
+
+def wrap(v: ptr) -> Json
+  return Json(v)
+end
+
+def loads(text: str) -> Json
+  return Json(raw_parse(text))
+end
+
+def load_file(path: str) -> Json
+  return Json(raw_parse_file(path))
+end
+
+def parse_doc(text: str) -> DocResult
+  let v = raw_parse(text)
+  if is_null(v)
+    return DocResult.Err(last_error())
+  end
+  return DocResult.Ok(Json(v))
+end
+
+def parse_doc_file(path: str) -> DocResult
+  let v = raw_parse_file(path)
+  if is_null(v)
+    return DocResult.Err(last_error())
+  end
+  return DocResult.Ok(Json(v))
+end
+
+def new_object() -> Json
+  return Json(object())
+end
+
+def new_array() -> Json
+  return Json(array())
+end
+
+def of_null() -> Json
+  return Json(null_val())
+end
+
+def of_bool(b: bool) -> Json
+  return Json(bool_val(b))
+end
+
+def of_int(n: int) -> Json
+  return Json(int_val(n))
+end
+
+def of_float(f: float) -> Json
+  return Json(float_val(f))
+end
+
+def of_str(s: str) -> Json
+  return Json(str_val(s))
+end
+
+def Json.free(self) -> void
+  raw_free(self.raw)
+end
+
+def Json.is_valid(self) -> bool
+  return not is_null(self.raw)
+end
+
+def Json.kind(self) -> JsonKind
+  return kind(self.raw)
+end
+
+def Json.is_null(self) -> bool
+  return not is_null(self.raw) and raw_kind(self.raw) == 0
+end
+
+def Json.is_bool(self) -> bool
+  return not is_null(self.raw) and raw_kind(self.raw) == 1
+end
+
+def Json.is_number(self) -> bool
+  return not is_null(self.raw) and raw_kind(self.raw) == 2
+end
+
+def Json.is_str(self) -> bool
+  return not is_null(self.raw) and raw_kind(self.raw) == 3
+end
+
+def Json.is_array(self) -> bool
+  return not is_null(self.raw) and raw_kind(self.raw) == 4
+end
+
+def Json.is_object(self) -> bool
+  return not is_null(self.raw) and raw_kind(self.raw) == 5
+end
+
+def Json.len(self) -> int
+  return raw_len(self.raw)
+end
+
+def Json.as_bool(self, default: bool = false) -> bool
+  if is_null(self.raw) or raw_kind(self.raw) != 1
+    return default
+  end
+  return as_bool(self.raw)
+end
+
+def Json.as_int(self, default: int = 0) -> int
+  if is_null(self.raw) or raw_kind(self.raw) != 2
+    return default
+  end
+  return as_int(self.raw)
+end
+
+def Json.as_float(self, default: float = 0.0) -> float
+  if is_null(self.raw) or raw_kind(self.raw) != 2
+    return default
+  end
+  return as_float(self.raw)
+end
+
+def Json.as_str(self, default: str = "") -> str
+  if is_null(self.raw) or raw_kind(self.raw) != 3
+    return default
+  end
+  return as_str(self.raw)
+end
+
+def Json.get(self, key: str) -> Json
+  return Json(raw_get(self.raw, key))
+end
+
+def Json.has(self, key: str) -> bool
+  return raw_has(self.raw, key)
+end
+
+def Json.at(self, idx: int) -> Json
+  return Json(raw_at(self.raw, idx))
+end
+
+def Json.key_at(self, idx: int) -> str
+  return key_at(self.raw, idx)
+end
+
+def Json.keys(self) -> [str]
+  let out: [str] = []
+  if is_null(self.raw) or raw_kind(self.raw) != 5
+    return out
+  end
+  let n = raw_len(self.raw)
+  let i = 0
+  while i < n
+    out.push(key_at(self.raw, i))
+    i = i + 1
+  end
+  return out
+end
+
+def Json.path(self, p: str) -> Json
+  return Json(get_path(self.raw, p))
+end
+
+def Json.get_str(self, key: str, default: str = "") -> str
+  return self.get(key).as_str(default)
+end
+
+def Json.get_int(self, key: str, default: int = 0) -> int
+  return self.get(key).as_int(default)
+end
+
+def Json.get_float(self, key: str, default: float = 0.0) -> float
+  return self.get(key).as_float(default)
+end
+
+def Json.get_bool(self, key: str, default: bool = false) -> bool
+  return self.get(key).as_bool(default)
+end
+
+def Json.path_str(self, p: str, default: str = "") -> str
+  return self.path(p).as_str(default)
+end
+
+def Json.path_int(self, p: str, default: int = 0) -> int
+  return self.path(p).as_int(default)
+end
+
+def Json.path_float(self, p: str, default: float = 0.0) -> float
+  return self.path(p).as_float(default)
+end
+
+def Json.path_bool(self, p: str, default: bool = false) -> bool
+  return self.path(p).as_bool(default)
+end
+
+def Json.as_str_list(self) -> [str]
+  let out: [str] = []
+  if is_null(self.raw) or raw_kind(self.raw) != 4
+    return out
+  end
+  let n = raw_len(self.raw)
+  let i = 0
+  while i < n
+    out.push(as_str(raw_at(self.raw, i)))
+    i = i + 1
+  end
+  return out
+end
+
+def Json.as_int_list(self) -> [int]
+  let out: [int] = []
+  if is_null(self.raw) or raw_kind(self.raw) != 4
+    return out
+  end
+  let n = raw_len(self.raw)
+  let i = 0
+  while i < n
+    out.push(as_int(raw_at(self.raw, i)))
+    i = i + 1
+  end
+  return out
+end
+
+def Json.as_float_list(self) -> [float]
+  let out: [float] = []
+  if is_null(self.raw) or raw_kind(self.raw) != 4
+    return out
+  end
+  let n = raw_len(self.raw)
+  let i = 0
+  while i < n
+    out.push(as_float(raw_at(self.raw, i)))
+    i = i + 1
+  end
+  return out
+end
+
+def Json.set(self, key: str, val: Json) -> void
+  raw_set(self.raw, key, val.raw)
+end
+
+def Json.set_str(self, key: str, s: str) -> void
+  raw_set(self.raw, key, str_val(s))
+end
+
+def Json.set_int(self, key: str, n: int) -> void
+  raw_set(self.raw, key, int_val(n))
+end
+
+def Json.set_float(self, key: str, f: float) -> void
+  raw_set(self.raw, key, float_val(f))
+end
+
+def Json.set_bool(self, key: str, b: bool) -> void
+  raw_set(self.raw, key, bool_val(b))
+end
+
+def Json.set_null(self, key: str) -> void
+  raw_set(self.raw, key, null_val())
+end
+
+def Json.remove(self, key: str) -> bool
+  return raw_remove(self.raw, key)
+end
+
+def Json.merge(self, other: Json) -> void
+  merge(self.raw, other.raw)
+end
+
+def Json.push(self, val: Json) -> void
+  raw_push(self.raw, val.raw)
+end
+
+def Json.push_str(self, s: str) -> void
+  raw_push(self.raw, str_val(s))
+end
+
+def Json.push_int(self, n: int) -> void
+  raw_push(self.raw, int_val(n))
+end
+
+def Json.push_float(self, f: float) -> void
+  raw_push(self.raw, float_val(f))
+end
+
+def Json.push_bool(self, b: bool) -> void
+  raw_push(self.raw, bool_val(b))
+end
+
+def Json.push_null(self) -> void
+  raw_push(self.raw, null_val())
+end
+
+def Json.set_at(self, idx: int, val: Json) -> bool
+  return set_at(self.raw, idx, val.raw)
+end
+
+def Json.remove_at(self, idx: int) -> bool
+  return remove_at(self.raw, idx)
+end
+
+def Json.pop(self) -> bool
+  return remove_at(self.raw, -1)
+end
+
+def Json.clear(self) -> void
+  raw_clear(self.raw)
+end
+
+def Json.clone(self) -> Json
+  return Json(clone(self.raw))
+end
+
+def Json.equals(self, other: Json) -> bool
+  return equals(self.raw, other.raw)
+end
+
+def Json.stringify(self, indent: int = 0) -> str
+  if indent > 0
+    return stringify_pretty(self.raw, indent)
+  end
+  return stringify(self.raw)
+end
+
+def Json.save_file(self, path: str, indent: int = 2) -> bool
+  return raw_save_file(path, self.raw, indent)
 end

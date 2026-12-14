@@ -16,3 +16,5 @@ lang
   ]
 }
 parse-error-ok
+v61=ok host=localhost port=9090 u=Alice/Bob region=jp
+rfc=[null,null,0]

@@ -29,7 +29,11 @@ struct MylangJson {
   MylangJsonPair* pairs;  /* MYLANG_JSON_OBJECT */
 };
 
-static char g_mylang_json_err[256] = "";
+#if defined(_MSC_VER)
+static __declspec(thread) char g_mylang_json_err[256] = "";
+#else
+static _Thread_local char g_mylang_json_err[256] = "";
+#endif
 
 const char* mylang_json_last_error(void) { return g_mylang_json_err; }
 
@@ -146,6 +150,107 @@ void mylang_json_object_set(void* objp, const char* key, void* valp) {
   o->len++;
 }
 
+int32_t mylang_json_object_remove(void* objp, const char* key) {
+  MylangJson* o = (MylangJson*)objp;
+  if (!o || o->kind != MYLANG_JSON_OBJECT || !key) return 0;
+  for (int32_t i = 0; i < o->len; ++i) {
+    if (strcmp(o->pairs[i].key, key) == 0) {
+      free(o->pairs[i].key);
+      mylang_json_free(o->pairs[i].val);
+      for (int32_t j = i + 1; j < o->len; ++j) {
+        o->pairs[j - 1] = o->pairs[j];
+      }
+      o->len--;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+int32_t mylang_json_array_set(void* arrp, int32_t idx, void* valp) {
+  MylangJson* a = (MylangJson*)arrp;
+  if (!a || a->kind != MYLANG_JSON_ARRAY || !valp) return 0;
+  if (idx < 0) idx += a->len;
+  if (idx < 0 || idx >= a->len) return 0;
+  if (a->elems[idx] != (MylangJson*)valp) {
+    mylang_json_free(a->elems[idx]);
+    a->elems[idx] = (MylangJson*)valp;
+  }
+  return 1;
+}
+
+int32_t mylang_json_array_remove(void* arrp, int32_t idx) {
+  MylangJson* a = (MylangJson*)arrp;
+  if (!a || a->kind != MYLANG_JSON_ARRAY) return 0;
+  if (idx < 0) idx += a->len;
+  if (idx < 0 || idx >= a->len) return 0;
+  mylang_json_free(a->elems[idx]);
+  for (int32_t j = idx + 1; j < a->len; ++j) {
+    a->elems[j - 1] = a->elems[j];
+  }
+  a->len--;
+  return 1;
+}
+
+void mylang_json_clear(void* vp) {
+  MylangJson* v = (MylangJson*)vp;
+  if (!v) return;
+  if (v->kind == MYLANG_JSON_ARRAY) {
+    for (int32_t i = 0; i < v->len; ++i) mylang_json_free(v->elems[i]);
+    v->len = 0;
+  } else if (v->kind == MYLANG_JSON_OBJECT) {
+    for (int32_t i = 0; i < v->len; ++i) {
+      free(v->pairs[i].key);
+      mylang_json_free(v->pairs[i].val);
+    }
+    v->len = 0;
+  }
+}
+
+void* mylang_json_clone(void* vp) {
+  const MylangJson* v = (const MylangJson*)vp;
+  if (!v) return NULL;
+  switch (v->kind) {
+    case MYLANG_JSON_NULL:
+      return mylang_json_null();
+    case MYLANG_JSON_BOOL:
+      return mylang_json_bool(v->bool_val);
+    case MYLANG_JSON_NUMBER:
+      return mylang_json_float(v->num_val);
+    case MYLANG_JSON_STRING:
+      return mylang_json_str(v->str_val ? v->str_val : "");
+    case MYLANG_JSON_ARRAY: {
+      void* out = mylang_json_array();
+      for (int32_t i = 0; i < v->len; ++i) {
+        mylang_json_array_push(out, mylang_json_clone(v->elems[i]));
+      }
+      return out;
+    }
+    case MYLANG_JSON_OBJECT: {
+      void* out = mylang_json_object();
+      for (int32_t i = 0; i < v->len; ++i) {
+        mylang_json_object_set(out, v->pairs[i].key,
+                               mylang_json_clone(v->pairs[i].val));
+      }
+      return out;
+    }
+    default:
+      return mylang_json_null();
+  }
+}
+
+void mylang_json_object_merge(void* dstp, void* srcp) {
+  MylangJson* dst = (MylangJson*)dstp;
+  const MylangJson* src = (const MylangJson*)srcp;
+  if (!dst || !src || dst == src) return;
+  if (dst->kind != MYLANG_JSON_OBJECT || src->kind != MYLANG_JSON_OBJECT)
+    return;
+  for (int32_t i = 0; i < src->len; ++i) {
+    mylang_json_object_set(dst, src->pairs[i].key,
+                           mylang_json_clone(src->pairs[i].val));
+  }
+}
+
 int32_t mylang_json_kind(void* vp) {
   const MylangJson* v = (const MylangJson*)vp;
   return v ? v->kind : MYLANG_JSON_NULL;
@@ -206,6 +311,78 @@ const char* mylang_json_key_at(void* vp, int32_t idx) {
   if (idx < 0) idx += v->len;
   if (idx < 0 || idx >= v->len) return "";
   return v->pairs[idx].key;
+}
+
+int32_t mylang_json_equals(void* ap, void* bp) {
+  const MylangJson* a = (const MylangJson*)ap;
+  const MylangJson* b = (const MylangJson*)bp;
+  if (a == b) return 1;
+  if (!a || !b) return 0;
+  if (a->kind != b->kind) return 0;
+  switch (a->kind) {
+    case MYLANG_JSON_NULL:
+      return 1;
+    case MYLANG_JSON_BOOL:
+      return a->bool_val == b->bool_val ? 1 : 0;
+    case MYLANG_JSON_NUMBER:
+      return a->num_val == b->num_val ? 1 : 0;
+    case MYLANG_JSON_STRING: {
+      const char* sa = a->str_val ? a->str_val : "";
+      const char* sb = b->str_val ? b->str_val : "";
+      return strcmp(sa, sb) == 0 ? 1 : 0;
+    }
+    case MYLANG_JSON_ARRAY:
+      if (a->len != b->len) return 0;
+      for (int32_t i = 0; i < a->len; ++i) {
+        if (!mylang_json_equals(a->elems[i], b->elems[i])) return 0;
+      }
+      return 1;
+    case MYLANG_JSON_OBJECT:
+      if (a->len != b->len) return 0;
+      for (int32_t i = 0; i < a->len; ++i) {
+        void* bv = mylang_json_get((void*)b, a->pairs[i].key);
+        if (!bv || !mylang_json_equals(a->pairs[i].val, bv)) return 0;
+      }
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+void* mylang_json_get_path(void* vp, const char* path) {
+  MylangJson* cur = (MylangJson*)vp;
+  if (!cur || !path) return NULL;
+  if (path[0] == '\0') return cur;
+  const char* p = path;
+  while (*p && cur) {
+    const char* dot = strchr(p, '.');
+    size_t seg_len = dot ? (size_t)(dot - p) : strlen(p);
+    if (cur->kind == MYLANG_JSON_OBJECT) {
+      MylangJson* next = NULL;
+      for (int32_t i = 0; i < cur->len; ++i) {
+        if (strlen(cur->pairs[i].key) == seg_len &&
+            memcmp(cur->pairs[i].key, p, seg_len) == 0) {
+          next = cur->pairs[i].val;
+          break;
+        }
+      }
+      cur = next;
+    } else if (cur->kind == MYLANG_JSON_ARRAY) {
+      if (seg_len == 0 || seg_len > 16) return NULL;
+      char buf[20];
+      memcpy(buf, p, seg_len);
+      buf[seg_len] = '\0';
+      char* endp = NULL;
+      long idx = strtol(buf, &endp, 10);
+      if (!endp || *endp != '\0') return NULL;
+      cur = (MylangJson*)mylang_json_at(cur, (int32_t)idx);
+    } else {
+      return NULL;
+    }
+    if (!dot) break;
+    p = dot + 1;
+  }
+  return cur;
 }
 
 /* ---- Dynamic string buffer for parser & serializer ---- */
@@ -370,17 +547,24 @@ static char* jp_parse_string_raw(MylangJsonParser* p) {
             return NULL;
           }
           if (cp >= 0xD800 && cp <= 0xDBFF) {
-            if (jp_peek(p) == '\\' && p->src[p->pos + 1] == 'u') {
-              jp_adv(p);
-              jp_adv(p);
-              uint32_t lo = 0;
-              if (!jp_hex4(p, &lo) || lo < 0xDC00 || lo > 0xDFFF) {
-                jp_err(p, "invalid UTF-16 surrogate pair");
-                free(sb.data);
-                return NULL;
-              }
-              cp = 0x10000 + (((cp - 0xD800) << 10) | (lo - 0xDC00));
+            if (jp_peek(p) != '\\' || p->src[p->pos + 1] != 'u') {
+              jp_err(p, "unpaired high UTF-16 surrogate");
+              free(sb.data);
+              return NULL;
             }
+            jp_adv(p);
+            jp_adv(p);
+            uint32_t lo = 0;
+            if (!jp_hex4(p, &lo) || lo < 0xDC00 || lo > 0xDFFF) {
+              jp_err(p, "invalid UTF-16 surrogate pair");
+              free(sb.data);
+              return NULL;
+            }
+            cp = 0x10000 + (((cp - 0xD800) << 10) | (lo - 0xDC00));
+          } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+            jp_err(p, "unpaired low UTF-16 surrogate");
+            free(sb.data);
+            return NULL;
           }
           sb_push_utf8(&sb, cp);
           break;
@@ -623,12 +807,16 @@ static void json_write_rec(MylangStrBuf* sb, const MylangJson* v, int indent,
     return;
   }
   if (v->kind == MYLANG_JSON_NUMBER) {
+    if (!isfinite(v->num_val)) {
+      sb_puts(sb, "null");
+      return;
+    }
+    double num = (v->num_val == 0.0) ? 0.0 : v->num_val;
     char buf[64];
-    if (isfinite(v->num_val) && floor(v->num_val) == v->num_val &&
-        fabs(v->num_val) < 9007199254740992.0) {
-      snprintf(buf, sizeof(buf), "%.0f", v->num_val);
+    if (floor(num) == num && fabs(num) < 9007199254740992.0) {
+      snprintf(buf, sizeof(buf), "%.0f", num);
     } else {
-      snprintf(buf, sizeof(buf), "%.15g", v->num_val);
+      snprintf(buf, sizeof(buf), "%.15g", num);
     }
     sb_puts(sb, buf);
     return;
@@ -692,4 +880,76 @@ char* mylang_json_stringify_pretty(void* vp, int32_t indent) {
 
 char* mylang_json_stringify(void* vp) {
   return mylang_json_stringify_pretty(vp, 0);
+}
+
+void* mylang_json_parse_file(const char* path) {
+  g_mylang_json_err[0] = '\0';
+  if (!path || !path[0]) {
+    snprintf(g_mylang_json_err, sizeof(g_mylang_json_err), "empty file path");
+    return NULL;
+  }
+  FILE* fp = fopen(path, "rb");
+  if (!fp) {
+    snprintf(g_mylang_json_err, sizeof(g_mylang_json_err),
+             "failed to open file: %s", path);
+    return NULL;
+  }
+  if (fseek(fp, 0, SEEK_END) != 0) {
+    fclose(fp);
+    snprintf(g_mylang_json_err, sizeof(g_mylang_json_err),
+             "failed to seek file: %s", path);
+    return NULL;
+  }
+  long sz = ftell(fp);
+  if (sz < 0) {
+    fclose(fp);
+    snprintf(g_mylang_json_err, sizeof(g_mylang_json_err),
+             "failed to size file: %s", path);
+    return NULL;
+  }
+  rewind(fp);
+  char* buf = (char*)malloc((size_t)sz + 1);
+  if (!buf) {
+    fclose(fp);
+    fprintf(stderr, "out of memory\n");
+    exit(1);
+  }
+  size_t nread = sz > 0 ? fread(buf, 1, (size_t)sz, fp) : 0;
+  fclose(fp);
+  buf[nread] = '\0';
+  const char* start = buf;
+  if (nread >= 3 && (unsigned char)buf[0] == 0xEF &&
+      (unsigned char)buf[1] == 0xBB && (unsigned char)buf[2] == 0xBF) {
+    start += 3;
+  }
+  void* res = mylang_json_parse(start);
+  free(buf);
+  return res;
+}
+
+int32_t mylang_json_save_file(const char* path, void* vp, int32_t indent) {
+  g_mylang_json_err[0] = '\0';
+  if (!path || !path[0]) {
+    snprintf(g_mylang_json_err, sizeof(g_mylang_json_err), "empty file path");
+    return 0;
+  }
+  char* text = mylang_json_stringify_pretty(vp, indent);
+  if (!text) return 0;
+  FILE* fp = fopen(path, "wb");
+  if (!fp) {
+    free(text);
+    snprintf(g_mylang_json_err, sizeof(g_mylang_json_err),
+             "failed to open file for writing: %s", path);
+    return 0;
+  }
+  size_t n = strlen(text);
+  size_t nw = n > 0 ? fwrite(text, 1, n, fp) : 0;
+  int ok = (nw == n) && (fclose(fp) == 0);
+  free(text);
+  if (!ok) {
+    snprintf(g_mylang_json_err, sizeof(g_mylang_json_err),
+             "failed to write file: %s", path);
+    return 0;
+  }
+  return 1;
 }

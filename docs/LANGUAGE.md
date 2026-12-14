@@ -558,6 +558,13 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.61.0
+
+- Upgraded **`lib.json`** (`src/runtime/mylang_json.c`, `lib/json.myl`):
+  - **Typed `Json` Struct & Fluent API**: Added `Json` struct wrapper (`json.wrap`, `json.loads`, `json.load_file`, `json.parse_doc`, `json.parse_doc_file`, `json.new_object`, `json.new_array`, `of_str`/`of_int`/`of_float`/`of_bool`/`of_null`) with chainable methods (`get`, `at`, `path`, `keys`, `as_str_list`/`as_int_list`/`as_float_list`), typed fallback getters (`get_str`/`get_int`/`get_float`/`get_bool`, `path_str`/`path_int`/`path_float`/`path_bool`, `as_*` with defaults), type predicates (`is_valid`, `is_null`, `is_bool`, `is_number`, `is_str`, `is_array`, `is_object`), and primitive builders (`set_str`/`set_int`/`set_float`/`set_bool`/`set_null`, `push_str`/`push_int`/`push_float`/`push_bool`/`push_null`) while keeping all existing `ptr`-based functions 100% backwards-compatible
+  - **DOM Mutation, Cloning, Equality & File I/O**: Added `remove`, `merge`, `set_at`, `remove_at`, `pop`, `clear`, `clone`, `equals`, `get_path`, `parse_file` (with UTF-8 BOM stripping), and `save_file`
+  - **RFC 8259 & Thread-Safety Fixes**: Serializes non-finite floats (`NaN`/`Infinity`) as `null` and normalizes `-0.0` to `0`; rejects unpaired UTF-16 surrogates with a clear parse error; makes `g_mylang_json_err` thread-local (`_Thread_local` / `__declspec(thread)`)
+
 ### 0.60.0
 
 - Upgraded **`lib.gui`** (`src/runtime/gui/`, `lib/gui.myl`):
