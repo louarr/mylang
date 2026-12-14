@@ -1,0 +1,161 @@
+# Pure-mylang source symbol extractor for the IDE Symbols (Outline) panel.
+
+import lib.str as str
+
+struct SymbolItem
+  kind: str
+  name: str
+  line: int
+  parent_idx: int
+end
+
+def is_ident_char(b: int) -> bool
+  if (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 95
+    return true
+  end
+  return false
+end
+
+def read_ident(s: str, start: int) -> str
+  let i = start
+  while i < s.len() and (int(s[i]) == 32 or int(s[i]) == 9)
+    i += 1
+  end
+  let p0 = i
+  while i < s.len() and (is_ident_char(int(s[i])) or int(s[i]) == 46)
+    i += 1
+  end
+  if i > p0
+    return s[p0..i]
+  end
+  return ""
+end
+
+def count_indent(line: str) -> int
+  let i = 0
+  while i < line.len()
+    let b = int(line[i])
+    if b == 32
+      i += 1
+    elif b == 9
+      i += 2
+    else
+      break
+    end
+  end
+  return i
+end
+
+def starts_with_kw(s: str, kw: str) -> bool
+  if not str.starts_with(s, kw)
+    return false
+  end
+  if s.len() == kw.len()
+    return true
+  end
+  let nxt = int(s[kw.len()])
+  return nxt == 32 or nxt == 9
+end
+
+def extract_symbols(text: str) -> [SymbolItem]
+  let out: [SymbolItem] = []
+  let lines = str.split(text, "\n")
+  let impl_idx = -1
+  let impl_indent = -1
+  let li = 0
+  while li < lines.len()
+    let raw = lines[li]
+    if raw.len() > 0 and int(raw[raw.len() - 1]) == 13
+      raw = raw[0..raw.len() - 1]
+    end
+    let indent = count_indent(raw)
+    let tr = str.trim(raw)
+    if tr.len() == 0 or str.starts_with(tr, "#")
+      li += 1
+      continue
+    end
+
+    if impl_idx >= 0 and indent <= impl_indent and (tr == "end" or starts_with_kw(tr, "end"))
+      impl_idx = -1
+      impl_indent = -1
+      li += 1
+      continue
+    end
+
+    let body = tr
+    if starts_with_kw(body, "pub")
+      body = str.trim(body[3..body.len()])
+    end
+    if starts_with_kw(body, "extern")
+      body = str.trim(body[6..body.len()])
+    end
+    if starts_with_kw(body, "async")
+      body = str.trim(body[5..body.len()])
+    end
+
+    if starts_with_kw(body, "struct")
+      let nm = read_ident(body, 6)
+      if nm.len() > 0
+        out.push(SymbolItem("struct", nm, li, -1))
+      end
+    elif starts_with_kw(body, "enum")
+      let nm = read_ident(body, 4)
+      if nm.len() > 0
+        out.push(SymbolItem("enum", nm, li, -1))
+      end
+    elif starts_with_kw(body, "trait")
+      let nm = read_ident(body, 5)
+      if nm.len() > 0
+        out.push(SymbolItem("trait", nm, li, -1))
+      end
+    elif starts_with_kw(body, "impl")
+      let rest = str.trim(body[4..body.len()])
+      # Strip trailing comment if any
+      let cpos = str.find(rest, "#")
+      if cpos >= 0
+        rest = str.trim(rest[0..cpos])
+      end
+      if rest.len() > 0
+        impl_idx = out.len()
+        impl_indent = indent
+        out.push(SymbolItem("impl", rest, li, -1))
+      end
+    elif starts_with_kw(body, "def")
+      let nm = read_ident(body, 3)
+      if nm.len() > 0
+        if impl_idx >= 0 and indent > impl_indent
+          out.push(SymbolItem("method", nm, li, impl_idx))
+        else
+          out.push(SymbolItem("fn", nm, li, -1))
+        end
+      end
+    elif indent == 0 and starts_with_kw(body, "const")
+      let nm = read_ident(body, 5)
+      if nm.len() > 0
+        out.push(SymbolItem("const", nm, li, -1))
+      end
+    end
+
+    li += 1
+  end
+  return out
+end
+
+def format_symbol(s: SymbolItem) -> str
+  let tag = "f"
+  if s.kind == "struct"
+    tag = "S"
+  elif s.kind == "enum"
+    tag = "E"
+  elif s.kind == "trait"
+    tag = "T"
+  elif s.kind == "impl"
+    tag = "I"
+  elif s.kind == "method"
+    tag = "m"
+  elif s.kind == "const"
+    tag = "c"
+  end
+  let ln = s.line + 1
+  return f"[{tag}] {s.name}  :{ln}"
+end

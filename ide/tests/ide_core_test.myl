@@ -4,6 +4,7 @@
 import "../src/config.myl" as cfgmod
 import "../src/dock.myl" as dock
 import "../src/runner.myl" as runner
+import "../src/symbols.myl" as sym
 import "../src/tabs.myl" as tabs
 import "../src/workspace.myl" as ws
 import lib.fs as fs
@@ -103,11 +104,13 @@ def main() -> int
   # 6. Dockable panels: left/right full height, tabbed groups, guides & serialization
   let dst = dock.default_dock_state()
   assert(dock.find_panel_zone(dst, dock.PANEL_EXPLORER) == dock.ZONE_LEFT)
+  assert(dock.find_panel_zone(dst, dock.PANEL_SYMBOLS) == dock.ZONE_RIGHT)
   assert(dock.find_panel_zone(dst, dock.PANEL_OUTPUT) == dock.ZONE_BOTTOM)
   let dlay = dock.compute_layout(dst, 6, 38, 1200, 700)
-  assert(dlay.left_visible and not dlay.right_visible and dlay.bottom_visible)
-  # Left is full height; Bottom starts after Left + sash and aligns with Editor width.
+  assert(dlay.left_visible and dlay.right_visible and dlay.bottom_visible)
+  # Left & Right are full height; Bottom sits between them aligned with Editor width.
   assert(dlay.left_tab.h + dlay.left_body.h == 700)
+  assert(dlay.right_tab.h + dlay.right_body.h == 700)
   assert(dlay.bottom_tab.x == dlay.editor_tab.x)
   assert(dlay.bottom_tab.w == dlay.editor_tab.w)
   assert(dlay.editor_body.y + dlay.editor_body.h + dock.SASH_SIZE == dlay.bottom_tab.y)
@@ -118,28 +121,38 @@ def main() -> int
   assert(dst.bottom_panels.len() == 2)
   assert(dock.zone_active_panel(dst, dock.ZONE_BOTTOM) == dock.PANEL_EXPLORER)
   let dlay2 = dock.compute_layout(dst, 6, 38, 1200, 700)
-  assert(not dlay2.left_visible and dlay2.bottom_visible)
-  assert(dlay2.editor_tab.x == 6 and dlay2.editor_tab.w == 1200)
+  assert(not dlay2.left_visible and dlay2.right_visible and dlay2.bottom_visible)
+  assert(dlay2.editor_tab.x == 6)
 
   # Reorder tabs inside Bottom group
   assert(dst.reorder_panel(dock.ZONE_BOTTOM, 1, 0))
   assert(dst.bottom_panels[0] == dock.PANEL_EXPLORER)
   assert(dst.bottom_panels[1] == dock.PANEL_OUTPUT)
 
-  # Move Output to Right -> Right is full height
+  # Move Output to Right -> Right becomes a 2-tab group (Symbols + Output) at full height
   assert(dst.move_panel(dock.PANEL_OUTPUT, dock.ZONE_RIGHT))
   let dlay3 = dock.compute_layout(dst, 6, 38, 1200, 700)
-  assert(dlay3.right_visible and dlay3.right_tab.h + dlay3.right_body.h == 700)
+  assert(dlay3.right_visible and dst.right_panels.len() == 2 and dlay3.right_tab.h + dlay3.right_body.h == 700)
 
   # Guide hit-testing & serialization round-trip
   let guides = dock.compute_guides(dlay3)
   assert(dock.hit_test_dock_target(dlay3, guides, guides.left_box.x + 10, guides.left_box.y + 10) == dock.ZONE_LEFT)
   assert(dock.hit_test_dock_target(dlay3, guides, guides.right_box.x + 10, guides.right_box.y + 10) == dock.ZONE_RIGHT)
   assert(dock.hit_test_dock_target(dlay3, guides, guides.bottom_box.x + 10, guides.bottom_box.y + 10) == dock.ZONE_BOTTOM)
-  let ser = dock.serialize_panels([dock.PANEL_EXPLORER, dock.PANEL_OUTPUT])
-  assert(ser == "explorer,output")
+  let ser = dock.serialize_panels([dock.PANEL_EXPLORER, dock.PANEL_SYMBOLS, dock.PANEL_OUTPUT])
+  assert(ser == "explorer,symbols,output")
   let parsed = dock.parse_panels(ser)
-  assert(parsed.len() == 2 and parsed[0] == dock.PANEL_EXPLORER and parsed[1] == dock.PANEL_OUTPUT)
+  assert(parsed.len() == 3 and parsed[0] == dock.PANEL_EXPLORER and parsed[1] == dock.PANEL_SYMBOLS and parsed[2] == dock.PANEL_OUTPUT)
+
+  # 7. Symbol extractor (struct, enum, impl + nested methods, fn, const)
+  let sample_src = "const VERSION = 1\nstruct Point\n  x: int\nend\nimpl Point\n  def norm(self) -> int\n    return self.x\n  end\nend\npub def main() -> int\n  return 0\nend\n"
+  let syms = sym.extract_symbols(sample_src)
+  assert(syms.len() == 5)
+  assert(syms[0].kind == "const" and syms[0].name == "VERSION" and syms[0].line == 0)
+  assert(syms[1].kind == "struct" and syms[1].name == "Point" and syms[1].line == 1)
+  assert(syms[2].kind == "impl" and syms[2].name == "Point" and syms[2].line == 4)
+  assert(syms[3].kind == "method" and syms[3].name == "norm" and syms[3].parent_idx == 2 and syms[3].line == 5)
+  assert(syms[4].kind == "fn" and syms[4].name == "main" and syms[4].parent_idx == -1 and syms[4].line == 9)
 
   print("ide_core_test: ok")
   return 0

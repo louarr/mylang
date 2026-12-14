@@ -48,7 +48,7 @@ def default_config() -> IdeConfig
     "",
     "",
     "explorer",
-    "",
+    "symbols",
     "output",
     240,
     240,

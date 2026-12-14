@@ -11,6 +11,7 @@ const ZONE_BOTTOM = 2
 
 const PANEL_EXPLORER = 0
 const PANEL_OUTPUT = 1
+const PANEL_SYMBOLS = 2
 
 const DOCK_TAB_H = 26
 const EDITOR_TAB_H = 30
@@ -71,6 +72,9 @@ impl DockState
     end
     if not list_contains(self.left_panels, PANEL_OUTPUT) and not list_contains(self.right_panels, PANEL_OUTPUT) and not list_contains(self.bottom_panels, PANEL_OUTPUT)
       self.bottom_panels.push(PANEL_OUTPUT)
+    end
+    if not list_contains(self.left_panels, PANEL_SYMBOLS) and not list_contains(self.right_panels, PANEL_SYMBOLS) and not list_contains(self.bottom_panels, PANEL_SYMBOLS)
+      self.right_panels.push(PANEL_SYMBOLS)
     end
 
     if self.left_size < 140
@@ -221,6 +225,8 @@ def panel_title(panel_id: int) -> str
     return "Explorer"
   elif panel_id == PANEL_OUTPUT
     return "Output"
+  elif panel_id == PANEL_SYMBOLS
+    return "Symbols"
   end
   return "Panel"
 end
@@ -230,6 +236,8 @@ def panel_key(panel_id: int) -> str
     return "explorer"
   elif panel_id == PANEL_OUTPUT
     return "output"
+  elif panel_id == PANEL_SYMBOLS
+    return "symbols"
   end
   return ""
 end
@@ -240,13 +248,15 @@ def panel_from_key(k: str) -> int
     return PANEL_EXPLORER
   elif t == "output"
     return PANEL_OUTPUT
+  elif t == "symbols"
+    return PANEL_SYMBOLS
   end
   return -1
 end
 
 def default_dock_state() -> DockState
   let lp: [int] = [PANEL_EXPLORER]
-  let rp: [int] = []
+  let rp: [int] = [PANEL_SYMBOLS]
   let bp: [int] = [PANEL_OUTPUT]
   return DockState(lp, 0, 240, rp, 0, 240, bp, 0, 155)
 end

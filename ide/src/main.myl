@@ -14,6 +14,7 @@ import lib.time as time
 import "config.myl" as cfgmod
 import "dock.myl" as dock
 import "runner.myl" as runner
+import "symbols.myl" as sym
 import "tabs.myl" as tabs
 import "workspace.myl" as ws
 
@@ -295,6 +296,7 @@ def main() -> int
   let sash_bottom = win.add_custom("MylangDockSashH", x: 252, y: 575, width: 920, height: 5)
 
   let tree = win.treeview(x: 6, y: 64, width: 240, height: 640)
+  let sym_tree = win.treeview(x: 960, y: 64, width: 240, height: 640)
   let tabbar = win.add_custom("MylangIdeTabBar", x: 252, y: 38, width: 920, height: 30)
   let ed = win.add_custom("MylangIdeEditor", x: 252, y: 68, width: 920, height: 480)
   let out_box = win.textarea(
@@ -346,6 +348,7 @@ def main() -> int
   let diag_line = open_tabs[0].diag_line
   let node_paths: {int: str} = {}
   let node_is_dir: {int: bool} = {}
+  let sym_node_lines: {int: int} = {}
 
   tabbar.set_font("Segoe UI", 13, bold: false)
   dock_tab_left.set_font("Segoe UI", 12, bold: true)
@@ -505,6 +508,21 @@ def main() -> int
     else
       out_box.set_visible(false)
     end
+
+    let sym_z = dock.find_panel_zone(dock_st, dock.PANEL_SYMBOLS)
+    let sym_active = sym_z >= 0 and dock.zone_active_panel(dock_st, sym_z) == dock.PANEL_SYMBOLS
+    if sym_active
+      let r = dock_lay.right_body
+      if sym_z == dock.ZONE_LEFT
+        r = dock_lay.left_body
+      elif sym_z == dock.ZONE_BOTTOM
+        r = dock_lay.bottom_body
+      end
+      sym_tree.widget().set_bounds(r.x, r.y, r.w, r.h)
+      sym_tree.widget().set_visible(true)
+    else
+      sym_tree.widget().set_visible(false)
+    end
     win.end_layout_batch()
 
     render_dock_tabs()
@@ -574,6 +592,32 @@ def main() -> int
     end
   end
 
+  let refresh_symbols = fn()
+    sym_tree.clear_items()
+    sym_node_lines.clear()
+    let items = sym.extract_symbols(gb.to_str())
+    if items.len() == 0
+      let _empty = sym_tree.add_node("(no symbols)", 0)
+      return
+    end
+    let node_ids: [int] = []
+    let i = 0
+    while i < items.len()
+      let it = items[i]
+      let parent_nid = 0
+      if it.parent_idx >= 0 and it.parent_idx < node_ids.len()
+        parent_nid = node_ids[it.parent_idx]
+      end
+      let nid = sym_tree.add_node(sym.format_symbol(it), parent_nid)
+      node_ids.push(nid)
+      sym_node_lines[nid] = it.line
+      if parent_nid > 0
+        sym_tree.expand(parent_nid, true)
+      end
+      i += 1
+    end
+  end
+
   let load_tab_to_active = fn(idx: int)
     if idx < 0 or idx >= open_tabs.len()
       return
@@ -590,6 +634,7 @@ def main() -> int
     scroll_x = t.scroll_x
     diag_line = t.diag_line
     breakpoints = t.breakpoints
+    refresh_symbols()
   end
 
   let render_tabs = fn()
@@ -1070,6 +1115,7 @@ def main() -> int
       fs.write_text(path_out, gb.to_str())
       current_path = path_out
       modified = false
+      refresh_symbols()
       persist_settings()
       ed.focus()
       render()
@@ -1083,6 +1129,7 @@ def main() -> int
     end
     fs.write_text(current_path, gb.to_str())
     modified = false
+    refresh_symbols()
     persist_settings()
     ed.focus()
     render()
@@ -1838,6 +1885,7 @@ def main() -> int
           let sel = get_sel()
           replace_range(sel.a, sel.b, norm)
           ensure_cursor_visible()
+          refresh_symbols()
           render()
         end
         return
@@ -1847,6 +1895,7 @@ def main() -> int
           sel_anchor = -1
           modified = true
           ensure_cursor_visible()
+          refresh_symbols()
           render()
         end
         return
@@ -1856,6 +1905,7 @@ def main() -> int
           sel_anchor = -1
           modified = true
           ensure_cursor_visible()
+          refresh_symbols()
           render()
         end
         return
@@ -1988,6 +2038,7 @@ def main() -> int
         ins = "\n" + lead
       end
       replace_range(sel.a, sel.b, ins)
+      refresh_symbols()
     elif vk == 9  # Tab / Shift+Tab
       if shift
         deindent_selection_or_line()
@@ -2399,6 +2450,34 @@ def main() -> int
   end)
 
   # --- TreeView & Toolbar Event Handlers ---
+  let jump_to_selected_symbol = fn(focus_editor: bool)
+    let nid = sym_tree.selected()
+    if sym_node_lines.has(nid)
+      let ln = sym_node_lines[nid]
+      let lc = gb.line_count()
+      if ln < 0
+        ln = 0
+      elif ln >= lc
+        ln = lc - 1
+      end
+      cur_pos = gb.line_col_to_pos(ln, 0)
+      sel_anchor = -1
+      ensure_cursor_visible()
+      if focus_editor
+        ed.focus()
+      end
+      render()
+    end
+  end
+
+  win.on_change(sym_tree.widget(), fn()
+    jump_to_selected_symbol(false)
+  end)
+
+  win.on_double_click(sym_tree.widget(), fn()
+    jump_to_selected_symbol(true)
+  end)
+
   win.on_double_click(tree.widget(), fn()
     let nid = tree.selected()
     if node_paths.has(nid) and not (node_is_dir.has(nid) and node_is_dir[nid])
@@ -2442,6 +2521,8 @@ def main() -> int
   populate_tree(project_root)
   if ide_cfg.last_file.len() > 0 and fs.exists(ide_cfg.last_file)
     open_file_path(ide_cfg.last_file)
+  else
+    refresh_symbols()
   end
 
   apply_dock_layout()
