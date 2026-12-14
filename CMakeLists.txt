@@ -347,3 +347,8 @@ add_test(
   COMMAND $<TARGET_FILE:mylangc> build --gui ${CMAKE_SOURCE_DIR}/examples/gui_custom_paint.myl
           -o ${CMAKE_BINARY_DIR}/gui_custom_paint_test${CMAKE_EXECUTABLE_SUFFIX}
 )
+add_test(
+  NAME build_gui_custom_showcase
+  COMMAND $<TARGET_FILE:mylangc> build --gui ${CMAKE_SOURCE_DIR}/examples/gui_custom_showcase.myl
+          -o ${CMAKE_BINARY_DIR}/gui_custom_showcase_test${CMAKE_EXECUTABLE_SUFFIX}
+)

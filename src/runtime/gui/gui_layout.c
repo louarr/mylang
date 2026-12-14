@@ -456,13 +456,18 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
   uint8_t* row_done = (uint8_t*)mylang_calloc((size_t)win->w_len, 1);
   if (!rx || !ry || !rw || !rh || !row_done) exit(1);
 
-  /* Pass 1: top-level widgets (not inside a splitter, tab, or group). */
+  /* Initialize all widget rects to their base layout coordinates. */
   for (int32_t i = 0; i < win->w_len; ++i) {
     GuiWidget* gw = &win->widgets[i];
     rx[i] = gw->x;
     ry[i] = gw->y;
     rw[i] = gw->w;
     rh[i] = gw->h;
+  }
+
+  /* Pass 1: top-level widgets (not inside a splitter, tab, or group). */
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* gw = &win->widgets[i];
     if (gw->split_owner_id > 0 || gw->tab_owner_id > 0 ||
         gw->group_owner_id > 0 || gw->scroll_owner_id > 0) {
       continue;
@@ -474,8 +479,40 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
       if (rw[i] < 40) rw[i] = 40;
     }
     if (gw->stretch_h) {
-      rh[i] = bottom_edge - ry[i];
-      if (rh[i] < 32) rh[i] = 32;
+      /* Reserve vertical space for any top-level widgets positioned below gw
+       * and shift them with gw's height delta so they never get covered. */
+      int32_t orig_bottom = gw->y + gw->h;
+      int32_t below_max_bottom = orig_bottom;
+      for (int32_t j = 0; j < win->w_len; ++j) {
+        if (j == i) continue;
+        GuiWidget* oj = &win->widgets[j];
+        if (oj->split_owner_id > 0 || oj->tab_owner_id > 0 ||
+            oj->group_owner_id > 0 || oj->scroll_owner_id > 0) {
+          continue;
+        }
+        if (oj->y >= orig_bottom) {
+          int32_t ob = oj->y + oj->h;
+          if (ob > below_max_bottom) below_max_bottom = ob;
+        }
+      }
+      int32_t below_reserve = below_max_bottom - orig_bottom;
+      int32_t new_h = (bottom_edge - below_reserve) - ry[i];
+      if (new_h < 32) new_h = 32;
+      int32_t delta_h = new_h - gw->h;
+      rh[i] = new_h;
+      if (delta_h != 0 && below_reserve > 0) {
+        for (int32_t j = 0; j < win->w_len; ++j) {
+          if (j == i) continue;
+          GuiWidget* oj = &win->widgets[j];
+          if (oj->split_owner_id > 0 || oj->tab_owner_id > 0 ||
+              oj->group_owner_id > 0 || oj->scroll_owner_id > 0) {
+            continue;
+          }
+          if (oj->y >= orig_bottom) {
+            ry[j] += delta_h;
+          }
+        }
+      }
     }
   }
 

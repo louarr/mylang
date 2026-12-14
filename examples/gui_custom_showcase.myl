@@ -1,0 +1,216 @@
+import lib.gui as gui
+
+const EM_SETSEL = 177
+const EN_CHANGE = 768
+
+# 1. Native fn_ptr WndProc with flicker-free double-buffered PaintContext
+def meter_wndproc(hwnd: ptr, msg: int, wp: i64, lp: i64) -> i64
+  if msg == gui.WM_ERASEBKGND
+    return i64(1)
+  elif msg == gui.WM_PAINT
+    let pc = gui.begin_paint(hwnd)
+    let w = pc.width()
+    let h = pc.height()
+    let pct = ptr_to_int(gui.hwnd_user_data(hwnd))
+    if pct < 0
+      pct = 0
+    elif pct > 100
+      pct = 100
+    end
+
+    # Outer frame & track
+    pc.fill_rect(0, 0, w, h, "#0F172A")
+    pc.fill_round_rect(6, 6, w - 12, h - 12, 8, "#1E293B")
+
+    # Color shifts by level: emerald (<60), amber (60..84), rose (>=85)
+    let bar_color = "#10B981"
+    if pct >= 85
+      bar_color = "#F43F5E"
+    elif pct >= 60
+      bar_color = "#F59E0B"
+    end
+
+    let inner_w = w - 20
+    let fill_w = (inner_w * pct) / 100
+    if fill_w > 0
+      pc.fill_round_rect(10, 10, fill_w, h - 20, 6, bar_color)
+    end
+
+    # Quarter tick marks
+    let q = 1
+    while q <= 3
+      let tx = 10 + (inner_w * q) / 4
+      pc.draw_line(tx, 10, tx, h - 10, "#475569", 1)
+      q += 1
+    end
+
+    pc.draw_rect(6, 6, w - 12, h - 12, "#334155", 1)
+    pc.draw_text(
+      f"Custom Painted Meter: {pct}%  (Click to set, Dbl-Click = 100%, Right-Click = 0%)",
+      12, 0, w - 24, h,
+      color: "#F8FAFC",
+      align: "center",
+      font_size: 14,
+      bold: true,
+    )
+
+    pc.end_paint()
+    return i64(0)
+  end
+  return gui.def_wndproc(hwnd, msg, wp, lp)
+end
+
+def main() -> int
+  # Register both a custom-painted native WndProc class and a managed-trampoline class
+  assert(gui.register_class(
+    name: "MylangCustomMeter",
+    wndproc: fn_ptr(meter_wndproc),
+    bg_color: "none",
+    cursor: "hand",
+    double_clicks: true,
+  ))
+  assert(gui.register_class(
+    name: "MylangCustomPad",
+    bg_color: "#1E293B",
+    cursor: "cross",
+    double_clicks: true,
+  ))
+
+  let win = gui.window(title: "mylang Custom Win32 Controls Showcase", width: 620, height: 470)
+  let status = win.label("Interact with any of the three custom controls below.", width: 580, stretch: true)
+
+  # --- Section 1: Custom-painted control + auto-subclassed click interaction ---
+  win.label("1. Native fn_ptr WndProc + Double-Buffered PaintContext + Click-to-Set:", width: 580, stretch: true)
+  let level = 45
+  let meter = win.add_custom(
+    class_name: "MylangCustomMeter",
+    width: 580,
+    height: 68,
+    stretch: true,
+  )
+  meter.set_user_data(int_to_ptr(level))
+
+  win.on_msg(meter, gui.WM_LBUTTONDOWN, fn(wp: i64, lp: i64)
+    let x = gui.lparam_x(lp)
+    let w = meter.width()
+    if w > 20
+      let next = ((x - 10) * 100) / (w - 20)
+      if next < 0
+        next = 0
+      elif next > 100
+        next = 100
+      end
+      level = next
+      meter.set_user_data(int_to_ptr(level))
+      meter.invalidate(false)
+      status.set_text(f"Meter clicked at x={x} -> level={level}%")
+    end
+  end)
+
+  win.on_msg(meter, gui.WM_LBUTTONDBLCLK, fn(wp: i64, lp: i64)
+    level = 100
+    meter.set_user_data(int_to_ptr(level))
+    meter.invalidate(false)
+    status.set_text("Meter double-clicked -> 100%")
+  end)
+
+  win.on_msg(meter, gui.WM_RBUTTONDOWN, fn(wp: i64, lp: i64)
+    level = 0
+    meter.set_user_data(int_to_ptr(level))
+    meter.invalidate(false)
+    status.set_text("Meter right-clicked -> 0%")
+  end)
+
+  # --- Section 2: Managed-trampoline custom class (zero WndProc boilerplate) ---
+  win.label("2. Managed-Trampoline Custom Class (left/right/double-click):", width: 580, stretch: true)
+  let pad = win.add_custom(
+    class_name: "MylangCustomPad",
+    width: 580,
+    height: 110,
+    stretch: true,
+    stretch_h: true,
+  )
+  let pad_clicks = 0
+  win.on_msg(pad, gui.WM_LBUTTONDOWN, fn(wp: i64, lp: i64)
+    pad_clicks += 1
+    status.set_text(f"Pad left-click #{pad_clicks} at ({gui.lparam_x(lp)}, {gui.lparam_y(lp)})")
+  end)
+  win.on_msg(pad, gui.WM_RBUTTONDOWN, fn(wp: i64, lp: i64)
+    status.set_text(f"Pad right-click at ({gui.lparam_x(lp)}, {gui.lparam_y(lp)})")
+  end)
+  win.on_msg(pad, gui.WM_LBUTTONDBLCLK, fn(wp: i64, lp: i64)
+    status.set_text(f"Pad double-click at ({gui.lparam_x(lp)}, {gui.lparam_y(lp)})")
+  end)
+
+  # --- Section 3: Pre-registered Win32 class with auto-subclassing & WM_COMMAND ---
+  win.label("3. Pre-Registered Win32 EDIT Class (on_notify + auto-subclassed WM_KEYDOWN + send_msg):", width: 580, stretch: true)
+  assert(gui.is_class_registered("EDIT"))
+  let native_edit = win.add_custom(
+    class_name: "EDIT",
+    text: "Type here (Win32 EDIT via add_custom)",
+    width: 580,
+    height: 28,
+    style: gui.WS_BORDER | gui.WS_TABSTOP,
+    ex_style: gui.WS_EX_CLIENTEDGE,
+    stretch: true,
+  )
+
+  win.on_notify(native_edit, fn(code: int, wp: i64, lp: i64)
+    if code == EN_CHANGE
+      status.set_text(f"EDIT EN_CHANGE -> \"{native_edit.text()}\"")
+    end
+  end)
+  win.on_msg(native_edit, gui.WM_KEYDOWN, fn(wp: i64, lp: i64)
+    status.set_text(f"EDIT WM_KEYDOWN vk={int(wp)}")
+  end)
+
+  # --- Controls row ---
+  win.begin_row()
+  let btn_dec = win.button("-10%", width: 80)
+  let btn_inc = win.button("+10%", width: 80)
+  let btn_sel = win.button("Select All (send_msg)", width: 165)
+  let btn_toggle = win.button("Disable Pad", width: 120)
+  win.end_row()
+
+  let pad_enabled = true
+  win.on_click(btn_dec, fn()
+    level -= 10
+    if level < 0
+      level = 0
+    end
+    meter.set_user_data(int_to_ptr(level))
+    meter.invalidate(false)
+    status.set_text(f"Meter adjusted -> {level}%")
+  end)
+  win.on_click(btn_inc, fn()
+    level += 10
+    if level > 100
+      level = 100
+    end
+    meter.set_user_data(int_to_ptr(level))
+    meter.invalidate(false)
+    status.set_text(f"Meter adjusted -> {level}%")
+  end)
+  win.on_click(btn_sel, fn()
+    native_edit.focus()
+    native_edit.send_msg(EM_SETSEL, i64(0), i64(-1))
+    status.set_text("Sent EM_SETSEL(0, -1) to native Win32 EDIT")
+  end)
+  win.on_click(btn_toggle, fn()
+    pad_enabled = not pad_enabled
+    pad.set_enabled(pad_enabled)
+    if pad_enabled
+      btn_toggle.set_text("Disable Pad")
+      status.set_text("Pad enabled")
+    else
+      btn_toggle.set_text("Enable Pad")
+      status.set_text("Pad disabled")
+    end
+  end)
+
+  win.run()
+  win.free()
+  gui.unregister_class("MylangCustomMeter")
+  gui.unregister_class("MylangCustomPad")
+  return 0
+end
