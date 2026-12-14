@@ -426,6 +426,51 @@ def main() -> int
 
   let dlg_ok = (not d_conf) and d_of == "" and d_sf == "" and d_dir == "" and d_files.len() == 0 and d_pr == ""
   print(f"v60=pw:{pw_init}->{pw_after} ta:{ta2.is_readonly()}/{ta2.font_family()} lbl:{lbl2.font_family()} items:{sel2.item_count()}/{sel2.selected_text()} rows:{g2.row_count()}/{g2.cell(1, 0)} hv:{hv2.tooltip()}({hv2.tooltip_fg()}/{hv2.tooltip_bg()}) win:{st_max}/{st_min}/{st_rest}/{st_top}/{st_dark} to:{to_hits[0]},{to_hits[1]} dlg:{dlg_ok}")
+
+  # v0.76.0 Canvas usability upgrades: size, set_bg, pop/truncate, on_mouse_down,
+  # button/modifiers, zoom limits, fire: true, screen/world coords, fit_to_content,
+  # alpha/#RRGGBBAA, clip_rect, filled pie arc, aligned text + measure_text, 2x PNG export.
+  let c2 = w2.canvas(width: 320, height: 200, bg: "#FFFFFF")
+  let c2_sz = f"{c2.width()}x{c2.height()}"
+  c2.set_bg("#F8FAFC")
+  c2.save()
+  c2.clip_rect(10.0, 10.0, 300.0, 180.0)
+  c2.set_alpha(0.65)
+  c2.draw_rect(20.0, 20.0, 120.0, 80.0, color: "#0067C0CC", fill: "#DBEAFE80", width: 2.0)
+  c2.draw_arc(200.0, 100.0, 40.0, 40.0, -90.0, 135.0, color: "#059669", width: 2.0, fill: "#D1FAE5AA")
+  c2.draw_text(80.0, 60.0, "Centered\nLabel", color: "#0F172A", size: 11, bold: true, align: "center", valign: "middle", font: "Consolas")
+  c2.restore()
+  c2.reset_clip()
+  let n_before_pop = c2.cmd_count()
+  c2.draw_point(280.0, 160.0, color: "#EF4444", size: 5.0)
+  let popped = c2.pop()
+  let n_after_pop = c2.cmd_count()
+  c2.truncate(6)
+  let n_after_trunc = c2.cmd_count()
+  let tw = c2.measure_text_width("Hello", size: 12, bold: true, font: "Consolas")
+  let th = c2.measure_text_height("Line1\nLine2", size: 12, font: "Consolas")
+  let meas_ok = tw > 10.0 and th > 20.0
+  let c2_hits = [0, 0]
+  w2.on_mouse_down(c2, fn() -> void
+    c2_hits[0] = c2_hits[0] + 1
+  end)
+  w2.on_view_change(c2, fn() -> void
+    c2_hits[1] = c2_hits[1] + 1
+  end)
+  c2.simulate_mouse_down(40, 50, button: 2, modifiers: 3)
+  let mb = c2.mouse_button()
+  let mm = c2.mouse_modifiers()
+  c2.simulate_mouse_up(40, 50, button: 2, modifiers: 3)
+  c2.set_zoom_limits(min_zoom: 0.25, max_zoom: 4.0)
+  c2.set_view(10.0, 20.0, zoom: 10.0, fire: true)
+  let z_clamped = int(c2.zoom() * 100.0 + 0.5)
+  let sx_rt = int(c2.world_to_screen_x(c2.screen_to_world_x(90.0)) + 0.5)
+  let sy_rt = int(c2.world_to_screen_y(c2.screen_to_world_y(60.0)) + 0.5)
+  let fit_ok = c2.fit_to_content(padding: 20.0, fire: true)
+  let fit_z_ok = c2.zoom() >= 0.25 and c2.zoom() <= 4.0
+  c2.reset_view(fire: true)
+  w2.run()
+  print(f"v76=sz:{c2_sz} cnt:{n_before_pop}->{n_after_pop}->{n_after_trunc}({popped}) meas:{meas_ok} mb:{mb}/{mm} z:{z_clamped} rt:{sx_rt},{sy_rt} fit:{fit_ok}/{fit_z_ok} ev:{c2_hits[0]},{c2_hits[1]}")
   w2.free()
 
   return 0

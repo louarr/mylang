@@ -183,27 +183,43 @@ extern def raw_win_clipboard_clear as "mylang_gui_window_clipboard_clear"(win: p
 extern def raw_add_canvas as "mylang_gui_add_canvas"(win: ptr, bg: str, x: int, y: int, w: int, h: int) -> int
 extern def raw_canvas_clear as "mylang_gui_canvas_clear"(win: ptr, id: int, bg: str) -> void
 extern def raw_canvas_count as "mylang_gui_canvas_count"(win: ptr, id: int) -> int
+extern def raw_canvas_width as "mylang_gui_canvas_width"(win: ptr, id: int) -> int
+extern def raw_canvas_height as "mylang_gui_canvas_height"(win: ptr, id: int) -> int
+extern def raw_canvas_set_bg as "mylang_gui_canvas_set_bg"(win: ptr, id: int, bg: str) -> void
+extern def raw_canvas_pop as "mylang_gui_canvas_pop"(win: ptr, id: int) -> bool
+extern def raw_canvas_truncate as "mylang_gui_canvas_truncate"(win: ptr, id: int, count: int) -> void
 extern def raw_canvas_mouse_x as "mylang_gui_canvas_mouse_x"(win: ptr, id: int) -> int
 extern def raw_canvas_mouse_y as "mylang_gui_canvas_mouse_y"(win: ptr, id: int) -> int
 extern def raw_canvas_mouse_down as "mylang_gui_canvas_mouse_down"(win: ptr, id: int) -> bool
+extern def raw_canvas_mouse_button as "mylang_gui_canvas_mouse_button"(win: ptr, id: int) -> int
+extern def raw_canvas_mouse_modifiers as "mylang_gui_canvas_mouse_modifiers"(win: ptr, id: int) -> int
 extern def raw_canvas_set_interactive as "mylang_gui_canvas_set_interactive"(win: ptr, id: int, enabled: bool) -> void
-extern def raw_canvas_set_view as "mylang_gui_canvas_set_view"(win: ptr, id: int, pan_x: float, pan_y: float, zoom: float) -> void
-extern def raw_canvas_reset_view as "mylang_gui_canvas_reset_view"(win: ptr, id: int) -> void
+extern def raw_canvas_set_zoom_limits as "mylang_gui_canvas_set_zoom_limits"(win: ptr, id: int, min_z: float, max_z: float) -> void
+extern def raw_canvas_set_view_ex as "mylang_gui_canvas_set_view_ex"(win: ptr, id: int, pan_x: float, pan_y: float, zoom: float, fire: bool) -> void
+extern def raw_canvas_reset_view_ex as "mylang_gui_canvas_reset_view_ex"(win: ptr, id: int, fire: bool) -> void
 extern def raw_canvas_pan_x as "mylang_gui_canvas_pan_x"(win: ptr, id: int) -> float
 extern def raw_canvas_pan_y as "mylang_gui_canvas_pan_y"(win: ptr, id: int) -> float
 extern def raw_canvas_zoom as "mylang_gui_canvas_zoom"(win: ptr, id: int) -> float
 extern def raw_canvas_world_x as "mylang_gui_canvas_world_x"(win: ptr, id: int) -> float
 extern def raw_canvas_world_y as "mylang_gui_canvas_world_y"(win: ptr, id: int) -> float
+extern def raw_canvas_screen_to_world_x as "mylang_gui_canvas_screen_to_world_x"(win: ptr, id: int, sx: float) -> float
+extern def raw_canvas_screen_to_world_y as "mylang_gui_canvas_screen_to_world_y"(win: ptr, id: int, sy: float) -> float
+extern def raw_canvas_world_to_screen_x as "mylang_gui_canvas_world_to_screen_x"(win: ptr, id: int, wx: float) -> float
+extern def raw_canvas_world_to_screen_y as "mylang_gui_canvas_world_to_screen_y"(win: ptr, id: int, wy: float) -> float
+extern def raw_canvas_fit_to_content as "mylang_gui_canvas_fit_to_content"(win: ptr, id: int, padding: float, fire: bool) -> bool
 extern def raw_canvas_sim_wheel as "mylang_gui_canvas_sim_wheel"(win: ptr, id: int, x: int, y: int, delta: int) -> void
 extern def raw_canvas_set_mouse_handlers as "mylang_gui_canvas_set_mouse_handlers"(win: ptr, id: int, has_move: int, has_up: int) -> void
 extern def raw_canvas_set_view_handler as "mylang_gui_canvas_set_view_handler"(win: ptr, id: int, has_vc: int) -> void
 extern def raw_canvas_set_grid as "mylang_gui_canvas_set_grid"(win: ptr, id: int, spacing: float, color: str, axes: bool) -> void
-extern def raw_canvas_save_bmp as "mylang_gui_canvas_save_bmp"(win: ptr, id: int, path: str) -> bool
-extern def raw_canvas_save_png as "mylang_gui_canvas_save_png"(win: ptr, id: int, path: str) -> bool
-extern def raw_canvas_sim_mouse as "mylang_gui_canvas_sim_mouse"(win: ptr, id: int, x: int, y: int, kind: int) -> void
+extern def raw_canvas_save_bmp_ex as "mylang_gui_canvas_save_bmp_ex"(win: ptr, id: int, path: str, scale: float) -> bool
+extern def raw_canvas_save_png_ex as "mylang_gui_canvas_save_png_ex"(win: ptr, id: int, path: str, scale: float) -> bool
+extern def raw_canvas_sim_mouse_ex as "mylang_gui_canvas_sim_mouse_ex"(win: ptr, id: int, x: int, y: int, kind: int, button: int, mods: int) -> void
 extern def raw_canvas_set_line_dash as "mylang_gui_canvas_set_line_dash"(win: ptr, id: int, style: str) -> void
+extern def raw_canvas_set_alpha as "mylang_gui_canvas_set_alpha"(win: ptr, id: int, alpha: float) -> void
+extern def raw_canvas_clip_rect as "mylang_gui_canvas_clip_rect"(win: ptr, id: int, x: float, y: float, w: float, h: float) -> void
+extern def raw_canvas_reset_clip as "mylang_gui_canvas_reset_clip"(win: ptr, id: int) -> void
 extern def raw_canvas_round_rect as "mylang_gui_canvas_round_rect"(win: ptr, id: int, x: float, y: float, w: float, h: float, radius: float, color: str, fill: str, width: float) -> void
-extern def raw_canvas_arc as "mylang_gui_canvas_arc"(win: ptr, id: int, cx: float, cy: float, rx: float, ry: float, start_deg: float, sweep_deg: float, color: str, width: float) -> void
+extern def raw_canvas_arc_ex as "mylang_gui_canvas_arc_ex"(win: ptr, id: int, cx: float, cy: float, rx: float, ry: float, start_deg: float, sweep_deg: float, color: str, fill: str, width: float) -> void
 extern def raw_canvas_save as "mylang_gui_canvas_save"(win: ptr, id: int) -> void
 extern def raw_canvas_restore as "mylang_gui_canvas_restore"(win: ptr, id: int) -> void
 extern def raw_canvas_reset_transform as "mylang_gui_canvas_reset_transform"(win: ptr, id: int) -> void
@@ -220,7 +236,9 @@ extern def raw_canvas_polyline as "mylang_gui_canvas_polyline"(win: ptr, id: int
 extern def raw_canvas_polygon as "mylang_gui_canvas_polygon"(win: ptr, id: int, color: str, fill: str, width: float) -> void
 extern def raw_canvas_quad as "mylang_gui_canvas_quad"(win: ptr, id: int, x0: float, y0: float, cx: float, cy: float, x1: float, y1: float, color: str, width: float) -> void
 extern def raw_canvas_bezier as "mylang_gui_canvas_bezier"(win: ptr, id: int, x0: float, y0: float, cx1: float, cy1: float, cx2: float, cy2: float, x1: float, y1: float, color: str, width: float) -> void
-extern def raw_canvas_text as "mylang_gui_canvas_text"(win: ptr, id: int, x: float, y: float, text: str, color: str, size: int, bold: bool, italic: bool) -> void
+extern def raw_canvas_text_ex as "mylang_gui_canvas_text_ex"(win: ptr, id: int, x: float, y: float, text: str, color: str, size: int, bold: bool, italic: bool, align: str, valign: str, font: str) -> void
+extern def raw_canvas_measure_text_w as "mylang_gui_canvas_measure_text_w"(win: ptr, id: int, text: str, size: int, bold: bool, italic: bool, font: str) -> float
+extern def raw_canvas_measure_text_h as "mylang_gui_canvas_measure_text_h"(win: ptr, id: int, text: str, size: int, bold: bool, italic: bool, font: str) -> float
 extern def raw_canvas_image as "mylang_gui_canvas_image"(win: ptr, id: int, path: str, x: float, y: float, w: float, h: float) -> void
 extern def raw_add_html as "mylang_gui_add_html"(win: ptr, html: str, bg: str, x: int, y: int, w: int, h: int) -> int
 extern def raw_html_set as "mylang_gui_html_set"(win: ptr, id: int, html: str) -> void
@@ -1085,6 +1103,14 @@ def Window.on_double_click(self, w: Widget, cb: fn() -> void) -> void
   self.dblclick_handlers[w.id] = cb
 end
 
+def Window.on_mouse_down(self, canvas: Canvas, cb: fn() -> void) -> void
+  self.handlers[canvas.id] = cb
+end
+
+def Window.on_canvas_double_click(self, canvas: Canvas, cb: fn() -> void) -> void
+  self.dblclick_handlers[canvas.id] = cb
+end
+
 def Window.on_mouse_move(self, canvas: Canvas, cb: fn() -> void) -> void
   self.mouse_move_handlers[canvas.id] = cb
   raw_canvas_set_mouse_handlers(self.handle, canvas.id, 1, -1)
@@ -1914,8 +1940,32 @@ def Canvas.clear(self, bg: str = "") -> void
   raw_canvas_clear(self.win, self.id, bg)
 end
 
+def Canvas.set_bg(self, bg: str) -> void
+  raw_canvas_set_bg(self.win, self.id, bg)
+end
+
+def Canvas.width(self) -> int
+  return raw_canvas_width(self.win, self.id)
+end
+
+def Canvas.height(self) -> int
+  return raw_canvas_height(self.win, self.id)
+end
+
 def Canvas.canvas_count(self) -> int
   return raw_canvas_count(self.win, self.id)
+end
+
+def Canvas.cmd_count(self) -> int
+  return raw_canvas_count(self.win, self.id)
+end
+
+def Canvas.pop(self) -> bool
+  return raw_canvas_pop(self.win, self.id)
+end
+
+def Canvas.truncate(self, count: int) -> void
+  raw_canvas_truncate(self.win, self.id, count)
 end
 
 def Canvas.mouse_x(self) -> int
@@ -1930,16 +1980,28 @@ def Canvas.mouse_down(self) -> bool
   return raw_canvas_mouse_down(self.win, self.id)
 end
 
+def Canvas.mouse_button(self) -> int
+  return raw_canvas_mouse_button(self.win, self.id)
+end
+
+def Canvas.mouse_modifiers(self) -> int
+  return raw_canvas_mouse_modifiers(self.win, self.id)
+end
+
 def Canvas.set_interactive(self, enabled: bool = true) -> void
   raw_canvas_set_interactive(self.win, self.id, enabled)
 end
 
-def Canvas.set_view(self, pan_x: float, pan_y: float, zoom: float = 1.0) -> void
-  raw_canvas_set_view(self.win, self.id, pan_x, pan_y, zoom)
+def Canvas.set_zoom_limits(self, min_zoom: float = 0.1, max_zoom: float = 20.0) -> void
+  raw_canvas_set_zoom_limits(self.win, self.id, min_zoom, max_zoom)
 end
 
-def Canvas.reset_view(self) -> void
-  raw_canvas_reset_view(self.win, self.id)
+def Canvas.set_view(self, pan_x: float, pan_y: float, zoom: float = 1.0, fire: bool = false) -> void
+  raw_canvas_set_view_ex(self.win, self.id, pan_x, pan_y, zoom, fire)
+end
+
+def Canvas.reset_view(self, fire: bool = false) -> void
+  raw_canvas_reset_view_ex(self.win, self.id, fire)
 end
 
 def Canvas.pan_x(self) -> float
@@ -1962,6 +2024,26 @@ def Canvas.world_y(self) -> float
   return raw_canvas_world_y(self.win, self.id)
 end
 
+def Canvas.screen_to_world_x(self, sx: float) -> float
+  return raw_canvas_screen_to_world_x(self.win, self.id, sx)
+end
+
+def Canvas.screen_to_world_y(self, sy: float) -> float
+  return raw_canvas_screen_to_world_y(self.win, self.id, sy)
+end
+
+def Canvas.world_to_screen_x(self, wx: float) -> float
+  return raw_canvas_world_to_screen_x(self.win, self.id, wx)
+end
+
+def Canvas.world_to_screen_y(self, wy: float) -> float
+  return raw_canvas_world_to_screen_y(self.win, self.id, wy)
+end
+
+def Canvas.fit_to_content(self, padding: float = 20.0, fire: bool = false) -> bool
+  return raw_canvas_fit_to_content(self.win, self.id, padding, fire)
+end
+
 def Canvas.simulate_wheel(self, x: int, y: int, delta: int = 120) -> void
   raw_canvas_sim_wheel(self.win, self.id, x, y, delta)
 end
@@ -1970,20 +2052,44 @@ def Canvas.set_grid(self, spacing: float = 40.0, color: str = "#E5E7EB", axes: b
   raw_canvas_set_grid(self.win, self.id, spacing, color, axes)
 end
 
-def Canvas.save_bmp(self, path: str) -> bool
-  return raw_canvas_save_bmp(self.win, self.id, path)
+def Canvas.save_bmp(self, path: str, scale: float = 1.0) -> bool
+  return raw_canvas_save_bmp_ex(self.win, self.id, path, scale)
 end
 
-def Canvas.save_png(self, path: str) -> bool
-  return raw_canvas_save_png(self.win, self.id, path)
+def Canvas.save_png(self, path: str, scale: float = 1.0) -> bool
+  return raw_canvas_save_png_ex(self.win, self.id, path, scale)
 end
 
-def Canvas.simulate_mouse(self, x: int, y: int, kind: int = 0) -> void
-  raw_canvas_sim_mouse(self.win, self.id, x, y, kind)
+def Canvas.simulate_mouse(self, x: int, y: int, kind: int = 0, button: int = 1, modifiers: int = 0) -> void
+  raw_canvas_sim_mouse_ex(self.win, self.id, x, y, kind, button, modifiers)
+end
+
+def Canvas.simulate_mouse_down(self, x: int, y: int, button: int = 1, modifiers: int = 0) -> void
+  raw_canvas_sim_mouse_ex(self.win, self.id, x, y, 0, button, modifiers)
+end
+
+def Canvas.simulate_mouse_move(self, x: int, y: int, modifiers: int = 0) -> void
+  raw_canvas_sim_mouse_ex(self.win, self.id, x, y, 1, 0, modifiers)
+end
+
+def Canvas.simulate_mouse_up(self, x: int, y: int, button: int = 1, modifiers: int = 0) -> void
+  raw_canvas_sim_mouse_ex(self.win, self.id, x, y, 2, button, modifiers)
 end
 
 def Canvas.set_line_dash(self, style: str = "solid") -> void
   raw_canvas_set_line_dash(self.win, self.id, style)
+end
+
+def Canvas.set_alpha(self, alpha: float = 1.0) -> void
+  raw_canvas_set_alpha(self.win, self.id, alpha)
+end
+
+def Canvas.clip_rect(self, x: float, y: float, w: float, h: float) -> void
+  raw_canvas_clip_rect(self.win, self.id, x, y, w, h)
+end
+
+def Canvas.reset_clip(self) -> void
+  raw_canvas_reset_clip(self.win, self.id)
 end
 
 def Canvas.save(self) -> void
@@ -2034,8 +2140,8 @@ def Canvas.draw_ellipse(self, cx: float, cy: float, rx: float, ry: float, color:
   raw_canvas_ellipse(self.win, self.id, cx, cy, rx, ry, color, fill, width)
 end
 
-def Canvas.draw_arc(self, cx: float, cy: float, rx: float, ry: float, start_deg: float, sweep_deg: float, color: str = "#000000", width: float = 1.0) -> void
-  raw_canvas_arc(self.win, self.id, cx, cy, rx, ry, start_deg, sweep_deg, color, width)
+def Canvas.draw_arc(self, cx: float, cy: float, rx: float, ry: float, start_deg: float, sweep_deg: float, color: str = "#000000", width: float = 1.0, fill: str = "") -> void
+  raw_canvas_arc_ex(self.win, self.id, cx, cy, rx, ry, start_deg, sweep_deg, color, fill, width)
 end
 
 def Canvas.draw_polyline(self, xs: [float], ys: [float], color: str = "#000000", width: float = 1.0) -> void
@@ -2074,8 +2180,16 @@ def Canvas.draw_bezier(self, x0: float, y0: float, cx1: float, cy1: float, cx2: 
   raw_canvas_bezier(self.win, self.id, x0, y0, cx1, cy1, cx2, cy2, x1, y1, color, width)
 end
 
-def Canvas.draw_text(self, x: float, y: float, text: str, color: str = "#000000", size: int = 12, bold: bool = false, italic: bool = false) -> void
-  raw_canvas_text(self.win, self.id, x, y, text, color, size, bold, italic)
+def Canvas.draw_text(self, x: float, y: float, text: str, color: str = "#000000", size: int = 12, bold: bool = false, italic: bool = false, align: str = "left", valign: str = "top", font: str = "Segoe UI") -> void
+  raw_canvas_text_ex(self.win, self.id, x, y, text, color, size, bold, italic, align, valign, font)
+end
+
+def Canvas.measure_text_width(self, text: str, size: int = 12, bold: bool = false, italic: bool = false, font: str = "Segoe UI") -> float
+  return raw_canvas_measure_text_w(self.win, self.id, text, size, bold, italic, font)
+end
+
+def Canvas.measure_text_height(self, text: str, size: int = 12, bold: bool = false, italic: bool = false, font: str = "Segoe UI") -> float
+  return raw_canvas_measure_text_h(self.win, self.id, text, size, bold, italic, font)
 end
 
 def Canvas.draw_image(self, path: str, x: float, y: float, w: float = 0.0, h: float = 0.0) -> void

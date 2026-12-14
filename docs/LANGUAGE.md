@@ -566,6 +566,15 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.76.0
+
+- Upgraded **2D Canvas Control** (`Canvas` in `src/runtime/gui/gui_canvas.c`, `lib/gui.myl`):
+  - **Viewport, Sizing & Editing Ergonomics**: Added `Canvas.width()`, `Canvas.height()`, `Canvas.set_bg(bg)`, `Canvas.cmd_count()`, `Canvas.pop()`, `Canvas.truncate(count)`, `Canvas.set_zoom_limits(min_zoom, max_zoom)`, `Canvas.fit_to_content(padding, fire)`, `screen_to_world_x/y`, `world_to_screen_x/y`, and `fire: bool` support on `set_view()` / `reset_view()`.
+  - **Typed Input Wiring & Modifiers**: Added `Window.on_mouse_down(canvas, cb)`, `Window.on_canvas_double_click(canvas, cb)`, `Canvas.mouse_button()` (`1=left`, `2=right`, `3=middle`), `Canvas.mouse_modifiers()` (`1=Shift`, `2=Ctrl`, `4=Alt`), plus `simulate_mouse_down/move/up` helpers.
+  - **Text Layout, Measurement & Clipping**: Extended `draw_text` with `align` (`"left"` / `"center"` / `"right"`), `valign` (`"top"` / `"middle"` / `"bottom"`), and `font` family; added `measure_text_width()` / `measure_text_height()`, plus `clip_rect(x, y, w, h)` and `reset_clip()` integrated with `save()` / `restore()`.
+  - **Alpha/RGBA, Filled Pie Arcs & Supersampled Export**: Added `#RRGGBBAA` color parsing and `set_alpha(alpha)` (routed through GDI+ with antialiasing when translucent), `fill` support on `draw_arc(...)` for pie/wedge slices, adaptive corner tessellation in `draw_rounded_rect`, and 2× internal supersampling + optional `scale` multiplier on `save_png(path, scale)` / `save_bmp(path, scale)`.
+- Updated `examples/gui_explorer.myl` Canvas tab and expanded `tests/golden/gui_demo.myl`.
+
 ### 0.75.0
 
 - Upgraded **HTML Lite Control** (`HtmlView` in `src/runtime/gui/gui_html.c`, `lib/gui.myl`):

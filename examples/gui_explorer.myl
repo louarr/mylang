@@ -402,12 +402,12 @@ def main() -> int
     canvas.draw_text(16.0, 10.0, "mylang 2D Canvas — Primitives, Curves & Transforms", color: "#0F172A", size: 12, bold: true)
     # Filled & stroked rounded rect + circle + ellipse
     canvas.draw_rounded_rect(20.0, 44.0, 110.0, 66.0, radius: 12.0, color: "#0067C0", fill: "#DBEAFE", width: 2.0)
-    canvas.draw_text(30.0, 62.0, "Rounded\nRect", color: "#1E3A8A", size: 9, bold: true)
-    canvas.draw_ellipse(215.0, 77.0, 52.0, 32.0, color: "#059669", fill: "#D1FAE5", width: 2.0)
-    canvas.draw_text(192.0, 68.0, "Ellipse", color: "#065F46", size: 10, bold: true)
+    canvas.draw_text(75.0, 77.0, "Rounded\nRect", color: "#1E3A8A", size: 9, bold: true, align: "center", valign: "middle")
+    canvas.draw_ellipse(215.0, 77.0, 52.0, 32.0, color: "#059669", fill: "#D1FAE5CC", width: 2.0)
+    canvas.draw_text(215.0, 77.0, "Ellipse", color: "#065F46", size: 10, bold: true, align: "center", valign: "middle")
     # Filled polygon (pentagon)
     canvas.draw_polygon([330.0, 368.0, 354.0, 306.0, 292.0], [42.0, 68.0, 110.0, 110.0, 68.0], color: "#D97706", fill: "#FEF3C7", width: 2.0)
-    canvas.draw_text(304.0, 72.0, "Polygon", color: "#92400E", size: 9, bold: true)
+    canvas.draw_text(330.0, 78.0, "Polygon", color: "#92400E", size: 9, bold: true, align: "center", valign: "middle")
     # Transformed rotated & scaled badge with dashed border
     canvas.save()
     canvas.translate(430.0, 90.0)
@@ -415,7 +415,7 @@ def main() -> int
     canvas.scale(1.05, 0.95)
     canvas.set_line_dash("dash")
     canvas.draw_rounded_rect(-42.0, -24.0, 84.0, 48.0, radius: 8.0, color: "#7C3AED", fill: "#EDE9FE", width: 2.0)
-    canvas.draw_text(-34.0, -8.0, "Rotated", color: "#5B21B6", size: 10, bold: true, italic: true)
+    canvas.draw_text(0.0, 0.0, "Rotated", color: "#5B21B6", size: 10, bold: true, italic: true, align: "center", valign: "middle")
     canvas.restore()
     # Polyline (dotted)
     canvas.save()
@@ -430,7 +430,7 @@ def main() -> int
     canvas.draw_text(382.0, 198.0, "Cubic Bezier", color: "#BE185D", size: 9)
     # Circle, Arc & Points showcase
     canvas.draw_circle(54.0, 266.0, 22.0, color: "#0D9488", fill: "#CCFBF1", width: 2.0)
-    canvas.draw_arc(124.0, 266.0, 26.0, 22.0, -140.0, 220.0, color: "#6366F1", width: 3.0)
+    canvas.draw_arc(124.0, 266.0, 26.0, 22.0, -140.0, 220.0, color: "#6366F1", width: 2.5, fill: "#E0E7FFAA")
     canvas.draw_point(178.0, 266.0, color: "#EF4444", size: 5.0)
     canvas.draw_point(204.0, 266.0, color: "#F59E0B", size: 7.0)
     canvas.draw_point(234.0, 266.0, color: "#10B981", size: 9.0)
@@ -464,7 +464,7 @@ def main() -> int
     ch.add_bar("Golden", [1.0, 2.0, 3.0, 4.0, 5.0], [45.0, 58.0, 72.0, 82.0, 85.0], color: "#DBEAFE")
     ch.add_line("Target", [1.0, 2.0, 3.0, 4.0, 5.0], [50.0, 62.0, 75.0, 84.0, 90.0], color: "#0067C0", width: 2.5)
     ch.add_scatter("Peak", [3.0, 5.0], [78.0, 92.0], color: "#E11D48", radius: 4.5)
-    ch.render(canvas, width: 506.0, height: 342.0)
+    ch.render(canvas, width: float(canvas.width()), height: float(canvas.height()))
     cv_info_lbl.set_text("Rendered lib.plot chart (Bar + Line + Scatter)")
     last_msg[0] = "Rendered lib.plot multi-series chart on Canvas"
     refresh_status()
@@ -489,7 +489,7 @@ def main() -> int
     last_msg[0] = "Cleared 2D canvas"
     refresh_status()
   end)
-  win.on_click(canvas.widget(), fn() -> void
+  win.on_mouse_down(canvas, fn() -> void
     let wx = canvas.world_x()
     let wy = canvas.world_y()
     cv_last[0] = wx
