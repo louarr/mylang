@@ -53,6 +53,9 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
       } else if (w->kind == GUI_W_LISTBOX && code == LBN_DBLCLK) {
         w->selected = (int32_t)SendMessageW(w->hwnd, LB_GETCURSEL, 0, 0);
         gui_ev_push_ex(win, id, GUI_EVK_DBLCLICK);
+      } else if (w->kind == GUI_W_CUSTOM) {
+        gui_ev_push_custom(win, id, GUI_EVK_CUSTOM_NOTIFY, code, (int64_t)wp,
+                           (int64_t)lp);
       }
     }
     return 0;
@@ -175,6 +178,9 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
           }
         }
       }
+    } else if (w->kind == GUI_W_CUSTOM) {
+      gui_ev_push_custom(win, w->id, GUI_EVK_CUSTOM_NOTIFY, (int32_t)hdr->code,
+                         (int64_t)wp, (int64_t)lp);
     }
     return 0;
   }

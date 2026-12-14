@@ -126,6 +126,7 @@ mylang_golden(v77_ergonomics_demo tests/golden/v77_ergonomics_demo.myl tests/gol
 mylang_golden(string_literals_demo tests/golden/string_literals_demo.myl tests/golden/string_literals_demo.out)
 mylang_golden(impl_block_demo tests/golden/impl_block_demo.myl tests/golden/impl_block_demo.out)
 mylang_golden(webview_demo tests/golden/webview_demo.myl tests/golden/webview_demo.out)
+mylang_golden(gui_custom_demo tests/golden/gui_custom_demo.myl tests/golden/gui_custom_demo.out)
 if(WIN32)
   mylang_golden(ffi_kernel32 tests/golden/ffi_kernel32.myl tests/golden/ffi_kernel32.out)
   mylang_golden(ffi_win32_window tests/golden/ffi_win32_window.myl tests/golden/ffi_win32_window.out)
@@ -335,4 +336,14 @@ add_test(
   NAME build_webview_gui_embedded
   COMMAND $<TARGET_FILE:mylangc> build --gui ${CMAKE_SOURCE_DIR}/examples/webview_gui_embedded.myl
           -o ${CMAKE_BINARY_DIR}/webview_gui_embedded_test${CMAKE_EXECUTABLE_SUFFIX}
+)
+add_test(
+  NAME build_gui_custom_control
+  COMMAND $<TARGET_FILE:mylangc> build --gui ${CMAKE_SOURCE_DIR}/examples/gui_custom_control.myl
+          -o ${CMAKE_BINARY_DIR}/gui_custom_control_test${CMAKE_EXECUTABLE_SUFFIX}
+)
+add_test(
+  NAME build_gui_custom_paint
+  COMMAND $<TARGET_FILE:mylangc> build --gui ${CMAKE_SOURCE_DIR}/examples/gui_custom_paint.myl
+          -o ${CMAKE_BINARY_DIR}/gui_custom_paint_test${CMAKE_EXECUTABLE_SUFFIX}
 )

@@ -47,6 +47,8 @@
 #define GUI_EVK_MOUSE_MOVE 7
 #define GUI_EVK_MOUSE_UP 8
 #define GUI_EVK_VIEW_CHANGE 9
+#define GUI_EVK_CUSTOM_NOTIFY 10
+#define GUI_EVK_CUSTOM_MSG 11
 
 typedef enum {
   GUI_W_LABEL = 1,
@@ -69,7 +71,8 @@ typedef enum {
   GUI_W_DATEPICKER = 18,
   GUI_W_CANVAS = 19,
   GUI_W_HTML = 20,
-  GUI_W_WEBVIEW = 21
+  GUI_W_WEBVIEW = 21,
+  GUI_W_CUSTOM = 22
 } GuiWidgetKind;
 
 #define GUI_SPLIT_BAR 6
@@ -78,6 +81,9 @@ typedef enum {
 typedef struct {
   int32_t id;
   int32_t kind;
+  int32_t code;
+  int64_t wparam;
+  int64_t lparam;
 } GuiEvent;
 
 typedef struct {
@@ -199,6 +205,7 @@ typedef struct {
   void* canvas_state;
   void* html_state;
   void* webview_state;
+  void* custom_state;
   int32_t has_mouse_move_handler;
   int32_t has_mouse_up_handler;
   int32_t has_view_change_handler;
@@ -229,6 +236,9 @@ typedef struct {
   int32_t has_drop_handler;
   int32_t suppress_events;
   int32_t last_ev_kind;
+  int32_t last_ev_code;
+  int64_t last_ev_wparam;
+  int64_t last_ev_lparam;
   int32_t next_id;
   int32_t next_timer_id;
   int32_t current_radio_group;
@@ -392,7 +402,21 @@ static void gui_ev_push_ex(MylangGuiWindow* win, int32_t id, int32_t kind) {
   }
   win->ev_queue[win->ev_tail].id = id;
   win->ev_queue[win->ev_tail].kind = kind;
+  win->ev_queue[win->ev_tail].code = 0;
+  win->ev_queue[win->ev_tail].wparam = 0;
+  win->ev_queue[win->ev_tail].lparam = 0;
   win->ev_tail++;
+}
+
+static void gui_ev_push_custom(MylangGuiWindow* win, int32_t id, int32_t kind,
+                               int32_t code, int64_t wp, int64_t lp) {
+  if (!win || id <= 0) return;
+  gui_ev_push_ex(win, id, kind);
+  if (win->ev_tail > 0) {
+    win->ev_queue[win->ev_tail - 1].code = code;
+    win->ev_queue[win->ev_tail - 1].wparam = wp;
+    win->ev_queue[win->ev_tail - 1].lparam = lp;
+  }
 }
 
 static void gui_ev_push(MylangGuiWindow* win, int32_t id) {
@@ -587,6 +611,9 @@ static int32_t gui_ev_pop(MylangGuiWindow* win) {
     win->ev_tail = 0;
   }
   win->last_ev_kind = ev.kind;
+  win->last_ev_code = ev.code;
+  win->last_ev_wparam = ev.wparam;
+  win->last_ev_lparam = ev.lparam;
   return ev.id;
 }
 
@@ -712,6 +739,7 @@ static void gui_scroll_recompute_content(MylangGuiWindow* win, GuiWidget* sw) {
 
 void gui_canvas_free(void* ptr);
 void gui_html_free(void* ptr);
+void gui_custom_free(void* ptr);
 #ifdef _WIN32
 static LRESULT CALLBACK mylang_gui_canvas_wndproc(HWND hwnd, UINT msg,
                                                   WPARAM wp, LPARAM lp);

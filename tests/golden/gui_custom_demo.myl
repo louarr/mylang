@@ -1,0 +1,98 @@
+import lib.gui as gui
+
+def main() -> int
+  # 1. Register a custom window class (managed trampoline)
+  assert(not gui.is_class_registered("MylangTestCustomCtrl"))
+  assert(gui.register_class(
+    name: "MylangTestCustomCtrl",
+    bg_color: "#223344",
+    cursor: "hand",
+    double_clicks: true,
+  ))
+  assert(gui.is_class_registered("MylangTestCustomCtrl"))
+  # Idempotent re-registration returns true
+  assert(gui.register_class(name: "MylangTestCustomCtrl"))
+
+  # 2. Create headless window + custom control with stretch layout
+  let win = gui.window(title: "custom_test", width: 480, height: 320, visible: false)
+  let ctrl = win.add_custom(
+    class_name: "MylangTestCustomCtrl",
+    text: "initial",
+    width: 400,
+    height: 200,
+    stretch: true,
+    stretch_h: true,
+  )
+  assert(ctrl.is_valid())
+  assert(ctrl.widget().id > 0)
+  assert(is_null(ctrl.hwnd()))  # headless window has no native HWND
+  assert(ctrl.width() == 400)
+  assert(ctrl.height() == 200)
+  assert(ctrl.text() == "initial")
+  ctrl.set_text("updated")
+  assert(ctrl.text() == "updated")
+  ctrl.set_enabled(true)
+  ctrl.set_visible(true)
+
+  # 3. Bit-packing helpers (including signed negative coordinates)
+  let packed = gui.make_lparam(120, 240)
+  assert(gui.loword(packed) == 120)
+  assert(gui.hiword(packed) == 240)
+  assert(gui.lparam_x(packed) == 120)
+  assert(gui.lparam_y(packed) == 240)
+  let neg_packed = gui.make_lparam(-12, -34)
+  assert(gui.lparam_x(neg_packed) == -12)
+  assert(gui.lparam_y(neg_packed) == -34)
+
+  # 4. User data round-trip & subclass helper
+  let tag = int_to_ptr(12345)
+  ctrl.set_user_data(tag)
+  assert(ptr_to_int(ctrl.user_data()) == 12345)
+  assert(not ctrl.unsubclass())
+  assert(ctrl.subclass())
+  assert(ctrl.subclass())  # re-subclassing replaces cleanly
+  assert(ctrl.unsubclass())
+  assert(not ctrl.unsubclass())
+
+  # 5. PaintContext headless no-op safety
+  let pc = gui.begin_paint(int_to_ptr(0))
+  assert(pc.width() == 0)
+  assert(pc.height() == 0)
+  pc.fill_rect(0, 0, 10, 10, "#1E293B")
+  pc.draw_text("ok", 0, 0, 10, 10)
+  pc.end_paint()
+
+  # 6. Per-message on_msg + catch-all on_custom_msg + on_notify through Window.run()
+  ctrl.subscribe_msgs([gui.WM_LBUTTONDOWN, gui.WM_RBUTTONDOWN])
+  ctrl.unsubscribe_msg(gui.WM_RBUTTONDOWN)
+  let got_notify = 0
+  let got_routed_x = 0
+  let got_routed_y = 0
+  let got_msg = 0
+  win.on_notify(ctrl, fn(code: int, wp: i64, lp: i64)
+    got_notify = code + int(wp) + int(lp)
+  end)
+  win.on_msg(ctrl, gui.WM_LBUTTONDOWN, fn(wp: i64, lp: i64)
+    got_routed_x = gui.lparam_x(lp)
+    got_routed_y = gui.lparam_y(lp)
+  end)
+  win.on_custom_msg(ctrl, fn(msg: int, wp: i64, lp: i64)
+    got_msg = msg + int(wp)
+    win.request_close()
+  end)
+
+  ctrl.simulate_notify(7, i64(10), i64(20))
+  ctrl.simulate_msg(gui.WM_LBUTTONDOWN, i64(1), gui.make_lparam(42, 84))
+  win.run()
+
+  assert(got_notify == 37)
+  assert(got_routed_x == 42)
+  assert(got_routed_y == 84)
+  assert(got_msg == gui.WM_LBUTTONDOWN + 1)
+
+  win.free()
+  assert(gui.unregister_class("MylangTestCustomCtrl"))
+  assert(not gui.is_class_registered("MylangTestCustomCtrl"))
+  print("gui_custom_ok")
+  return 0
+end

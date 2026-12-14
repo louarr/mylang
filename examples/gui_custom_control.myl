@@ -1,0 +1,39 @@
+import lib.gui as gui
+
+def main() -> int
+  assert(gui.register_class(
+    name: "MylangInteractivePad",
+    bg_color: "#1E293B",
+    cursor: "hand",
+    double_clicks: true,
+  ))
+
+  let win = gui.window(title: "mylang Custom Win32 Control Demo", width: 520, height: 360)
+  let status = win.label("Click the dark custom control below...", width: 480, stretch: true)
+
+  let pad = win.add_custom(
+    class_name: "MylangInteractivePad",
+    width: 480,
+    height: 240,
+    stretch: true,
+    stretch_h: true,
+  )
+
+  let left_clicks = 0
+  let right_clicks = 0
+
+  win.on_msg(pad, gui.WM_LBUTTONDOWN, fn(wp: i64, lp: i64)
+    left_clicks += 1
+    status.set_text(f"Left click #{left_clicks} at ({gui.lparam_x(lp)}, {gui.lparam_y(lp)})")
+  end)
+
+  win.on_msg(pad, gui.WM_RBUTTONDOWN, fn(wp: i64, lp: i64)
+    right_clicks += 1
+    status.set_text(f"Right click #{right_clicks} at ({gui.lparam_x(lp)}, {gui.lparam_y(lp)})")
+  end)
+
+  win.run()
+  win.free()
+  gui.unregister_class("MylangInteractivePad")
+  return 0
+end

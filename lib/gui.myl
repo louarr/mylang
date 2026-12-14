@@ -37,6 +37,9 @@ extern def raw_win_set_dark_mode as "mylang_gui_window_set_dark_mode"(win: ptr, 
 extern def raw_win_is_dark_mode as "mylang_gui_window_is_dark_mode"(win: ptr) -> bool
 extern def raw_poll_event as "mylang_gui_poll_event"(win: ptr) -> int
 extern def raw_last_event_kind as "mylang_gui_last_event_kind"(win: ptr) -> int
+extern def raw_last_event_code as "mylang_gui_last_event_code"(win: ptr) -> int
+extern def raw_last_event_wparam as "mylang_gui_last_event_wparam"(win: ptr) -> i64
+extern def raw_last_event_lparam as "mylang_gui_last_event_lparam"(win: ptr) -> i64
 extern def raw_set_padding as "mylang_gui_set_padding"(win: ptr, pad: int, gap: int) -> void
 extern def raw_begin_row as "mylang_gui_begin_row"(win: ptr, gap: int) -> void
 extern def raw_end_row as "mylang_gui_end_row"(win: ptr) -> void
@@ -243,6 +246,39 @@ extern def raw_canvas_image as "mylang_gui_canvas_image"(win: ptr, id: int, path
 extern def raw_add_html as "mylang_gui_add_html"(win: ptr, html: str, bg: str, x: int, y: int, w: int, h: int) -> int
 extern def raw_add_webview as "mylang_gui_add_webview"(win: ptr, x: int, y: int, w: int, h: int, user_data_dir: str) -> int
 extern def raw_webview_handle as "mylang_gui_webview_handle"(win: ptr, id: int) -> ptr
+extern def raw_register_class as "mylang_gui_register_class"(name: str, wndproc: ptr, bg_color: str, cursor: str, double_clicks: int) -> int
+extern def raw_unregister_class as "mylang_gui_unregister_class"(name: str) -> int
+extern def raw_is_class_registered as "mylang_gui_is_class_registered"(name: str) -> int
+extern def raw_load_control_dll as "mylang_gui_load_control_dll"(dll_name: str) -> int
+extern def raw_def_wndproc as "mylang_gui_def_wndproc"(hwnd: ptr, msg: int, wp: i64, lp: i64) -> i64
+extern def raw_def_subclass_proc as "mylang_gui_def_subclass_proc"(hwnd: ptr, msg: int, wp: i64, lp: i64) -> i64
+extern def raw_hwnd_user_data as "mylang_gui_hwnd_user_data"(hwnd: ptr) -> ptr
+extern def raw_hwnd_set_user_data as "mylang_gui_hwnd_set_user_data"(hwnd: ptr, data: ptr) -> void
+extern def raw_add_custom as "mylang_gui_add_custom"(win: ptr, class_name: str, text: str, x: int, y: int, w: int, h: int, style: int, ex_style: int) -> int
+extern def raw_custom_hwnd as "mylang_gui_custom_hwnd"(win: ptr, id: int) -> ptr
+extern def raw_custom_width as "mylang_gui_custom_width"(win: ptr, id: int) -> int
+extern def raw_custom_height as "mylang_gui_custom_height"(win: ptr, id: int) -> int
+extern def raw_custom_send_msg as "mylang_gui_custom_send_msg"(win: ptr, id: int, msg: int, wp: i64, lp: i64) -> i64
+extern def raw_custom_post_msg as "mylang_gui_custom_post_msg"(win: ptr, id: int, msg: int, wp: i64, lp: i64) -> int
+extern def raw_custom_invalidate as "mylang_gui_custom_invalidate"(win: ptr, id: int, erase: int) -> void
+extern def raw_custom_set_user_data as "mylang_gui_custom_set_user_data"(win: ptr, id: int, data: ptr) -> void
+extern def raw_custom_user_data as "mylang_gui_custom_user_data"(win: ptr, id: int) -> ptr
+extern def raw_custom_subscribe_msg as "mylang_gui_custom_subscribe_msg"(win: ptr, id: int, msg: int) -> void
+extern def raw_custom_unsubscribe_msg as "mylang_gui_custom_unsubscribe_msg"(win: ptr, id: int, msg: int) -> void
+extern def raw_custom_subclass as "mylang_gui_custom_subclass"(win: ptr, id: int, subproc: ptr) -> int
+extern def raw_custom_unsubclass as "mylang_gui_custom_unsubclass"(win: ptr, id: int) -> int
+extern def raw_custom_simulate_notify as "mylang_gui_custom_simulate_notify"(win: ptr, id: int, code: int, wp: i64, lp: i64) -> void
+extern def raw_custom_simulate_msg as "mylang_gui_custom_simulate_msg"(win: ptr, id: int, msg: int, wp: i64, lp: i64) -> void
+extern def raw_paint_begin as "mylang_gui_paint_begin"(hwnd: ptr) -> ptr
+extern def raw_paint_width as "mylang_gui_paint_width"(ctx: ptr) -> int
+extern def raw_paint_height as "mylang_gui_paint_height"(ctx: ptr) -> int
+extern def raw_paint_hdc as "mylang_gui_paint_hdc"(ctx: ptr) -> ptr
+extern def raw_paint_fill_rect as "mylang_gui_paint_fill_rect"(ctx: ptr, x: int, y: int, w: int, h: int, color: str) -> void
+extern def raw_paint_draw_rect as "mylang_gui_paint_draw_rect"(ctx: ptr, x: int, y: int, w: int, h: int, color: str, thickness: int) -> void
+extern def raw_paint_fill_round_rect as "mylang_gui_paint_fill_round_rect"(ctx: ptr, x: int, y: int, w: int, h: int, radius: int, color: str) -> void
+extern def raw_paint_draw_line as "mylang_gui_paint_draw_line"(ctx: ptr, x1: int, y1: int, x2: int, y2: int, color: str, thickness: int) -> void
+extern def raw_paint_draw_text as "mylang_gui_paint_draw_text"(ctx: ptr, text: str, x: int, y: int, w: int, h: int, color: str, align: str, font_size: int, bold: int) -> void
+extern def raw_paint_end as "mylang_gui_paint_end"(ctx: ptr) -> void
 extern def raw_html_set as "mylang_gui_html_set"(win: ptr, id: int, html: str) -> void
 extern def raw_html_get as "mylang_gui_html_get"(win: ptr, id: int) -> str
 extern def raw_html_last_link as "mylang_gui_html_last_link"(win: ptr, id: int) -> str
@@ -337,6 +373,263 @@ impl WebViewPanel
   end
 end
 
+const WM_SIZE = 5
+const WM_SETFOCUS = 7
+const WM_KILLFOCUS = 8
+const WM_PAINT = 15
+const WM_ERASEBKGND = 20
+const WM_KEYDOWN = 256
+const WM_KEYUP = 257
+const WM_CHAR = 258
+const WM_MOUSEMOVE = 512
+const WM_LBUTTONDOWN = 513
+const WM_LBUTTONUP = 514
+const WM_LBUTTONDBLCLK = 515
+const WM_RBUTTONDOWN = 516
+const WM_RBUTTONUP = 517
+const WM_MOUSEWHEEL = 522
+const WM_USER = 1024
+const WM_APP = 32768
+
+const WS_TABSTOP = 65536
+const WS_HSCROLL = 1048576
+const WS_VSCROLL = 2097152
+const WS_BORDER = 8388608
+const WS_EX_CLIENTEDGE = 512
+const WS_EX_STATICEDGE = 131072
+
+def loword(v: i64) -> int
+  return int(v & i64(65535))
+end
+
+def hiword(v: i64) -> int
+  return int((v >> i64(16)) & i64(65535))
+end
+
+def lparam_x(lp: i64) -> int
+  let v = int(lp & i64(65535))
+  if v >= 32768
+    return v - 65536
+  end
+  return v
+end
+
+def lparam_y(lp: i64) -> int
+  let v = int((lp >> i64(16)) & i64(65535))
+  if v >= 32768
+    return v - 65536
+  end
+  return v
+end
+
+def make_lparam(lo: int, hi: int) -> i64
+  return (i64(lo & 65535)) | (i64(hi & 65535) << i64(16))
+end
+
+struct PaintContext
+  handle: ptr
+end
+
+impl PaintContext
+  def width(self) -> int
+    return raw_paint_width(self.handle)
+  end
+
+  def height(self) -> int
+    return raw_paint_height(self.handle)
+  end
+
+  def hdc(self) -> ptr
+    return raw_paint_hdc(self.handle)
+  end
+
+  def fill_rect(self, x: int, y: int, w: int, h: int, color: str)
+    raw_paint_fill_rect(self.handle, x, y, w, h, color)
+  end
+
+  def draw_rect(self, x: int, y: int, w: int, h: int, color: str, thickness: int = 1)
+    raw_paint_draw_rect(self.handle, x, y, w, h, color, thickness)
+  end
+
+  def fill_round_rect(self, x: int, y: int, w: int, h: int, radius: int, color: str)
+    raw_paint_fill_round_rect(self.handle, x, y, w, h, radius, color)
+  end
+
+  def draw_line(self, x1: int, y1: int, x2: int, y2: int, color: str, thickness: int = 1)
+    raw_paint_draw_line(self.handle, x1, y1, x2, y2, color, thickness)
+  end
+
+  def draw_text(
+    self,
+    text: str,
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    color: str = "#FFFFFF",
+    align: str = "left",
+    font_size: int = 0,
+    bold: bool = false,
+  )
+    let b = 0
+    if bold
+      b = 1
+    end
+    raw_paint_draw_text(self.handle, text, x, y, w, h, color, align, font_size, b)
+  end
+
+  def end_paint(self)
+    raw_paint_end(self.handle)
+  end
+end
+
+def begin_paint(hwnd: ptr) -> PaintContext
+  return PaintContext(raw_paint_begin(hwnd))
+end
+
+struct CustomControl
+  win: ptr
+  id: int
+end
+
+impl CustomControl
+  def is_valid(self) -> bool
+    return self.id > 0
+  end
+
+  def hwnd(self) -> ptr
+    return raw_custom_hwnd(self.win, self.id)
+  end
+
+  def widget(self) -> Widget
+    return Widget(self.win, self.id)
+  end
+
+  def width(self) -> int
+    return raw_custom_width(self.win, self.id)
+  end
+
+  def height(self) -> int
+    return raw_custom_height(self.win, self.id)
+  end
+
+  def text(self) -> str
+    return raw_get_text(self.win, self.id)
+  end
+
+  def set_text(self, s: str)
+    raw_set_text(self.win, self.id, s, false)
+  end
+
+  def set_visible(self, visible: bool)
+    raw_set_visible(self.win, self.id, visible)
+  end
+
+  def set_enabled(self, enabled: bool)
+    raw_set_enabled(self.win, self.id, enabled)
+  end
+
+  def focus(self)
+    raw_focus(self.win, self.id)
+  end
+
+  def send_msg(self, msg: int, wp: i64 = i64(0), lp: i64 = i64(0)) -> i64
+    return raw_custom_send_msg(self.win, self.id, msg, wp, lp)
+  end
+
+  def post_msg(self, msg: int, wp: i64 = i64(0), lp: i64 = i64(0)) -> bool
+    return raw_custom_post_msg(self.win, self.id, msg, wp, lp) != 0
+  end
+
+  def invalidate(self, erase: bool = false)
+    if erase
+      raw_custom_invalidate(self.win, self.id, 1)
+    else
+      raw_custom_invalidate(self.win, self.id, 0)
+    end
+  end
+
+  def set_user_data(self, data: ptr)
+    raw_custom_set_user_data(self.win, self.id, data)
+  end
+
+  def user_data(self) -> ptr
+    return raw_custom_user_data(self.win, self.id)
+  end
+
+  def subscribe_msg(self, msg: int)
+    raw_custom_subscribe_msg(self.win, self.id, msg)
+  end
+
+  def subscribe_msgs(self, msgs: [int])
+    for m in msgs
+      raw_custom_subscribe_msg(self.win, self.id, m)
+    end
+  end
+
+  def unsubscribe_msg(self, msg: int)
+    raw_custom_unsubscribe_msg(self.win, self.id, msg)
+  end
+
+  def subclass(self, subproc: ptr = int_to_ptr(0)) -> bool
+    return raw_custom_subclass(self.win, self.id, subproc) != 0
+  end
+
+  def unsubclass(self) -> bool
+    return raw_custom_unsubclass(self.win, self.id) != 0
+  end
+
+  def simulate_notify(self, code: int, wp: i64 = i64(0), lp: i64 = i64(0))
+    raw_custom_simulate_notify(self.win, self.id, code, wp, lp)
+  end
+
+  def simulate_msg(self, msg: int, wp: i64 = i64(0), lp: i64 = i64(0))
+    raw_custom_simulate_msg(self.win, self.id, msg, wp, lp)
+  end
+end
+
+def register_class(
+  name: str,
+  wndproc: ptr = int_to_ptr(0),
+  bg_color: str = "",
+  cursor: str = "arrow",
+  double_clicks: bool = false,
+) -> bool
+  let dc = 0
+  if double_clicks
+    dc = 1
+  end
+  return raw_register_class(name, wndproc, bg_color, cursor, dc) != 0
+end
+
+def unregister_class(name: str) -> bool
+  return raw_unregister_class(name) != 0
+end
+
+def is_class_registered(name: str) -> bool
+  return raw_is_class_registered(name) != 0
+end
+
+def load_control_dll(dll_name: str) -> bool
+  return raw_load_control_dll(dll_name) != 0
+end
+
+def def_wndproc(hwnd: ptr, msg: int, wp: i64, lp: i64) -> i64
+  return raw_def_wndproc(hwnd, msg, wp, lp)
+end
+
+def def_subclass_proc(hwnd: ptr, msg: int, wp: i64, lp: i64) -> i64
+  return raw_def_subclass_proc(hwnd, msg, wp, lp)
+end
+
+def hwnd_user_data(hwnd: ptr) -> ptr
+  return raw_hwnd_user_data(hwnd)
+end
+
+def hwnd_set_user_data(hwnd: ptr, data: ptr)
+  raw_hwnd_set_user_data(hwnd, data)
+end
+
 struct Window
   handle: ptr
   handlers: {int: fn() -> void}
@@ -349,6 +642,9 @@ struct Window
   mouse_move_handlers: {int: fn() -> void}
   mouse_up_handlers: {int: fn() -> void}
   view_change_handlers: {int: fn() -> void}
+  notify_handlers: {int: fn(int, i64, i64) -> void}
+  custom_msg_handlers: {int: fn(int, i64, i64) -> void}
+  custom_msg_routes: {str: fn(i64, i64) -> void}
 end
 
 def window(
@@ -369,7 +665,10 @@ def window(
   let mouse_move_handlers: {int: fn() -> void} = {}
   let mouse_up_handlers: {int: fn() -> void} = {}
   let view_change_handlers: {int: fn() -> void} = {}
-  return Window(h, handlers, submit_handlers, dblclick_handlers, timer_handlers, resize_handlers, close_handlers, drop_handlers, mouse_move_handlers, mouse_up_handlers, view_change_handlers)
+  let notify_handlers: {int: fn(int, i64, i64) -> void} = {}
+  let custom_msg_handlers: {int: fn(int, i64, i64) -> void} = {}
+  let custom_msg_routes: {str: fn(i64, i64) -> void} = {}
+  return Window(h, handlers, submit_handlers, dblclick_handlers, timer_handlers, resize_handlers, close_handlers, drop_handlers, mouse_move_handlers, mouse_up_handlers, view_change_handlers, notify_handlers, custom_msg_handlers, custom_msg_routes)
 end
 
 def open_file(title: str = "Open File", filter_desc: str = "All Files", filter_pat: str = "*.*") -> str
@@ -1097,6 +1396,42 @@ def Window.add_webview(
   return WebViewPanel(self.handle, id)
 end
 
+def Window.add_custom(
+  self,
+  class_name: str,
+  text: str = "",
+  width: int = 240,
+  height: int = 160,
+  x: int = -1,
+  y: int = -1,
+  style: int = 0,
+  ex_style: int = 0,
+  stretch: bool = false,
+  stretch_h: bool = false,
+) -> CustomControl
+  let id = raw_add_custom(self.handle, class_name, text, x, y, width, height, style, ex_style)
+  if stretch
+    raw_set_stretch(self.handle, id, true)
+  end
+  if stretch_h
+    raw_set_stretch_h(self.handle, id, true)
+  end
+  return CustomControl(self.handle, id)
+end
+
+def Window.on_notify(self, ctrl: CustomControl, cb: fn(int, i64, i64) -> void) -> void
+  self.notify_handlers[ctrl.id] = cb
+end
+
+def Window.on_custom_msg(self, ctrl: CustomControl, cb: fn(int, i64, i64) -> void) -> void
+  self.custom_msg_handlers[ctrl.id] = cb
+end
+
+def Window.on_msg(self, ctrl: CustomControl, msg: int, cb: fn(i64, i64) -> void) -> void
+  ctrl.subscribe_msg(msg)
+  self.custom_msg_routes[f"{ctrl.id}:{msg}"] = cb
+end
+
 def Window.tabs(
   self,
   items: [str],
@@ -1309,6 +1644,24 @@ def Window.run(self) -> void
         let cb = self.view_change_handlers[ev]
         cb()
       end
+    elif kind == 10
+      if self.notify_handlers.has(ev)
+        let cb = self.notify_handlers[ev]
+        cb(raw_last_event_code(self.handle), raw_last_event_wparam(self.handle), raw_last_event_lparam(self.handle))
+      end
+    elif kind == 11
+      let mcode = raw_last_event_code(self.handle)
+      let mwp = raw_last_event_wparam(self.handle)
+      let mlp = raw_last_event_lparam(self.handle)
+      let route_key = f"{ev}:{mcode}"
+      if self.custom_msg_routes.has(route_key)
+        let rcb = self.custom_msg_routes[route_key]
+        rcb(mwp, mlp)
+      end
+      if self.custom_msg_handlers.has(ev)
+        let cb = self.custom_msg_handlers[ev]
+        cb(mcode, mwp, mlp)
+      end
     elif kind == 1
       if self.submit_handlers.has(ev)
         let cb = self.submit_handlers[ev]
@@ -1356,6 +1709,9 @@ def Window.free(self) -> void
   self.mouse_move_handlers.free()
   self.mouse_up_handlers.free()
   self.view_change_handlers.free()
+  self.notify_handlers.free()
+  self.custom_msg_handlers.free()
+  self.custom_msg_routes.free()
   raw_win_free(self.handle)
 end
 

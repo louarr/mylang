@@ -817,6 +817,10 @@ void mylang_gui_window_free(void* wp) {
       mylang_wv_destroy(gw->webview_state);
       gw->webview_state = NULL;
     }
+    if (gw->custom_state) {
+      gui_custom_free(gw->custom_state);
+      gw->custom_state = NULL;
+    }
     mylang_free(gw->tooltip);
     for (int32_t j = 0; j < gw->item_len; ++j) {
       mylang_free(gw->items[j]);

@@ -1,0 +1,77 @@
+import lib.gui as gui
+
+def gauge_wndproc(hwnd: ptr, msg: int, wp: i64, lp: i64) -> i64
+  if msg == gui.WM_ERASEBKGND
+    return i64(1)  # double-buffered in WM_PAINT; suppress background flicker
+  elif msg == gui.WM_PAINT
+    let pc = gui.begin_paint(hwnd)
+    let w = pc.width()
+    let h = pc.height()
+    let pct = ptr_to_int(gui.hwnd_user_data(hwnd))
+    if pct < 0
+      pct = 0
+    elif pct > 100
+      pct = 100
+    end
+
+    pc.fill_rect(0, 0, w, h, "#0F172A")
+    pc.fill_round_rect(4, 4, w - 8, h - 8, 8, "#1E293B")
+    let inner_w = w - 16
+    let fill_w = (inner_w * pct) / 100
+    if fill_w > 0
+      pc.fill_round_rect(8, 8, fill_w, h - 16, 6, "#10B981")
+    end
+    pc.draw_rect(4, 4, w - 8, h - 8, "#334155", 1)
+    pc.draw_text(f"Custom GDI Gauge: {pct}%", 0, 0, w, h, color: "#FFFFFF", align: "center", font_size: 16, bold: true)
+
+    pc.end_paint()
+    return i64(0)
+  end
+  return gui.def_wndproc(hwnd, msg, wp, lp)
+end
+
+def main() -> int
+  assert(gui.register_class(
+    name: "MylangGdiGauge",
+    wndproc: fn_ptr(gauge_wndproc),
+    bg_color: "none",
+    cursor: "hand",
+  ))
+
+  let win = gui.window(title: "mylang Custom WM_PAINT Control", width: 500, height: 220)
+  win.label("Double-buffered native fn_ptr WndProc + PaintContext custom control:", width: 460, stretch: true)
+
+  let pct = 35
+  let gauge = win.add_custom(
+    class_name: "MylangGdiGauge",
+    width: 460,
+    height: 72,
+    stretch: true,
+  )
+  gauge.set_user_data(int_to_ptr(pct))
+
+  win.begin_row()
+  let btn_inc = win.button("+15%", width: 100)
+  let btn_reset = win.button("Reset", width: 100)
+  win.end_row()
+
+  win.on_click(btn_inc, fn()
+    pct += 15
+    if pct > 100
+      pct = 0
+    end
+    gauge.set_user_data(int_to_ptr(pct))
+    gauge.invalidate(false)
+  end)
+
+  win.on_click(btn_reset, fn()
+    pct = 0
+    gauge.set_user_data(int_to_ptr(pct))
+    gauge.invalidate(false)
+  end)
+
+  win.run()
+  win.free()
+  gui.unregister_class("MylangGdiGauge")
+  return 0
+end
