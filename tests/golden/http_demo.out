@@ -5,8 +5,12 @@ enc=hello%20world%20%26%20100%25%21
 dec=hello world & 100%!
 qs=lang=mylang
 pq=1|two words|
-srv1=GET /hello?name=mylang tok=secret42
-cli1=200 OK ok=1 ct=text/plain body=hi from server
-srv2=POST /echo ct=application/json body={"ok":true}
-cli2=201 Created body={"ok":true}
-https_err=1
+srv1=GET /hello name=mylang auth=Bearer tok42
+cli1=200 OK ok=1 ct=text/plain body=hi from server cookies=2:a=1,b=2
+reuse=429 Too Many Requests ok=0
+srv2=POST /echo ct=application/json auth=Basic dXNlcjpwYXNz len=11 body={"ok":true}
+cli2=201 Created ct=application/json body={"ok":true}
+redir=200 body=arrived url_match=1
+noredir=302 is_redir=1 loc=/final
+dl=22:downloaded-payload-123
+bad_scheme_err=1

@@ -1,4 +1,6 @@
 import lib.http
+import lib.thread
+import lib.fs
 
 def main() -> int
   # 1. URL parsing
@@ -44,7 +46,7 @@ def main() -> int
   let pe = parsed_q["empty"]
   print(f"pq={pa}|{pb}|{pe}")
 
-  # 3. Real loopback HTTP/1.1 server + client GET and POST
+  # 3. Real loopback HTTP/1.1 server + client tests
   match http.listen("127.0.0.1", 0)
     case http.ServerResult.Err(e):
       print(f"listen err: {e}")
@@ -54,10 +56,8 @@ def main() -> int
       let port = srv.port()
       assert(port > 0)
 
-      # 3a. GET /hello?name=mylang
-      let get_url = f"http://127.0.0.1:{port}/hello?name=mylang"
-      let req1 = http.new_request("GET", get_url)
-      req1 = req1.header("X-Token", "secret42")
+      # 3a. GET /hello with query(), bearer_auth(), multi-value Set-Cookie reply
+      let req1 = http.new_request("GET", f"http://127.0.0.1:{port}/hello").query("name", "mylang").bearer_auth("tok42")
       match req1.send_async()
         case http.PendingResult.Err(e):
           print(f"send1 err: {e}")
@@ -69,9 +69,13 @@ def main() -> int
               return 1
             case http.IncomingResult.Ok(inc):
               defer inc.free()
-              let tok = inc.header("x-token")
-              print(f"srv1={inc.method()} {inc.path()}?{inc.query()} tok={tok}")
-              let replied = inc.reply(200, "text/plain", "hi from server")
+              let qp = inc.query_params()
+              defer qp.free()
+              let auth = inc.header("authorization")
+              let qname = qp["name"]
+              print(f"srv1={inc.method()} {inc.path()} name={qname} auth={auth}")
+              let cookies = "Set-Cookie: a=1\r\nSet-Cookie: b=2\r\n"
+              let replied = inc.reply_raw_headers(200, "text/plain", "hi from server", cookies)
               assert(replied)
           end
           match pending.finish()
@@ -80,16 +84,35 @@ def main() -> int
               return 1
             case http.HttpResult.Ok(res):
               defer res.free()
-              let ctype = res.header("content-type")
-              print(f"cli1={res.status()} {res.status_text()} ok={res.ok()} ct={ctype} body={res.body()}")
+              let cks = res.header_all("set-cookie")
+              print(f"cli1={res.status()} {res.status_text()} ok={res.ok()} ct={res.content_type()} body={res.body()} cookies={len(cks)}:{cks[0]},{cks[1]}")
           end
       end
 
-      # 3b. POST /echo with JSON body
-      let post_url = f"http://127.0.0.1:{port}/echo"
-      let req2 = http.new_request("POST", post_url)
-      req2 = req2.header("Content-Type", "application/json")
-      req2 = req2.body_str("{\"ok\":true}")
+      # 3b. Reuse req1 (no double-free!) + 429 reason phrase
+      match req1.send_async()
+        case http.PendingResult.Err(e):
+          print(f"send1b err: {e}")
+          return 1
+        case http.PendingResult.Ok(pending):
+          match srv.accept(2000)
+            case http.IncomingResult.Err(e):
+              return 1
+            case http.IncomingResult.Ok(inc):
+              defer inc.free()
+              assert(inc.reply_text(429, "slow down"))
+          end
+          match pending.finish()
+            case http.HttpResult.Err(e):
+              return 1
+            case http.HttpResult.Ok(res):
+              defer res.free()
+              print(f"reuse={res.status()} {res.status_text()} ok={res.ok()}")
+          end
+      end
+
+      # 3c. POST /echo with Request.json(), basic_auth(), reply_json()
+      let req2 = http.new_request("POST", f"http://127.0.0.1:{port}/echo").json("{\"ok\":true}").basic_auth("user", "pass")
       match req2.send_async()
         case http.PendingResult.Err(e):
           print(f"send2 err: {e}")
@@ -101,10 +124,12 @@ def main() -> int
               return 1
             case http.IncomingResult.Ok(inc):
               defer inc.free()
-              let ct2 = inc.header("Content-Type")
-              print(f"srv2={inc.method()} {inc.path()} ct={ct2} body={inc.body()}")
-              let replied = inc.reply(201, "application/json", inc.body())
-              assert(replied)
+              let hdrs = inc.headers()
+              defer hdrs.free()
+              let ct2 = inc.header("content-type")
+              let auth2 = inc.header("authorization")
+              print(f"srv2={inc.method()} {inc.path()} ct={ct2} auth={auth2} len={inc.body_len()} body={inc.body()}")
+              assert(inc.reply_json(201, inc.body()))
           end
           match pending.finish()
             case http.HttpResult.Err(e):
@@ -112,18 +137,83 @@ def main() -> int
               return 1
             case http.HttpResult.Ok(res):
               defer res.free()
-              print(f"cli2={res.status()} {res.status_text()} body={res.body()}")
+              print(f"cli2={res.status()} {res.status_text()} ct={res.content_type()} body={res.body()}")
           end
       end
+
+      # 3d. Threaded server for redirect following, no_redirects(), and download()
+      let t = thread.spawn(fn() -> void
+        # Request 1: /old -> 302 /final
+        match srv.accept(3000)
+          case http.IncomingResult.Ok(inc):
+            defer inc.free()
+            let _ = inc.reply_redirect("/final", 302)
+          case http.IncomingResult.Err(_):
+        end
+        # Request 2: /final -> 200
+        match srv.accept(3000)
+          case http.IncomingResult.Ok(inc):
+            defer inc.free()
+            let _ = inc.reply_text(200, "arrived")
+          case http.IncomingResult.Err(_):
+        end
+        # Request 3: /old with no_redirects -> 302
+        match srv.accept(3000)
+          case http.IncomingResult.Ok(inc):
+            defer inc.free()
+            let _ = inc.reply_redirect("/final", 302)
+          case http.IncomingResult.Err(_):
+        end
+        # Request 4: /file -> reply_file
+        match srv.accept(3000)
+          case http.IncomingResult.Ok(inc):
+            defer inc.free()
+            let _ = inc.reply_text(200, "downloaded-payload-123")
+          case http.IncomingResult.Err(_):
+        end
+      end)
+
+      match http.get(f"http://127.0.0.1:{port}/old")
+        case http.HttpResult.Err(e):
+          print(f"redir err: {e}")
+          return 1
+        case http.HttpResult.Ok(res):
+          defer res.free()
+          let expected_url = f"http://127.0.0.1:{port}/final"
+          print(f"redir={res.status()} body={res.body()} url_match={res.url() == expected_url}")
+      end
+
+      match http.new_request("GET", f"http://127.0.0.1:{port}/old").no_redirects().send()
+        case http.HttpResult.Err(e):
+          print(f"noredir err: {e}")
+          return 1
+        case http.HttpResult.Ok(res):
+          defer res.free()
+          let loc = res.header("location")
+          print(f"noredir={res.status()} is_redir={res.is_redirect()} loc={loc}")
+      end
+
+      let dl_path = "http_demo_dl.tmp"
+      match http.download(f"http://127.0.0.1:{port}/file", dl_path)
+        case http.DownloadResult.Err(e):
+          print(f"dl err: {e}")
+          return 1
+        case http.DownloadResult.Ok(nbytes):
+          let content = ptr_to_str(fs.read_text(dl_path))
+          let _ = fs.remove(dl_path)
+          print(f"dl={nbytes}:{content}")
+      end
+
+      let _ = t.join()
   end
 
-  # 4. HTTPS rejection error check
-  match http.get("https://example.com/")
+  # 4. Unsupported scheme error check
+  match http.get("ftp://example.com/file")
     case http.HttpResult.Ok(res):
       res.free()
       return 1
     case http.HttpResult.Err(e):
-      print(f"https_err={len(e) > 0}")
+      print(f"bad_scheme_err={len(e) > 0}")
   end
 
   return 0

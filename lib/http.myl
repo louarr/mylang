@@ -1,10 +1,11 @@
-# Portable HTTP/1.1 client, server, URL parser, and query helpers (backed by mylang_http.c).
+# Portable HTTP/1.1 + HTTPS client, server, URL parser, and query helpers (backed by mylang_http.c).
 # Import qualified: import lib.http -> http.get(...), http.listen(...), http.parse_url(...), etc.
 
 extern def last_error as "mylang_http_last_error"() -> str
 
 extern def url_encode as "mylang_http_url_encode"(s: str) -> str
 extern def url_decode as "mylang_http_url_decode"(s: str) -> str
+extern def raw_base64_encode as "mylang_http_base64_encode"(s: str) -> str
 
 extern def raw_parse_url as "mylang_http_parse_url"(raw: str) -> ptr
 extern def raw_url_scheme as "mylang_http_url_scheme"(u: ptr) -> str
@@ -18,20 +19,29 @@ extern def raw_url_free as "mylang_http_url_free"(u: ptr) -> void
 extern def raw_headers_new as "mylang_http_headers_new"() -> ptr
 extern def raw_headers_free as "mylang_http_headers_free"(h: ptr) -> void
 extern def raw_headers_set as "mylang_http_headers_set"(h: ptr, k: str, v: str) -> void
+extern def raw_headers_add as "mylang_http_headers_add"(h: ptr, k: str, v: str) -> void
 extern def raw_headers_has as "mylang_http_headers_has"(h: ptr, k: str) -> bool
 extern def raw_headers_get as "mylang_http_headers_get"(h: ptr, k: str) -> str
 extern def raw_headers_len as "mylang_http_headers_len"(h: ptr) -> int
 extern def raw_headers_key_at as "mylang_http_headers_key_at"(h: ptr, i: int) -> str
 extern def raw_headers_val_at as "mylang_http_headers_val_at"(h: ptr, i: int) -> str
+extern def raw_headers_key_eq as "mylang_http_headers_key_eq"(h: ptr, i: int, k: str) -> bool
 
-extern def raw_send_start as "mylang_http_send_start"(method: str, url: str, hdrs: ptr, body: str, timeout_ms: int) -> ptr
+extern def raw_hdr_set as "mylang_http_raw_hdr_set"(raw: str, k: str, v: str) -> str
+extern def raw_hdr_add as "mylang_http_raw_hdr_add"(raw: str, k: str, v: str) -> str
+
+extern def raw_send_start_raw as "mylang_http_send_start_raw"(method: str, url: str, hdrs_raw: str, body: str, timeout_ms: int) -> ptr
 extern def raw_send_finish as "mylang_http_send_finish"(conn: ptr) -> ptr
-extern def raw_request as "mylang_http_request"(method: str, url: str, hdrs: ptr, body: str, timeout_ms: int) -> ptr
+extern def raw_request_ex as "mylang_http_request_ex"(method: str, url: str, hdrs_raw: str, body: str, timeout_ms: int, max_redirects: int) -> ptr
+extern def raw_download as "mylang_http_download"(url: str, dest_path: str, hdrs_raw: str, timeout_ms: int, max_redirects: int) -> int
 
 extern def raw_res_status as "mylang_http_res_status"(r: ptr) -> int
 extern def raw_res_status_text as "mylang_http_res_status_text"(r: ptr) -> str
 extern def raw_res_body as "mylang_http_res_body"(r: ptr) -> str
+extern def raw_res_body_len as "mylang_http_res_body_len"(r: ptr) -> int
+extern def raw_res_url as "mylang_http_res_url"(r: ptr) -> str
 extern def raw_res_headers as "mylang_http_res_headers"(r: ptr) -> ptr
+extern def raw_res_save_body as "mylang_http_res_save_body"(r: ptr, path: str) -> bool
 extern def raw_res_free as "mylang_http_res_free"(r: ptr) -> void
 
 extern def raw_listen as "mylang_http_listen"(host: str, port: int) -> ptr
@@ -43,8 +53,10 @@ extern def raw_req_method as "mylang_http_req_method"(r: ptr) -> str
 extern def raw_req_path as "mylang_http_req_path"(r: ptr) -> str
 extern def raw_req_query as "mylang_http_req_query"(r: ptr) -> str
 extern def raw_req_body as "mylang_http_req_body"(r: ptr) -> str
+extern def raw_req_body_len as "mylang_http_req_body_len"(r: ptr) -> int
 extern def raw_req_headers as "mylang_http_req_headers"(r: ptr) -> ptr
-extern def raw_req_reply as "mylang_http_req_reply"(r: ptr, status: int, content_type: str, body: str, extra_hdrs: ptr) -> bool
+extern def raw_req_reply_raw as "mylang_http_req_reply_raw"(r: ptr, status: int, content_type: str, body: str, extra_hdrs_raw: str) -> bool
+extern def raw_req_reply_file as "mylang_http_req_reply_file"(r: ptr, status: int, content_type: str, file_path: str, extra_hdrs_raw: str) -> bool
 extern def raw_req_free as "mylang_http_req_free"(r: ptr) -> void
 
 struct Url
@@ -117,12 +129,37 @@ def parse_query(q: str) -> {str: str}
   return out
 end
 
+def headers_to_map(hp: ptr) -> {str: str}
+  let out: {str: str} = {}
+  let n = raw_headers_len(hp)
+  for i in 0..n
+    out[raw_headers_key_at(hp, i)] = raw_headers_val_at(hp, i)
+  end
+  return out
+end
+
+def headers_all_for(hp: ptr, name: str) -> [str]
+  let out: [str] = []
+  let n = raw_headers_len(hp)
+  for i in 0..n
+    if raw_headers_key_eq(hp, i, name)
+      out.push(raw_headers_val_at(hp, i))
+    end
+  end
+  return out
+end
+
 struct Response
   handle: ptr
 end
 
 enum HttpResult
   Ok(Response)
+  Err(str)
+end
+
+enum DownloadResult
+  Ok(int)
   Err(str)
 end
 
@@ -138,9 +175,26 @@ def Response.body(self) -> str
   return raw_res_body(self.handle)
 end
 
+def Response.body_len(self) -> int
+  return raw_res_body_len(self.handle)
+end
+
+def Response.url(self) -> str
+  return raw_res_url(self.handle)
+end
+
 def Response.ok(self) -> bool
   let s = raw_res_status(self.handle)
   return s >= 200 and s < 300
+end
+
+def Response.is_redirect(self) -> bool
+  let s = raw_res_status(self.handle)
+  return s == 301 or s == 302 or s == 303 or s == 307 or s == 308
+end
+
+def Response.content_type(self) -> str
+  return raw_headers_get(raw_res_headers(self.handle), "Content-Type")
 end
 
 def Response.has_header(self, name: str) -> bool
@@ -149,6 +203,14 @@ end
 
 def Response.header(self, name: str) -> str
   return raw_headers_get(raw_res_headers(self.handle), name)
+end
+
+def Response.header_all(self, name: str) -> [str]
+  return headers_all_for(raw_res_headers(self.handle), name)
+end
+
+def Response.headers(self) -> {str: str}
+  return headers_to_map(raw_res_headers(self.handle))
 end
 
 def Response.header_count(self) -> int
@@ -161,6 +223,10 @@ end
 
 def Response.header_value(self, i: int) -> str
   return raw_headers_val_at(raw_res_headers(self.handle), i)
+end
+
+def Response.save_body(self, path: str) -> bool
+  return raw_res_save_body(self.handle, path)
 end
 
 def Response.free(self) -> void
@@ -187,31 +253,89 @@ end
 struct Request
   method: str
   url: str
-  headers_ptr: ptr
+  headers_raw: str
   body: str
   timeout_ms: int
+  max_redirects: int
 end
 
 def new_request(method: str, url: str) -> Request
-  return Request(method, url, raw_headers_new(), "", 10000)
+  return Request(method, url, "", "", 10000, 10)
 end
 
 def Request.header(self, key: str, val: str) -> Request
-  raw_headers_set(self.headers_ptr, key, val)
-  return self
+  let nh = raw_hdr_set(self.headers_raw, key, val)
+  return Request(self.method, self.url, nh, self.body, self.timeout_ms, self.max_redirects)
+end
+
+def Request.add_header(self, key: str, val: str) -> Request
+  let nh = raw_hdr_add(self.headers_raw, key, val)
+  return Request(self.method, self.url, nh, self.body, self.timeout_ms, self.max_redirects)
 end
 
 def Request.body_str(self, body: str) -> Request
-  return Request(self.method, self.url, self.headers_ptr, body, self.timeout_ms)
+  return Request(self.method, self.url, self.headers_raw, body, self.timeout_ms, self.max_redirects)
+end
+
+def Request.json(self, body: str) -> Request
+  let nh = raw_hdr_set(self.headers_raw, "Content-Type", "application/json")
+  return Request(self.method, self.url, nh, body, self.timeout_ms, self.max_redirects)
+end
+
+def Request.bearer_auth(self, token: str) -> Request
+  return self.header("Authorization", "Bearer " + token)
+end
+
+def Request.basic_auth(self, user: str, password: str) -> Request
+  let b64 = raw_base64_encode(user + ":" + password)
+  return self.header("Authorization", "Basic " + b64)
+end
+
+def Request.query(self, key: str, val: str) -> Request
+  let base = self.url
+  let frag = ""
+  let n = len(base)
+  let hash_idx = -1
+  for i in 0..n
+    if int(base[i]) == 35
+      hash_idx = i
+      break
+    end
+  end
+  if hash_idx >= 0
+    frag = base[hash_idx..n]
+    base = base[0..hash_idx]
+  end
+  let has_q = false
+  let bn = len(base)
+  for i in 0..bn
+    if int(base[i]) == 63
+      has_q = true
+      break
+    end
+  end
+  let sep = "?"
+  if has_q
+    sep = "&"
+  end
+  let nurl = base + sep + url_encode(key) + "=" + url_encode(val) + frag
+  return Request(self.method, nurl, self.headers_raw, self.body, self.timeout_ms, self.max_redirects)
 end
 
 def Request.timeout(self, ms: int) -> Request
-  return Request(self.method, self.url, self.headers_ptr, self.body, ms)
+  return Request(self.method, self.url, self.headers_raw, self.body, ms, self.max_redirects)
+end
+
+def Request.follow_redirects(self, max_hops: int) -> Request
+  return Request(self.method, self.url, self.headers_raw, self.body, self.timeout_ms, max_hops)
+end
+
+def Request.no_redirects(self) -> Request
+  return Request(self.method, self.url, self.headers_raw, self.body, self.timeout_ms, 0)
 end
 
 def Request.send(self) -> HttpResult
-  let r = raw_request(self.method, self.url, self.headers_ptr, self.body, self.timeout_ms)
-  raw_headers_free(self.headers_ptr)
+  let r = raw_request_ex(self.method, self.url, self.headers_raw, self.body, self.timeout_ms, self.max_redirects)
   if is_null(r)
     return HttpResult.Err(last_error())
   end
@@ -219,8 +343,7 @@ def Request.send(self) -> HttpResult
 end
 
 def Request.send_async(self) -> PendingResult
-  let c = raw_send_start(self.method, self.url, self.headers_ptr, self.body, self.timeout_ms)
-  raw_headers_free(self.headers_ptr)
+  let c = raw_send_start_raw(self.method, self.url, self.headers_raw, self.body, self.timeout_ms)
   if is_null(c)
     return PendingResult.Err(last_error())
   end
@@ -231,22 +354,44 @@ def get(url: str) -> HttpResult
   return new_request("GET", url).send()
 end
 
+def head(url: str) -> HttpResult
+  return new_request("HEAD", url).send()
+end
+
 def del(url: str) -> HttpResult
   return new_request("DELETE", url).send()
 end
 
-def post(url: str, body: str, content_type: str) -> HttpResult
-  let r = new_request("POST", url)
-  r = r.header("Content-Type", content_type)
-  r = r.body_str(body)
-  return r.send()
+def post(url: str, body: str, content_type: str = "text/plain; charset=utf-8") -> HttpResult
+  return new_request("POST", url).header("Content-Type", content_type).body_str(body).send()
 end
 
-def put(url: str, body: str, content_type: str) -> HttpResult
-  let r = new_request("PUT", url)
-  r = r.header("Content-Type", content_type)
-  r = r.body_str(body)
-  return r.send()
+def put(url: str, body: str, content_type: str = "text/plain; charset=utf-8") -> HttpResult
+  return new_request("PUT", url).header("Content-Type", content_type).body_str(body).send()
+end
+
+def patch(url: str, body: str, content_type: str = "text/plain; charset=utf-8") -> HttpResult
+  return new_request("PATCH", url).header("Content-Type", content_type).body_str(body).send()
+end
+
+def post_json(url: str, body: str) -> HttpResult
+  return new_request("POST", url).json(body).send()
+end
+
+def put_json(url: str, body: str) -> HttpResult
+  return new_request("PUT", url).json(body).send()
+end
+
+def patch_json(url: str, body: str) -> HttpResult
+  return new_request("PATCH", url).json(body).send()
+end
+
+def download(url: str, path: str, timeout_ms: int = 30000) -> DownloadResult
+  let n = raw_download(url, path, "", timeout_ms, 10)
+  if n < 0
+    return DownloadResult.Err(last_error())
+  end
+  return DownloadResult.Ok(n)
 end
 
 struct IncomingRequest
@@ -270,8 +415,16 @@ def IncomingRequest.query(self) -> str
   return raw_req_query(self.handle)
 end
 
+def IncomingRequest.query_params(self) -> {str: str}
+  return parse_query(raw_req_query(self.handle))
+end
+
 def IncomingRequest.body(self) -> str
   return raw_req_body(self.handle)
+end
+
+def IncomingRequest.body_len(self) -> int
+  return raw_req_body_len(self.handle)
 end
 
 def IncomingRequest.has_header(self, name: str) -> bool
@@ -282,11 +435,61 @@ def IncomingRequest.header(self, name: str) -> str
   return raw_headers_get(raw_req_headers(self.handle), name)
 end
 
+def IncomingRequest.header_all(self, name: str) -> [str]
+  return headers_all_for(raw_req_headers(self.handle), name)
+end
+
+def IncomingRequest.headers(self) -> {str: str}
+  return headers_to_map(raw_req_headers(self.handle))
+end
+
+def IncomingRequest.header_count(self) -> int
+  return raw_headers_len(raw_req_headers(self.handle))
+end
+
+def IncomingRequest.header_name(self, i: int) -> str
+  return raw_headers_key_at(raw_req_headers(self.handle), i)
+end
+
+def IncomingRequest.header_value(self, i: int) -> str
+  return raw_headers_val_at(raw_req_headers(self.handle), i)
+end
+
 def IncomingRequest.reply(self, status: int, content_type: str, body: str) -> bool
-  let null_hdrs = raw_headers_new()
-  let ok = raw_req_reply(self.handle, status, content_type, body, null_hdrs)
-  raw_headers_free(null_hdrs)
-  return ok
+  return raw_req_reply_raw(self.handle, status, content_type, body, "")
+end
+
+def IncomingRequest.reply_raw_headers(self, status: int, content_type: str, body: str, extra_raw: str) -> bool
+  return raw_req_reply_raw(self.handle, status, content_type, body, extra_raw)
+end
+
+def IncomingRequest.reply_with_headers(self, status: int, content_type: str, body: str, extra: {str: str}) -> bool
+  let raw = ""
+  for k in extra
+    raw = raw_hdr_add(raw, k, extra[k])
+  end
+  return raw_req_reply_raw(self.handle, status, content_type, body, raw)
+end
+
+def IncomingRequest.reply_json(self, status: int, body: str) -> bool
+  return raw_req_reply_raw(self.handle, status, "application/json", body, "")
+end
+
+def IncomingRequest.reply_html(self, status: int, body: str) -> bool
+  return raw_req_reply_raw(self.handle, status, "text/html; charset=utf-8", body, "")
+end
+
+def IncomingRequest.reply_text(self, status: int, body: str) -> bool
+  return raw_req_reply_raw(self.handle, status, "text/plain; charset=utf-8", body, "")
+end
+
+def IncomingRequest.reply_redirect(self, location: str, status: int = 302) -> bool
+  let raw = raw_hdr_add("", "Location", location)
+  return raw_req_reply_raw(self.handle, status, "text/plain; charset=utf-8", "", raw)
+end
+
+def IncomingRequest.reply_file(self, status: int, content_type: str, path: str) -> bool
+  return raw_req_reply_file(self.handle, status, content_type, path, "")
 end
 
 def IncomingRequest.free(self) -> void
@@ -314,7 +517,7 @@ def Server.port(self) -> int
   return raw_server_port(self.handle)
 end
 
-def Server.accept(self, timeout_ms: int) -> IncomingResult
+def Server.accept(self, timeout_ms: int = -1) -> IncomingResult
   let r = raw_accept(self.handle, timeout_ms)
   if is_null(r)
     return IncomingResult.Err(last_error())
