@@ -3,3 +3,8 @@ c2_ok=0 code=7
 c3=stdin_got=from_stdin_str
 c4=stdin_got=interactive_line rc=0
 missing_err=1
+c6_timeout=1
+c7=line_one|line_two|eof=1|err=err_one|rc=0|run=0
+c8_before=1 t=-1 kill=1 after=0
+c9=rm=removed
+c10_rc=7 to=-1 which_ok=1 which_miss=1

@@ -558,6 +558,14 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.63.0
+
+- Upgraded **`lib.process`** (`src/runtime/mylang_process.c`, `lib/process.myl`):
+  - **Timeouts & Process State**: Added `Command.timeout(ms)` (kills hung child in `.output()` / `.status()` and sets `"process timed out after %d ms"`), `Child.wait_timeout(ms) -> int` (returns exit code or `-1` while still running), and `Child.is_running() -> bool`
+  - **Streaming `Child` I/O**: Added `Child.read_stdout_line()`, `Child.read_stderr_line()`, `Child.try_read_stdout()`, and `Child.try_read_stderr()` for incremental line-by-line and non-blocking pipe reads
+  - **Inherited-Stdio Passthrough & Discovery**: Added `Command.inherit_stdio(enabled: bool = true)`, `Command.status() -> int`, `process.run_status(program, args) -> int`, and `process.which(program) -> str` (`SearchPathW` on Windows / `PATH` scan on POSIX)
+  - **Environment Control, `no_window`, UTF-16 & Thread Safety**: Added `Command.env_remove(k)`, `Command.env_clear()`, `Command.no_window(enabled: bool = true)` (`CREATE_NO_WINDOW` on Win32), and `Command.free()`; upgraded Win32 spawning and environment blocks from ANSI to UTF-16 (`CreateProcessW`, `CREATE_UNICODE_ENVIRONMENT`, `GetEnvironmentStringsW`) and made `g_proc_err` thread-local (`_Thread_local` / `__declspec(thread)`)
+
 ### 0.62.0
 
 - Upgraded **`lib.toml`** (`src/runtime/mylang_toml.c`, `lib/toml.myl`):

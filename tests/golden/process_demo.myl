@@ -3,6 +3,7 @@ import lib.os
 import lib.sys
 import lib.str
 import lib.path
+import lib.time
 
 def run_child(args: [str]) -> int
   let mode = args[2]
@@ -26,6 +27,23 @@ def run_child(args: [str]) -> int
   end
   if mode == "exit7"
     return 7
+  end
+  if mode == "sleep"
+    time.sleep_ms(2000)
+    return 0
+  end
+  if mode == "two-lines"
+    print("line_one")
+    sys.flush()
+    print("line_two")
+    sys.flush()
+    sys.eprint("err_one")
+    return 0
+  end
+  if mode == "check-env"
+    let v = os.env_or("MYLANG_RM", "removed")
+    print(f"rm={v}")
+    return 0
   end
   return 2
 end
@@ -104,6 +122,75 @@ def main() -> int
     case process.OutputResult.Err(e):
       print(f"missing_err={len(e) > 0}")
   end
+
+  # 6. Command.timeout kills sleeping child in .output()
+  let c6 = process.cmd(exe)
+  c6 = c6.args(["--child", "sleep"]).timeout(100)
+  match c6.output()
+    case process.OutputResult.Ok(_):
+      print("c6 unexpected ok")
+      return 1
+    case process.OutputResult.Err(e):
+      let has_to = str.contains(e, "timed out")
+      print(f"c6_timeout={has_to}")
+  end
+
+  # 7. Streaming line reads + no_window + wait_timeout + is_running
+  let c7 = process.cmd(exe)
+  c7 = c7.args(["--child", "two-lines"]).no_window(true)
+  match c7.spawn()
+    case process.SpawnResult.Err(e):
+      print(f"c7 err: {e}")
+      return 1
+    case process.SpawnResult.Ok(ch):
+      defer ch.free()
+      let l1 = str.trim(ch.read_stdout_line())
+      let l2 = str.trim(ch.read_stdout_line())
+      let l3 = ch.read_stdout_line()
+      let e1 = str.trim(ch.read_stderr_line())
+      let rc7 = ch.wait_timeout(2000)
+      let running7 = ch.is_running()
+      print(f"c7={l1}|{l2}|eof={len(l3) == 0}|err={e1}|rc={rc7}|run={running7}")
+  end
+
+  # 8. Child.wait_timeout(-1) + is_running() + kill() on sleeping child
+  let c8 = process.cmd(exe)
+  c8 = c8.args(["--child", "sleep"]).no_window(true)
+  match c8.spawn()
+    case process.SpawnResult.Err(e):
+      print(f"c8 err: {e}")
+      return 1
+    case process.SpawnResult.Ok(ch):
+      defer ch.free()
+      let r_before = ch.is_running()
+      let t_res = ch.wait_timeout(50)
+      let k_ok = ch.kill()
+      let _ = ch.wait()
+      let r_after = ch.is_running()
+      print(f"c8_before={r_before} t={t_res} kill={k_ok} after={r_after}")
+  end
+
+  # 9. Command.env_remove
+  os.set_env("MYLANG_RM", "present")
+  let c9 = process.cmd(exe)
+  c9 = c9.args(["--child", "check-env"]).env_remove("MYLANG_RM")
+  match c9.output()
+    case process.OutputResult.Err(e):
+      print(f"c9 err: {e}")
+      return 1
+    case process.OutputResult.Ok(out):
+      print(f"c9={str.trim(out.stdout)}")
+  end
+
+  # 10. Command.status(), run_status(), Command.free(), and process.which()
+  let rc10a = process.run_status(exe, ["--child", "exit7"])
+  let c10b = process.cmd(exe).args(["--child", "sleep"]).timeout(80)
+  let rc10b = c10b.status()
+  let unused = process.cmd(exe).arg("--unused")
+  unused.free()
+  let found = process.which(exe)
+  let missing_w = process.which("mylang_no_such_bin_xyz_999")
+  print(f"c10_rc={rc10a} to={rc10b} which_ok={len(found) > 0} which_miss={len(missing_w) == 0}")
 
   return 0
 end

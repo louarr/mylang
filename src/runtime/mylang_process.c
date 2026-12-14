@@ -11,12 +11,19 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
+extern char** environ;
 #endif
 
-static char g_proc_err[512] = {0};
+#if defined(_MSC_VER)
+static __declspec(thread) char g_proc_err[512] = {0};
+#else
+static _Thread_local char g_proc_err[512] = {0};
+#endif
 
 const char* mylang_proc_last_error(void) { return g_proc_err; }
 
@@ -106,6 +113,11 @@ typedef struct {
   char* cwd;
   ProcStrVec env_keys;
   ProcStrVec env_vals;
+  ProcStrVec env_removes;
+  int env_clear;
+  int inherit_stdio;
+  int no_window;
+  int32_t timeout_ms;
   char* stdin_data;
 } MylangProcSpec;
 
@@ -138,6 +150,36 @@ void mylang_proc_spec_env(void* p, const char* k, const char* v) {
   psv_push(&sp->env_vals, v ? v : "");
 }
 
+void mylang_proc_spec_env_remove(void* p, const char* k) {
+  MylangProcSpec* sp = (MylangProcSpec*)p;
+  if (!sp || !k || !k[0]) return;
+  psv_push(&sp->env_removes, k);
+}
+
+void mylang_proc_spec_env_clear(void* p) {
+  MylangProcSpec* sp = (MylangProcSpec*)p;
+  if (!sp) return;
+  sp->env_clear = 1;
+}
+
+void mylang_proc_spec_inherit_stdio(void* p, int32_t enabled) {
+  MylangProcSpec* sp = (MylangProcSpec*)p;
+  if (!sp) return;
+  sp->inherit_stdio = enabled ? 1 : 0;
+}
+
+void mylang_proc_spec_no_window(void* p, int32_t enabled) {
+  MylangProcSpec* sp = (MylangProcSpec*)p;
+  if (!sp) return;
+  sp->no_window = enabled ? 1 : 0;
+}
+
+void mylang_proc_spec_timeout(void* p, int32_t ms) {
+  MylangProcSpec* sp = (MylangProcSpec*)p;
+  if (!sp) return;
+  sp->timeout_ms = ms > 0 ? ms : 0;
+}
+
 void mylang_proc_spec_stdin(void* p, const char* data) {
   MylangProcSpec* sp = (MylangProcSpec*)p;
   if (!sp) return;
@@ -153,6 +195,7 @@ void mylang_proc_spec_free(void* p) {
   mylang_free(sp->cwd);
   psv_free(&sp->env_keys);
   psv_free(&sp->env_vals);
+  psv_free(&sp->env_removes);
   mylang_free(sp->stdin_data);
   mylang_free(sp);
 }
@@ -177,6 +220,27 @@ typedef struct {
 } MylangChild;
 
 #ifdef _WIN32
+static wchar_t* proc_utf8_to_wide(const char* s) {
+  if (!s) return NULL;
+  int need = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
+  if (need <= 0) need = 1;
+  wchar_t* ws = (wchar_t*)mylang_alloc((size_t)need * sizeof(wchar_t));
+  if (!ws) exit(1);
+  if (MultiByteToWideChar(CP_UTF8, 0, s, -1, ws, need) <= 0) ws[0] = L'\0';
+  return ws;
+}
+
+static char* proc_wide_to_utf8(const wchar_t* ws) {
+  if (!ws) return proc_strdup("");
+  int need = WideCharToMultiByte(CP_UTF8, 0, ws, -1, NULL, 0, NULL, NULL);
+  if (need <= 0) return proc_strdup("");
+  char* out = (char*)mylang_alloc((size_t)need);
+  if (!out) exit(1);
+  if (WideCharToMultiByte(CP_UTF8, 0, ws, -1, out, need, NULL, NULL) <= 0)
+    out[0] = '\0';
+  return out;
+}
+
 static void win_append_quoted_arg(ProcBuf* b, const char* arg) {
   int need_quote = (!arg[0]);
   for (const char* p = arg; *p; ++p) {
@@ -208,30 +272,44 @@ static void win_append_quoted_arg(ProcBuf* b, const char* arg) {
   pb_push(b, '"');
 }
 
-static char* win_build_env_block(const MylangProcSpec* sp) {
-  if (sp->env_keys.len == 0) return NULL;
-  LPCH base = GetEnvironmentStringsA();
+static wchar_t* win_build_env_block_w(const MylangProcSpec* sp) {
+  if (!sp->env_clear && sp->env_keys.len == 0 && sp->env_removes.len == 0)
+    return NULL;
   ProcStrVec entries = {NULL, 0, 0};
-  if (base) {
-    const char* cur = base;
-    while (*cur) {
-      size_t slen = strlen(cur);
-      const char* eq = strchr(cur, '=');
-      int overridden = 0;
-      if (eq && eq > cur) {
-        size_t klen = (size_t)(eq - cur);
-        for (int32_t i = 0; i < sp->env_keys.len; ++i) {
-          if (strlen(sp->env_keys.items[i]) == klen &&
-              _strnicmp(sp->env_keys.items[i], cur, klen) == 0) {
-            overridden = 1;
-            break;
+  if (!sp->env_clear) {
+    LPWCH base = GetEnvironmentStringsW();
+    if (base) {
+      const wchar_t* cur = base;
+      while (*cur) {
+        size_t wlen = wcslen(cur);
+        char* u8 = proc_wide_to_utf8(cur);
+        const char* eq = strchr(u8, '=');
+        int skip = 0;
+        if (eq && eq > u8) {
+          size_t klen = (size_t)(eq - u8);
+          for (int32_t i = 0; i < sp->env_keys.len; ++i) {
+            if (strlen(sp->env_keys.items[i]) == klen &&
+                _strnicmp(sp->env_keys.items[i], u8, klen) == 0) {
+              skip = 1;
+              break;
+            }
+          }
+          if (!skip) {
+            for (int32_t i = 0; i < sp->env_removes.len; ++i) {
+              if (strlen(sp->env_removes.items[i]) == klen &&
+                  _strnicmp(sp->env_removes.items[i], u8, klen) == 0) {
+                skip = 1;
+                break;
+              }
+            }
           }
         }
+        if (!skip) psv_push(&entries, u8);
+        mylang_free(u8);
+        cur += wlen + 1;
       }
-      if (!overridden) psv_push(&entries, cur);
-      cur += slen + 1;
+      FreeEnvironmentStringsW(base);
     }
-    FreeEnvironmentStringsA(base);
   }
   for (int32_t i = 0; i < sp->env_keys.len; ++i) {
     ProcBuf kv = {NULL, 0, 0};
@@ -241,14 +319,23 @@ static char* win_build_env_block(const MylangProcSpec* sp) {
     psv_push(&entries, kv.data ? kv.data : "");
     mylang_free(kv.data);
   }
-  ProcBuf blk = {NULL, 0, 0};
+  size_t total_w = 1;
   for (int32_t i = 0; i < entries.len; ++i) {
-    pb_append_cstr(&blk, entries.items[i]);
-    pb_push(&blk, '\0');
+    int n = MultiByteToWideChar(CP_UTF8, 0, entries.items[i], -1, NULL, 0);
+    if (n > 0) total_w += (size_t)n;
   }
-  pb_push(&blk, '\0');
+  wchar_t* blk = (wchar_t*)mylang_alloc((total_w + 1) * sizeof(wchar_t));
+  if (!blk) exit(1);
+  size_t pos = 0;
+  for (int32_t i = 0; i < entries.len; ++i) {
+    int n = MultiByteToWideChar(CP_UTF8, 0, entries.items[i], -1, blk + pos,
+                                (int)(total_w - pos));
+    if (n > 0) pos += (size_t)n;
+  }
+  if (pos == 0) blk[pos++] = L'\0';
+  blk[pos] = L'\0';
   psv_free(&entries);
-  return blk.data;
+  return blk;
 }
 #endif
 
@@ -261,31 +348,33 @@ void* mylang_proc_spawn(void* spec_ptr) {
   }
 
 #ifdef _WIN32
-  SECURITY_ATTRIBUTES sa;
-  sa.nLength = sizeof(sa);
-  sa.lpSecurityDescriptor = NULL;
-  sa.bInheritHandle = TRUE;
-
   HANDLE in_r = NULL, in_w = NULL;
   HANDLE out_r = NULL, out_w = NULL;
   HANDLE err_r = NULL, err_w = NULL;
 
-  if (!CreatePipe(&in_r, &in_w, &sa, 0) ||
-      !CreatePipe(&out_r, &out_w, &sa, 0) ||
-      !CreatePipe(&err_r, &err_w, &sa, 0)) {
-    if (in_r) CloseHandle(in_r);
-    if (in_w) CloseHandle(in_w);
-    if (out_r) CloseHandle(out_r);
-    if (out_w) CloseHandle(out_w);
-    if (err_r) CloseHandle(err_r);
-    if (err_w) CloseHandle(err_w);
-    proc_set_err("CreatePipe failed");
-    return NULL;
-  }
+  if (!sp->inherit_stdio) {
+    SECURITY_ATTRIBUTES sa;
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = NULL;
+    sa.bInheritHandle = TRUE;
 
-  SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0);
-  SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
-  SetHandleInformation(err_r, HANDLE_FLAG_INHERIT, 0);
+    if (!CreatePipe(&in_r, &in_w, &sa, 0) ||
+        !CreatePipe(&out_r, &out_w, &sa, 0) ||
+        !CreatePipe(&err_r, &err_w, &sa, 0)) {
+      if (in_r) CloseHandle(in_r);
+      if (in_w) CloseHandle(in_w);
+      if (out_r) CloseHandle(out_r);
+      if (out_w) CloseHandle(out_w);
+      if (err_r) CloseHandle(err_r);
+      if (err_w) CloseHandle(err_w);
+      proc_set_err("CreatePipe failed");
+      return NULL;
+    }
+
+    SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(err_r, HANDLE_FLAG_INHERIT, 0);
+  }
 
   ProcBuf cmdline = {NULL, 0, 0};
   win_append_quoted_arg(&cmdline, sp->program);
@@ -294,33 +383,41 @@ void* mylang_proc_spawn(void* spec_ptr) {
     win_append_quoted_arg(&cmdline, sp->args.items[i]);
   }
 
-  STARTUPINFOA si;
+  STARTUPINFOW si;
   PROCESS_INFORMATION pi;
   memset(&si, 0, sizeof(si));
   memset(&pi, 0, sizeof(pi));
   si.cb = sizeof(si);
-  si.dwFlags = STARTF_USESTDHANDLES;
-  si.hStdInput = in_r;
-  si.hStdOutput = out_w;
-  si.hStdError = err_w;
+  if (!sp->inherit_stdio) {
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = in_r;
+    si.hStdOutput = out_w;
+    si.hStdError = err_w;
+  }
 
-  char* env_blk = win_build_env_block(sp);
-  const char* cwd_arg = sp->cwd[0] ? sp->cwd : NULL;
+  wchar_t* cmdline_w = proc_utf8_to_wide(cmdline.data ? cmdline.data : "");
+  wchar_t* env_blk = win_build_env_block_w(sp);
+  wchar_t* cwd_w = sp->cwd[0] ? proc_utf8_to_wide(sp->cwd) : NULL;
+  DWORD cflags = (env_blk ? CREATE_UNICODE_ENVIRONMENT : 0) |
+                 (sp->no_window ? CREATE_NO_WINDOW : 0);
 
-  BOOL ok = CreateProcessA(NULL, cmdline.data, NULL, NULL, TRUE, 0, env_blk,
-                           cwd_arg, &si, &pi);
+  BOOL ok = CreateProcessW(NULL, cmdline_w, NULL, NULL,
+                           sp->inherit_stdio ? FALSE : TRUE, cflags, env_blk,
+                           cwd_w, &si, &pi);
   DWORD win_err = ok ? 0 : GetLastError();
   mylang_free(cmdline.data);
+  mylang_free(cmdline_w);
   mylang_free(env_blk);
+  mylang_free(cwd_w);
 
-  CloseHandle(in_r);
-  CloseHandle(out_w);
-  CloseHandle(err_w);
+  if (in_r) CloseHandle(in_r);
+  if (out_w) CloseHandle(out_w);
+  if (err_w) CloseHandle(err_w);
 
   if (!ok) {
-    CloseHandle(in_w);
-    CloseHandle(out_r);
-    CloseHandle(err_r);
+    if (in_w) CloseHandle(in_w);
+    if (out_r) CloseHandle(out_r);
+    if (err_r) CloseHandle(err_r);
     snprintf(g_proc_err, sizeof(g_proc_err),
              "failed to spawn '%s' (win32 error %lu)", sp->program,
              (unsigned long)win_err);
@@ -342,8 +439,9 @@ void* mylang_proc_spawn(void* spec_ptr) {
   int err_pipe[2] = {-1, -1};
   int exec_pipe[2] = {-1, -1};
 
-  if (pipe(in_pipe) != 0 || pipe(out_pipe) != 0 || pipe(err_pipe) != 0 ||
-      pipe(exec_pipe) != 0) {
+  if (pipe(exec_pipe) != 0 ||
+      (!sp->inherit_stdio &&
+       (pipe(in_pipe) != 0 || pipe(out_pipe) != 0 || pipe(err_pipe) != 0))) {
     for (int i = 0; i < 2; ++i) {
       if (in_pipe[i] >= 0) close(in_pipe[i]);
       if (out_pipe[i] >= 0) close(out_pipe[i]);
@@ -358,9 +456,9 @@ void* mylang_proc_spawn(void* spec_ptr) {
   pid_t pid = fork();
   if (pid < 0) {
     for (int i = 0; i < 2; ++i) {
-      close(in_pipe[i]);
-      close(out_pipe[i]);
-      close(err_pipe[i]);
+      if (in_pipe[i] >= 0) close(in_pipe[i]);
+      if (out_pipe[i] >= 0) close(out_pipe[i]);
+      if (err_pipe[i] >= 0) close(err_pipe[i]);
       close(exec_pipe[i]);
     }
     proc_set_err("fork() failed");
@@ -368,15 +466,17 @@ void* mylang_proc_spawn(void* spec_ptr) {
   }
 
   if (pid == 0) {
-    dup2(in_pipe[0], STDIN_FILENO);
-    dup2(out_pipe[1], STDOUT_FILENO);
-    dup2(err_pipe[1], STDERR_FILENO);
-    close(in_pipe[0]);
-    close(in_pipe[1]);
-    close(out_pipe[0]);
-    close(out_pipe[1]);
-    close(err_pipe[0]);
-    close(err_pipe[1]);
+    if (!sp->inherit_stdio) {
+      dup2(in_pipe[0], STDIN_FILENO);
+      dup2(out_pipe[1], STDOUT_FILENO);
+      dup2(err_pipe[1], STDERR_FILENO);
+      close(in_pipe[0]);
+      close(in_pipe[1]);
+      close(out_pipe[0]);
+      close(out_pipe[1]);
+      close(err_pipe[0]);
+      close(err_pipe[1]);
+    }
     close(exec_pipe[0]);
 
     if (sp->cwd[0] && chdir(sp->cwd) != 0) {
@@ -384,6 +484,12 @@ void* mylang_proc_spawn(void* spec_ptr) {
       ssize_t unused = write(exec_pipe[1], &e, sizeof(e));
       (void)unused;
       _exit(127);
+    }
+    if (sp->env_clear && environ) {
+      environ[0] = NULL;
+    }
+    for (int32_t i = 0; i < sp->env_removes.len; ++i) {
+      unsetenv(sp->env_removes.items[i]);
     }
     for (int32_t i = 0; i < sp->env_keys.len; ++i) {
       setenv(sp->env_keys.items[i], sp->env_vals.items[i], 1);
@@ -402,9 +508,11 @@ void* mylang_proc_spawn(void* spec_ptr) {
     _exit(127);
   }
 
-  close(in_pipe[0]);
-  close(out_pipe[1]);
-  close(err_pipe[1]);
+  if (!sp->inherit_stdio) {
+    close(in_pipe[0]);
+    close(out_pipe[1]);
+    close(err_pipe[1]);
+  }
   close(exec_pipe[1]);
 
   int child_errno = 0;
@@ -413,9 +521,11 @@ void* mylang_proc_spawn(void* spec_ptr) {
   if (er > 0) {
     int st = 0;
     waitpid(pid, &st, 0);
-    close(in_pipe[1]);
-    close(out_pipe[0]);
-    close(err_pipe[0]);
+    if (!sp->inherit_stdio) {
+      close(in_pipe[1]);
+      close(out_pipe[0]);
+      close(err_pipe[0]);
+    }
     snprintf(g_proc_err, sizeof(g_proc_err), "failed to exec '%s': %s",
              sp->program, strerror(child_errno));
     return NULL;
@@ -556,6 +666,148 @@ char* mylang_proc_read_stderr(void* cp) {
 #endif
 }
 
+static char* proc_read_pipe_line(
+#ifdef _WIN32
+    HANDLE* hp
+#else
+    int* fdp
+#endif
+) {
+  ProcBuf b = {NULL, 0, 0};
+  pb_push(&b, '\0');
+  b.len = 0;
+#ifdef _WIN32
+  if (!hp || !*hp || *hp == INVALID_HANDLE_VALUE) return b.data;
+  for (;;) {
+    char c = 0;
+    DWORD got = 0;
+    if (!ReadFile(*hp, &c, 1, &got, NULL) || got == 0) {
+      CloseHandle(*hp);
+      *hp = NULL;
+      break;
+    }
+    if (c == '\n') break;
+    pb_push(&b, c);
+  }
+#else
+  if (!fdp || *fdp < 0) return b.data;
+  for (;;) {
+    char c = 0;
+    ssize_t got = read(*fdp, &c, 1);
+    if (got < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    if (got == 0) {
+      close(*fdp);
+      *fdp = -1;
+      break;
+    }
+    if (c == '\n') break;
+    pb_push(&b, c);
+  }
+#endif
+  if (b.len > 0 && b.data[b.len - 1] == '\r') {
+    b.len--;
+    b.data[b.len] = '\0';
+  }
+  return b.data;
+}
+
+static char* proc_try_read_pipe(
+#ifdef _WIN32
+    HANDLE* hp
+#else
+    int* fdp
+#endif
+) {
+  ProcBuf b = {NULL, 0, 0};
+  pb_push(&b, '\0');
+  b.len = 0;
+  char tmp[4096];
+#ifdef _WIN32
+  if (!hp || !*hp || *hp == INVALID_HANDLE_VALUE) return b.data;
+  for (;;) {
+    DWORD avail = 0;
+    if (!PeekNamedPipe(*hp, NULL, 0, NULL, &avail, NULL)) {
+      CloseHandle(*hp);
+      *hp = NULL;
+      break;
+    }
+    if (avail == 0) break;
+    DWORD to_read = avail < sizeof(tmp) ? avail : (DWORD)sizeof(tmp);
+    DWORD got = 0;
+    if (!ReadFile(*hp, tmp, to_read, &got, NULL) || got == 0) break;
+    pb_append(&b, tmp, (size_t)got);
+  }
+#else
+  if (!fdp || *fdp < 0) return b.data;
+  for (;;) {
+    struct pollfd pfd;
+    pfd.fd = *fdp;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    int pr = poll(&pfd, 1, 0);
+    if (pr <= 0) break;
+    if (pfd.revents & (POLLIN | POLLHUP | POLLERR)) {
+      ssize_t got = read(*fdp, tmp, sizeof(tmp));
+      if (got > 0) {
+        pb_append(&b, tmp, (size_t)got);
+      } else if (got == 0) {
+        close(*fdp);
+        *fdp = -1;
+        break;
+      } else if (errno != EINTR) {
+        break;
+      }
+    } else {
+      break;
+    }
+  }
+#endif
+  return b.data;
+}
+
+char* mylang_proc_read_stdout_line(void* cp) {
+  MylangChild* ch = (MylangChild*)cp;
+  if (!ch) return proc_strdup("");
+#ifdef _WIN32
+  return proc_read_pipe_line(&ch->hStdoutR);
+#else
+  return proc_read_pipe_line(&ch->fdStdoutR);
+#endif
+}
+
+char* mylang_proc_read_stderr_line(void* cp) {
+  MylangChild* ch = (MylangChild*)cp;
+  if (!ch) return proc_strdup("");
+#ifdef _WIN32
+  return proc_read_pipe_line(&ch->hStderrR);
+#else
+  return proc_read_pipe_line(&ch->fdStderrR);
+#endif
+}
+
+char* mylang_proc_try_read_stdout(void* cp) {
+  MylangChild* ch = (MylangChild*)cp;
+  if (!ch) return proc_strdup("");
+#ifdef _WIN32
+  return proc_try_read_pipe(&ch->hStdoutR);
+#else
+  return proc_try_read_pipe(&ch->fdStdoutR);
+#endif
+}
+
+char* mylang_proc_try_read_stderr(void* cp) {
+  MylangChild* ch = (MylangChild*)cp;
+  if (!ch) return proc_strdup("");
+#ifdef _WIN32
+  return proc_try_read_pipe(&ch->hStderrR);
+#else
+  return proc_try_read_pipe(&ch->fdStderrR);
+#endif
+}
+
 int32_t mylang_proc_poll(void* cp) {
   MylangChild* ch = (MylangChild*)cp;
   if (!ch) return -1;
@@ -614,6 +866,52 @@ int32_t mylang_proc_wait(void* cp) {
 #endif
 }
 
+static uint64_t proc_now_ms(void) {
+#ifdef _WIN32
+  return (uint64_t)GetTickCount64();
+#else
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+#endif
+}
+
+int32_t mylang_proc_wait_timeout(void* cp, int32_t ms) {
+  MylangChild* ch = (MylangChild*)cp;
+  if (!ch) return -1;
+  if (ch->exited) return ch->exit_code;
+  if (ms < 0) return mylang_proc_wait(cp);
+#ifdef _WIN32
+  DWORD rc = WaitForSingleObject(ch->hProcess, (DWORD)ms);
+  if (rc == WAIT_OBJECT_0) {
+    DWORD code = 0;
+    GetExitCodeProcess(ch->hProcess, &code);
+    ch->exited = 1;
+    ch->exit_code = (int32_t)code;
+    return ch->exit_code;
+  }
+  return -1;
+#else
+  uint64_t start = proc_now_ms();
+  for (;;) {
+    int32_t r = mylang_proc_poll(cp);
+    if (ch->exited) return r;
+    uint64_t elapsed = proc_now_ms() - start;
+    if (elapsed >= (uint64_t)ms) return -1;
+    uint64_t rem = (uint64_t)ms - elapsed;
+    usleep((useconds_t)(rem > 5 ? 5000 : rem * 1000));
+  }
+#endif
+}
+
+int32_t mylang_proc_is_running(void* cp) {
+  MylangChild* ch = (MylangChild*)cp;
+  if (!ch) return 0;
+  if (ch->exited) return 0;
+  (void)mylang_proc_poll(cp);
+  return ch->exited ? 0 : 1;
+}
+
 int32_t mylang_proc_kill(void* cp) {
   MylangChild* ch = (MylangChild*)cp;
   if (!ch) return 0;
@@ -650,8 +948,12 @@ typedef struct {
 
 void* mylang_proc_run_output(void* spec_ptr) {
   MylangProcSpec* sp = (MylangProcSpec*)spec_ptr;
+  if (!sp) return NULL;
+  sp->inherit_stdio = 0;
   MylangChild* ch = (MylangChild*)mylang_proc_spawn(sp);
   if (!ch) return NULL;
+
+  uint64_t start_ms = sp->timeout_ms > 0 ? proc_now_ms() : 0;
 
   if (sp->stdin_data && sp->stdin_data[0]) {
     mylang_proc_write_stdin(ch, sp->stdin_data);
@@ -665,11 +967,17 @@ void* mylang_proc_run_output(void* spec_ptr) {
   pb_push(&eb, '\0');
   eb.len = 0;
   char tmp[4096];
+  int timed_out = 0;
 
 #ifdef _WIN32
   int out_open = (ch->hStdoutR != NULL);
   int err_open = (ch->hStderrR != NULL);
   while (out_open || err_open) {
+    if (sp->timeout_ms > 0 &&
+        (proc_now_ms() - start_ms) >= (uint64_t)sp->timeout_ms) {
+      timed_out = 1;
+      break;
+    }
     int did_io = 0;
     if (out_open) {
       DWORD avail = 0;
@@ -726,6 +1034,16 @@ void* mylang_proc_run_output(void* spec_ptr) {
   int out_open = (ch->fdStdoutR >= 0);
   int err_open = (ch->fdStderrR >= 0);
   while (out_open || err_open) {
+    int poll_ms = -1;
+    if (sp->timeout_ms > 0) {
+      uint64_t elapsed = proc_now_ms() - start_ms;
+      if (elapsed >= (uint64_t)sp->timeout_ms) {
+        timed_out = 1;
+        break;
+      }
+      uint64_t rem = (uint64_t)sp->timeout_ms - elapsed;
+      poll_ms = rem > 50 ? 50 : (int)rem;
+    }
     struct pollfd pfds[2];
     int nfds = 0;
     int out_idx = -1, err_idx = -1;
@@ -743,11 +1061,12 @@ void* mylang_proc_run_output(void* spec_ptr) {
       pfds[nfds].revents = 0;
       nfds++;
     }
-    int pr = poll(pfds, (nfds_t)nfds, -1);
+    int pr = poll(pfds, (nfds_t)nfds, poll_ms);
     if (pr < 0) {
       if (errno == EINTR) continue;
       break;
     }
+    if (pr == 0) continue;
     if (out_idx >= 0 && (pfds[out_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
       ssize_t got = read(ch->fdStdoutR, tmp, sizeof(tmp));
       if (got > 0)
@@ -765,6 +1084,17 @@ void* mylang_proc_run_output(void* spec_ptr) {
   }
 #endif
 
+  if (timed_out) {
+    mylang_proc_kill(ch);
+    mylang_proc_wait(ch);
+    mylang_proc_child_free(ch);
+    mylang_free(ob.data);
+    mylang_free(eb.data);
+    snprintf(g_proc_err, sizeof(g_proc_err), "process timed out after %d ms",
+             (int)sp->timeout_ms);
+    return NULL;
+  }
+
   int32_t code = mylang_proc_wait(ch);
   mylang_proc_child_free(ch);
 
@@ -774,6 +1104,93 @@ void* mylang_proc_run_output(void* spec_ptr) {
   out->out_str = ob.data;
   out->err_str = eb.data;
   return out;
+}
+
+int32_t mylang_proc_run_status(void* spec_ptr) {
+  MylangProcSpec* sp = (MylangProcSpec*)spec_ptr;
+  if (!sp) return -1;
+  sp->inherit_stdio = 1;
+  MylangChild* ch = (MylangChild*)mylang_proc_spawn(sp);
+  if (!ch) return -1;
+  int32_t code = -1;
+  if (sp->timeout_ms > 0) {
+    code = mylang_proc_wait_timeout(ch, sp->timeout_ms);
+    if (!ch->exited) {
+      mylang_proc_kill(ch);
+      mylang_proc_wait(ch);
+      mylang_proc_child_free(ch);
+      snprintf(g_proc_err, sizeof(g_proc_err), "process timed out after %d ms",
+               (int)sp->timeout_ms);
+      return -1;
+    }
+  } else {
+    code = mylang_proc_wait(ch);
+  }
+  mylang_proc_child_free(ch);
+  return code;
+}
+
+char* mylang_proc_which(const char* program) {
+  if (!program || !program[0]) return proc_strdup("");
+#ifdef _WIN32
+  wchar_t* wprog = proc_utf8_to_wide(program);
+  const char* slash1 = strrchr(program, '/');
+  const char* slash2 = strrchr(program, '\\');
+  const char* base = slash1 > slash2 ? slash1 + 1 : (slash2 ? slash2 + 1 : program);
+  int has_ext = (strchr(base, '.') != NULL);
+  static const wchar_t* const exts[] = {L".exe", L".cmd", L".bat", L".com", NULL};
+  wchar_t buf[MAX_PATH * 4];
+  DWORD n = 0;
+  if (has_ext) {
+    n = SearchPathW(NULL, wprog, NULL, (DWORD)(sizeof(buf) / sizeof(buf[0])),
+                    buf, NULL);
+  } else {
+    for (int i = 0; exts[i] && n == 0; ++i) {
+      n = SearchPathW(NULL, wprog, exts[i],
+                      (DWORD)(sizeof(buf) / sizeof(buf[0])), buf, NULL);
+    }
+    if (n == 0) {
+      n = SearchPathW(NULL, wprog, NULL, (DWORD)(sizeof(buf) / sizeof(buf[0])),
+                      buf, NULL);
+    }
+  }
+  mylang_free(wprog);
+  if (n > 0 && n < (DWORD)(sizeof(buf) / sizeof(buf[0]))) {
+    return proc_wide_to_utf8(buf);
+  }
+  return proc_strdup("");
+#else
+  if (strchr(program, '/')) {
+    struct stat st;
+    if (stat(program, &st) == 0 && !S_ISDIR(st.st_mode) &&
+        access(program, X_OK) == 0) {
+      return proc_strdup(program);
+    }
+    return proc_strdup("");
+  }
+  const char* path_env = getenv("PATH");
+  if (!path_env) return proc_strdup("");
+  const char* p = path_env;
+  while (*p) {
+    const char* colon = strchr(p, ':');
+    size_t dlen = colon ? (size_t)(colon - p) : strlen(p);
+    ProcBuf cand = {NULL, 0, 0};
+    if (dlen > 0) {
+      pb_append(&cand, p, dlen);
+      if (cand.data[cand.len - 1] != '/') pb_push(&cand, '/');
+    }
+    pb_append_cstr(&cand, program);
+    struct stat st;
+    if (cand.data && stat(cand.data, &st) == 0 && !S_ISDIR(st.st_mode) &&
+        access(cand.data, X_OK) == 0) {
+      return cand.data;
+    }
+    mylang_free(cand.data);
+    if (!colon) break;
+    p = colon + 1;
+  }
+  return proc_strdup("");
+#endif
 }
 
 int32_t mylang_proc_out_code(void* op) {
