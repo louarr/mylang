@@ -63,5 +63,87 @@ def main() -> int
       assert(err != "")
   end
 
+  # 4. v0.69.0 lib.fs upgrades: UTF-8 paths, copy/rename/atomic/touch/truncate, lines, temp file, same_content, File struct & with_file
+  let u8p = "mylang_fs69_日本語.txt"
+  let cp = "mylang_fs69_copy.txt"
+  let rn = "mylang_fs69_renamed.txt"
+  defer fs.remove(u8p)
+  defer fs.remove(cp)
+  defer fs.remove(rn)
+
+  assert(fs.touch(u8p))
+  let emp_ok = fs.is_empty(u8p)
+  let atom_ok = false
+  match fs.write_text_atomic(u8p, "line1\r\nline2\nline3")
+    case fs.IoResult.Ok:
+      atom_ok = true
+    case fs.IoResult.Err(_):
+      assert(false)
+  end
+  let ror_ok = fs.read_text_or("definitely_missing_fs69.txt", "fb") == "fb"
+  let ls = fs.read_lines(u8p)
+  defer ls.free()
+  let lines_ok = ls.len() == 3 and ls[0] == "line1" and ls[1] == "line2" and ls[2] == "line3"
+  assert(fs.copy(u8p, cp))
+  let same_ok = fs.same_content(u8p, cp)
+  assert(fs.rename(cp, rn))
+  let ren_ok = (not fs.exists(cp)) and fs.exists(rn) and fs.same_content(u8p, rn)
+  assert(fs.truncate(rn, i64(5)))
+  let trunc_ok = fs.file_size(rn) == 5 and fs.read_text_or(rn, "") == "line1"
+
+  let extra: [u8] = [u8(33), u8(33)]
+  defer extra.free()
+  assert(fs.append_u8(rn, extra))
+  let app_ok = fs.read_text_or(rn, "") == "line1!!"
+
+  let tmp_ok = false
+  match fs.create_temp_file("mylang_fs69_")
+    case fs.TextResult.Ok(tp):
+      defer fs.remove(tp)
+      let wl_in = ["alpha", "beta"]
+      defer wl_in.free()
+      assert(fs.write_lines(tp, wl_in))
+      let wl_out = fs.read_lines(tp)
+      defer wl_out.free()
+      tmp_ok = wl_out.len() == 2 and wl_out[0] == "alpha" and wl_out[1] == "beta"
+    case fs.TextResult.Err(_):
+      assert(false)
+  end
+
+  let wf_ok = [0]
+  defer wf_ok.free()
+  match fs.with_file(rn, "rb", fn(f: fs.File) -> void
+    assert(f.is_open())
+    assert(f.seek(i64(-2), fs.SEEK_END))
+    let pos = f.tell()
+    let tail = f.read_all()
+    if pos == i64(5) and tail == "!!"
+      wf_ok[0] = 1
+    end
+  end)
+    case fs.IoResult.Ok:
+      pass
+    case fs.IoResult.Err(_):
+      assert(false)
+  end
+
+  let rl_cnt = 0
+  match fs.open_file(u8p, "rb")
+    case fs.OpenResult.Ok(f):
+      defer f.close()
+      while true
+        match f.read_line()
+          case fs.LineResult.Ok(_):
+            rl_cnt += 1
+          case fs.LineResult.Eof:
+            break
+        end
+      end
+    case fs.OpenResult.Err(_):
+      assert(false)
+  end
+
+  print(f"fs69=emp:{emp_ok} atom:{atom_ok} ror:{ror_ok} lines:{lines_ok} same:{same_ok} ren:{ren_ok} tr:{trunc_ok} app:{app_ok} tmp:{tmp_ok} wf:{wf_ok[0]} rl:{rl_cnt}")
+
   return 0
 end

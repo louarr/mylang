@@ -19,8 +19,12 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <io.h>
 #else
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #include "mylang_mem.c"
@@ -97,7 +101,83 @@ static int64_t mylang_ftell64(FILE* f) {
 #endif
 }
 
-static int g_mylang_fs_errno = 0;
+#if defined(_MSC_VER)
+static __declspec(thread) int g_mylang_fs_errno = 0;
+#else
+static _Thread_local int g_mylang_fs_errno = 0;
+#endif
+
+#ifdef _WIN32
+static wchar_t* mylang_fs_utf8_to_wide(const char* s) {
+  if (!s) s = "";
+  int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
+  if (n <= 0) n = 1;
+  wchar_t* w = (wchar_t*)malloc((size_t)n * sizeof(wchar_t));
+  if (!w) return NULL;
+  if (MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n) <= 0) w[0] = L'\0';
+  return w;
+}
+
+static char* mylang_fs_wide_to_utf8(const wchar_t* w) {
+  if (!w) w = L"";
+  int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+  if (n <= 0) n = 1;
+  char* out = (char*)mylang_alloc((size_t)n);
+  if (!out) exit(1);
+  if (WideCharToMultiByte(CP_UTF8, 0, w, -1, out, n, NULL, NULL) <= 0)
+    out[0] = '\0';
+  return out;
+}
+
+static int mylang_fs_winerr_to_errno(DWORD err) {
+  switch (err) {
+    case ERROR_FILE_NOT_FOUND:
+    case ERROR_PATH_NOT_FOUND:
+      return ENOENT;
+    case ERROR_ACCESS_DENIED:
+    case ERROR_SHARING_VIOLATION:
+      return EACCES;
+    case ERROR_FILE_EXISTS:
+    case ERROR_ALREADY_EXISTS:
+      return EEXIST;
+    case ERROR_INVALID_PARAMETER:
+    case ERROR_INVALID_NAME:
+      return EINVAL;
+    case ERROR_NOT_ENOUGH_MEMORY:
+    case ERROR_OUTOFMEMORY:
+      return ENOMEM;
+    case ERROR_DISK_FULL:
+      return ENOSPC;
+    default:
+      return EIO;
+  }
+}
+#endif
+
+static FILE* mylang_fs_fopen(const char* path, const char* mode) {
+  if (!path || !mode) {
+    errno = EINVAL;
+    return NULL;
+  }
+#ifdef _WIN32
+  wchar_t* wp = mylang_fs_utf8_to_wide(path);
+  wchar_t* wm = mylang_fs_utf8_to_wide(mode);
+  if (!wp || !wm) {
+    free(wp);
+    free(wm);
+    errno = ENOMEM;
+    return NULL;
+  }
+  FILE* f = _wfopen(wp, wm);
+  int saved = errno;
+  free(wp);
+  free(wm);
+  errno = saved;
+  return f;
+#else
+  return fopen(path, mode);
+#endif
+}
 
 const char* mylang_fs_last_error(void) {
   if (g_mylang_fs_errno == 0) return "";
@@ -110,7 +190,7 @@ int mylang_fs_write_bytes(const char* path, const void* data, size_t len) {
     return 0;
   }
   errno = 0;
-  FILE* f = fopen(path, "wb");
+  FILE* f = mylang_fs_fopen(path, "wb");
   if (!f) {
     g_mylang_fs_errno = errno ? errno : EIO;
     return 0;
@@ -133,19 +213,18 @@ int mylang_fs_write_text(const char* path, const char* text) {
   return mylang_fs_write_bytes(path, text, strlen(text));
 }
 
-int mylang_fs_append_text(const char* path, const char* text) {
-  if (!path || !text) {
+int mylang_fs_append_bytes(const char* path, const void* data, size_t len) {
+  if (!path || (!data && len > 0)) {
     g_mylang_fs_errno = EINVAL;
     return 0;
   }
   errno = 0;
-  FILE* f = fopen(path, "ab");
+  FILE* f = mylang_fs_fopen(path, "ab");
   if (!f) {
     g_mylang_fs_errno = errno ? errno : EIO;
     return 0;
   }
-  size_t len = strlen(text);
-  size_t written = len > 0 ? fwrite(text, 1, len, f) : 0;
+  size_t written = len > 0 ? fwrite(data, 1, len, f) : 0;
   int close_rc = fclose(f);
   if (written != len || close_rc != 0) {
     g_mylang_fs_errno = errno ? errno : EIO;
@@ -155,6 +234,14 @@ int mylang_fs_append_text(const char* path, const char* text) {
   return 1;
 }
 
+int mylang_fs_append_text(const char* path, const char* text) {
+  if (!path || !text) {
+    g_mylang_fs_errno = EINVAL;
+    return 0;
+  }
+  return mylang_fs_append_bytes(path, text, strlen(text));
+}
+
 void* mylang_fs_read_bytes(const char* path, size_t* out_len) {
   if (out_len) *out_len = 0;
   if (!path) {
@@ -162,38 +249,73 @@ void* mylang_fs_read_bytes(const char* path, size_t* out_len) {
     return NULL;
   }
   errno = 0;
-  FILE* f = fopen(path, "rb");
+  FILE* f = mylang_fs_fopen(path, "rb");
   if (!f) {
     g_mylang_fs_errno = errno ? errno : ENOENT;
     return NULL;
   }
-  if (mylang_fseek64(f, 0, SEEK_END) != 0) {
-    g_mylang_fs_errno = errno ? errno : EIO;
-    fclose(f);
-    return NULL;
+  if (mylang_fseek64(f, 0, SEEK_END) == 0) {
+    int64_t sz = mylang_ftell64(f);
+    if (sz >= 0 && mylang_fseek64(f, 0, SEEK_SET) == 0) {
+      size_t n = (size_t)sz;
+      char* buf = (char*)malloc(n + 1);
+      if (!buf) {
+        g_mylang_fs_errno = ENOMEM;
+        fclose(f);
+        return NULL;
+      }
+      size_t got = n > 0 ? fread(buf, 1, n, f) : 0;
+      int err = ferror(f);
+      fclose(f);
+      if (err) {
+        g_mylang_fs_errno = errno ? errno : EIO;
+        free(buf);
+        return NULL;
+      }
+      buf[got] = '\0';
+      if (out_len) *out_len = got;
+      g_mylang_fs_errno = 0;
+      return buf;
+    }
   }
-  int64_t sz = mylang_ftell64(f);
-  if (sz < 0 || mylang_fseek64(f, 0, SEEK_SET) != 0) {
-    g_mylang_fs_errno = errno ? errno : EIO;
-    fclose(f);
-    return NULL;
-  }
-  size_t n = (size_t)sz;
-  char* buf = (char*)malloc(n + 1);
+  /* Streaming fallback for non-seekable files (FIFOs, procfs, pipes). */
+  size_t cap = 4096;
+  size_t len = 0;
+  char* buf = (char*)malloc(cap);
   if (!buf) {
     g_mylang_fs_errno = ENOMEM;
     fclose(f);
     return NULL;
   }
-  size_t got = n > 0 ? fread(buf, 1, n, f) : 0;
-  fclose(f);
-  if (got != n) {
-    g_mylang_fs_errno = errno ? errno : EIO;
-    free(buf);
-    return NULL;
+  char chunk[4096];
+  for (;;) {
+    size_t got = fread(chunk, 1, sizeof(chunk), f);
+    if (got == 0) {
+      if (ferror(f)) {
+        g_mylang_fs_errno = errno ? errno : EIO;
+        free(buf);
+        fclose(f);
+        return NULL;
+      }
+      break;
+    }
+    if (len + got + 1 > cap) {
+      while (len + got + 1 > cap) cap = (cap * 1618 + 999) / 1000;
+      char* nb = (char*)realloc(buf, cap);
+      if (!nb) {
+        g_mylang_fs_errno = ENOMEM;
+        free(buf);
+        fclose(f);
+        return NULL;
+      }
+      buf = nb;
+    }
+    memcpy(buf + len, chunk, got);
+    len += got;
   }
-  buf[n] = '\0';
-  if (out_len) *out_len = n;
+  fclose(f);
+  buf[len] = '\0';
+  if (out_len) *out_len = len;
   g_mylang_fs_errno = 0;
   return buf;
 }
@@ -204,20 +326,44 @@ void* mylang_fs_read_text(const char* path) {
 
 int mylang_fs_exists(const char* path) {
   if (!path) return 0;
-  FILE* f = fopen(path, "rb");
+  FILE* f = mylang_fs_fopen(path, "rb");
   if (!f) return 0;
   fclose(f);
   return 1;
 }
 
 int mylang_fs_remove(const char* path) {
-  if (!path) return 0;
-  return remove(path) == 0 ? 1 : 0;
+  if (!path) {
+    g_mylang_fs_errno = EINVAL;
+    return 0;
+  }
+  errno = 0;
+#ifdef _WIN32
+  wchar_t* wp = mylang_fs_utf8_to_wide(path);
+  if (!wp) {
+    g_mylang_fs_errno = ENOMEM;
+    return 0;
+  }
+  int rc = _wremove(wp);
+  int saved = errno;
+  free(wp);
+  if (rc != 0) {
+    g_mylang_fs_errno = saved ? saved : EIO;
+    return 0;
+  }
+#else
+  if (remove(path) != 0) {
+    g_mylang_fs_errno = errno ? errno : EIO;
+    return 0;
+  }
+#endif
+  g_mylang_fs_errno = 0;
+  return 1;
 }
 
 size_t mylang_fs_file_size(const char* path) {
   if (!path) return 0;
-  FILE* f = fopen(path, "rb");
+  FILE* f = mylang_fs_fopen(path, "rb");
   if (!f) return 0;
   if (mylang_fseek64(f, 0, SEEK_END) != 0) {
     fclose(f);
@@ -228,13 +374,415 @@ size_t mylang_fs_file_size(const char* path) {
   return sz > 0 ? (size_t)sz : 0;
 }
 
+int mylang_fs_copy(const char* src, const char* dst) {
+  if (!src || !dst) {
+    g_mylang_fs_errno = EINVAL;
+    return 0;
+  }
+  errno = 0;
+  FILE* in = mylang_fs_fopen(src, "rb");
+  if (!in) {
+    g_mylang_fs_errno = errno ? errno : ENOENT;
+    return 0;
+  }
+  FILE* out = mylang_fs_fopen(dst, "wb");
+  if (!out) {
+    g_mylang_fs_errno = errno ? errno : EIO;
+    fclose(in);
+    return 0;
+  }
+  char* buf = (char*)malloc(65536);
+  if (!buf) {
+    g_mylang_fs_errno = ENOMEM;
+    fclose(in);
+    fclose(out);
+    return 0;
+  }
+  int ok = 1;
+  for (;;) {
+    size_t got = fread(buf, 1, 65536, in);
+    if (got > 0) {
+      if (fwrite(buf, 1, got, out) != got) {
+        g_mylang_fs_errno = errno ? errno : EIO;
+        ok = 0;
+        break;
+      }
+    }
+    if (got < 65536) {
+      if (ferror(in)) {
+        g_mylang_fs_errno = errno ? errno : EIO;
+        ok = 0;
+      }
+      break;
+    }
+  }
+  free(buf);
+  fclose(in);
+  if (fclose(out) != 0 && ok) {
+    g_mylang_fs_errno = errno ? errno : EIO;
+    ok = 0;
+  }
+  if (ok) g_mylang_fs_errno = 0;
+  return ok;
+}
+
+int mylang_fs_rename(const char* src, const char* dst) {
+  if (!src || !dst) {
+    g_mylang_fs_errno = EINVAL;
+    return 0;
+  }
+#ifdef _WIN32
+  wchar_t* ws = mylang_fs_utf8_to_wide(src);
+  wchar_t* wd = mylang_fs_utf8_to_wide(dst);
+  if (!ws || !wd) {
+    free(ws);
+    free(wd);
+    g_mylang_fs_errno = ENOMEM;
+    return 0;
+  }
+  BOOL ok = MoveFileExW(ws, wd, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED);
+  DWORD err = ok ? 0 : GetLastError();
+  free(ws);
+  free(wd);
+  if (!ok) {
+    g_mylang_fs_errno = mylang_fs_winerr_to_errno(err);
+    return 0;
+  }
+#else
+  errno = 0;
+  if (rename(src, dst) != 0) {
+    g_mylang_fs_errno = errno ? errno : EIO;
+    return 0;
+  }
+#endif
+  g_mylang_fs_errno = 0;
+  return 1;
+}
+
+static volatile long g_mylang_fs_tmp_seq = 0;
+
+static long mylang_fs_next_seq(void) {
+#ifdef _WIN32
+  return InterlockedIncrement(&g_mylang_fs_tmp_seq);
+#else
+  return __sync_add_and_fetch(&g_mylang_fs_tmp_seq, 1);
+#endif
+}
+
+int mylang_fs_write_bytes_atomic(const char* path, const void* data, size_t len) {
+  if (!path || (!data && len > 0)) {
+    g_mylang_fs_errno = EINVAL;
+    return 0;
+  }
+  size_t plen = strlen(path);
+  char* tmp = (char*)malloc(plen + 64);
+  if (!tmp) {
+    g_mylang_fs_errno = ENOMEM;
+    return 0;
+  }
+#ifdef _WIN32
+  unsigned long pid = (unsigned long)GetCurrentProcessId();
+#else
+  unsigned long pid = (unsigned long)getpid();
+#endif
+  long seq = mylang_fs_next_seq();
+  snprintf(tmp, plen + 64, "%s.mylang_tmp.%lu.%ld", path, pid, seq);
+  if (!mylang_fs_write_bytes(tmp, data, len)) {
+    mylang_fs_remove(tmp);
+    free(tmp);
+    return 0;
+  }
+  if (!mylang_fs_rename(tmp, path)) {
+    int saved = g_mylang_fs_errno;
+    mylang_fs_remove(tmp);
+    g_mylang_fs_errno = saved;
+    free(tmp);
+    return 0;
+  }
+  free(tmp);
+  g_mylang_fs_errno = 0;
+  return 1;
+}
+
+int mylang_fs_write_text_atomic(const char* path, const char* text) {
+  if (!path || !text) {
+    g_mylang_fs_errno = EINVAL;
+    return 0;
+  }
+  return mylang_fs_write_bytes_atomic(path, text, strlen(text));
+}
+
+int mylang_fs_touch(const char* path) {
+  if (!path) {
+    g_mylang_fs_errno = EINVAL;
+    return 0;
+  }
+#ifdef _WIN32
+  wchar_t* wp = mylang_fs_utf8_to_wide(path);
+  if (!wp) {
+    g_mylang_fs_errno = ENOMEM;
+    return 0;
+  }
+  HANDLE h = CreateFileW(wp, FILE_WRITE_ATTRIBUTES | GENERIC_WRITE,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+  DWORD err = (h == INVALID_HANDLE_VALUE) ? GetLastError() : 0;
+  free(wp);
+  if (h == INVALID_HANDLE_VALUE) {
+    g_mylang_fs_errno = mylang_fs_winerr_to_errno(err);
+    return 0;
+  }
+  FILETIME ft;
+  GetSystemTimeAsFileTime(&ft);
+  SetFileTime(h, NULL, &ft, &ft);
+  CloseHandle(h);
+#else
+  errno = 0;
+  int fd = open(path, O_WRONLY | O_CREAT, 0666);
+  if (fd < 0) {
+    g_mylang_fs_errno = errno ? errno : EIO;
+    return 0;
+  }
+  (void)futimens(fd, NULL);
+  close(fd);
+#endif
+  g_mylang_fs_errno = 0;
+  return 1;
+}
+
+int mylang_fs_truncate(const char* path, int64_t size) {
+  if (!path || size < 0) {
+    g_mylang_fs_errno = EINVAL;
+    return 0;
+  }
+#ifdef _WIN32
+  wchar_t* wp = mylang_fs_utf8_to_wide(path);
+  if (!wp) {
+    g_mylang_fs_errno = ENOMEM;
+    return 0;
+  }
+  HANDLE h = CreateFileW(wp, GENERIC_WRITE,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+  DWORD err = (h == INVALID_HANDLE_VALUE) ? GetLastError() : 0;
+  free(wp);
+  if (h == INVALID_HANDLE_VALUE) {
+    g_mylang_fs_errno = mylang_fs_winerr_to_errno(err);
+    return 0;
+  }
+  LARGE_INTEGER li;
+  li.QuadPart = size;
+  BOOL ok = SetFilePointerEx(h, li, NULL, FILE_BEGIN) && SetEndOfFile(h);
+  if (!ok) err = GetLastError();
+  CloseHandle(h);
+  if (!ok) {
+    g_mylang_fs_errno = mylang_fs_winerr_to_errno(err);
+    return 0;
+  }
+#else
+  errno = 0;
+  if (truncate(path, (off_t)size) != 0) {
+    g_mylang_fs_errno = errno ? errno : EIO;
+    return 0;
+  }
+#endif
+  g_mylang_fs_errno = 0;
+  return 1;
+}
+
+int mylang_fs_mkdir_p_parent(const char* path) {
+  if (!path || !path[0]) return 1;
+  size_t n = strlen(path);
+  size_t last_sep = (size_t)-1;
+  for (size_t i = 0; i < n; i++) {
+    if (path[i] == '/' || path[i] == '\\') last_sep = i;
+  }
+  if (last_sep == (size_t)-1 || last_sep == 0) return 1;
+  char* dir = (char*)malloc(last_sep + 1);
+  if (!dir) {
+    g_mylang_fs_errno = ENOMEM;
+    return 0;
+  }
+  memcpy(dir, path, last_sep);
+  dir[last_sep] = '\0';
+
+  size_t start = 0;
+#ifdef _WIN32
+  if (last_sep >= 2 && dir[1] == ':') start = 2;
+  else if (last_sep >= 2 && (dir[0] == '\\' || dir[0] == '/') && (dir[1] == '\\' || dir[1] == '/')) {
+    /* Skip UNC \\server\share prefix */
+    size_t j = 2;
+    int parts = 0;
+    while (j < last_sep && parts < 2) {
+      if (dir[j] == '\\' || dir[j] == '/') parts++;
+      j++;
+    }
+    start = j;
+  }
+#else
+  if (dir[0] == '/') start = 1;
+#endif
+
+  for (size_t i = start; i <= last_sep; i++) {
+    if (i == last_sep || dir[i] == '/' || dir[i] == '\\') {
+      if (i == start) continue;
+      char saved = dir[i];
+      dir[i] = '\0';
+#ifdef _WIN32
+      wchar_t* wd = mylang_fs_utf8_to_wide(dir);
+      if (wd) {
+        if (!CreateDirectoryW(wd, NULL)) {
+          DWORD err = GetLastError();
+          if (err != ERROR_ALREADY_EXISTS) {
+            free(wd);
+            free(dir);
+            g_mylang_fs_errno = mylang_fs_winerr_to_errno(err);
+            return 0;
+          }
+        }
+        free(wd);
+      }
+#else
+      if (mkdir(dir, 0755) != 0 && errno != EEXIST) {
+        g_mylang_fs_errno = errno ? errno : EIO;
+        free(dir);
+        return 0;
+      }
+#endif
+      dir[i] = saved;
+    }
+  }
+  free(dir);
+  g_mylang_fs_errno = 0;
+  return 1;
+}
+
+char* mylang_fs_create_temp_file(const char* prefix) {
+  if (!prefix || !prefix[0]) prefix = "mylang_";
+#ifdef _WIN32
+  wchar_t wdir[MAX_PATH + 2];
+  DWORD dn = GetTempPathW(MAX_PATH + 1, wdir);
+  if (dn == 0 || dn > MAX_PATH) {
+    g_mylang_fs_errno = EIO;
+    return NULL;
+  }
+  char* dir_u8 = mylang_fs_wide_to_utf8(wdir);
+  unsigned long pid = (unsigned long)GetCurrentProcessId();
+  size_t dlen = strlen(dir_u8);
+  size_t plen = strlen(prefix);
+  for (int attempt = 0; attempt < 128; attempt++) {
+    long seq = mylang_fs_next_seq();
+    size_t cap = dlen + plen + 64;
+    char* cand = (char*)mylang_alloc(cap);
+    if (!cand) exit(1);
+    const char* sep = (dlen > 0 && (dir_u8[dlen - 1] == '\\' || dir_u8[dlen - 1] == '/')) ? "" : "\\";
+    snprintf(cand, cap, "%s%s%s%lu_%ld.tmp", dir_u8, sep, prefix, pid, seq);
+    wchar_t* wc = mylang_fs_utf8_to_wide(cand);
+    if (!wc) {
+      mylang_free(cand);
+      mylang_free(dir_u8);
+      g_mylang_fs_errno = ENOMEM;
+      return NULL;
+    }
+    HANDLE h = CreateFileW(wc, GENERIC_WRITE | GENERIC_READ, 0, NULL,
+                           CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD err = (h == INVALID_HANDLE_VALUE) ? GetLastError() : 0;
+    free(wc);
+    if (h != INVALID_HANDLE_VALUE) {
+      CloseHandle(h);
+      mylang_free(dir_u8);
+      g_mylang_fs_errno = 0;
+      return cand;
+    }
+    mylang_free(cand);
+    if (err != ERROR_FILE_EXISTS && err != ERROR_ALREADY_EXISTS) {
+      mylang_free(dir_u8);
+      g_mylang_fs_errno = mylang_fs_winerr_to_errno(err);
+      return NULL;
+    }
+  }
+  mylang_free(dir_u8);
+  g_mylang_fs_errno = EEXIST;
+  return NULL;
+#else
+  const char* dir = getenv("TMPDIR");
+  if (!dir || !dir[0]) dir = "/tmp";
+  unsigned long pid = (unsigned long)getpid();
+  size_t dlen = strlen(dir);
+  size_t plen = strlen(prefix);
+  for (int attempt = 0; attempt < 128; attempt++) {
+    long seq = mylang_fs_next_seq();
+    size_t cap = dlen + plen + 64;
+    char* cand = (char*)mylang_alloc(cap);
+    if (!cand) exit(1);
+    const char* sep = (dlen > 0 && dir[dlen - 1] == '/') ? "" : "/";
+    snprintf(cand, cap, "%s%s%s%lu_%ld.tmp", dir, sep, prefix, pid, seq);
+    errno = 0;
+    int fd = open(cand, O_RDWR | O_CREAT | O_EXCL, 0600);
+    if (fd >= 0) {
+      close(fd);
+      g_mylang_fs_errno = 0;
+      return cand;
+    }
+    int saved = errno;
+    mylang_free(cand);
+    if (saved != EEXIST) {
+      g_mylang_fs_errno = saved ? saved : EIO;
+      return NULL;
+    }
+  }
+  g_mylang_fs_errno = EEXIST;
+  return NULL;
+#endif
+}
+
+int mylang_fs_same_content(const char* a, const char* b) {
+  if (!a || !b) return 0;
+  FILE* fa = mylang_fs_fopen(a, "rb");
+  if (!fa) return 0;
+  FILE* fb = mylang_fs_fopen(b, "rb");
+  if (!fb) {
+    fclose(fa);
+    return 0;
+  }
+  if (mylang_fseek64(fa, 0, SEEK_END) == 0 && mylang_fseek64(fb, 0, SEEK_END) == 0) {
+    int64_t sa = mylang_ftell64(fa);
+    int64_t sb = mylang_ftell64(fb);
+    if (sa >= 0 && sb >= 0 && sa != sb) {
+      fclose(fa);
+      fclose(fb);
+      return 0;
+    }
+    mylang_fseek64(fa, 0, SEEK_SET);
+    mylang_fseek64(fb, 0, SEEK_SET);
+  }
+  char ba[16384];
+  char bb[16384];
+  int same = 1;
+  for (;;) {
+    size_t na = fread(ba, 1, sizeof(ba), fa);
+    size_t nb = fread(bb, 1, sizeof(bb), fb);
+    if (na != nb || (na > 0 && memcmp(ba, bb, na) != 0)) {
+      same = 0;
+      break;
+    }
+    if (na == 0) {
+      if (ferror(fa) || ferror(fb)) same = 0;
+      break;
+    }
+  }
+  fclose(fa);
+  fclose(fb);
+  return same;
+}
+
 void* mylang_fs_open(const char* path, const char* mode) {
   if (!path || !mode) {
     g_mylang_fs_errno = EINVAL;
     return NULL;
   }
   errno = 0;
-  FILE* f = fopen(path, mode);
+  FILE* f = mylang_fs_fopen(path, mode);
   if (!f) {
     g_mylang_fs_errno = errno ? errno : EIO;
     return NULL;
@@ -258,9 +806,21 @@ size_t mylang_fs_write(void* f, const void* buf, size_t n) {
   return fwrite(buf, 1, n, (FILE*)f);
 }
 
+int64_t mylang_fs_write_str(void* f, const char* s) {
+  if (!f || !s) return 0;
+  size_t n = strlen(s);
+  if (n == 0) return 0;
+  return (int64_t)fwrite(s, 1, n, (FILE*)f);
+}
+
 int mylang_fs_seek(void* f, size_t off, int whence) {
   if (!f) return -1;
   return mylang_fseek64((FILE*)f, (int64_t)off, whence);
+}
+
+int mylang_fs_seek64(void* f, int64_t off, int whence) {
+  if (!f) return 0;
+  return mylang_fseek64((FILE*)f, off, whence) == 0 ? 1 : 0;
 }
 
 size_t mylang_fs_tell(void* f) {
@@ -269,9 +829,89 @@ size_t mylang_fs_tell(void* f) {
   return pos > 0 ? (size_t)pos : 0;
 }
 
+int64_t mylang_fs_tell64(void* f) {
+  if (!f) return -1;
+  return mylang_ftell64((FILE*)f);
+}
+
 int mylang_fs_flush(void* f) {
   if (!f) return -1;
   return fflush((FILE*)f);
+}
+
+int mylang_fs_eof(void* f) {
+  if (!f) return 1;
+  return feof((FILE*)f) ? 1 : 0;
+}
+
+char* mylang_fs_read_line(void* f) {
+  if (!f) return NULL;
+  FILE* fp = (FILE*)f;
+  int c = fgetc(fp);
+  if (c == EOF) return NULL;
+  size_t cap = 128;
+  size_t len = 0;
+  char* buf = (char*)mylang_alloc(cap);
+  if (!buf) exit(1);
+  while (c != EOF && c != '\n') {
+    if (len + 2 > cap) {
+      cap = (cap * 1618 + 999) / 1000;
+      char* nb = (char*)mylang_realloc(buf, cap);
+      if (!nb) exit(1);
+      buf = nb;
+    }
+    buf[len++] = (char)c;
+    c = fgetc(fp);
+  }
+  if (len > 0 && buf[len - 1] == '\r') len--;
+  buf[len] = '\0';
+  return buf;
+}
+
+void* mylang_fs_read_n_bytes(void* f, size_t n, size_t* out_len) {
+  if (out_len) *out_len = 0;
+  if (!f || n == 0) return NULL;
+  char* buf = (char*)malloc(n);
+  if (!buf) {
+    g_mylang_fs_errno = ENOMEM;
+    return NULL;
+  }
+  size_t got = fread(buf, 1, n, (FILE*)f);
+  if (got == 0) {
+    free(buf);
+    return NULL;
+  }
+  if (out_len) *out_len = got;
+  return buf;
+}
+
+char* mylang_fs_read_all_handle(void* f) {
+  if (!f) {
+    char* empty = (char*)mylang_alloc(1);
+    if (!empty) exit(1);
+    empty[0] = '\0';
+    return empty;
+  }
+  FILE* fp = (FILE*)f;
+  size_t cap = 4096;
+  size_t len = 0;
+  char* buf = (char*)mylang_alloc(cap);
+  if (!buf) exit(1);
+  char chunk[4096];
+  for (;;) {
+    size_t got = fread(chunk, 1, sizeof(chunk), fp);
+    if (got == 0) break;
+    if (len + got + 1 > cap) {
+      while (len + got + 1 > cap) cap = (cap * 1618 + 999) / 1000;
+      char* nb = (char*)mylang_realloc(buf, cap);
+      if (!nb) exit(1);
+      buf = nb;
+    }
+    memcpy(buf + len, chunk, got);
+    len += got;
+  }
+  buf[len] = '\0';
+  return buf;
 }
 
 /* ---- Dynamic arrays, slicing, splicing, and string byte helpers ---- */

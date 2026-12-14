@@ -558,6 +558,13 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.69.0
+
+- Upgraded **`lib.fs`** (`src/runtime/mylang_rt.c`, `lib/fs.myl`):
+  - **Windows UTF-16 Runtime & Thread-Safe Errors**: Upgraded all `mylang_fs_*` operations to UTF-16 `_wfopen` / `_wremove` / `MoveFileExW` / `CreateFileW` on Windows (fixing non-ASCII paths across `lib.fs`, `lib.json`, `lib.toml`, and `lib.csv`), made `g_mylang_fs_errno` thread-local (`_Thread_local` / `__declspec(thread)`), and added streaming fallback in `mylang_fs_read_bytes()` for non-seekable streams
+  - **Core File & Atomic Operations**: Added `fs.copy` / `try_copy` (64 KiB buffered), `fs.rename` / `try_rename` (atomic overwrite via `MoveFileExW` on Windows), `fs.write_text_atomic` / `fs.write_u8_atomic`, `fs.try_remove`, `fs.touch`, `fs.truncate`, `fs.append_u8` / `try_append_u8`, `fs.write_text_mkdir`, `fs.create_temp_file`, `fs.is_empty`, and `fs.same_content` (16 KiB streaming compare)
+  - **Text/Line Helpers & Streaming `File` Struct**: Added `fs.read_text_or`, `fs.read_lines` / `try_read_lines`, `fs.write_lines` / `try_write_lines`, `SEEK_SET`/`SEEK_CUR`/`SEEK_END` constants, `fs.open_file` -> `OpenResult` (`struct File` with `is_open`, `eof`, `read_line`, `read_bytes`, `read_all`, `write_str`, `write_line`, `write_u8`, signed 64-bit `seek`/`tell`, `flush`, `close`), and scoped `fs.with_file(path, mode, fn(File) -> void)`
+
 ### 0.68.0
 
 - Upgraded **`lib.sys`** (`src/runtime/mylang_stdlib.c`, `lib/sys.myl`):
