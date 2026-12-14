@@ -300,7 +300,7 @@ def main() -> int
   let node_paths: {int: str} = {}
   let node_is_dir: {int: bool} = {}
 
-  ed.set_font(cfg.font_family, cfg.font_size, bold: cfg.font_bold)
+  ed.set_font(cfg.font_family, cfg.font_size, bold: cfg.font_bold, ligatures: cfg.ligatures)
 
   let persist_settings = fn()
     ide_cfg.theme_name = theme.name
@@ -315,6 +315,7 @@ def main() -> int
     ide_cfg.show_markers = cfg.show_markers
     ide_cfg.highlight_current_line = cfg.highlight_current_line
     ide_cfg.highlight_brackets = cfg.highlight_brackets
+    ide_cfg.ligatures = cfg.ligatures
     ide_cfg.compiler_path = compiler_path
     ide_cfg.last_folder = project_root
     ide_cfg.last_file = current_path
@@ -546,7 +547,7 @@ def main() -> int
   end
 
   let apply_font = fn()
-    ed.set_font(cfg.font_family, cfg.font_size, bold: cfg.font_bold)
+    ed.set_font(cfg.font_family, cfg.font_size, bold: cfg.font_bold, ligatures: cfg.ligatures)
     if has_focus
       ed.create_caret(2, ed.line_height())
     end
@@ -1019,11 +1020,17 @@ def main() -> int
 
   let m_font = win.add_menu("Font")
   let mi_f_cons = 0
+  let mi_f_ccod = 0
   let mi_f_casc = 0
+  let mi_f_fira = 0
+  let mi_f_jbm = 0
   let mi_f_cour = 0
   let sync_font_checks = fn()
     win.set_menu_item_checked(mi_f_cons, cfg.font_family == "Consolas")
+    win.set_menu_item_checked(mi_f_ccod, cfg.font_family == "Cascadia Code")
     win.set_menu_item_checked(mi_f_casc, cfg.font_family == "Cascadia Mono")
+    win.set_menu_item_checked(mi_f_fira, cfg.font_family == "Fira Code")
+    win.set_menu_item_checked(mi_f_jbm, cfg.font_family == "JetBrains Mono")
     win.set_menu_item_checked(mi_f_cour, cfg.font_family == "Courier New")
   end
   mi_f_cons = win.add_menu_item(m_font, "Consolas", fn()
@@ -1031,11 +1038,26 @@ def main() -> int
     sync_font_checks()
     apply_font()
   end, checked: cfg.font_family == "Consolas")
+  mi_f_ccod = win.add_menu_item(m_font, "Cascadia Code (Ligatures)", fn()
+    cfg.font_family = "Cascadia Code"
+    sync_font_checks()
+    apply_font()
+  end, checked: cfg.font_family == "Cascadia Code")
   mi_f_casc = win.add_menu_item(m_font, "Cascadia Mono", fn()
     cfg.font_family = "Cascadia Mono"
     sync_font_checks()
     apply_font()
   end, checked: cfg.font_family == "Cascadia Mono")
+  mi_f_fira = win.add_menu_item(m_font, "Fira Code (Ligatures)", fn()
+    cfg.font_family = "Fira Code"
+    sync_font_checks()
+    apply_font()
+  end, checked: cfg.font_family == "Fira Code")
+  mi_f_jbm = win.add_menu_item(m_font, "JetBrains Mono (Ligatures)", fn()
+    cfg.font_family = "JetBrains Mono"
+    sync_font_checks()
+    apply_font()
+  end, checked: cfg.font_family == "JetBrains Mono")
   mi_f_cour = win.add_menu_item(m_font, "Courier New", fn()
     cfg.font_family = "Courier New"
     sync_font_checks()
@@ -1059,6 +1081,12 @@ def main() -> int
     win.set_menu_item_checked(mi_bold, cfg.font_bold)
     apply_font()
   end, checked: cfg.font_bold)
+  let mi_lig = 0
+  mi_lig = win.add_menu_item(m_font, "Enable Ligatures (calt/liga)", fn()
+    cfg.ligatures = not cfg.ligatures
+    win.set_menu_item_checked(mi_lig, cfg.ligatures)
+    apply_font()
+  end, checked: cfg.ligatures)
 
   let m_indent = win.add_menu("Indent")
   let mi_sp = 0

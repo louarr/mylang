@@ -1,5 +1,9 @@
 /* User/custom Win32 controls with registered window classes (included by mylang_gui.c). */
 
+#ifdef _WIN32
+#include <usp10.h>
+#endif
+
 typedef struct GuiCustomClassEntry {
   char* name;
   int32_t managed;
@@ -43,6 +47,7 @@ typedef struct GuiCustomState {
   char font_family[64];
   int32_t font_size;
   int32_t font_bold;
+  int32_t font_ligatures;
   int32_t char_w;
   int32_t line_h;
   int32_t caret_created;
@@ -107,6 +112,161 @@ static int32_t gui_custom_find_class(const char* name) {
 }
 
 #ifdef _WIN32
+#define GUI_OT_TAG(a, b, c, d) \
+  ((OPENTYPE_TAG)(((uint32_t)(a)) | ((uint32_t)(b) << 8) | \
+                  ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24)))
+
+typedef HRESULT (WINAPI *PFN_ScriptItemizeOpenType)(
+    const WCHAR*, int, int, const SCRIPT_CONTROL*, const SCRIPT_STATE*,
+    SCRIPT_ITEM*, OPENTYPE_TAG*, int*);
+typedef HRESULT (WINAPI *PFN_ScriptShapeOpenType)(
+    HDC, SCRIPT_CACHE*, SCRIPT_ANALYSIS*, OPENTYPE_TAG, OPENTYPE_TAG, int*,
+    TEXTRANGE_PROPERTIES**, int, const WCHAR*, int, int, WORD*,
+    SCRIPT_CHARPROP*, WORD*, SCRIPT_GLYPHPROP*, int*);
+typedef HRESULT (WINAPI *PFN_ScriptPlaceOpenType)(
+    HDC, SCRIPT_CACHE*, SCRIPT_ANALYSIS*, OPENTYPE_TAG, OPENTYPE_TAG, int*,
+    TEXTRANGE_PROPERTIES**, int, const WCHAR*, WORD*, SCRIPT_CHARPROP*, int,
+    const WORD*, const SCRIPT_GLYPHPROP*, int, int*, GOFFSET*, ABC*);
+typedef HRESULT (WINAPI *PFN_ScriptTextOut)(
+    const HDC, SCRIPT_CACHE*, int, int, UINT, const RECT*,
+    const SCRIPT_ANALYSIS*, const WCHAR*, int, const WORD*, int, const int*,
+    const int*, const GOFFSET*);
+typedef HRESULT (WINAPI *PFN_ScriptFreeCache)(SCRIPT_CACHE*);
+
+typedef struct GuiUsp10Api {
+  int tried;
+  int ok;
+  PFN_ScriptItemizeOpenType ItemizeOT;
+  PFN_ScriptShapeOpenType ShapeOT;
+  PFN_ScriptPlaceOpenType PlaceOT;
+  PFN_ScriptTextOut TextOut;
+  PFN_ScriptFreeCache FreeCache;
+} GuiUsp10Api;
+
+static GuiUsp10Api g_gui_usp10 = {0, 0, NULL, NULL, NULL, NULL, NULL};
+
+static int gui_usp10_load(void) {
+  if (g_gui_usp10.tried) return g_gui_usp10.ok;
+  g_gui_usp10.tried = 1;
+  HMODULE mod = GetModuleHandleW(L"usp10.dll");
+  if (!mod) mod = LoadLibraryW(L"usp10.dll");
+  if (!mod) return 0;
+  g_gui_usp10.ItemizeOT = (PFN_ScriptItemizeOpenType)(void*)GetProcAddress(
+      mod, "ScriptItemizeOpenType");
+  g_gui_usp10.ShapeOT = (PFN_ScriptShapeOpenType)(void*)GetProcAddress(
+      mod, "ScriptShapeOpenType");
+  g_gui_usp10.PlaceOT = (PFN_ScriptPlaceOpenType)(void*)GetProcAddress(
+      mod, "ScriptPlaceOpenType");
+  g_gui_usp10.TextOut = (PFN_ScriptTextOut)(void*)GetProcAddress(
+      mod, "ScriptTextOut");
+  g_gui_usp10.FreeCache = (PFN_ScriptFreeCache)(void*)GetProcAddress(
+      mod, "ScriptFreeCache");
+  g_gui_usp10.ok = (g_gui_usp10.ItemizeOT && g_gui_usp10.ShapeOT &&
+                    g_gui_usp10.PlaceOT && g_gui_usp10.TextOut &&
+                    g_gui_usp10.FreeCache) ? 1 : 0;
+  return g_gui_usp10.ok;
+}
+
+static int gui_wstr_needs_shaping(const wchar_t* s, int len) {
+  if (len < 2) return 0;
+  for (int i = 0; i < len; ++i) {
+    wchar_t ch = s[i];
+    if (ch >= 0x80) return 1;
+    if (!((ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') ||
+          (ch >= L'0' && ch <= L'9') || ch == L' ' || ch == L'_')) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int gui_custom_draw_text_usp(HDC dc, SCRIPT_CACHE* sc, int x, int y,
+                                    const wchar_t* wt, int len) {
+  if (!gui_usp10_load() || len <= 0 || len > 512) return 0;
+
+  OPENTYPE_FEATURE_RECORD feats[2];
+  feats[0].tagFeature = GUI_OT_TAG('c', 'a', 'l', 't');
+  feats[0].lParameter = 1;
+  feats[1].tagFeature = GUI_OT_TAG('l', 'i', 'g', 'a');
+  feats[1].lParameter = 1;
+  TEXTRANGE_PROPERTIES trp;
+  trp.potfRecords = feats;
+  trp.cotfRecords = 2;
+
+  WORD log_clust[512];
+  SCRIPT_CHARPROP char_props[512];
+  WORD glyphs[1024];
+  SCRIPT_GLYPHPROP glyph_props[1024];
+  int advances[1024];
+  GOFFSET offsets[1024];
+
+  int all_ascii = 1;
+  for (int i = 0; i < len; ++i) {
+    if (wt[i] >= 0x80) {
+      all_ascii = 0;
+      break;
+    }
+  }
+
+  /* For all-ASCII spans, shape as a single DFLT run so ScriptItemizeOpenType
+   * does not split operator pairs like '->', '<=', '>=' across script items. */
+  if (all_ascii) {
+    SCRIPT_ANALYSIS sa;
+    memset(&sa, 0, sizeof(sa));
+    OPENTYPE_TAG stag = GUI_OT_TAG('D', 'F', 'L', 'T');
+    TEXTRANGE_PROPERTIES* prp[1] = {&trp};
+    int rc_lens[1] = {len};
+    int nglyphs = 0;
+    HRESULT hr = g_gui_usp10.ShapeOT(dc, sc, &sa, stag, 0, rc_lens, prp, 1, wt,
+                                     len, 1024, log_clust, char_props, glyphs,
+                                     glyph_props, &nglyphs);
+    if (FAILED(hr) || nglyphs <= 0) return 0;
+    ABC abc;
+    memset(&abc, 0, sizeof(abc));
+    hr = g_gui_usp10.PlaceOT(dc, sc, &sa, stag, 0, rc_lens, prp, 1, wt,
+                             log_clust, char_props, len, glyphs, glyph_props,
+                             nglyphs, advances, offsets, &abc);
+    if (FAILED(hr)) return 0;
+    hr = g_gui_usp10.TextOut(dc, sc, x, y, 0, NULL, &sa, NULL, 0, glyphs,
+                             nglyphs, advances, NULL, offsets);
+    return SUCCEEDED(hr) ? 1 : 0;
+  }
+
+  SCRIPT_ITEM items[65];
+  OPENTYPE_TAG script_tags[65];
+  int n_items = 0;
+  HRESULT hr = g_gui_usp10.ItemizeOT(wt, len, 64, NULL, NULL, items,
+                                     script_tags, &n_items);
+  if (FAILED(hr) || n_items <= 0) return 0;
+
+  int cur_x = x;
+  for (int i = 0; i < n_items; ++i) {
+    int c0 = items[i].iCharPos;
+    int clen = items[i + 1].iCharPos - c0;
+    if (clen <= 0) continue;
+    TEXTRANGE_PROPERTIES* prp[1] = {&trp};
+    int rc_lens[1] = {clen};
+    int nglyphs = 0;
+    SCRIPT_ANALYSIS sa = items[i].a;
+    OPENTYPE_TAG stag = script_tags[i];
+    hr = g_gui_usp10.ShapeOT(dc, sc, &sa, stag, 0, rc_lens, prp, 1, wt + c0,
+                             clen, 1024, log_clust, char_props, glyphs,
+                             glyph_props, &nglyphs);
+    if (FAILED(hr) || nglyphs <= 0) return 0;
+    ABC abc;
+    memset(&abc, 0, sizeof(abc));
+    hr = g_gui_usp10.PlaceOT(dc, sc, &sa, stag, 0, rc_lens, prp, 1, wt + c0,
+                             log_clust, char_props, clen, glyphs, glyph_props,
+                             nglyphs, advances, offsets, &abc);
+    if (FAILED(hr)) return 0;
+    hr = g_gui_usp10.TextOut(dc, sc, cur_x, y, 0, NULL, &sa, NULL, 0, glyphs,
+                             nglyphs, advances, NULL, offsets);
+    if (FAILED(hr)) return 0;
+    for (int g = 0; g < nglyphs; ++g) cur_x += advances[g];
+  }
+  return 1;
+}
+
 static wchar_t* gui_custom_utf8_to_wide(const char* s) {
   if (!s) s = "";
   int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
@@ -214,6 +374,7 @@ static LRESULT CALLBACK mylang_gui_custom_wndproc(HWND hwnd, UINT msg,
             wfam);
         HGDIOBJ old_font = font ? SelectObject(draw_dc, font) : NULL;
         SetBkMode(draw_dc, TRANSPARENT);
+        SCRIPT_CACHE paint_sc = NULL;
         for (int32_t i = 0; i < cs->frame_len; ++i) {
           GuiFrameCmd* c = &cs->frame_cmds[i];
           COLORREF cr = RGB((c->rgb >> 16) & 0xFF, (c->rgb >> 8) & 0xFF,
@@ -255,7 +416,12 @@ static LRESULT CALLBACK mylang_gui_custom_wndproc(HWND hwnd, UINT msg,
               if (wt) {
                 MultiByteToWideChar(CP_UTF8, 0, c->text, -1, wt, wlen);
                 SetTextColor(draw_dc, cr);
-                TextOutW(draw_dc, c->a, c->b, wt, wlen - 1);
+                int clen = wlen - 1;
+                if (!cs->font_ligatures || !gui_wstr_needs_shaping(wt, clen) ||
+                    !gui_custom_draw_text_usp(draw_dc, &paint_sc, c->a, c->b,
+                                              wt, clen)) {
+                  TextOutW(draw_dc, c->a, c->b, wt, clen);
+                }
                 if (wt != stack_buf) free(wt);
               }
             }
@@ -283,6 +449,9 @@ static LRESULT CALLBACK mylang_gui_custom_wndproc(HWND hwnd, UINT msg,
           }
         }
         SelectClipRgn(draw_dc, NULL);
+        if (paint_sc && g_gui_usp10.FreeCache) {
+          g_gui_usp10.FreeCache(&paint_sc);
+        }
         if (old_font) SelectObject(draw_dc, old_font);
         if (font) DeleteObject(font);
       }
@@ -1322,6 +1491,14 @@ void mylang_gui_custom_set_font(void* wp, int32_t id, const char* family,
   cs->char_w = cs->font_size / 2 > 4 ? cs->font_size / 2 : 8;
   cs->line_h = cs->font_size + 3;
 #endif
+}
+
+void mylang_gui_custom_set_ligatures(void* wp, int32_t id, int32_t enabled) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, id);
+  if (!gw || gw->kind != GUI_W_CUSTOM || !gw->custom_state) return;
+  GuiCustomState* cs = (GuiCustomState*)gw->custom_state;
+  cs->font_ligatures = enabled ? 1 : 0;
 }
 
 int32_t mylang_gui_custom_char_width(void* wp, int32_t id) {

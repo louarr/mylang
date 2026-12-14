@@ -251,10 +251,26 @@ def tokenize_line(line: str, start_state: int = STATE_NORMAL) -> LineTokens
       end
       let word = line[s..i]
       spans.push(TokenSpan(s, i, classify_ident(word)))
-    # Operators / punctuation
+    # Operators / punctuation (coalesce consecutive operator chars for OpenType ligatures)
     else
       let s = i
+      let b0 = int(line[i])
       i += 1
+      # Keep brackets/delimiters single-char so bracket matching stays exact,
+      # and coalesce operator symbols (->, !=, <=, >=, ==, .., +=, etc.)
+      let is_delim = b0 == 40 or b0 == 41 or b0 == 91 or b0 == 93 or b0 == 123 or b0 == 125 or b0 == 44 or b0 == 59
+      if not is_delim
+        while i < n
+          let nc = int(line[i])
+          if nc <= 32 or nc == 35 or nc == 34 or nc == 39 or is_alnum_or_us(nc)
+            break
+          end
+          if nc == 40 or nc == 41 or nc == 91 or nc == 93 or nc == 123 or nc == 125 or nc == 44 or nc == 59
+            break
+          end
+          i += 1
+        end
+      end
       spans.push(TokenSpan(s, i, TOK_OP))
     end
   end
@@ -882,6 +898,7 @@ struct EditorConfig
   show_markers: bool
   highlight_current_line: bool
   highlight_brackets: bool
+  ligatures: bool
 end
 
 def editor_config_default() -> EditorConfig
@@ -890,6 +907,7 @@ def editor_config_default() -> EditorConfig
     16,
     false,
     2,
+    true,
     true,
     true,
     true,

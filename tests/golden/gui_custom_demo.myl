@@ -142,6 +142,21 @@ def main() -> int
   assert(syn.visual_col("\tabc", 4, 4) == 7)
   assert(syn.byte_col_from_visual("\tabc", 5, 4) == 2)
   assert(syn.expand_tabs_segment("\tx", 0, 4) == "    x")
+  assert(cfg.ligatures)
+  let op_toks = syn.tokenize_line("a -> b != c <= d", syn.STATE_NORMAL)
+  let found_arrow = false
+  let found_neq = false
+  for sp in op_toks.spans
+    let seg = "a -> b != c <= d"[sp.start_col..sp.end_col]
+    if seg == "->"
+      found_arrow = true
+    elif seg == "!="
+      found_neq = true
+    end
+  end
+  assert(found_arrow)
+  assert(found_neq)
+  ctrl.set_ligatures(true)
 
   # 6. Per-message on_msg + catch-all on_custom_msg + on_notify through Window.run()
   ctrl.subscribe_msgs([gui.WM_LBUTTONDOWN, gui.WM_RBUTTONDOWN])

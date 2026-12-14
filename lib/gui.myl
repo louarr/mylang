@@ -297,6 +297,7 @@ extern def raw_custom_scroll_track_pos as "mylang_gui_custom_scroll_track_pos"(w
 extern def raw_is_ctrl_down as "mylang_gui_is_ctrl_down"() -> int
 extern def raw_is_shift_down as "mylang_gui_is_shift_down"() -> int
 extern def raw_custom_set_font as "mylang_gui_custom_set_font"(win: ptr, id: int, family: str, size: int, bold: int) -> void
+extern def raw_custom_set_ligatures as "mylang_gui_custom_set_ligatures"(win: ptr, id: int, enabled: int) -> void
 extern def raw_custom_char_width as "mylang_gui_custom_char_width"(win: ptr, id: int) -> int
 extern def raw_custom_line_height as "mylang_gui_custom_line_height"(win: ptr, id: int) -> int
 extern def raw_custom_begin_frame as "mylang_gui_custom_begin_frame"(win: ptr, id: int) -> void
@@ -717,12 +718,25 @@ impl CustomControl
     return raw_custom_scroll_track_pos(self.win, self.id, v)
   end
 
-  def set_font(self, family: str = "Consolas", size: int = 15, bold: bool = false)
+  def set_font(self, family: str = "Consolas", size: int = 15, bold: bool = false, ligatures: bool = false)
     let b = 0
     if bold
       b = 1
     end
+    let lig = 0
+    if ligatures
+      lig = 1
+    end
     raw_custom_set_font(self.win, self.id, family, size, b)
+    raw_custom_set_ligatures(self.win, self.id, lig)
+  end
+
+  def set_ligatures(self, enabled: bool)
+    if enabled
+      raw_custom_set_ligatures(self.win, self.id, 1)
+    else
+      raw_custom_set_ligatures(self.win, self.id, 0)
+    end
   end
 
   def char_width(self) -> int
