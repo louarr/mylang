@@ -36,7 +36,7 @@ extern def total_allocs as "mylang_mem_total_allocs"() -> i64
 extern def arena_used as "mylang_mem_arena_used"() -> i64
 extern def arena_depth as "mylang_mem_arena_depth"() -> int
 
-const VERSION: str = "0.69.0"
+const VERSION: str = "0.70.0"
 
 struct VersionInfo
   major: int
@@ -67,7 +67,7 @@ def version() -> str
 end
 
 def version_info() -> VersionInfo
-  return VersionInfo(0, 69, 0)
+  return VersionInfo(0, 70, 0)
 end
 
 def is_windows() -> bool

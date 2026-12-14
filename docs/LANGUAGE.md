@@ -558,6 +558,13 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.70.0
+
+- Upgraded **`lib.args`** (`lib/args.myl`):
+  - **Multi-Value Options & Flag Counting**: Added `Parser.multi_option()`, `Parsed.get_all(name) -> [str]`, and automatic occurrence counting via `Parsed.count(name) -> int` (e.g. `-vvv` -> `3`)
+  - **Validation, Env Fallbacks & Zero-Boilerplate Exit**: Added `Parser.required_option()`, `Parser.env_option(long, short, env_var, default, help)` (`CLI > ENV > default`), `Parser.option_choices(long, short, default, choices, help)`, `Parser.version(ver)` (`-V`/`--version` -> `version_requested`), `Parser.parse_or_exit()` / `parse_os_or_exit()`, and `defer out.free()` in `parse_os()`
+  - **Subcommands, Positionals, Typo Hints & Aligned Help**: Added `Parser.subcommand()` (`Parsed.subcommand`, `has_subcommand()`, `subcommand_args()`), `Parser.positional(name, help, required)`, negative-number positional handling (`-5`), `"did you mean ...?"` typo suggestions via `mylang_str_levenshtein`, column-aligned `usage()` with `Commands:`/`Arguments:`/`Options:` sections, `Parsed.pos_all()`, `Parsed.pos_or()`, `Parsed.get_bool()`, and `Parser.free()`/`Parsed.free()`
+
 ### 0.69.0
 
 - Upgraded **`lib.fs`** (`src/runtime/mylang_rt.c`, `lib/fs.myl`):

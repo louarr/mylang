@@ -1,12 +1,22 @@
-# Portable CLI argument parser and help generator.
+# Portable CLI argument parser, validator, subcommands, and aligned help generator.
 # Import qualified: import lib.args -> args.new_parser(...).flag(...).option(...).parse(...)
 
 extern def raw_argc as "mylang_os_argc"() -> int
 extern def raw_argv as "mylang_os_argv"(i: int) -> str
+extern def raw_env as "mylang_os_env"(name: str) -> ptr
 extern def raw_find as "mylang_str_find"(s: str, sub: str) -> int
 extern def raw_starts_with as "mylang_str_starts_with"(s: str, prefix: str) -> bool
 extern def raw_parse_i64 as "mylang_str_parse_i64"(s: str, out: ptr) -> bool
 extern def raw_parse_float as "mylang_str_parse_float"(s: str, out: ptr) -> bool
+extern def raw_levenshtein as "mylang_str_levenshtein"(a: str, b: str) -> int
+extern def raw_eq_ci as "mylang_str_eq_ci"(a: str, b: str) -> bool
+extern def raw_writeln as "mylang_sys_writeln"(s: str) -> void
+extern def raw_eprint as "mylang_sys_eprint"(s: str) -> void
+extern def raw_exit as "mylang_os_exit"(code: int) -> void
+extern def raw_sb_new as "mylang_sb_new"(cap: int) -> ptr
+extern def raw_sb_append as "mylang_sb_append"(bp: ptr, s: str) -> void
+extern def raw_sb_to_str as "mylang_sb_to_str"(bp: ptr) -> str
+extern def raw_sb_free as "mylang_sb_free"(bp: ptr) -> void
 
 struct FlagSpec
   long_name: str
@@ -14,39 +24,123 @@ struct FlagSpec
   takes_value: bool
   default_val: str
   help: str
+  required: bool
+  multiple: bool
+  env_var: str
+  choices: [str]
+end
+
+struct PosSpec
+  name: str
+  help: str
+  required: bool
+end
+
+struct SubcmdSpec
+  name: str
+  about: str
 end
 
 struct Parser
   prog: str
   about: str
+  ver: str
   specs: [FlagSpec]
+  pos_specs: [PosSpec]
+  subcmds: [SubcmdSpec]
 end
 
 struct Parsed
   flags: {str: bool}
   values: {str: str}
   present: {str: bool}
+  counts: {str: int}
+  multi_keys: [str]
+  multi_vals: [str]
   positionals: [str]
+  subcommand: str
+  sub_args: [str]
   ok: bool
   error: str
   help_requested: bool
+  version_requested: bool
 end
 
 def new_parser(prog: str, about: str) -> Parser
   let specs: [FlagSpec] = []
-  return Parser(prog, about, specs)
+  let pos_specs: [PosSpec] = []
+  let subcmds: [SubcmdSpec] = []
+  return Parser(prog, about, "", specs, pos_specs, subcmds)
+end
+
+def Parser.version(self, ver: str) -> Parser
+  return Parser(self.prog, self.about, ver, self.specs, self.pos_specs, self.subcmds)
 end
 
 def Parser.flag(self, long_name: str, short_name: str, help: str) -> Parser
   let specs = self.specs
-  specs.push(FlagSpec(long_name, short_name, false, "", help))
-  return Parser(self.prog, self.about, specs)
+  let empty_c: [str] = []
+  specs.push(FlagSpec(long_name, short_name, false, "", help, false, false, "", empty_c))
+  return Parser(self.prog, self.about, self.ver, specs, self.pos_specs, self.subcmds)
 end
 
 def Parser.option(self, long_name: str, short_name: str, default_val: str, help: str) -> Parser
   let specs = self.specs
-  specs.push(FlagSpec(long_name, short_name, true, default_val, help))
-  return Parser(self.prog, self.about, specs)
+  let empty_c: [str] = []
+  specs.push(FlagSpec(long_name, short_name, true, default_val, help, false, false, "", empty_c))
+  return Parser(self.prog, self.about, self.ver, specs, self.pos_specs, self.subcmds)
+end
+
+def Parser.required_option(self, long_name: str, short_name: str, help: str) -> Parser
+  let specs = self.specs
+  let empty_c: [str] = []
+  specs.push(FlagSpec(long_name, short_name, true, "", help, true, false, "", empty_c))
+  return Parser(self.prog, self.about, self.ver, specs, self.pos_specs, self.subcmds)
+end
+
+def Parser.multi_option(self, long_name: str, short_name: str, help: str) -> Parser
+  let specs = self.specs
+  let empty_c: [str] = []
+  specs.push(FlagSpec(long_name, short_name, true, "", help, false, true, "", empty_c))
+  return Parser(self.prog, self.about, self.ver, specs, self.pos_specs, self.subcmds)
+end
+
+def Parser.env_option(self, long_name: str, short_name: str, env_var: str, default_val: str, help: str) -> Parser
+  let specs = self.specs
+  let empty_c: [str] = []
+  specs.push(FlagSpec(long_name, short_name, true, default_val, help, false, false, env_var, empty_c))
+  return Parser(self.prog, self.about, self.ver, specs, self.pos_specs, self.subcmds)
+end
+
+def Parser.option_choices(self, long_name: str, short_name: str, default_val: str, choices: [str], help: str) -> Parser
+  let specs = self.specs
+  let cc: [str] = []
+  for c in choices
+    cc.push(c)
+  end
+  specs.push(FlagSpec(long_name, short_name, true, default_val, help, false, false, "", cc))
+  return Parser(self.prog, self.about, self.ver, specs, self.pos_specs, self.subcmds)
+end
+
+def Parser.positional(self, name: str, help: str, required: bool = false) -> Parser
+  let ps = self.pos_specs
+  ps.push(PosSpec(name, help, required))
+  return Parser(self.prog, self.about, self.ver, self.specs, ps, self.subcmds)
+end
+
+def Parser.subcommand(self, name: str, about: str) -> Parser
+  let sc = self.subcmds
+  sc.push(SubcmdSpec(name, about))
+  return Parser(self.prog, self.about, self.ver, self.specs, self.pos_specs, sc)
+end
+
+def Parser.free(self) -> void
+  for sp in self.specs
+    sp.choices.free()
+  end
+  self.specs.free()
+  self.pos_specs.free()
+  self.subcmds.free()
 end
 
 def find_by_long(specs: [FlagSpec], name: str) -> int
@@ -67,19 +161,99 @@ def find_by_short(specs: [FlagSpec], ch: str) -> int
   return -1
 end
 
-def make_err(flags: {str: bool}, values: {str: str}, present: {str: bool}, pos: [str], msg: str) -> Parsed
-  return Parsed(flags, values, present, pos, false, msg, false)
+def find_subcmd(subcmds: [SubcmdSpec], name: str) -> int
+  for i in 0..subcmds.len()
+    if subcmds[i].name == name
+      return i
+    end
+  end
+  return -1
+end
+
+def suggest_long(specs: [FlagSpec], name: str) -> str
+  if len(name) < 2
+    return ""
+  end
+  let best = ""
+  let best_d = 3
+  for sp in specs
+    let d = raw_levenshtein(name, sp.long_name)
+    if d < best_d
+      best_d = d
+      best = sp.long_name
+    end
+  end
+  return best
+end
+
+def suggest_subcmd(subcmds: [SubcmdSpec], name: str) -> str
+  if len(name) < 2
+    return ""
+  end
+  let best = ""
+  let best_d = 3
+  for sc in subcmds
+    let d = raw_levenshtein(name, sc.name)
+    if d < best_d
+      best_d = d
+      best = sc.name
+    end
+  end
+  return best
+end
+
+def join_choices(choices: [str]) -> str
+  let sb = raw_sb_new(64)
+  defer raw_sb_free(sb)
+  for i in 0..choices.len()
+    if i > 0
+      raw_sb_append(sb, ", ")
+    end
+    raw_sb_append(sb, choices[i])
+  end
+  return raw_sb_to_str(sb)
+end
+
+def in_choices(choices: [str], val: str) -> bool
+  for c in choices
+    if c == val
+      return true
+    end
+  end
+  return false
+end
+
+def make_err(flags: {str: bool}, values: {str: str}, present: {str: bool}, counts: {str: int}, mk: [str], mv: [str], pos: [str], msg: str) -> Parsed
+  let sa: [str] = []
+  return Parsed(flags, values, present, counts, mk, mv, pos, "", sa, false, msg, false, false)
 end
 
 def Parser.parse(self, argv: [str]) -> Parsed
   let flags: {str: bool} = {}
   let values: {str: str} = {}
   let present: {str: bool} = {}
+  let counts: {str: int} = {}
+  let mk: [str] = []
+  let mv: [str] = []
   let pos: [str] = []
+  let subcmd = ""
+  let sub_args: [str] = []
 
   for sp in self.specs
+    counts[sp.long_name] = 0
     if sp.takes_value
-      values[sp.long_name] = sp.default_val
+      let used_env = false
+      if len(sp.env_var) > 0
+        let ep = raw_env(sp.env_var)
+        if not is_null(ep)
+          values[sp.long_name] = ptr_to_str(ep)
+          present[sp.long_name] = true
+          used_env = true
+        end
+      end
+      if not used_env
+        values[sp.long_name] = sp.default_val
+      end
     else
       flags[sp.long_name] = false
     end
@@ -89,6 +263,7 @@ def Parser.parse(self, argv: [str]) -> Parsed
   let n = argv.len()
   let end_of_opts = false
   let help_req = false
+  let ver_req = false
 
   while i < n
     let tok = argv[i]
@@ -107,6 +282,13 @@ def Parser.parse(self, argv: [str]) -> Parsed
     if tok == "-h" or tok == "--help"
       help_req = true
       continue
+    end
+
+    if len(self.ver) > 0
+      if (tok == "--version" and find_by_long(self.specs, "version") < 0) or (tok == "-V" and find_by_short(self.specs, "V") < 0)
+        ver_req = true
+        continue
+      end
     end
 
     if raw_starts_with(tok, "--") and len(tok) > 2
@@ -128,27 +310,36 @@ def Parser.parse(self, argv: [str]) -> Parsed
         if nidx >= 0 and not self.specs[nidx].takes_value
           flags[pos_name] = false
           present[pos_name] = true
+          counts[pos_name] = counts[pos_name] + 1
           continue
         end
       end
 
       if idx < 0
-        return make_err(flags, values, present, pos, f"unknown option: --{name}")
+        let hint = suggest_long(self.specs, name)
+        if len(hint) > 0
+          return make_err(flags, values, present, counts, mk, mv, pos, f"unknown option: --{name} (did you mean --{hint}?)")
+        end
+        return make_err(flags, values, present, counts, mk, mv, pos, f"unknown option: --{name}")
       end
 
       let sp = self.specs[idx]
       if sp.takes_value
+        let val = ""
         if has_inline
-          values[sp.long_name] = inline_val
-          present[sp.long_name] = true
+          val = inline_val
         else
           if i >= n
-            return make_err(flags, values, present, pos, f"missing value for option: --{sp.long_name}")
+            return make_err(flags, values, present, counts, mk, mv, pos, f"missing value for option: --{sp.long_name}")
           end
-          values[sp.long_name] = argv[i]
-          present[sp.long_name] = true
+          val = argv[i]
           i += 1
         end
+        values[sp.long_name] = val
+        present[sp.long_name] = true
+        counts[sp.long_name] = counts[sp.long_name] + 1
+        mk.push(sp.long_name)
+        mv.push(val)
       else
         if has_inline
           if inline_val == "true" or inline_val == "1"
@@ -156,31 +347,41 @@ def Parser.parse(self, argv: [str]) -> Parsed
           elif inline_val == "false" or inline_val == "0"
             flags[sp.long_name] = false
           else
-            return make_err(flags, values, present, pos, f"invalid boolean for --{sp.long_name}: {inline_val}")
+            return make_err(flags, values, present, counts, mk, mv, pos, f"invalid boolean for --{sp.long_name}: {inline_val}")
           end
         else
           flags[sp.long_name] = true
         end
         present[sp.long_name] = true
+        counts[sp.long_name] = counts[sp.long_name] + 1
       end
       continue
     end
 
     if raw_starts_with(tok, "-") and len(tok) > 1
+      let b1 = tok[1]
+      if b1 >= u8(48) and b1 <= u8(57) and find_by_short(self.specs, tok[1..2]) < 0
+        pos.push(tok)
+        continue
+      end
       let body = tok[1..]
       let eq = raw_find(body, "=")
       if eq == 1
         let ch = body[..1]
         let idx = find_by_short(self.specs, ch)
         if idx < 0
-          return make_err(flags, values, present, pos, f"unknown option: -{ch}")
+          return make_err(flags, values, present, counts, mk, mv, pos, f"unknown option: -{ch}")
         end
         let sp = self.specs[idx]
         if not sp.takes_value
-          return make_err(flags, values, present, pos, f"flag -{ch} does not take a value")
+          return make_err(flags, values, present, counts, mk, mv, pos, f"flag -{ch} does not take a value")
         end
-        values[sp.long_name] = body[2..]
+        let val = body[2..]
+        values[sp.long_name] = val
         present[sp.long_name] = true
+        counts[sp.long_name] = counts[sp.long_name] + 1
+        mk.push(sp.long_name)
+        mv.push(val)
         continue
       end
 
@@ -193,41 +394,99 @@ def Parser.parse(self, argv: [str]) -> Parsed
           j += 1
           continue
         end
+        if ch == "V" and len(self.ver) > 0 and find_by_short(self.specs, "V") < 0
+          ver_req = true
+          j += 1
+          continue
+        end
         let idx = find_by_short(self.specs, ch)
         if idx < 0
-          return make_err(flags, values, present, pos, f"unknown option: -{ch}")
+          return make_err(flags, values, present, counts, mk, mv, pos, f"unknown option: -{ch}")
         end
         let sp = self.specs[idx]
         if sp.takes_value
+          let val = ""
           if j + 1 < blen
-            values[sp.long_name] = body[j + 1..]
-            present[sp.long_name] = true
+            val = body[j + 1..]
           else
             if i >= n
-              return make_err(flags, values, present, pos, f"missing value for option: -{ch}")
+              return make_err(flags, values, present, counts, mk, mv, pos, f"missing value for option: -{ch}")
             end
-            values[sp.long_name] = argv[i]
-            present[sp.long_name] = true
+            val = argv[i]
             i += 1
           end
+          values[sp.long_name] = val
+          present[sp.long_name] = true
+          counts[sp.long_name] = counts[sp.long_name] + 1
+          mk.push(sp.long_name)
+          mv.push(val)
           break
         else
           flags[sp.long_name] = true
           present[sp.long_name] = true
+          counts[sp.long_name] = counts[sp.long_name] + 1
           j += 1
         end
       end
       continue
     end
 
+    if self.subcmds.len() > 0 and len(subcmd) == 0
+      let sidx = find_subcmd(self.subcmds, tok)
+      if sidx < 0
+        let shint = suggest_subcmd(self.subcmds, tok)
+        if len(shint) > 0
+          return make_err(flags, values, present, counts, mk, mv, pos, f"unknown subcommand: {tok} (did you mean {shint}?)")
+        end
+        return make_err(flags, values, present, counts, mk, mv, pos, f"unknown subcommand: {tok}")
+      end
+      subcmd = tok
+      while i < n
+        sub_args.push(argv[i])
+        i += 1
+      end
+      break
+    end
+
     pos.push(tok)
   end
 
-  return Parsed(flags, values, present, pos, true, "", help_req)
+  if not help_req and not ver_req
+    for sp in self.specs
+      if sp.required and not (sp.long_name in present)
+        return make_err(flags, values, present, counts, mk, mv, pos, f"missing required option: --{sp.long_name}")
+      end
+      if sp.takes_value and sp.choices.len() > 0
+        let v = values[sp.long_name]
+        if (sp.long_name in present) or len(v) > 0
+          if not in_choices(sp.choices, v)
+            let allowed = join_choices(sp.choices)
+            return make_err(flags, values, present, counts, mk, mv, pos, f"invalid value for --{sp.long_name}: {v} (expected one of: {allowed})")
+          end
+        end
+      end
+    end
+
+    if len(subcmd) == 0
+      let req_pos = 0
+      for ps in self.pos_specs
+        if ps.required
+          req_pos += 1
+        end
+      end
+      if pos.len() < req_pos
+        let miss = self.pos_specs[pos.len()].name
+        return make_err(flags, values, present, counts, mk, mv, pos, f"missing required argument: <{miss}>")
+      end
+    end
+  end
+
+  return Parsed(flags, values, present, counts, mk, mv, pos, subcmd, sub_args, true, "", help_req, ver_req)
 end
 
 def Parser.parse_os(self) -> Parsed
   let out: [str] = []
+  defer out.free()
   let n = raw_argc()
   for i in 1..n
     out.push(raw_argv(i))
@@ -235,34 +494,168 @@ def Parser.parse_os(self) -> Parsed
   return self.parse(out)
 end
 
-def Parser.usage(self) -> str
-  let out = f"Usage: {self.prog} [OPTIONS] [ARGS...]"
-  if len(self.about) > 0
-    out = out + "\n" + self.about
+def Parser.parse_or_exit(self, argv: [str]) -> Parsed
+  let r = self.parse(argv)
+  if r.help_requested
+    raw_writeln(self.usage())
+    raw_exit(0)
   end
-  out = out + "\n\nOptions:"
+  if r.version_requested
+    raw_writeln(f"{self.prog} {self.ver}")
+    raw_exit(0)
+  end
+  if not r.ok
+    raw_eprint(f"error: {r.error}")
+    raw_eprint(f"Try '{self.prog} --help' for more information.")
+    raw_exit(2)
+  end
+  return r
+end
+
+def Parser.parse_os_or_exit(self) -> Parsed
+  let out: [str] = []
+  defer out.free()
+  let n = raw_argc()
+  for i in 1..n
+    out.push(raw_argv(i))
+  end
+  return self.parse_or_exit(out)
+end
+
+def format_opt_left(sp: FlagSpec) -> str
+  let left = "  "
+  if len(sp.short_name) > 0
+    left = left + f"-{sp.short_name}, "
+  else
+    left = left + "    "
+  end
+  left = left + f"--{sp.long_name}"
+  if sp.takes_value
+    left = left + " <val>"
+  end
+  return left
+end
+
+def append_padded(sb: ptr, left: str, width: int, right: str) -> void
+  raw_sb_append(sb, "\n")
+  raw_sb_append(sb, left)
+  if len(right) > 0
+    let pad = width - len(left)
+    if pad < 2
+      pad = 2
+    end
+    for _ in 0..pad
+      raw_sb_append(sb, " ")
+    end
+    raw_sb_append(sb, right)
+  end
+end
+
+def Parser.usage(self) -> str
+  let sb = raw_sb_new(512)
+  defer raw_sb_free(sb)
+
+  raw_sb_append(sb, f"Usage: {self.prog} [OPTIONS]")
+  if self.subcmds.len() > 0
+    raw_sb_append(sb, " [COMMAND]")
+  elif self.pos_specs.len() > 0
+    for ps in self.pos_specs
+      if ps.required
+        raw_sb_append(sb, f" <{ps.name}>")
+      else
+        raw_sb_append(sb, f" [{ps.name}]")
+      end
+    end
+  else
+    raw_sb_append(sb, " [ARGS...]")
+  end
+
+  if len(self.about) > 0
+    raw_sb_append(sb, "\n")
+    raw_sb_append(sb, self.about)
+  end
+
+  let has_ver = len(self.ver) > 0
+  let max_w = len("  -h, --help")
+  if has_ver
+    let vw = len("  -V, --version")
+    if vw > max_w
+      max_w = vw
+    end
+  end
   for sp in self.specs
-    let left = "  "
-    if len(sp.short_name) > 0
-      left = left + f"-{sp.short_name}, "
-    else
-      left = left + "    "
+    let lw = len(format_opt_left(sp))
+    if lw > max_w
+      max_w = lw
     end
-    left = left + f"--{sp.long_name}"
-    if sp.takes_value
-      left = left + " <val>"
+  end
+  for ps in self.pos_specs
+    let lw = len(ps.name) + 4
+    if lw > max_w
+      max_w = lw
     end
-    let line = left
-    if len(sp.help) > 0
-      line = line + "  " + sp.help
+  end
+  for sc in self.subcmds
+    let lw = len(sc.name) + 2
+    if lw > max_w
+      max_w = lw
+    end
+  end
+  let col = max_w + 2
+
+  if self.subcmds.len() > 0
+    raw_sb_append(sb, "\n\nCommands:")
+    for sc in self.subcmds
+      append_padded(sb, f"  {sc.name}", col, sc.about)
+    end
+  end
+
+  if self.pos_specs.len() > 0
+    raw_sb_append(sb, "\n\nArguments:")
+    for ps in self.pos_specs
+      let label = f"  [{ps.name}]"
+      if ps.required
+        label = f"  <{ps.name}>"
+      end
+      let desc = ps.help
+      if ps.required
+        if len(desc) > 0
+          desc = desc + " [required]"
+        else
+          desc = "[required]"
+        end
+      end
+      append_padded(sb, label, col, desc)
+    end
+  end
+
+  raw_sb_append(sb, "\n\nOptions:")
+  for sp in self.specs
+    let left = format_opt_left(sp)
+    let desc = sp.help
+    if sp.required
+      desc = desc + " [required]"
+    end
+    if sp.multiple
+      desc = desc + " [multiple]"
+    end
+    if len(sp.env_var) > 0
+      desc = desc + f" [env: {sp.env_var}]"
+    end
+    if sp.choices.len() > 0
+      let chs = join_choices(sp.choices)
+      desc = desc + f" [possible values: {chs}]"
     end
     if sp.takes_value and len(sp.default_val) > 0
-      line = line + f" (default: {sp.default_val})"
+      desc = desc + f" (default: {sp.default_val})"
     end
-    out = out + "\n" + line
+    append_padded(sb, left, col, desc)
   end
-  out = out + "\n  -h, --help  Show this help message"
-  return out
+  append_padded(sb, "  -h, --help", col, "Show this help message")
+  if has_ver
+    append_padded(sb, "  -V, --version", col, "Show version information")
+  end
+  return raw_sb_to_str(sb)
 end
 
 def Parsed.flag(self, name: str) -> bool
@@ -279,6 +672,13 @@ def Parsed.is_set(self, name: str) -> bool
   return false
 end
 
+def Parsed.count(self, name: str) -> int
+  if name in self.counts
+    return self.counts[name]
+  end
+  return 0
+end
+
 def Parsed.get(self, name: str) -> str
   if name in self.values
     return self.values[name]
@@ -289,6 +689,33 @@ end
 def Parsed.get_or(self, name: str, fallback: str) -> str
   if name in self.values and len(self.values[name]) > 0
     return self.values[name]
+  end
+  return fallback
+end
+
+def Parsed.get_all(self, name: str) -> [str]
+  let out: [str] = []
+  let n = self.multi_keys.len()
+  for i in 0..n
+    if self.multi_keys[i] == name
+      out.push(self.multi_vals[i])
+    end
+  end
+  return out
+end
+
+def Parsed.get_bool(self, name: str, fallback: bool) -> bool
+  if name in self.flags
+    return self.flags[name]
+  end
+  if name in self.values
+    let v = self.values[name]
+    if raw_eq_ci(v, "true") or v == "1" or raw_eq_ci(v, "yes") or raw_eq_ci(v, "on")
+      return true
+    end
+    if raw_eq_ci(v, "false") or v == "0" or raw_eq_ci(v, "no") or raw_eq_ci(v, "off")
+      return false
+    end
   end
   return fallback
 end
@@ -335,4 +762,38 @@ def Parsed.pos(self, idx: int) -> str
     return ""
   end
   return self.positionals[idx]
+end
+
+def Parsed.pos_or(self, idx: int, fallback: str) -> str
+  if idx < 0 or idx >= self.positionals.len()
+    return fallback
+  end
+  return self.positionals[idx]
+end
+
+def Parsed.pos_all(self) -> [str]
+  let out: [str] = []
+  for p in self.positionals
+    out.push(p)
+  end
+  return out
+end
+
+def Parsed.has_subcommand(self) -> bool
+  return len(self.subcommand) > 0
+end
+
+def Parsed.subcommand_args(self) -> [str]
+  let out: [str] = []
+  for a in self.sub_args
+    out.push(a)
+  end
+  return out
+end
+
+def Parsed.free(self) -> void
+  self.multi_keys.free()
+  self.multi_vals.free()
+  self.positionals.free()
+  self.sub_args.free()
 end

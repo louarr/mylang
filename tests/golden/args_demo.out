@@ -23,9 +23,10 @@ Usage: mytool [OPTIONS] [ARGS...]
 Build and inspect files
 
 Options:
-  -v, --verbose  Enable verbose logs
-  -f, --force  Overwrite existing outputs
+  -v, --verbose       Enable verbose logs
+  -f, --force         Overwrite existing outputs
   -o, --output <val>  Output path (default: a.out)
-  -j, --jobs <val>  Parallel jobs (default: 4)
-      --scale <val>  Scale factor (default: 1.5)
-  -h, --help  Show this help message
+  -j, --jobs <val>    Parallel jobs (default: 4)
+      --scale <val>   Scale factor (default: 1.5)
+  -h, --help          Show this help message
+args70=a1:1 miss:1 ch:1 typo:1 ver:1 sub:1

@@ -1,4 +1,5 @@
 import lib.args
+import lib.os
 
 def main() -> int
     let cli = args.new_parser("mytool", "Build and inspect files")
@@ -45,5 +46,46 @@ def main() -> int
 
     # 5. Generated usage string
     print(cli.usage())
+
+    # 6. v0.70.0 upgrades: multi_option, flag count (-vvv), negative numbers, required_option, env_option, option_choices, --version, typo suggestion, subcommands
+    let _se = os.set_env("MYLANG_ARGS_TOKEN", "from_env")
+    let cli2 = args.new_parser("app", "Advanced CLI")
+    cli2 = cli2.version("2.1.0")
+    cli2 = cli2.flag("verbose", "v", "Verbose")
+    cli2 = cli2.multi_option("tag", "t", "Tags")
+    cli2 = cli2.required_option("config", "c", "Config file")
+    cli2 = cli2.env_option("token", "", "MYLANG_ARGS_TOKEN", "none", "Auth token")
+    cli2 = cli2.option_choices("fmt", "m", "json", ["json", "yaml", "toml"], "Output format")
+    cli2 = cli2.positional("input", "Input file", true)
+
+    let a1 = cli2.parse(["-vvv", "-t", "a", "--tag=b", "-c", "app.toml", "--fmt=yaml", "main.myl", "-5"])
+    let tags = a1.get_all("tag")
+    defer tags.free()
+    let tags_ok = tags.len() == 2 and tags[0] == "a" and tags[1] == "b"
+    let a1_ok = a1.ok and a1.count("verbose") == 3 and tags_ok and a1.get("token") == "from_env" and a1.get("fmt") == "yaml" and a1.pos(0) == "main.myl" and a1.pos(1) == "-5"
+
+    let a_miss = cli2.parse(["main.myl"])
+    let miss_ok = (not a_miss.ok) and a_miss.error == "missing required option: --config"
+
+    let a_badch = cli2.parse(["-c", "x", "--fmt=xml", "main.myl"])
+    let ch_ok = (not a_badch.ok) and a_badch.error == "invalid value for --fmt: xml (expected one of: json, yaml, toml)"
+
+    let a_typo = cli2.parse(["--confg=x"])
+    let typo_ok = (not a_typo.ok) and a_typo.error == "unknown option: --confg (did you mean --config?)"
+
+    let a_ver = cli2.parse(["-V"])
+    let ver_ok = a_ver.ok and a_ver.version_requested
+
+    let sub_cli = args.new_parser("gitx", "Subcommand demo")
+    sub_cli = sub_cli.flag("quiet", "q", "Quiet")
+    sub_cli = sub_cli.subcommand("build", "Build project")
+    sub_cli = sub_cli.subcommand("test", "Run tests")
+    let sr = sub_cli.parse(["-q", "build", "--release", "target"])
+    let sargs = sr.subcommand_args()
+    defer sargs.free()
+    let sub_ok = sr.ok and sr.flag("quiet") and sr.has_subcommand() and sr.subcommand == "build" and sargs.len() == 2 and sargs[0] == "--release" and sargs[1] == "target"
+
+    let _ue = os.unset_env("MYLANG_ARGS_TOKEN")
+    print(f"args70=a1:{a1_ok} miss:{miss_ok} ch:{ch_ok} typo:{typo_ok} ver:{ver_ok} sub:{sub_ok}")
     return 0
 end
