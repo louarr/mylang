@@ -74,6 +74,15 @@ void* mylang_gui_window_new(const char* title, int32_t width, int32_t height,
       hwc.hbrBackground = NULL;
       hwc.lpszClassName = L"MylangHtmlView";
       RegisterClassW(&hwc);
+      WNDCLASSW wvwc;
+      memset(&wvwc, 0, sizeof(wvwc));
+      wvwc.style = CS_HREDRAW | CS_VREDRAW;
+      wvwc.lpfnWndProc = mylang_gui_webview_wndproc;
+      wvwc.hInstance = hinst;
+      wvwc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
+      wvwc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+      wvwc.lpszClassName = L"MylangWebViewPanel";
+      RegisterClassW(&wvwc);
       g_gui_class_registered = 1;
     }
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX |

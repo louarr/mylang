@@ -245,6 +245,9 @@ typedef struct MyWebView {
   /* Pending startup actions flushed in OnControllerCreated */
   char* pending_url;
   char* pending_html;
+  char** pending_init_scripts;
+  int pending_init_len;
+  int pending_init_cap;
   WVPendingEval* pending_evals;
   int pending_eval_len;
   int pending_eval_cap;
@@ -505,6 +508,20 @@ static HRESULT STDMETHODCALLTYPE wv_ctrl_invoke(WV2CtrlCompletedHandler* This, H
     w->ready = 1;
     wv_push_event(w, WV_EV_READY, 0, "");
 
+    /* Flush queued document-created init scripts BEFORE initial navigation */
+    for (int i = 0; i < w->pending_init_len; ++i) {
+      wchar_t* wjs = wv_utf8_to_wide(w->pending_init_scripts[i]);
+      if (wjs) {
+        w->wv->lpVtbl->AddScriptToExecuteOnDocumentCreated(w->wv, wjs, NULL);
+        free(wjs);
+      }
+      free(w->pending_init_scripts[i]);
+    }
+    free(w->pending_init_scripts);
+    w->pending_init_scripts = NULL;
+    w->pending_init_len = 0;
+    w->pending_init_cap = 0;
+
     /* Flush queued initial navigation / HTML */
     if (w->pending_url) {
       wchar_t* wu = wv_utf8_to_wide(w->pending_url);
@@ -728,6 +745,8 @@ void mylang_wv_destroy(void* wvp) {
   w->hwnd = NULL;
   free(w->pending_url);
   free(w->pending_html);
+  for (int i = 0; i < w->pending_init_len; ++i) free(w->pending_init_scripts[i]);
+  free(w->pending_init_scripts);
   for (int i = 0; i < w->pending_eval_len; ++i) free(w->pending_evals[i].js);
   free(w->pending_evals);
   for (int i = 0; i < w->ev_len; ++i) free(w->events[i].data);
@@ -801,6 +820,27 @@ const char* mylang_wv_title(void* wvp) {
     return res;
   }
   return wv_dup_str("");
+}
+
+void mylang_wv_add_init_script(void* wvp, const char* js) {
+  MyWebView* w = (MyWebView*)wvp;
+  if (!w || !js) return;
+  if (w->wv) {
+    wchar_t* wjs = wv_utf8_to_wide(js);
+    if (wjs) {
+      w->wv->lpVtbl->AddScriptToExecuteOnDocumentCreated(w->wv, wjs, NULL);
+      free(wjs);
+    }
+  } else {
+    if (w->pending_init_len >= w->pending_init_cap) {
+      int ncap = w->pending_init_cap ? w->pending_init_cap * 2 : 4;
+      char** ns = (char**)realloc(w->pending_init_scripts, (size_t)ncap * sizeof(char*));
+      if (!ns) return;
+      w->pending_init_scripts = ns;
+      w->pending_init_cap = ncap;
+    }
+    w->pending_init_scripts[w->pending_init_len++] = _strdup(js);
+  }
 }
 
 void mylang_wv_eval_id(void* wvp, const char* js, int32_t req_id) {
@@ -896,6 +936,13 @@ int32_t mylang_wv_poll_event(void* wvp) {
   return WV_EV_CLOSED;
 }
 
+int32_t mylang_wv_poll_pending(void* wvp) {
+  MyWebView* w = (MyWebView*)wvp;
+  if (!w || w->closed) return WV_EV_CLOSED;
+  if (wv_pop_event(w)) return w->last_ev_kind;
+  return WV_EV_CLOSED;
+}
+
 int32_t mylang_wv_step(void* wvp) {
   MyWebView* w = (MyWebView*)wvp;
   if (!w || w->closed) return 0;
@@ -940,6 +987,7 @@ void mylang_wv_go_back(void* wvp) { (void)wvp; }
 void mylang_wv_go_forward(void* wvp) { (void)wvp; }
 const char* mylang_wv_url(void* wvp) { (void)wvp; return wv_dup_str(""); }
 const char* mylang_wv_title(void* wvp) { (void)wvp; return wv_dup_str(""); }
+void mylang_wv_add_init_script(void* wvp, const char* js) { (void)wvp; (void)js; }
 void mylang_wv_eval_id(void* wvp, const char* js, int32_t req_id) { (void)wvp; (void)js; (void)req_id; }
 void mylang_wv_post_message(void* wvp, const char* json) { (void)wvp; (void)json; }
 void mylang_wv_set_bounds(void* wvp, int32_t x, int32_t y, int32_t width, int32_t height) {
@@ -949,6 +997,7 @@ void mylang_wv_set_zoom(void* wvp, double factor) { (void)wvp; (void)factor; }
 void mylang_wv_set_devtools(void* wvp, int32_t enabled) { (void)wvp; (void)enabled; }
 void mylang_wv_set_context_menu(void* wvp, int32_t enabled) { (void)wvp; (void)enabled; }
 int32_t mylang_wv_poll_event(void* wvp) { (void)wvp; return 0; }
+int32_t mylang_wv_poll_pending(void* wvp) { (void)wvp; return 0; }
 int32_t mylang_wv_step(void* wvp) { (void)wvp; return 0; }
 const char* mylang_wv_event_data(void* wvp) { (void)wvp; return wv_dup_str(""); }
 int32_t mylang_wv_event_id(void* wvp) { (void)wvp; return 0; }

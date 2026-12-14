@@ -533,6 +533,15 @@ end
 - No garbage collector; all managed allocations (arrays, dicts, string ops, f-strings, `lib.str`/`lib.os`) route through the runtime allocator (`mylang_mem.c`). Use explicit `.free()` on `[T]` / `{K: V}` (e.g. `defer xs.free()`), or scoped bump arenas via `import lib.mem` (`mem.arena_push()`, `defer mem.arena_pop()`, `mem.arena_reset()`, `mem.persist_str(s)`) with `mem.live_allocs()` / `mem.live_bytes()` tracking for zero-leak deterministic memory management
 - `extern def` calls are unchecked FFI: wrong signatures or calling conventions can crash
 
+### 10.1 WebView2 (`lib.webview`)
+`lib.webview` dynamically loads Microsoft Edge WebView2 on Windows with **zero SDK/NuGet dependencies and zero bundled DLLs** (tries `WebView2Loader.dll` or a custom path via `WebView.set_loader_path`, then falls back to direct Evergreen WebView2 Runtime registry discovery -> `EmbeddedBrowserWebView.dll`; non-Windows platforms compile clean stubs with `WebView.is_available() == false`):
+
+- **Discovery**: `WebView.is_available() -> bool`, `WebView.runtime_version() -> str`, `WebView.set_loader_path(path)`
+- **Lifecycle**: `WebView.create(title, width, height, user_data_dir)`, `WebView.attach(parent_hwnd, x, y, w, h, user_data_dir)`, `WebView.from_handle(h)`, `wv.is_valid()`, `wv.run()`, `wv.pump() -> int`, `wv.step() -> bool`, `wv.destroy()`
+- **Navigation & Settings**: `wv.navigate(url)`, `wv.set_html(html)`, `wv.reload()`, `wv.go_back()`, `wv.go_forward()`, `wv.url()`, `wv.title()`, `wv.set_bounds(x, y, w, h)`, `wv.set_zoom(factor)`, `wv.set_devtools(enabled)`, `wv.set_context_menu(enabled)`
+- **JS Interop & RPC**: `wv.add_init_script(js)`, `wv.eval(js)`, `wv.eval_async(js, fn(str))`, `wv.post_message(json)`, `wv.on_ready(fn())`, `wv.on_message(fn(str))`, `wv.on_title_changed(fn(str))`, and `wv.bind(name, fn(str) -> str)` (auto-injects `window.mylang.invoke(name, payload)` returning a JS `Promise`)
+- **`lib.gui` Embedding**: `win.add_webview(width, height, stretch, stretch_h, user_data_dir) -> WebViewPanel` with automatic `WM_SIZE` reflow and `panel.handle()` / `panel.widget()` (see `examples/webview_hello.myl` and `examples/webview_gui_embedded.myl`)
+
 ---
 
 ## 11. Compiler interface
@@ -578,9 +587,10 @@ Not implemented (document when added):
 - **`impl` blocks & interface implementations (`src/ast.hpp`, `src/parser.cpp`, `src/driver.cpp`, `src/monomorph.cpp`)**:
   - Added contextual `impl Type ... end` and generic `impl Type[T: Bound] ... end` blocks to group `self` / `mut self` methods and associated functions (`Type.new(...)`) on structs and enums while keeping standalone `def Type.method(...)` syntax and identifiers named `impl` 100% compatible.
   - Added `impl Interface for Type ... end` (and `impl Interface for Type[T] ... end`) with immediate compile-time verification against all required `interface` method signatures.
-- **Dynamically-loaded WebView2 module (`lib/webview.myl`, `src/runtime/mylang_webview.c`, `src/runtime/webview2_abi.h`)**:
+- **Dynamically-loaded WebView2 module (`lib/webview.myl`, `src/runtime/mylang_webview.c`, `src/runtime/webview2_abi.h`, `src/runtime/gui/gui_webview.c`)**:
   - Added `lib.webview` with zero-SDK two-tier dynamic loading on Windows (`WebView2Loader.dll` or direct Evergreen WebView2 Runtime registry discovery -> `EmbeddedBrowserWebView.dll`) and clean unavailable stubs on non-Windows platforms.
-  - Exposes `WebView.is_available()`, `WebView.runtime_version()`, `WebView.set_loader_path(path)`, `WebView.create(...)`, `WebView.attach(parent_hwnd, ...)`, navigation (`navigate`, `set_html`, `reload`, `go_back`, `go_forward`, `url`, `title`), JS bridge (`eval`, `eval_async`, `post_message`, `on_message`, `on_ready`, `on_title_changed`), settings (`set_bounds`, `set_zoom`, `set_devtools`, `set_context_menu`), startup command queueing, and `run()` / `step()` / `destroy()`.
+  - Exposes `WebView.is_available()`, `WebView.runtime_version()`, `WebView.set_loader_path(path)`, `WebView.create(...)`, `WebView.attach(parent_hwnd, ...)`, `WebView.from_handle(h)`, navigation (`navigate`, `set_html`, `reload`, `go_back`, `go_forward`, `url`, `title`), JS bridge (`add_init_script`, `eval`, `eval_async`, `post_message`, `on_message`, `on_ready`, `on_title_changed`, and Promise-based `bind(name, fn(str) -> str)` RPC via `window.mylang.invoke(...)`), settings (`set_bounds`, `set_zoom`, `set_devtools`, `set_context_menu`), startup command queueing, and `run()` / `pump()` / `step()` / `destroy()`.
+  - Integrated `win.add_webview(...) -> WebViewPanel` into `lib.gui` with automatic `WM_SIZE` reflow (`stretch`, `stretch_h`, splitters, tabs, DPI scaling) and `panel.handle()` / `panel.widget()`.
 
 - **String literals (`src/lexer.cpp`, `src/parser.cpp`)**:
   - Added raw strings (`r"..."`, `r'...'`), triple-quoted multiline strings (`"""..."""`, `'''...'''`, `r"""..."""`, `f"""..."""`, `rf"..."` / `fr"..."`) with automatic `\r\n` → `\n` normalization, and `\xNN` / `\uNNNN` / `\u{H...}` UTF-8 escapes.

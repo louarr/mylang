@@ -1,25 +1,54 @@
+import lib.gui as gui
 import lib.webview as wv
 
 def main() -> int
-  # Headless-safe runtime discovery & API smoke test (runs cleanly on Windows & Linux CI)
+  # 1. Headless-safe runtime discovery (works on Windows & Linux CI)
   let avail = wv.WebView.is_available()
   let ver = wv.WebView.runtime_version()
-
-  # On Windows with Evergreen WebView2 installed, avail is true and version is non-empty.
-  # On headless/non-Windows platforms, avail is false and version is "".
   if avail
     assert(len(ver) > 0)
   else
     assert(len(ver) == 0)
   end
 
-  # Verify invalid/null handle operations are safe no-ops
+  # 2. Verify JS string quoting helper (escapes, tabs, CRLF, empty)
+  let q = wv.js_quote("hi \"world\"\nline2")
+  assert(q == "\"hi \\\"world\\\"\\nline2\"")
+  assert(wv.js_quote("") == "\"\"")
+  assert(wv.js_quote("a\\b\tc\rd") == "\"a\\\\b\\tc\\rd\"")
+
+  # 2b. Verify set_loader_path with a missing DLL gracefully falls back to Tier 2
+  wv.WebView.set_loader_path("nonexistent_webview2_loader.dll")
+  assert(int(wv.WebView.is_available()) == int(avail))
+  wv.WebView.set_loader_path("")
+
+  # 3. Verify invalid/null handle operations + bind + add_init_script + pump are safe no-ops
   let empty = wv.WebView.attach(int_to_ptr(0), 0, 0, 100, 100)
   assert(not empty.is_valid())
+  empty.add_init_script("window.__test = 1;")
+  empty.bind("ping", fn(arg: str) -> str
+    return "pong:" + arg
+  end)
   empty.navigate("https://example.com")
   empty.set_html("<h1>ok</h1>")
   empty.eval("1 + 1")
+  assert(empty.pump() == 0)
   empty.destroy()
+
+  # 4. Verify gui.Window.add_webview embedding in headless mode
+  let win = gui.window(title: "headless", width: 640, height: 480, visible: false)
+  win.begin_row(gap: 8)
+  let b = win.button("Go", width: 70)
+  win.end_row()
+  let panel = win.add_webview(width: 600, height: 400, stretch: true, stretch_h: true)
+  let embedded = wv.WebView.from_handle(panel.handle())
+  assert(not embedded.is_valid())  # visible: false => no native HWND
+  let w = panel.widget()
+  assert(w.id > 0)
+  assert(b.id > 0)
+  w.set_visible(false)
+  w.set_visible(true)
+  win.free()
 
   print("webview_ok")
   return 0

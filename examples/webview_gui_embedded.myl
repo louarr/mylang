@@ -1,0 +1,64 @@
+import lib.gui as gui
+import lib.webview as wv
+
+def main() -> int
+  if not wv.WebView.is_available()
+    print("WebView2 runtime not available on this platform.")
+    return 1
+  end
+
+  let win = gui.window(title: "mylang GUI + Embedded WebView2", width: 920, height: 620)
+  win.begin_row(gap: 8)
+  let url_input = win.input(text: "https://example.com", width: 640, stretch: true)
+  let go_btn = win.button("Go", width: 70)
+  let back_btn = win.button("Back", width: 70)
+  win.end_row()
+
+  let panel = win.add_webview(width: 880, height: 520, stretch: true, stretch_h: true)
+  let view = wv.WebView.from_handle(panel.handle())
+  view.set_devtools(true)
+
+  let calls = 0
+  view.bind("greet", fn(name: str) -> str
+    calls += 1
+    return f"Hello, {name}! (RPC #{calls} from mylang)"
+  end)
+
+  view.set_html("""<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { font-family: system-ui, sans-serif; padding: 1.5rem; background: #111827; color: #f3f4f6; }
+    button { padding: 0.5rem 1rem; border-radius: 6px; border: none; background: #38bdf8; color: #0f172a; cursor: pointer; }
+    pre { margin-top: 1rem; padding: 1rem; background: #1f2937; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <h2>Embedded WebView2 inside gui.Window</h2>
+  <button onclick="callMylang()">Invoke window.mylang.invoke('greet')</button>
+  <pre id="out">Click the button to test Promise RPC...</pre>
+  <script>
+    async function callMylang() {
+      const reply = await window.mylang.invoke("greet", "mylang developer");
+      document.getElementById("out").textContent = reply;
+    }
+  </script>
+</body>
+</html>""")
+
+  win.on_click(go_btn, fn()
+    view.navigate(url_input.text())
+  end)
+  win.on_click(back_btn, fn()
+    view.go_back()
+  end)
+
+  # Drain WebView2 RPC/message events on a light UI timer
+  win.set_interval(25, fn()
+    view.pump()
+  end)
+
+  win.run()
+  return 0
+end

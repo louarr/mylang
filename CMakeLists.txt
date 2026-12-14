@@ -326,3 +326,13 @@ add_test(
   COMMAND $<TARGET_FILE:mylangc> build --gui ${CMAKE_SOURCE_DIR}/examples/help_viewer.myl
           -o ${CMAKE_BINARY_DIR}/help_viewer_test${CMAKE_EXECUTABLE_SUFFIX}
 )
+add_test(
+  NAME build_webview_hello
+  COMMAND $<TARGET_FILE:mylangc> build --gui ${CMAKE_SOURCE_DIR}/examples/webview_hello.myl
+          -o ${CMAKE_BINARY_DIR}/webview_hello_test${CMAKE_EXECUTABLE_SUFFIX}
+)
+add_test(
+  NAME build_webview_gui_embedded
+  COMMAND $<TARGET_FILE:mylangc> build --gui ${CMAKE_SOURCE_DIR}/examples/webview_gui_embedded.myl
+          -o ${CMAKE_BINARY_DIR}/webview_gui_embedded_test${CMAKE_EXECUTABLE_SUFFIX}
+)

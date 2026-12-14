@@ -1,5 +1,5 @@
 # Dynamically-loaded Microsoft Edge WebView2 module (zero SDK / zero bundled DLL).
-# Import qualified: import lib.webview -> let wv = webview.WebView.create("App", 960, 640)
+# Import qualified: import lib.webview as wv -> let view = wv.WebView.create("App", 960, 640)
 
 extern def raw_wv_set_loader_path as "mylang_wv_set_loader_path"(path: str) -> void
 extern def raw_wv_is_available as "mylang_wv_is_available"() -> int
@@ -14,6 +14,7 @@ extern def raw_wv_go_back as "mylang_wv_go_back"(wv: ptr) -> void
 extern def raw_wv_go_forward as "mylang_wv_go_forward"(wv: ptr) -> void
 extern def raw_wv_url as "mylang_wv_url"(wv: ptr) -> str
 extern def raw_wv_title as "mylang_wv_title"(wv: ptr) -> str
+extern def raw_wv_add_init_script as "mylang_wv_add_init_script"(wv: ptr, js: str) -> void
 extern def raw_wv_eval_id as "mylang_wv_eval_id"(wv: ptr, js: str, req_id: int) -> void
 extern def raw_wv_post_message as "mylang_wv_post_message"(wv: ptr, json: str) -> void
 extern def raw_wv_set_bounds as "mylang_wv_set_bounds"(wv: ptr, x: int, y: int, width: int, height: int) -> void
@@ -21,9 +22,23 @@ extern def raw_wv_set_zoom as "mylang_wv_set_zoom"(wv: ptr, factor: float) -> vo
 extern def raw_wv_set_devtools as "mylang_wv_set_devtools"(wv: ptr, enabled: int) -> void
 extern def raw_wv_set_context_menu as "mylang_wv_set_context_menu"(wv: ptr, enabled: int) -> void
 extern def raw_wv_poll_event as "mylang_wv_poll_event"(wv: ptr) -> int
+extern def raw_wv_poll_pending as "mylang_wv_poll_pending"(wv: ptr) -> int
 extern def raw_wv_step as "mylang_wv_step"(wv: ptr) -> int
 extern def raw_wv_event_data as "mylang_wv_event_data"(wv: ptr) -> str
 extern def raw_wv_event_id as "mylang_wv_event_id"(wv: ptr) -> int
+
+extern def wv_str_starts_with as "mylang_str_starts_with"(s: str, prefix: str) -> bool
+extern def wv_str_find_from as "mylang_str_find_from"(s: str, sub: str, start: int) -> int
+extern def wv_str_replace as "mylang_str_replace"(s: str, old_s: str, new_s: str) -> str
+
+def js_quote(s: str) -> str
+  let r = wv_str_replace(s, "\\", "\\\\")
+  r = wv_str_replace(r, "\"", "\\\"")
+  r = wv_str_replace(r, "\n", "\\n")
+  r = wv_str_replace(r, "\r", "\\r")
+  r = wv_str_replace(r, "\t", "\\t")
+  return "\"" + r + "\""
+end
 
 struct WebView
   handle: ptr
@@ -31,6 +46,8 @@ struct WebView
   msg_cbs: {int: fn(str) -> void}
   title_cbs: {int: fn(str) -> void}
   eval_cbs: {int: fn(str) -> void}
+  rpc_cbs: {str: fn(str) -> str}
+  rpc_inited: bool
   next_id: int
 end
 
@@ -47,22 +64,23 @@ impl WebView
     return raw_wv_runtime_version()
   end
 
-  def create(title: str, width: int = 960, height: int = 640, user_data_dir: str = "") -> WebView
-    let h = raw_wv_create(title, width, height, user_data_dir)
+  def from_handle(h: ptr) -> WebView
     let ready_cbs: {int: fn() -> void} = {}
     let msg_cbs: {int: fn(str) -> void} = {}
     let title_cbs: {int: fn(str) -> void} = {}
     let eval_cbs: {int: fn(str) -> void} = {}
-    return WebView(h, ready_cbs, msg_cbs, title_cbs, eval_cbs, 1)
+    let rpc_cbs: {str: fn(str) -> str} = {}
+    return WebView(h, ready_cbs, msg_cbs, title_cbs, eval_cbs, rpc_cbs, false, 1)
+  end
+
+  def create(title: str, width: int = 960, height: int = 640, user_data_dir: str = "") -> WebView
+    let h = raw_wv_create(title, width, height, user_data_dir)
+    return WebView.from_handle(h)
   end
 
   def attach(parent_hwnd: ptr, x: int, y: int, width: int, height: int, user_data_dir: str = "") -> WebView
     let h = raw_wv_attach(parent_hwnd, x, y, width, height, user_data_dir)
-    let ready_cbs: {int: fn() -> void} = {}
-    let msg_cbs: {int: fn(str) -> void} = {}
-    let title_cbs: {int: fn(str) -> void} = {}
-    let eval_cbs: {int: fn(str) -> void} = {}
-    return WebView(h, ready_cbs, msg_cbs, title_cbs, eval_cbs, 1)
+    return WebView.from_handle(h)
   end
 
   def is_valid(self) -> bool
@@ -104,6 +122,10 @@ impl WebView
     return raw_wv_title(self.handle)
   end
 
+  def add_init_script(self, js: str)
+    raw_wv_add_init_script(self.handle, js)
+  end
+
   def eval(self, js: str)
     raw_wv_eval_id(self.handle, js, 0)
   end
@@ -137,6 +159,37 @@ impl WebView
     self.title_cbs[id] = cb
   end
 
+  def bind(mut self, name: str, cb: fn(str) -> str)
+    if not self.rpc_inited
+      self.rpc_inited = true
+      let bridge = """(function(){
+  if (window.mylang && window.mylang.invoke) return;
+  let seq = 1;
+  const pending = {};
+  window.__mylang_rpc_reply = function(id, res) {
+    const p = pending[id];
+    if (p) { delete pending[id]; p.resolve(res); }
+  };
+  window.__mylang_rpc_reject = function(id, err) {
+    const p = pending[id];
+    if (p) { delete pending[id]; p.reject(new Error(err)); }
+  };
+  window.mylang = {
+    invoke: function(name, payload) {
+      const id = seq++;
+      const s = (payload === undefined || payload === null) ? "" : (typeof payload === "string" ? payload : JSON.stringify(payload));
+      return new Promise(function(resolve, reject) {
+        pending[id] = { resolve: resolve, reject: reject };
+        window.chrome.webview.postMessage("__mylang_rpc__:" + id + ":" + name + ":" + s);
+      });
+    }
+  };
+})();"""
+      self.add_init_script(bridge)
+    end
+    self.rpc_cbs[name] = cb
+  end
+
   def set_bounds(self, x: int, y: int, width: int, height: int)
     raw_wv_set_bounds(self.handle, x, y, width, height)
   end
@@ -161,6 +214,70 @@ impl WebView
     end
   end
 
+  def dispatch_event(mut self, ev: int)
+    if ev == 1
+      for k in self.ready_cbs.keys()
+        let cb = self.ready_cbs[k]
+        cb()
+      end
+    elif ev == 2
+      let data = raw_wv_event_data(self.handle)
+      if wv_str_starts_with(data, "__mylang_rpc__:")
+        let c1 = wv_str_find_from(data, ":", 15)
+        if c1 > 15
+          let id_str = data[15..c1]
+          let c2 = wv_str_find_from(data, ":", c1 + 1)
+          if c2 > c1 + 1
+            let name = data[c1 + 1..c2]
+            let payload = data[c2 + 1..len(data)]
+            if self.rpc_cbs.has(name)
+              let fn_cb = self.rpc_cbs[name]
+              let res = fn_cb(payload)
+              self.eval("window.__mylang_rpc_reply(" + id_str + ", " + js_quote(res) + ");")
+            else
+              self.eval("window.__mylang_rpc_reject(" + id_str + ", " + js_quote("unknown rpc: " + name) + ");")
+            end
+            return
+          end
+        end
+      end
+      for k in self.msg_cbs.keys()
+        let cb = self.msg_cbs[k]
+        cb(data)
+      end
+    elif ev == 3
+      let t = raw_wv_event_data(self.handle)
+      for k in self.title_cbs.keys()
+        let cb = self.title_cbs[k]
+        cb(t)
+      end
+    elif ev == 4
+      let rid = raw_wv_event_id(self.handle)
+      let res = raw_wv_event_data(self.handle)
+      if self.eval_cbs.has(rid)
+        let cb = self.eval_cbs[rid]
+        self.eval_cbs.del(rid)
+        cb(res)
+      end
+    end
+  end
+
+  def pump(mut self) -> int
+    if is_null(self.handle)
+      return 0
+    end
+    let count = 0
+    while true
+      let ev = raw_wv_poll_pending(self.handle)
+      if ev == 0
+        break
+      end
+      self.dispatch_event(ev)
+      count += 1
+    end
+    return count
+  end
+
   def step(self) -> bool
     return raw_wv_step(self.handle) != 0
   end
@@ -173,32 +290,8 @@ impl WebView
       let ev = raw_wv_poll_event(self.handle)
       if ev == 0
         break
-      elif ev == 1
-        for k in self.ready_cbs.keys()
-          let cb = self.ready_cbs[k]
-          cb()
-        end
-      elif ev == 2
-        let data = raw_wv_event_data(self.handle)
-        for k in self.msg_cbs.keys()
-          let cb = self.msg_cbs[k]
-          cb(data)
-        end
-      elif ev == 3
-        let t = raw_wv_event_data(self.handle)
-        for k in self.title_cbs.keys()
-          let cb = self.title_cbs[k]
-          cb(t)
-        end
-      elif ev == 4
-        let rid = raw_wv_event_id(self.handle)
-        let res = raw_wv_event_data(self.handle)
-        if self.eval_cbs.has(rid)
-          let cb = self.eval_cbs[rid]
-          self.eval_cbs.del(rid)
-          cb(res)
-        end
       end
+      self.dispatch_event(ev)
     end
     self.destroy()
   end
