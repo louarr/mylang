@@ -278,7 +278,35 @@ extern def raw_paint_draw_rect as "mylang_gui_paint_draw_rect"(ctx: ptr, x: int,
 extern def raw_paint_fill_round_rect as "mylang_gui_paint_fill_round_rect"(ctx: ptr, x: int, y: int, w: int, h: int, radius: int, color: str) -> void
 extern def raw_paint_draw_line as "mylang_gui_paint_draw_line"(ctx: ptr, x1: int, y1: int, x2: int, y2: int, color: str, thickness: int) -> void
 extern def raw_paint_draw_text as "mylang_gui_paint_draw_text"(ctx: ptr, text: str, x: int, y: int, w: int, h: int, color: str, align: str, font_size: int, bold: int) -> void
+extern def raw_paint_set_font as "mylang_gui_paint_set_font"(ctx: ptr, family: str, size: int, bold: int) -> void
+extern def raw_paint_char_width as "mylang_gui_paint_char_width"(ctx: ptr) -> int
+extern def raw_paint_line_height as "mylang_gui_paint_line_height"(ctx: ptr) -> int
+extern def raw_paint_draw_text_at as "mylang_gui_paint_draw_text_at"(ctx: ptr, text: str, x: int, y: int, color: str) -> void
+extern def raw_paint_set_clip as "mylang_gui_paint_set_clip"(ctx: ptr, x: int, y: int, w: int, h: int) -> void
+extern def raw_paint_clear_clip as "mylang_gui_paint_clear_clip"(ctx: ptr) -> void
 extern def raw_paint_end as "mylang_gui_paint_end"(ctx: ptr) -> void
+extern def raw_custom_create_caret as "mylang_gui_custom_create_caret"(win: ptr, id: int, w: int, h: int) -> void
+extern def raw_custom_set_caret_pos as "mylang_gui_custom_set_caret_pos"(win: ptr, id: int, x: int, y: int) -> void
+extern def raw_custom_show_caret as "mylang_gui_custom_show_caret"(win: ptr, id: int, show: int) -> void
+extern def raw_custom_destroy_caret as "mylang_gui_custom_destroy_caret"(win: ptr, id: int) -> void
+extern def raw_custom_set_scroll_info as "mylang_gui_custom_set_scroll_info"(win: ptr, id: int, vert: int, min_v: int, max_v: int, page: int, pos: int) -> int
+extern def raw_custom_scroll_track_pos as "mylang_gui_custom_scroll_track_pos"(win: ptr, id: int, vert: int) -> int
+extern def raw_is_ctrl_down as "mylang_gui_is_ctrl_down"() -> int
+extern def raw_is_shift_down as "mylang_gui_is_shift_down"() -> int
+extern def raw_custom_set_font as "mylang_gui_custom_set_font"(win: ptr, id: int, family: str, size: int, bold: int) -> void
+extern def raw_custom_char_width as "mylang_gui_custom_char_width"(win: ptr, id: int) -> int
+extern def raw_custom_line_height as "mylang_gui_custom_line_height"(win: ptr, id: int) -> int
+extern def raw_custom_begin_frame as "mylang_gui_custom_begin_frame"(win: ptr, id: int) -> void
+extern def raw_custom_frame_fill_rect as "mylang_gui_custom_frame_fill_rect"(win: ptr, id: int, x: int, y: int, w: int, h: int, color: str) -> void
+extern def raw_custom_frame_draw_rect as "mylang_gui_custom_frame_draw_rect"(win: ptr, id: int, x: int, y: int, w: int, h: int, color: str, thickness: int) -> void
+extern def raw_custom_frame_draw_line as "mylang_gui_custom_frame_draw_line"(win: ptr, id: int, x1: int, y1: int, x2: int, y2: int, color: str, thickness: int) -> void
+extern def raw_custom_frame_text_at as "mylang_gui_custom_frame_text_at"(win: ptr, id: int, text: str, x: int, y: int, color: str) -> void
+extern def raw_custom_frame_clip as "mylang_gui_custom_frame_clip"(win: ptr, id: int, x: int, y: int, w: int, h: int) -> void
+extern def raw_custom_frame_clear_clip as "mylang_gui_custom_frame_clear_clip"(win: ptr, id: int) -> void
+extern def raw_custom_frame_fill_circle as "mylang_gui_custom_frame_fill_circle"(win: ptr, id: int, cx: int, cy: int, r: int, color: str) -> void
+extern def raw_custom_set_capture as "mylang_gui_custom_set_capture"(win: ptr, id: int) -> void
+extern def raw_release_capture as "mylang_gui_release_capture"() -> void
+extern def raw_custom_end_frame as "mylang_gui_custom_end_frame"(win: ptr, id: int) -> void
 extern def raw_html_set as "mylang_gui_html_set"(win: ptr, id: int, html: str) -> void
 extern def raw_html_get as "mylang_gui_html_get"(win: ptr, id: int) -> str
 extern def raw_html_last_link as "mylang_gui_html_last_link"(win: ptr, id: int) -> str
@@ -381,6 +409,8 @@ const WM_ERASEBKGND = 20
 const WM_KEYDOWN = 256
 const WM_KEYUP = 257
 const WM_CHAR = 258
+const WM_HSCROLL = 276
+const WM_VSCROLL = 277
 const WM_MOUSEMOVE = 512
 const WM_LBUTTONDOWN = 513
 const WM_LBUTTONUP = 514
@@ -390,6 +420,15 @@ const WM_RBUTTONUP = 517
 const WM_MOUSEWHEEL = 522
 const WM_USER = 1024
 const WM_APP = 32768
+
+const SB_LINEUP = 0
+const SB_LINEDOWN = 1
+const SB_PAGEUP = 2
+const SB_PAGEDOWN = 3
+const SB_THUMBPOSITION = 4
+const SB_THUMBTRACK = 5
+const SB_TOP = 6
+const SB_BOTTOM = 7
 
 const WS_TABSTOP = 65536
 const WS_HSCROLL = 1048576
@@ -424,6 +463,26 @@ end
 
 def make_lparam(lo: int, hi: int) -> i64
   return (i64(lo & 65535)) | (i64(hi & 65535) << i64(16))
+end
+
+def wheel_delta(wp: i64) -> int
+  let v = int((wp >> i64(16)) & i64(65535))
+  if v >= 32768
+    return v - 65536
+  end
+  return v
+end
+
+def is_ctrl_down() -> bool
+  return raw_is_ctrl_down() != 0
+end
+
+def is_shift_down() -> bool
+  return raw_is_shift_down() != 0
+end
+
+def release_capture()
+  raw_release_capture()
 end
 
 struct PaintContext
@@ -476,6 +535,34 @@ impl PaintContext
       b = 1
     end
     raw_paint_draw_text(self.handle, text, x, y, w, h, color, align, font_size, b)
+  end
+
+  def set_font(self, family: str = "Consolas", size: int = 15, bold: bool = false)
+    let b = 0
+    if bold
+      b = 1
+    end
+    raw_paint_set_font(self.handle, family, size, b)
+  end
+
+  def char_width(self) -> int
+    return raw_paint_char_width(self.handle)
+  end
+
+  def line_height(self) -> int
+    return raw_paint_line_height(self.handle)
+  end
+
+  def draw_text_at(self, text: str, x: int, y: int, color: str = "#FFFFFF")
+    raw_paint_draw_text_at(self.handle, text, x, y, color)
+  end
+
+  def set_clip(self, x: int, y: int, w: int, h: int)
+    raw_paint_set_clip(self.handle, x, y, w, h)
+  end
+
+  def clear_clip(self)
+    raw_paint_clear_clip(self.handle)
   end
 
   def end_paint(self)
@@ -585,6 +672,98 @@ impl CustomControl
 
   def simulate_msg(self, msg: int, wp: i64 = i64(0), lp: i64 = i64(0))
     raw_custom_simulate_msg(self.win, self.id, msg, wp, lp)
+  end
+
+  def create_caret(self, w: int = 2, h: int = 16)
+    raw_custom_create_caret(self.win, self.id, w, h)
+  end
+
+  def set_caret_pos(self, x: int, y: int)
+    raw_custom_set_caret_pos(self.win, self.id, x, y)
+  end
+
+  def show_caret(self, show: bool = true)
+    if show
+      raw_custom_show_caret(self.win, self.id, 1)
+    else
+      raw_custom_show_caret(self.win, self.id, 0)
+    end
+  end
+
+  def destroy_caret(self)
+    raw_custom_destroy_caret(self.win, self.id)
+  end
+
+  def set_scroll_info(self, vertical: bool, min_val: int, max_val: int, page: int, pos: int) -> int
+    let v = 0
+    if vertical
+      v = 1
+    end
+    return raw_custom_set_scroll_info(self.win, self.id, v, min_val, max_val, page, pos)
+  end
+
+  def scroll_track_pos(self, vertical: bool = true) -> int
+    let v = 0
+    if vertical
+      v = 1
+    end
+    return raw_custom_scroll_track_pos(self.win, self.id, v)
+  end
+
+  def set_font(self, family: str = "Consolas", size: int = 15, bold: bool = false)
+    let b = 0
+    if bold
+      b = 1
+    end
+    raw_custom_set_font(self.win, self.id, family, size, b)
+  end
+
+  def char_width(self) -> int
+    return raw_custom_char_width(self.win, self.id)
+  end
+
+  def line_height(self) -> int
+    return raw_custom_line_height(self.win, self.id)
+  end
+
+  def begin_frame(self)
+    raw_custom_begin_frame(self.win, self.id)
+  end
+
+  def frame_fill_rect(self, x: int, y: int, w: int, h: int, color: str)
+    raw_custom_frame_fill_rect(self.win, self.id, x, y, w, h, color)
+  end
+
+  def frame_draw_rect(self, x: int, y: int, w: int, h: int, color: str, thickness: int = 1)
+    raw_custom_frame_draw_rect(self.win, self.id, x, y, w, h, color, thickness)
+  end
+
+  def frame_draw_line(self, x1: int, y1: int, x2: int, y2: int, color: str, thickness: int = 1)
+    raw_custom_frame_draw_line(self.win, self.id, x1, y1, x2, y2, color, thickness)
+  end
+
+  def frame_text_at(self, text: str, x: int, y: int, color: str = "#FFFFFF")
+    raw_custom_frame_text_at(self.win, self.id, text, x, y, color)
+  end
+
+  def frame_clip(self, x: int, y: int, w: int, h: int)
+    raw_custom_frame_clip(self.win, self.id, x, y, w, h)
+  end
+
+  def frame_clear_clip(self)
+    raw_custom_frame_clear_clip(self.win, self.id)
+  end
+
+  def frame_fill_circle(self, cx: int, cy: int, r: int, color: str)
+    raw_custom_frame_fill_circle(self.win, self.id, cx, cy, r, color)
+  end
+
+  def set_capture(self)
+    raw_custom_set_capture(self.win, self.id)
+  end
+
+  def end_frame(self)
+    raw_custom_end_frame(self.win, self.id)
   end
 end
 

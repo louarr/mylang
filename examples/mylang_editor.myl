@@ -1,0 +1,620 @@
+import lib.gui as gui
+import lib.fs as fs
+import lib.str as str
+import lib.time as time
+import lib.mylang_syntax as syn
+
+const VK_BACK = 8
+const VK_TAB = 9
+const VK_RETURN = 13
+const VK_PRIOR = 33
+const VK_NEXT = 34
+const VK_END = 35
+const VK_HOME = 36
+const VK_LEFT = 37
+const VK_UP = 38
+const VK_RIGHT = 39
+const VK_DOWN = 40
+const VK_DELETE = 46
+const VK_F9 = 120
+const VK_F10 = 121
+
+const MARKER_W = 24
+const GUTTER_W = 78
+const CODE_X = 86
+const SCROLLBAR_W = 14
+
+struct EditorMetrics
+  w: int
+  h: int
+  cw: int
+  lh: int
+  vis: int
+  max_sc: int
+end
+
+struct ThumbGeom
+  y: int
+  h: int
+end
+
+def initial_sample() -> str
+  return """# mylang Pure Custom-Control Code Editor
+# - Click left gutter (or F9) to toggle breakpoints
+# - Right-click gutter for bookmarks | F10 to step debugger
+# - Click "Load 10k Lines" and drag the scrollbar to test speed
+
+import lib.gui as gui
+
+struct Point
+  x: int
+  y: int
+end
+
+def greet(name: str, count: int) -> i64
+  let msg = f"Hello, {name}!"
+  let raw = r"C:\\Projects\\mylang\\examples"
+  let i = 0
+  while i < count
+    print(msg)
+    i += 1
+  end
+  return i64(0x2A)
+end
+"""
+end
+
+def build_stress_sample(lines: int) -> str
+  let sb = str.raw_sb_new(lines * 48)
+  str.raw_sb_append(sb, "# 10,000-line mylang stress benchmark\nimport lib.gui as gui\n\n")
+  let i = 0
+  while i < lines
+    str.raw_sb_append(sb, "def fn_")
+    str.raw_sb_append_i64(sb, i64(i))
+    str.raw_sb_append(sb, "(x: int) -> int  # line ")
+    str.raw_sb_append_i64(sb, i64(i + 4))
+    str.raw_sb_append(sb, "\n  let v = x + 0x10\n  return v\nend\n")
+    i += 4
+  end
+  let out = str.raw_sb_to_str(sb)
+  str.raw_sb_free(sb)
+  return out
+end
+
+def main() -> int
+  assert(gui.register_class(
+    name: "MylangCodeEditor",
+    bg_color: "none",
+    cursor: "ibeam",
+    double_clicks: true,
+  ))
+
+  let win = gui.window(title: "mylang Pure Custom-Control Editor", width: 960, height: 660)
+
+  win.begin_row()
+  let btn_open = win.button("Open...", width: 78)
+  let btn_save = win.button("Save", width: 66)
+  let btn_stress = win.button("Load 10k Lines", width: 118)
+  let btn_step = win.button("Step (F10)", width: 92)
+  let btn_stop = win.button("Clear Debug", width: 94)
+  let status = win.label("Ready", width: 420, stretch: true)
+  win.end_row()
+
+  let ed = win.add_custom(
+    class_name: "MylangCodeEditor",
+    width: 920,
+    height: 560,
+    style: gui.WS_TABSTOP,
+    ex_style: gui.WS_EX_CLIENTEDGE,
+    stretch: true,
+    stretch_h: true,
+  )
+  ed.set_font("Consolas", 16, bold: false)
+
+  let gb = syn.gap_buffer_new(initial_sample())
+  let cur_pos = 0
+  let scroll_y = 0
+  let current_path = ""
+  let has_focus = false
+  let breakpoints: {int: bool} = {}
+  let bookmarks: {int: bool} = {}
+  let debug_line = -1
+
+  # Pre-seed a sample breakpoint so the gutter is immediately visible
+  breakpoints[14] = true
+
+  # Custom scrollbar drag state
+  let dragging_sb = false
+  let drag_thumb_offset = 0
+
+  let get_metrics = fn() -> EditorMetrics
+    let w = ed.width()
+    let h = ed.height()
+    if w <= 0
+      w = 920
+    end
+    if h <= 0
+      h = 560
+    end
+    let cw = ed.char_width()
+    let lh = ed.line_height()
+    if cw <= 0
+      cw = 8
+    end
+    if lh <= 0
+      lh = 18
+    end
+    let vis = h / lh
+    if vis < 1
+      vis = 1
+    end
+    let total = gb.line_count()
+    let max_sc = total - vis
+    if max_sc < 0
+      max_sc = 0
+    end
+    return EditorMetrics(w, h, cw, lh, vis, max_sc)
+  end
+
+  let calc_thumb = fn(h: int, total: int, vis: int, max_sc: int, cur_sc: int) -> ThumbGeom
+    if max_sc <= 0 or total <= vis
+      return ThumbGeom(0, h)
+    end
+    let th = (h * vis) / total
+    if th < 28
+      th = 28
+    end
+    if th > h
+      th = h
+    end
+    let track_avail = h - th
+    let ty = (cur_sc * track_avail) / max_sc
+    return ThumbGeom(ty, th)
+  end
+
+  let render = fn()
+    let t0 = time.monotonic_ns()
+    let m = get_metrics()
+    let w = m.w
+    let h = m.h
+    let cw = m.cw
+    let lh = m.lh
+    let vis_lines = m.vis
+    let max_scroll = m.max_sc
+    let total_lines = gb.line_count()
+
+    if scroll_y > max_scroll
+      scroll_y = max_scroll
+    end
+    if scroll_y < 0
+      scroll_y = 0
+    end
+
+    let cur_line = gb.line_at_pos(cur_pos)
+    let cur_col = gb.col_at_pos(cur_pos)
+    let sb_x = w - SCROLLBAR_W
+    let content_right = sb_x
+
+    ed.begin_frame()
+    # Background & multi-lane gutter
+    ed.frame_fill_rect(0, 0, w, h, "#0F172A")
+    ed.frame_fill_rect(0, 0, MARKER_W, h, "#162032")
+    ed.frame_fill_rect(MARKER_W, 0, GUTTER_W - MARKER_W, h, "#1E293B")
+    ed.frame_draw_line(MARKER_W, 0, MARKER_W, h, "#273549", 1)
+    ed.frame_draw_line(GUTTER_W, 0, GUTTER_W, h, "#334155", 1)
+
+    let first_line = scroll_y
+    let last_line = first_line + vis_lines + 1
+    if last_line > total_lines
+      last_line = total_lines
+    end
+
+    let li = first_line
+    while li < last_line
+      let y = (li - first_line) * lh
+      let has_bp = breakpoints.has(li) and breakpoints[li]
+      let has_bm = bookmarks.has(li) and bookmarks[li]
+      let is_dbg = li == debug_line
+
+      # Line background highlight (debug > breakpoint > active cursor line)
+      if is_dbg
+        ed.frame_fill_rect(GUTTER_W + 1, y, content_right - GUTTER_W - 1, lh, "#332E14")
+      elif has_bp
+        ed.frame_fill_rect(GUTTER_W + 1, y, content_right - GUTTER_W - 1, lh, "#2D161E")
+      elif li == cur_line
+        ed.frame_fill_rect(GUTTER_W + 1, y, content_right - GUTTER_W - 1, lh, "#1E293B")
+      end
+
+      # Gutter markers: breakpoint (red), bookmark (cyan), debug IP (yellow)
+      let mid_y = y + (lh / 2)
+      if has_bp
+        ed.frame_fill_circle(12, mid_y, 5, "#EF4444")
+      elif has_bm
+        ed.frame_fill_circle(12, mid_y, 4, "#38BDF8")
+      end
+      if is_dbg
+        ed.frame_fill_circle(12, mid_y, 3, "#FACC15")
+      end
+
+      # Line number right-aligned in number lane
+      let lnum = f"{li + 1}"
+      let lx = GUTTER_W - 6 - (lnum.len() * cw)
+      if lx < MARKER_W + 2
+        lx = MARKER_W + 2
+      end
+      let lcolor = "#64748B"
+      if is_dbg
+        lcolor = "#FACC15"
+      elif has_bp
+        lcolor = "#FCA5A5"
+      elif li == cur_line
+        lcolor = "#E2E8F0"
+      end
+      ed.frame_text_at(lnum, lx, y, lcolor)
+
+      # Syntax-colored line spans (viewport only!)
+      let line_str = gb.line_text(li)
+      if line_str.len() > 0
+        ed.frame_clip(GUTTER_W + 1, y, content_right - GUTTER_W - 1, lh)
+        let toks = syn.tokenize_line(line_str, gb.line_start_state(li))
+        for sp in toks.spans
+          let seg = line_str[sp.start_col..sp.end_col]
+          let sx = CODE_X + (sp.start_col * cw)
+          if sx < content_right
+            ed.frame_text_at(seg, sx, y, syn.token_color(sp.kind))
+          end
+        end
+        ed.frame_clear_clip()
+      end
+
+      li += 1
+    end
+
+    # Custom dark vertical scrollbar (live-draggable with zero OS modal blocking)
+    ed.frame_fill_rect(sb_x, 0, SCROLLBAR_W, h, "#1E293B")
+    ed.frame_draw_line(sb_x, 0, sb_x, h, "#334155", 1)
+    let tg = calc_thumb(h, total_lines, vis_lines, max_scroll, scroll_y)
+    let thumb_color = "#475569"
+    if dragging_sb
+      thumb_color = "#94A3B8"
+    end
+    ed.frame_fill_rect(sb_x + 2, tg.y + 1, SCROLLBAR_W - 4, tg.h - 2, thumb_color)
+
+    ed.end_frame()
+
+    if has_focus
+      let cy = (cur_line - scroll_y) * lh
+      let cx = CODE_X + (cur_col * cw)
+      if cy >= 0 and cy < h and cx >= GUTTER_W and cx < content_right
+        ed.set_caret_pos(cx, cy)
+        ed.show_caret(true)
+      else
+        ed.show_caret(false)
+      end
+    end
+
+    let dt_us = (time.monotonic_ns() - t0) / i64(1000)
+    let fname = "(untitled)"
+    if current_path.len() > 0
+      fname = current_path
+    end
+    status.set_text(f"{fname} | Ln {cur_line + 1}, Col {cur_col + 1} | {total_lines} lines | frame {dt_us} us")
+  end
+
+  let ensure_cursor_visible = fn()
+    let m = get_metrics()
+    let cl = gb.line_at_pos(cur_pos)
+    if cl < scroll_y
+      scroll_y = cl
+    elif cl >= scroll_y + m.vis
+      scroll_y = cl - m.vis + 1
+    end
+  end
+
+  let toggle_breakpoint = fn(li: int)
+    if li < 0 or li >= gb.line_count()
+      return
+    end
+    if breakpoints.has(li) and breakpoints[li]
+      breakpoints[li] = false
+    else
+      breakpoints[li] = true
+    end
+  end
+
+  win.on_msg(ed, gui.WM_SETFOCUS, fn(wp: i64, lp: i64)
+    has_focus = true
+    let lh = ed.line_height()
+    if lh <= 0
+      lh = 18
+    end
+    ed.create_caret(2, lh)
+    render()
+  end)
+
+  win.on_msg(ed, gui.WM_KILLFOCUS, fn(wp: i64, lp: i64)
+    has_focus = false
+    ed.destroy_caret()
+  end)
+
+  win.on_msg(ed, gui.WM_SIZE, fn(wp: i64, lp: i64)
+    render()
+  end)
+
+  win.on_msg(ed, gui.WM_LBUTTONDOWN, fn(wp: i64, lp: i64)
+    ed.focus()
+    let mx = gui.lparam_x(lp)
+    let my = gui.lparam_y(lp)
+    let m = get_metrics()
+    let total_lines = gb.line_count()
+
+    # 1. Scrollbar hit-test (live drag)
+    if mx >= m.w - SCROLLBAR_W
+      if m.max_sc > 0
+        let tg = calc_thumb(m.h, total_lines, m.vis, m.max_sc, scroll_y)
+        if my >= tg.y and my <= tg.y + tg.h
+          drag_thumb_offset = my - tg.y
+        else
+          drag_thumb_offset = tg.h / 2
+          let track_avail = m.h - tg.h
+          if track_avail > 0
+            let new_ty = my - drag_thumb_offset
+            if new_ty < 0
+              new_ty = 0
+            elif new_ty > track_avail
+              new_ty = track_avail
+            end
+            scroll_y = (new_ty * m.max_sc) / track_avail
+          end
+        end
+        dragging_sb = true
+        ed.set_capture()
+        render()
+      end
+      return
+    end
+
+    # 2. Gutter click -> toggle breakpoint
+    let clicked_line = scroll_y + (my / m.lh)
+    if mx < GUTTER_W
+      toggle_breakpoint(clicked_line)
+      render()
+      return
+    end
+
+    # 3. Code area click -> move cursor
+    let clicked_col = (mx - CODE_X + (m.cw / 2)) / m.cw
+    if clicked_col < 0
+      clicked_col = 0
+    end
+    cur_pos = gb.line_col_to_pos(clicked_line, clicked_col)
+    render()
+  end)
+
+  win.on_msg(ed, gui.WM_MOUSEMOVE, fn(wp: i64, lp: i64)
+    if not dragging_sb
+      return
+    end
+    let my = gui.lparam_y(lp)
+    let m = get_metrics()
+    let total_lines = gb.line_count()
+    if m.max_sc > 0
+      let tg = calc_thumb(m.h, total_lines, m.vis, m.max_sc, scroll_y)
+      let track_avail = m.h - tg.h
+      if track_avail > 0
+        let new_ty = my - drag_thumb_offset
+        if new_ty < 0
+          new_ty = 0
+        elif new_ty > track_avail
+          new_ty = track_avail
+        end
+        let next_scroll = (new_ty * m.max_sc) / track_avail
+        if next_scroll != scroll_y
+          scroll_y = next_scroll
+          render()
+        end
+      end
+    end
+  end)
+
+  win.on_msg(ed, gui.WM_LBUTTONUP, fn(wp: i64, lp: i64)
+    if dragging_sb
+      dragging_sb = false
+      gui.release_capture()
+      render()
+    end
+  end)
+
+  win.on_msg(ed, gui.WM_RBUTTONDOWN, fn(wp: i64, lp: i64)
+    let mx = gui.lparam_x(lp)
+    let my = gui.lparam_y(lp)
+    if mx < GUTTER_W
+      let lh = ed.line_height()
+      if lh <= 0
+        lh = 18
+      end
+      let li = scroll_y + (my / lh)
+      if li >= 0 and li < gb.line_count()
+        if bookmarks.has(li) and bookmarks[li]
+          bookmarks[li] = false
+        else
+          bookmarks[li] = true
+        end
+        render()
+      end
+    end
+  end)
+
+  win.on_msg(ed, gui.WM_MOUSEWHEEL, fn(wp: i64, lp: i64)
+    let delta = gui.wheel_delta(wp)
+    if delta > 0
+      scroll_y -= 4
+    elif delta < 0
+      scroll_y += 4
+    end
+    render()
+  end)
+
+  win.on_msg(ed, gui.WM_CHAR, fn(wp: i64, lp: i64)
+    let ch = int(wp)
+    if ch == 22
+      let clip = gui.clipboard_get()
+      if clip.len() > 0
+        gb.insert(cur_pos, clip)
+        cur_pos += clip.len()
+        ensure_cursor_visible()
+        render()
+      end
+      return
+    elif ch == 3
+      let cl = gb.line_at_pos(cur_pos)
+      gui.clipboard_set(gb.line_text(cl))
+      return
+    elif ch == 13
+      gb.insert(cur_pos, "\n")
+      cur_pos += 1
+      ensure_cursor_visible()
+      render()
+      return
+    elif ch == 9
+      gb.insert(cur_pos, "  ")
+      cur_pos += 2
+      ensure_cursor_visible()
+      render()
+      return
+    elif ch == 8
+      if cur_pos > 0
+        gb.delete_range(cur_pos - 1, 1)
+        cur_pos -= 1
+        ensure_cursor_visible()
+        render()
+      end
+      return
+    elif ch >= 32 and ch < 127
+      let sb = str.raw_sb_new(2)
+      str.raw_sb_append_byte(sb, u8(ch))
+      let s = str.raw_sb_to_str(sb)
+      str.raw_sb_free(sb)
+      gb.insert(cur_pos, s)
+      cur_pos += 1
+      ensure_cursor_visible()
+      render()
+    end
+  end)
+
+  win.on_msg(ed, gui.WM_KEYDOWN, fn(wp: i64, lp: i64)
+    let vk = int(wp)
+    let cl = gb.line_at_pos(cur_pos)
+    let cc = gb.col_at_pos(cur_pos)
+    if vk == VK_LEFT
+      if cur_pos > 0
+        cur_pos -= 1
+      end
+    elif vk == VK_RIGHT
+      if cur_pos < gb.len()
+        cur_pos += 1
+      end
+    elif vk == VK_UP
+      if cl > 0
+        cur_pos = gb.line_col_to_pos(cl - 1, cc)
+      end
+    elif vk == VK_DOWN
+      if cl + 1 < gb.line_count()
+        cur_pos = gb.line_col_to_pos(cl + 1, cc)
+      end
+    elif vk == VK_HOME
+      cur_pos = gb.line_col_to_pos(cl, 0)
+    elif vk == VK_END
+      cur_pos = gb.line_end(cl)
+    elif vk == VK_PRIOR
+      let nl = cl - 20
+      if nl < 0
+        nl = 0
+      end
+      cur_pos = gb.line_col_to_pos(nl, cc)
+    elif vk == VK_NEXT
+      cur_pos = gb.line_col_to_pos(cl + 20, cc)
+    elif vk == VK_DELETE
+      if cur_pos < gb.len()
+        gb.delete_range(cur_pos, 1)
+      end
+    elif vk == VK_F9
+      toggle_breakpoint(cl)
+    elif vk == VK_F10
+      if debug_line < 0
+        debug_line = cl
+      else
+        debug_line += 1
+        if debug_line >= gb.line_count()
+          debug_line = 0
+        end
+      end
+      cur_pos = gb.line_col_to_pos(debug_line, 0)
+    else
+      return
+    end
+    ensure_cursor_visible()
+    render()
+  end)
+
+  win.on_click(btn_open, fn()
+    let path = gui.open_file("Open mylang file", "mylang files (*.myl)", "*.myl")
+    if path.len() > 0
+      let content = fs.read_text_or(path, "")
+      gb.load(content)
+      current_path = path
+      cur_pos = 0
+      scroll_y = 0
+      debug_line = -1
+      render()
+    end
+  end)
+
+  win.on_click(btn_save, fn()
+    let path = current_path
+    if path.len() == 0
+      path = gui.save_file("Save mylang file", "mylang files (*.myl)", "*.myl")
+    end
+    if path.len() > 0
+      fs.write_text(path, gb.to_str())
+      current_path = path
+      render()
+    end
+  end)
+
+  win.on_click(btn_stress, fn()
+    gb.load(build_stress_sample(10000))
+    current_path = "<10,000-line stress buffer>"
+    cur_pos = 0
+    scroll_y = 0
+    debug_line = -1
+    render()
+  end)
+
+  win.on_click(btn_step, fn()
+    if debug_line < 0
+      debug_line = gb.line_at_pos(cur_pos)
+    else
+      debug_line += 1
+      if debug_line >= gb.line_count()
+        debug_line = 0
+      end
+    end
+    cur_pos = gb.line_col_to_pos(debug_line, 0)
+    ensure_cursor_visible()
+    ed.focus()
+    render()
+  end)
+
+  win.on_click(btn_stop, fn()
+    debug_line = -1
+    ed.focus()
+    render()
+  end)
+
+  render()
+  win.run()
+  win.free()
+  gui.unregister_class("MylangCodeEditor")
+  return 0
+end

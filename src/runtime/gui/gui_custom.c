@@ -12,6 +12,25 @@ static GuiCustomClassEntry* g_gui_custom_classes = NULL;
 static int32_t g_gui_custom_class_len = 0;
 static int32_t g_gui_custom_class_cap = 0;
 
+#define GUI_FCMD_FILL_RECT 1
+#define GUI_FCMD_DRAW_RECT 2
+#define GUI_FCMD_DRAW_LINE 3
+#define GUI_FCMD_TEXT_AT 4
+#define GUI_FCMD_CLIP 5
+#define GUI_FCMD_CLEAR_CLIP 6
+#define GUI_FCMD_FILL_CIRCLE 7
+
+typedef struct GuiFrameCmd {
+  int32_t kind;
+  int32_t a;
+  int32_t b;
+  int32_t c;
+  int32_t d;
+  int32_t extra;
+  uint32_t rgb;
+  char* text;
+} GuiFrameCmd;
+
 typedef struct GuiCustomState {
   char* class_name;
   void* user_data;
@@ -21,11 +40,35 @@ typedef struct GuiCustomState {
   int32_t uses_managed;
   int32_t subclassed;
   void* subproc;
+  char font_family[64];
+  int32_t font_size;
+  int32_t font_bold;
+  int32_t char_w;
+  int32_t line_h;
+  GuiFrameCmd* frame_cmds;
+  int32_t frame_len;
+  int32_t frame_cap;
+  GuiFrameCmd* build_cmds;
+  int32_t build_len;
+  int32_t build_cap;
 } GuiCustomState;
+
+static void gui_frame_cmds_clear(GuiFrameCmd* cmds, int32_t len) {
+  for (int32_t i = 0; i < len; ++i) {
+    if (cmds[i].text) {
+      free(cmds[i].text);
+      cmds[i].text = NULL;
+    }
+  }
+}
 
 void gui_custom_free(void* p) {
   GuiCustomState* cs = (GuiCustomState*)p;
   if (!cs) return;
+  gui_frame_cmds_clear(cs->frame_cmds, cs->frame_len);
+  free(cs->frame_cmds);
+  gui_frame_cmds_clear(cs->build_cmds, cs->build_len);
+  free(cs->build_cmds);
   mylang_free(cs->class_name);
   mylang_free(cs->sub_msgs);
   mylang_free(cs);
@@ -87,17 +130,143 @@ static LRESULT CALLBACK mylang_gui_custom_wndproc(HWND hwnd, UINT msg,
                                                   WPARAM wp, LPARAM lp) {
   MylangGuiWindow* win = (MylangGuiWindow*)GetPropW(hwnd, L"MylangGuiWin");
   int32_t wid = (int32_t)(intptr_t)GetPropW(hwnd, L"MylangGuiWid");
-  if (win && wid > 0 && !win->suppress_events) {
-    GuiWidget* gw = gui_find_widget(win, wid);
-    if (gw && gw->kind == GUI_W_CUSTOM && gw->custom_state) {
-      GuiCustomState* cs = (GuiCustomState*)gw->custom_state;
-      for (int32_t i = 0; i < cs->sub_len; ++i) {
-        if (cs->sub_msgs[i] == (int32_t)msg) {
-          gui_ev_push_custom(win, wid, GUI_EVK_CUSTOM_MSG, (int32_t)msg,
-                             (int64_t)wp, (int64_t)lp);
-          break;
+  GuiWidget* gw = (win && wid > 0) ? gui_find_widget(win, wid) : NULL;
+  GuiCustomState* cs = (gw && gw->kind == GUI_W_CUSTOM)
+                           ? (GuiCustomState*)gw->custom_state
+                           : NULL;
+  if (cs && !win->suppress_events) {
+    for (int32_t i = 0; i < cs->sub_len; ++i) {
+      if (cs->sub_msgs[i] == (int32_t)msg) {
+        gui_ev_push_custom(win, wid, GUI_EVK_CUSTOM_MSG, (int32_t)msg,
+                           (int64_t)wp, (int64_t)lp);
+        break;
+      }
+    }
+  }
+  if (cs && cs->frame_len > 0) {
+    if (msg == WM_ERASEBKGND) {
+      return 1;
+    }
+    if (msg == WM_PAINT) {
+      PAINTSTRUCT ps;
+      HDC target_dc = BeginPaint(hwnd, &ps);
+      RECT rc;
+      GetClientRect(hwnd, &rc);
+      int32_t w = (int32_t)(rc.right - rc.left);
+      int32_t h = (int32_t)(rc.bottom - rc.top);
+      HDC draw_dc = target_dc;
+      HDC mem_dc = NULL;
+      HBITMAP mem_bmp = NULL;
+      HGDIOBJ old_bmp = NULL;
+      if (target_dc && w > 0 && h > 0) {
+        mem_dc = CreateCompatibleDC(target_dc);
+        if (mem_dc) {
+          mem_bmp = CreateCompatibleBitmap(target_dc, w, h);
+          if (mem_bmp) {
+            old_bmp = SelectObject(mem_dc, mem_bmp);
+            draw_dc = mem_dc;
+          } else {
+            DeleteDC(mem_dc);
+            mem_dc = NULL;
+          }
         }
       }
+      if (draw_dc) {
+        wchar_t wfam[64];
+        if (cs->font_family[0]) {
+          int n = MultiByteToWideChar(CP_UTF8, 0, cs->font_family, -1, wfam, 64);
+          if (n <= 0) wcscpy(wfam, L"Consolas");
+        } else {
+          wcscpy(wfam, L"Consolas");
+        }
+        int fsz = cs->font_size > 0 ? cs->font_size : 15;
+        HFONT font = CreateFontW(
+            -fsz, 0, 0, 0, cs->font_bold ? FW_SEMIBOLD : FW_NORMAL, FALSE,
+            FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN,
+            wfam);
+        HGDIOBJ old_font = font ? SelectObject(draw_dc, font) : NULL;
+        SetBkMode(draw_dc, TRANSPARENT);
+        for (int32_t i = 0; i < cs->frame_len; ++i) {
+          GuiFrameCmd* c = &cs->frame_cmds[i];
+          COLORREF cr = RGB((c->rgb >> 16) & 0xFF, (c->rgb >> 8) & 0xFF,
+                            c->rgb & 0xFF);
+          if (c->kind == GUI_FCMD_FILL_RECT) {
+            HBRUSH br = CreateSolidBrush(cr);
+            if (br) {
+              RECT r = {c->a, c->b, c->a + c->c, c->b + c->d};
+              FillRect(draw_dc, &r, br);
+              DeleteObject(br);
+            }
+          } else if (c->kind == GUI_FCMD_DRAW_RECT) {
+            HPEN pen = CreatePen(PS_SOLID, c->extra > 0 ? c->extra : 1, cr);
+            if (pen) {
+              HGDIOBJ op = SelectObject(draw_dc, pen);
+              HGDIOBJ ob = SelectObject(draw_dc, GetStockObject(NULL_BRUSH));
+              Rectangle(draw_dc, c->a, c->b, c->a + c->c, c->b + c->d);
+              SelectObject(draw_dc, ob);
+              SelectObject(draw_dc, op);
+              DeleteObject(pen);
+            }
+          } else if (c->kind == GUI_FCMD_DRAW_LINE) {
+            HPEN pen = CreatePen(PS_SOLID, c->extra > 0 ? c->extra : 1, cr);
+            if (pen) {
+              HGDIOBJ op = SelectObject(draw_dc, pen);
+              MoveToEx(draw_dc, c->a, c->b, NULL);
+              LineTo(draw_dc, c->c, c->d);
+              SelectObject(draw_dc, op);
+              DeleteObject(pen);
+            }
+          } else if (c->kind == GUI_FCMD_TEXT_AT && c->text && c->text[0]) {
+            wchar_t stack_buf[256];
+            int wlen = MultiByteToWideChar(CP_UTF8, 0, c->text, -1, NULL, 0);
+            if (wlen > 1) {
+              wchar_t* wt = stack_buf;
+              if (wlen > 256) {
+                wt = (wchar_t*)malloc((size_t)wlen * sizeof(wchar_t));
+              }
+              if (wt) {
+                MultiByteToWideChar(CP_UTF8, 0, c->text, -1, wt, wlen);
+                SetTextColor(draw_dc, cr);
+                TextOutW(draw_dc, c->a, c->b, wt, wlen - 1);
+                if (wt != stack_buf) free(wt);
+              }
+            }
+          } else if (c->kind == GUI_FCMD_CLIP) {
+            HRGN rgn = CreateRectRgn(c->a, c->b, c->a + c->c, c->b + c->d);
+            if (rgn) {
+              SelectClipRgn(draw_dc, rgn);
+              DeleteObject(rgn);
+            }
+          } else if (c->kind == GUI_FCMD_CLEAR_CLIP) {
+            SelectClipRgn(draw_dc, NULL);
+          } else if (c->kind == GUI_FCMD_FILL_CIRCLE) {
+            HBRUSH br = CreateSolidBrush(cr);
+            HPEN pen = CreatePen(PS_SOLID, 1, cr);
+            if (br && pen) {
+              HGDIOBJ ob = SelectObject(draw_dc, br);
+              HGDIOBJ op = SelectObject(draw_dc, pen);
+              Ellipse(draw_dc, c->a - c->c, c->b - c->c, c->a + c->c,
+                      c->b + c->c);
+              SelectObject(draw_dc, op);
+              SelectObject(draw_dc, ob);
+            }
+            if (pen) DeleteObject(pen);
+            if (br) DeleteObject(br);
+          }
+        }
+        SelectClipRgn(draw_dc, NULL);
+        if (old_font) SelectObject(draw_dc, old_font);
+        if (font) DeleteObject(font);
+      }
+      if (mem_dc && target_dc) {
+        BitBlt(target_dc, 0, 0, w, h, draw_dc, 0, 0, SRCCOPY);
+        SelectObject(mem_dc, old_bmp);
+        DeleteObject(mem_bmp);
+        DeleteDC(mem_dc);
+      }
+      EndPaint(hwnd, &ps);
+      return 0;
     }
   }
   if (msg == WM_NCDESTROY) {
@@ -320,6 +489,10 @@ int32_t mylang_gui_add_custom(void* wp, const char* class_name,
   GuiCustomState* cs = (GuiCustomState*)mylang_calloc(1, sizeof(GuiCustomState));
   if (!cs) exit(1);
   cs->class_name = gui_strdup(class_name);
+  strcpy(cs->font_family, "Consolas");
+  cs->font_size = 15;
+  cs->char_w = 8;
+  cs->line_h = 18;
   int32_t cidx = gui_custom_find_class(class_name);
   cs->uses_managed = (cidx >= 0 && g_gui_custom_classes[cidx].managed) ? 1 : 0;
   gw->custom_state = cs;
@@ -567,6 +740,8 @@ int64_t mylang_gui_last_event_lparam(void* wp) {
 typedef struct GuiPaintCtx {
   int32_t w;
   int32_t h;
+  int32_t char_w;
+  int32_t line_h;
 #ifdef _WIN32
   HWND hwnd;
   PAINTSTRUCT ps;
@@ -574,6 +749,8 @@ typedef struct GuiPaintCtx {
   HDC draw_dc;
   HBITMAP mem_bmp;
   HGDIOBJ old_bmp;
+  HFONT cached_font;
+  HGDIOBJ old_font;
   int32_t double_buffered;
 #endif
 } GuiPaintCtx;
@@ -589,6 +766,8 @@ static COLORREF gui_paint_color(const char* hex) {
 void* mylang_gui_paint_begin(void* hwnd_ptr) {
   GuiPaintCtx* ctx = (GuiPaintCtx*)calloc(1, sizeof(GuiPaintCtx));
   if (!ctx) return NULL;
+  ctx->char_w = 8;
+  ctx->line_h = 16;
 #ifdef _WIN32
   if (hwnd_ptr) {
     ctx->hwnd = (HWND)hwnd_ptr;
@@ -764,6 +943,16 @@ void mylang_gui_paint_end(void* p) {
   GuiPaintCtx* ctx = (GuiPaintCtx*)p;
   if (!ctx) return;
 #ifdef _WIN32
+  if (ctx->cached_font) {
+    if (ctx->draw_dc && ctx->old_font) {
+      SelectObject(ctx->draw_dc, ctx->old_font);
+    }
+    DeleteObject(ctx->cached_font);
+    ctx->cached_font = NULL;
+  }
+  if (ctx->draw_dc) {
+    SelectClipRgn(ctx->draw_dc, NULL);
+  }
   if (ctx->double_buffered && ctx->target_dc && ctx->draw_dc) {
     BitBlt(ctx->target_dc, 0, 0, ctx->w, ctx->h, ctx->draw_dc, 0, 0, SRCCOPY);
     SelectObject(ctx->draw_dc, ctx->old_bmp);
@@ -775,4 +964,446 @@ void mylang_gui_paint_end(void* p) {
   }
 #endif
   free(ctx);
+}
+
+void mylang_gui_paint_set_font(void* p, const char* family, int32_t size,
+                               int32_t bold) {
+  GuiPaintCtx* ctx = (GuiPaintCtx*)p;
+  if (!ctx) return;
+  if (size <= 0) size = 15;
+#ifdef _WIN32
+  if (!ctx->draw_dc) return;
+  if (ctx->cached_font) {
+    if (ctx->old_font) SelectObject(ctx->draw_dc, ctx->old_font);
+    DeleteObject(ctx->cached_font);
+    ctx->cached_font = NULL;
+    ctx->old_font = NULL;
+  }
+  wchar_t wfam[64];
+  if (family && family[0]) {
+    int n = MultiByteToWideChar(CP_UTF8, 0, family, -1, wfam, 64);
+    if (n <= 0) wcscpy(wfam, L"Consolas");
+  } else {
+    wcscpy(wfam, L"Consolas");
+  }
+  HFONT f = CreateFontW(-size, 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, FALSE,
+                        FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                        CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                        FIXED_PITCH | FF_MODERN, wfam);
+  if (f) {
+    ctx->old_font = SelectObject(ctx->draw_dc, f);
+    ctx->cached_font = f;
+  }
+  TEXTMETRICW tm;
+  if (GetTextMetricsW(ctx->draw_dc, &tm)) {
+    ctx->char_w = tm.tmAveCharWidth > 0 ? (int32_t)tm.tmAveCharWidth : 8;
+    ctx->line_h = (int32_t)(tm.tmHeight + tm.tmExternalLeading);
+    if (ctx->line_h < 12) ctx->line_h = 12;
+  }
+#else
+  (void)family;
+  ctx->char_w = size / 2 > 4 ? size / 2 : 8;
+  ctx->line_h = size + 3;
+  (void)bold;
+#endif
+}
+
+int32_t mylang_gui_paint_char_width(void* p) {
+  GuiPaintCtx* ctx = (GuiPaintCtx*)p;
+  return ctx ? ctx->char_w : 8;
+}
+
+int32_t mylang_gui_paint_line_height(void* p) {
+  GuiPaintCtx* ctx = (GuiPaintCtx*)p;
+  return ctx ? ctx->line_h : 16;
+}
+
+void mylang_gui_paint_draw_text_at(void* p, const char* text, int32_t x,
+                                   int32_t y, const char* color) {
+  GuiPaintCtx* ctx = (GuiPaintCtx*)p;
+  if (!ctx || !text || !text[0]) return;
+#ifdef _WIN32
+  if (!ctx->draw_dc) return;
+  wchar_t stack_buf[256];
+  int wlen = MultiByteToWideChar(CP_UTF8, 0, text, -1, NULL, 0);
+  if (wlen <= 1) return;
+  wchar_t* wtext = stack_buf;
+  if (wlen > 256) {
+    wtext = (wchar_t*)malloc((size_t)wlen * sizeof(wchar_t));
+    if (!wtext) return;
+  }
+  MultiByteToWideChar(CP_UTF8, 0, text, -1, wtext, wlen);
+  SetBkMode(ctx->draw_dc, TRANSPARENT);
+  SetTextColor(ctx->draw_dc, gui_paint_color(color));
+  TextOutW(ctx->draw_dc, x, y, wtext, wlen - 1);
+  if (wtext != stack_buf) free(wtext);
+#else
+  (void)x;
+  (void)y;
+  (void)color;
+#endif
+}
+
+void mylang_gui_paint_set_clip(void* p, int32_t x, int32_t y, int32_t w,
+                               int32_t h) {
+  GuiPaintCtx* ctx = (GuiPaintCtx*)p;
+  if (!ctx) return;
+#ifdef _WIN32
+  if (!ctx->draw_dc) return;
+  HRGN rgn = CreateRectRgn(x, y, x + w, y + h);
+  if (rgn) {
+    SelectClipRgn(ctx->draw_dc, rgn);
+    DeleteObject(rgn);
+  }
+#else
+  (void)x;
+  (void)y;
+  (void)w;
+  (void)h;
+#endif
+}
+
+void mylang_gui_paint_clear_clip(void* p) {
+  GuiPaintCtx* ctx = (GuiPaintCtx*)p;
+  if (!ctx) return;
+#ifdef _WIN32
+  if (ctx->draw_dc) SelectClipRgn(ctx->draw_dc, NULL);
+#endif
+}
+
+/* ---------- Caret, Scrollbar & Keyboard/Mouse Helpers ---------- */
+
+void mylang_gui_custom_create_caret(void* wp, int32_t id, int32_t w, int32_t h) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, id);
+  if (!gw || gw->kind != GUI_W_CUSTOM) return;
+#ifdef _WIN32
+  if (gw->hwnd && GetFocus() == gw->hwnd) {
+    CreateCaret(gw->hwnd, NULL, w > 0 ? w : 2, h > 0 ? h : 16);
+    ShowCaret(gw->hwnd);
+  }
+#else
+  (void)w;
+  (void)h;
+#endif
+}
+
+void mylang_gui_custom_set_caret_pos(void* wp, int32_t id, int32_t x, int32_t y) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, id);
+  if (!gw || gw->kind != GUI_W_CUSTOM) return;
+#ifdef _WIN32
+  if (gw->hwnd && GetFocus() == gw->hwnd) {
+    SetCaretPos(x, y);
+  }
+#else
+  (void)x;
+  (void)y;
+#endif
+}
+
+void mylang_gui_custom_show_caret(void* wp, int32_t id, int32_t show) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, id);
+  if (!gw || gw->kind != GUI_W_CUSTOM) return;
+#ifdef _WIN32
+  if (gw->hwnd && GetFocus() == gw->hwnd) {
+    if (show) ShowCaret(gw->hwnd);
+    else HideCaret(gw->hwnd);
+  }
+#else
+  (void)show;
+#endif
+}
+
+void mylang_gui_custom_destroy_caret(void* wp, int32_t id) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, id);
+  if (!gw || gw->kind != GUI_W_CUSTOM) return;
+#ifdef _WIN32
+  if (gw->hwnd) DestroyCaret();
+#endif
+}
+
+int32_t mylang_gui_custom_set_scroll_info(void* wp, int32_t id, int32_t vert,
+                                          int32_t min_v, int32_t max_v,
+                                          int32_t page, int32_t pos) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, id);
+  if (!gw || gw->kind != GUI_W_CUSTOM) return pos;
+#ifdef _WIN32
+  if (gw->hwnd) {
+    SCROLLINFO si;
+    memset(&si, 0, sizeof(si));
+    si.cbSize = sizeof(si);
+    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+    si.nMin = min_v;
+    si.nMax = max_v;
+    si.nPage = (UINT)(page > 0 ? page : 1);
+    si.nPos = pos;
+    return (int32_t)SetScrollInfo(gw->hwnd, vert ? SB_VERT : SB_HORZ, &si, TRUE);
+  }
+#else
+  (void)vert;
+  (void)min_v;
+  (void)max_v;
+  (void)page;
+#endif
+  return pos;
+}
+
+int32_t mylang_gui_custom_scroll_track_pos(void* wp, int32_t id, int32_t vert) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, id);
+  if (!gw || gw->kind != GUI_W_CUSTOM) return 0;
+#ifdef _WIN32
+  if (gw->hwnd) {
+    SCROLLINFO si;
+    memset(&si, 0, sizeof(si));
+    si.cbSize = sizeof(si);
+    si.fMask = SIF_TRACKPOS;
+    if (GetScrollInfo(gw->hwnd, vert ? SB_VERT : SB_HORZ, &si)) {
+      return (int32_t)si.nTrackPos;
+    }
+  }
+#else
+  (void)vert;
+#endif
+  return 0;
+}
+
+int32_t mylang_gui_is_ctrl_down(void) {
+#ifdef _WIN32
+  return (GetKeyState(VK_CONTROL) & 0x8000) ? 1 : 0;
+#else
+  return 0;
+#endif
+}
+
+int32_t mylang_gui_is_shift_down(void) {
+#ifdef _WIN32
+  return (GetKeyState(VK_SHIFT) & 0x8000) ? 1 : 0;
+#else
+  return 0;
+#endif
+}
+
+/* ---------- Retained Double-Buffered Frame API for CustomControl ---------- */
+
+static GuiFrameCmd* gui_frame_push(GuiCustomState* cs, int32_t kind) {
+  if (cs->build_len >= cs->build_cap) {
+    int32_t ncap = cs->build_cap ? cs->build_cap * 2 : 128;
+    GuiFrameCmd* nc = (GuiFrameCmd*)realloc(
+        cs->build_cmds, (size_t)ncap * sizeof(GuiFrameCmd));
+    if (!nc) exit(1);
+    cs->build_cmds = nc;
+    cs->build_cap = ncap;
+  }
+  GuiFrameCmd* cmd = &cs->build_cmds[cs->build_len++];
+  memset(cmd, 0, sizeof(*cmd));
+  cmd->kind = kind;
+  return cmd;
+}
+
+void mylang_gui_custom_set_font(void* wp, int32_t id, const char* family,
+                                int32_t size, int32_t bold) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, id);
+  if (!gw || gw->kind != GUI_W_CUSTOM || !gw->custom_state) return;
+  GuiCustomState* cs = (GuiCustomState*)gw->custom_state;
+  if (family && family[0]) {
+    strncpy(cs->font_family, family, sizeof(cs->font_family) - 1);
+    cs->font_family[sizeof(cs->font_family) - 1] = '\0';
+  }
+  cs->font_size = size > 0 ? size : 15;
+  cs->font_bold = bold ? 1 : 0;
+#ifdef _WIN32
+  HWND target = gw->hwnd ? gw->hwnd : (win ? win->hwnd : NULL);
+  if (target) {
+    HDC hdc = GetDC(target);
+    if (hdc) {
+      wchar_t wfam[64];
+      int n = MultiByteToWideChar(CP_UTF8, 0, cs->font_family, -1, wfam, 64);
+      if (n <= 0) wcscpy(wfam, L"Consolas");
+      HFONT f = CreateFontW(
+          -cs->font_size, 0, 0, 0, cs->font_bold ? FW_SEMIBOLD : FW_NORMAL,
+          FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+          CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN,
+          wfam);
+      if (f) {
+        HGDIOBJ old = SelectObject(hdc, f);
+        TEXTMETRICW tm;
+        if (GetTextMetricsW(hdc, &tm)) {
+          cs->char_w = tm.tmAveCharWidth > 0 ? (int32_t)tm.tmAveCharWidth : 8;
+          cs->line_h = (int32_t)(tm.tmHeight + tm.tmExternalLeading);
+          if (cs->line_h < 12) cs->line_h = 12;
+        }
+        SelectObject(hdc, old);
+        DeleteObject(f);
+      }
+      ReleaseDC(target, hdc);
+    }
+  }
+#else
+  cs->char_w = cs->font_size / 2 > 4 ? cs->font_size / 2 : 8;
+  cs->line_h = cs->font_size + 3;
+#endif
+}
+
+int32_t mylang_gui_custom_char_width(void* wp, int32_t id) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, id);
+  if (!gw || gw->kind != GUI_W_CUSTOM || !gw->custom_state) return 8;
+  return ((GuiCustomState*)gw->custom_state)->char_w;
+}
+
+int32_t mylang_gui_custom_line_height(void* wp, int32_t id) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, id);
+  if (!gw || gw->kind != GUI_W_CUSTOM || !gw->custom_state) return 18;
+  return ((GuiCustomState*)gw->custom_state)->line_h;
+}
+
+void mylang_gui_custom_begin_frame(void* wp, int32_t id) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, id);
+  if (!gw || gw->kind != GUI_W_CUSTOM || !gw->custom_state) return;
+  GuiCustomState* cs = (GuiCustomState*)gw->custom_state;
+  gui_frame_cmds_clear(cs->build_cmds, cs->build_len);
+  cs->build_len = 0;
+}
+
+void mylang_gui_custom_frame_fill_rect(void* wp, int32_t id, int32_t x,
+                                       int32_t y, int32_t w, int32_t h,
+                                       const char* color) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, id);
+  if (!gw || gw->kind != GUI_W_CUSTOM || !gw->custom_state) return;
+  if (w <= 0 || h <= 0) return;
+  GuiFrameCmd* c =
+      gui_frame_push((GuiCustomState*)gw->custom_state, GUI_FCMD_FILL_RECT);
+  c->a = x;
+  c->b = y;
+  c->c = w;
+  c->d = h;
+  gui_custom_parse_hex_rgb(color, &c->rgb);
+}
+
+void mylang_gui_custom_frame_draw_rect(void* wp, int32_t id, int32_t x,
+                                       int32_t y, int32_t w, int32_t h,
+                                       const char* color, int32_t thickness) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, id);
+  if (!gw || gw->kind != GUI_W_CUSTOM || !gw->custom_state) return;
+  if (w <= 0 || h <= 0) return;
+  GuiFrameCmd* c =
+      gui_frame_push((GuiCustomState*)gw->custom_state, GUI_FCMD_DRAW_RECT);
+  c->a = x;
+  c->b = y;
+  c->c = w;
+  c->d = h;
+  c->extra = thickness > 0 ? thickness : 1;
+  gui_custom_parse_hex_rgb(color, &c->rgb);
+}
+
+void mylang_gui_custom_frame_draw_line(void* wp, int32_t id, int32_t x1,
+                                       int32_t y1, int32_t x2, int32_t y2,
+                                       const char* color, int32_t thickness) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, id);
+  if (!gw || gw->kind != GUI_W_CUSTOM || !gw->custom_state) return;
+  GuiFrameCmd* c =
+      gui_frame_push((GuiCustomState*)gw->custom_state, GUI_FCMD_DRAW_LINE);
+  c->a = x1;
+  c->b = y1;
+  c->c = x2;
+  c->d = y2;
+  c->extra = thickness > 0 ? thickness : 1;
+  gui_custom_parse_hex_rgb(color, &c->rgb);
+}
+
+void mylang_gui_custom_frame_text_at(void* wp, int32_t id, const char* text,
+                                     int32_t x, int32_t y, const char* color) {
+  if (!text || !text[0]) return;
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, id);
+  if (!gw || gw->kind != GUI_W_CUSTOM || !gw->custom_state) return;
+  GuiFrameCmd* c =
+      gui_frame_push((GuiCustomState*)gw->custom_state, GUI_FCMD_TEXT_AT);
+  c->a = x;
+  c->b = y;
+  gui_custom_parse_hex_rgb(color, &c->rgb);
+  c->text = (char*)malloc(strlen(text) + 1);
+  if (c->text) strcpy(c->text, text);
+}
+
+void mylang_gui_custom_frame_clip(void* wp, int32_t id, int32_t x, int32_t y,
+                                  int32_t w, int32_t h) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, id);
+  if (!gw || gw->kind != GUI_W_CUSTOM || !gw->custom_state) return;
+  GuiFrameCmd* c =
+      gui_frame_push((GuiCustomState*)gw->custom_state, GUI_FCMD_CLIP);
+  c->a = x;
+  c->b = y;
+  c->c = w;
+  c->d = h;
+}
+
+void mylang_gui_custom_frame_clear_clip(void* wp, int32_t id) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, id);
+  if (!gw || gw->kind != GUI_W_CUSTOM || !gw->custom_state) return;
+  gui_frame_push((GuiCustomState*)gw->custom_state, GUI_FCMD_CLEAR_CLIP);
+}
+
+void mylang_gui_custom_frame_fill_circle(void* wp, int32_t id, int32_t cx,
+                                         int32_t cy, int32_t r,
+                                         const char* color) {
+  if (r <= 0) return;
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, id);
+  if (!gw || gw->kind != GUI_W_CUSTOM || !gw->custom_state) return;
+  GuiFrameCmd* c =
+      gui_frame_push((GuiCustomState*)gw->custom_state, GUI_FCMD_FILL_CIRCLE);
+  c->a = cx;
+  c->b = cy;
+  c->c = r;
+  gui_custom_parse_hex_rgb(color, &c->rgb);
+}
+
+void mylang_gui_custom_set_capture(void* wp, int32_t id) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, id);
+  if (!gw || gw->kind != GUI_W_CUSTOM) return;
+#ifdef _WIN32
+  if (gw->hwnd) SetCapture(gw->hwnd);
+#endif
+}
+
+void mylang_gui_release_capture(void) {
+#ifdef _WIN32
+  ReleaseCapture();
+#endif
+}
+
+void mylang_gui_custom_end_frame(void* wp, int32_t id) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, id);
+  if (!gw || gw->kind != GUI_W_CUSTOM || !gw->custom_state) return;
+  GuiCustomState* cs = (GuiCustomState*)gw->custom_state;
+  GuiFrameCmd* tmp_cmds = cs->frame_cmds;
+  int32_t tmp_len = cs->frame_len;
+  int32_t tmp_cap = cs->frame_cap;
+  cs->frame_cmds = cs->build_cmds;
+  cs->frame_len = cs->build_len;
+  cs->frame_cap = cs->build_cap;
+  cs->build_cmds = tmp_cmds;
+  cs->build_len = tmp_len;
+  cs->build_cap = tmp_cap;
+  gui_frame_cmds_clear(cs->build_cmds, cs->build_len);
+  cs->build_len = 0;
+#ifdef _WIN32
+  if (gw->hwnd) InvalidateRect(gw->hwnd, NULL, FALSE);
+#endif
 }

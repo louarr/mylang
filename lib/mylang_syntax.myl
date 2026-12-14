@@ -1,0 +1,619 @@
+# GapBuffer + O(log N) line-offset index + incremental mylang syntax tokenizer.
+# Designed for pure-mylang custom-control code editors (viewport-only rendering).
+
+import lib.str as str
+
+const TOK_PLAIN = 0
+const TOK_KEYWORD = 1
+const TOK_TYPE = 2
+const TOK_STRING = 3
+const TOK_NUMBER = 4
+const TOK_COMMENT = 5
+const TOK_BUILTIN = 6
+const TOK_OP = 7
+
+const STATE_NORMAL = 0
+const STATE_TRIPLE_DQ = 1
+const STATE_TRIPLE_SQ = 2
+
+struct TokenSpan
+  start_col: int
+  end_col: int
+  kind: int
+end
+
+struct LineTokens
+  spans: [TokenSpan]
+  end_state: int
+end
+
+def token_color(kind: int) -> str
+  if kind == TOK_KEYWORD
+    return "#C084FC"
+  elif kind == TOK_TYPE
+    return "#38BDF8"
+  elif kind == TOK_STRING
+    return "#4ADE80"
+  elif kind == TOK_NUMBER
+    return "#FB923C"
+  elif kind == TOK_COMMENT
+    return "#64748B"
+  elif kind == TOK_BUILTIN
+    return "#FACC15"
+  elif kind == TOK_OP
+    return "#94A3B8"
+  end
+  return "#E2E8F0"
+end
+
+def is_alpha_or_us(c: int) -> bool
+  return (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
+end
+
+def is_digit(c: int) -> bool
+  return c >= 48 and c <= 57
+end
+
+def is_alnum_or_us(c: int) -> bool
+  return is_alpha_or_us(c) or is_digit(c)
+end
+
+def is_hex_digit(c: int) -> bool
+  return is_digit(c) or (c >= 65 and c <= 70) or (c >= 97 and c <= 102)
+end
+
+def classify_ident(word: str) -> int
+  if word == "def" or word == "end" or word == "if" or word == "elif" or word == "else"
+    return TOK_KEYWORD
+  elif word == "while" or word == "for" or word == "in" or word == "return" or word == "let"
+    return TOK_KEYWORD
+  elif word == "mut" or word == "const" or word == "struct" or word == "enum" or word == "impl"
+    return TOK_KEYWORD
+  elif word == "interface" or word == "match" or word == "case" or word == "import" or word == "as"
+    return TOK_KEYWORD
+  elif word == "extern" or word == "link" or word == "defer" or word == "break" or word == "continue"
+    return TOK_KEYWORD
+  elif word == "and" or word == "or" or word == "not" or word == "true" or word == "false"
+    return TOK_KEYWORD
+  elif word == "fn" or word == "fn_ptr" or word == "try" or word == "catch"
+    return TOK_KEYWORD
+  elif word == "int" or word == "i8" or word == "i16" or word == "i32" or word == "i64"
+    return TOK_TYPE
+  elif word == "u8" or word == "u16" or word == "u32" or word == "u64"
+    return TOK_TYPE
+  elif word == "float" or word == "f32" or word == "f64" or word == "bool" or word == "str"
+    return TOK_TYPE
+  elif word == "ptr" or word == "usize" or word == "void"
+    return TOK_TYPE
+  elif word == "print" or word == "assert" or word == "len" or word == "addr_of" or word == "sizeof"
+    return TOK_BUILTIN
+  elif word == "int_to_ptr" or word == "ptr_to_int" or word == "is_null" or word == "null" or word == "self"
+    return TOK_BUILTIN
+  end
+  return TOK_PLAIN
+end
+
+def tokenize_line(line: str, start_state: int = STATE_NORMAL) -> LineTokens
+  let spans: [TokenSpan] = []
+  let n = line.len()
+  let i = 0
+  let state = start_state
+
+  while i < n
+    if state == STATE_TRIPLE_DQ
+      let s = i
+      let closed = false
+      while i < n
+        if i + 2 < n and int(line[i]) == 34 and int(line[i + 1]) == 34 and int(line[i + 2]) == 34
+          i += 3
+          state = STATE_NORMAL
+          closed = true
+          break
+        end
+        i += 1
+      end
+      spans.push(TokenSpan(s, i, TOK_STRING))
+      if not closed
+        break
+      end
+      continue
+    elif state == STATE_TRIPLE_SQ
+      let s = i
+      let closed = false
+      while i < n
+        if i + 2 < n and int(line[i]) == 39 and int(line[i + 1]) == 39 and int(line[i + 2]) == 39
+          i += 3
+          state = STATE_NORMAL
+          closed = true
+          break
+        end
+        i += 1
+      end
+      spans.push(TokenSpan(s, i, TOK_STRING))
+      if not closed
+        break
+      end
+      continue
+    end
+
+    let c = int(line[i])
+    # Whitespace
+    if c == 32 or c == 9
+      let s = i
+      while i < n and (int(line[i]) == 32 or int(line[i]) == 9)
+        i += 1
+      end
+      spans.push(TokenSpan(s, i, TOK_PLAIN))
+    # Comment (# ...)
+    elif c == 35
+      spans.push(TokenSpan(i, n, TOK_COMMENT))
+      i = n
+    # Raw or f-string prefix: r"...", f"...", r'...', f'...'
+    elif (c == 114 or c == 102) and i + 1 < n and (int(line[i + 1]) == 34 or int(line[i + 1]) == 39)
+      let is_raw = c == 114
+      let q = int(line[i + 1])
+      let s = i
+      i += 2
+      if i + 1 < n and int(line[i]) == q and int(line[i + 1]) == q
+        i += 2
+        if q == 34
+          state = STATE_TRIPLE_DQ
+        else
+          state = STATE_TRIPLE_SQ
+        end
+        while i < n
+          if i + 2 < n and int(line[i]) == q and int(line[i + 1]) == q and int(line[i + 2]) == q
+            i += 3
+            state = STATE_NORMAL
+            break
+          end
+          i += 1
+        end
+      else
+        while i < n
+          let ch = int(line[i])
+          if not is_raw and ch == 92 and i + 1 < n
+            i += 2
+          elif ch == q
+            i += 1
+            break
+          else
+            i += 1
+          end
+        end
+      end
+      spans.push(TokenSpan(s, i, TOK_STRING))
+    # Standard / triple-quoted strings
+    elif c == 34 or c == 39
+      let q = c
+      let s = i
+      if i + 2 < n and int(line[i + 1]) == q and int(line[i + 2]) == q
+        i += 3
+        if q == 34
+          state = STATE_TRIPLE_DQ
+        else
+          state = STATE_TRIPLE_SQ
+        end
+        while i < n
+          if i + 2 < n and int(line[i]) == q and int(line[i + 1]) == q and int(line[i + 2]) == q
+            i += 3
+            state = STATE_NORMAL
+            break
+          end
+          i += 1
+        end
+      else
+        i += 1
+        while i < n
+          let ch = int(line[i])
+          if ch == 92 and i + 1 < n
+            i += 2
+          elif ch == q
+            i += 1
+            break
+          else
+            i += 1
+          end
+        end
+      end
+      spans.push(TokenSpan(s, i, TOK_STRING))
+    # Numbers
+    elif is_digit(c)
+      let s = i
+      if c == 48 and i + 1 < n and (int(line[i + 1]) == 120 or int(line[i + 1]) == 88)
+        i += 2
+        while i < n and (is_hex_digit(int(line[i])) or int(line[i]) == 95)
+          i += 1
+        end
+      elif c == 48 and i + 1 < n and (int(line[i + 1]) == 98 or int(line[i + 1]) == 66)
+        i += 2
+        while i < n and (int(line[i]) == 48 or int(line[i]) == 49 or int(line[i]) == 95)
+          i += 1
+        end
+      else
+        while i < n and (is_digit(int(line[i])) or int(line[i]) == 95)
+          i += 1
+        end
+        if i + 1 < n and int(line[i]) == 46 and is_digit(int(line[i + 1]))
+          i += 1
+          while i < n and (is_digit(int(line[i])) or int(line[i]) == 95)
+            i += 1
+          end
+        end
+      end
+      spans.push(TokenSpan(s, i, TOK_NUMBER))
+    # Identifiers / keywords / types / builtins
+    elif is_alpha_or_us(c)
+      let s = i
+      i += 1
+      while i < n and is_alnum_or_us(int(line[i]))
+        i += 1
+      end
+      let word = line[s..i]
+      spans.push(TokenSpan(s, i, classify_ident(word)))
+    # Operators / punctuation
+    else
+      let s = i
+      i += 1
+      spans.push(TokenSpan(s, i, TOK_OP))
+    end
+  end
+
+  return LineTokens(spans, state)
+end
+
+# Fast state-only scan for incremental re-lexing without allocating TokenSpans.
+def scan_line_end_state(line: str, start_state: int) -> int
+  let n = line.len()
+  let i = 0
+  let state = start_state
+  while i < n
+    if state == STATE_TRIPLE_DQ
+      if i + 2 < n and int(line[i]) == 34 and int(line[i + 1]) == 34 and int(line[i + 2]) == 34
+        i += 3
+        state = STATE_NORMAL
+      else
+        i += 1
+      end
+    elif state == STATE_TRIPLE_SQ
+      if i + 2 < n and int(line[i]) == 39 and int(line[i + 1]) == 39 and int(line[i + 2]) == 39
+        i += 3
+        state = STATE_NORMAL
+      else
+        i += 1
+      end
+    else
+      let c = int(line[i])
+      if c == 35
+        break
+      elif c == 34 or c == 39
+        let q = c
+        if i + 2 < n and int(line[i + 1]) == q and int(line[i + 2]) == q
+          i += 3
+          if q == 34
+            state = STATE_TRIPLE_DQ
+          else
+            state = STATE_TRIPLE_SQ
+          end
+        else
+          i += 1
+          while i < n
+            let ch = int(line[i])
+            if ch == 92 and i + 1 < n
+              i += 2
+            elif ch == q
+              i += 1
+              break
+            else
+              i += 1
+            end
+          end
+        end
+      else
+        i += 1
+      end
+    end
+  end
+  return state
+end
+
+struct GapBuffer
+  buf: [u8]
+  gap_start: int
+  gap_end: int
+  line_starts: [int]
+  line_states: [int]
+  lines_dirty: bool
+end
+
+def gap_buffer_new(initial_text: str = "") -> GapBuffer
+  let buf: [u8] = []
+  let line_starts: [int] = [0]
+  let line_states: [int] = [STATE_NORMAL]
+  let gb = GapBuffer(buf, 0, 0, line_starts, line_states, false)
+  gb.load(initial_text)
+  return gb
+end
+
+impl GapBuffer
+  def len(self) -> int
+    return self.buf.len() - (self.gap_end - self.gap_start)
+  end
+
+  def byte_at(self, pos: int) -> int
+    if pos < self.gap_start
+      return int(self.buf[pos])
+    end
+    return int(self.buf[pos + (self.gap_end - self.gap_start)])
+  end
+
+  def move_gap(mut self, pos: int)
+    let clamped = pos
+    let total = self.len()
+    if clamped < 0
+      clamped = 0
+    elif clamped > total
+      clamped = total
+    end
+    while self.gap_start > clamped
+      self.gap_start -= 1
+      self.gap_end -= 1
+      self.buf[self.gap_end] = self.buf[self.gap_start]
+    end
+    while self.gap_start < clamped
+      self.buf[self.gap_start] = self.buf[self.gap_end]
+      self.gap_start += 1
+      self.gap_end += 1
+    end
+  end
+
+  def ensure_gap(mut self, needed: int)
+    let avail = self.gap_end - self.gap_start
+    if avail >= needed
+      return
+    end
+    let grow = 1024
+    if needed - avail > grow
+      grow = (needed - avail) + 1024
+    end
+    let old_len = self.buf.len()
+    let tail_len = old_len - self.gap_end
+    let i = 0
+    while i < grow
+      self.buf.push(u8(0))
+      i += 1
+    end
+    # Shift tail rightwards from the end
+    let k = tail_len - 1
+    while k >= 0
+      self.buf[self.gap_end + grow + k] = self.buf[self.gap_end + k]
+      k -= 1
+    end
+    self.gap_end += grow
+  end
+
+  def rebuild_index(mut self)
+    self.line_starts.clear()
+    self.line_starts.push(0)
+    let total = self.len()
+    let i = 0
+    while i < total
+      if self.byte_at(i) == 10
+        self.line_starts.push(i + 1)
+      end
+      i += 1
+    end
+    self.lines_dirty = false
+    self.relex_all()
+  end
+
+  def ensure_index(mut self)
+    if self.lines_dirty
+      self.rebuild_index()
+    end
+  end
+
+  def load(mut self, text: str)
+    self.buf.clear()
+    let n = text.len()
+    let i = 0
+    while i < n
+      self.buf.push(u8(text[i]))
+      i += 1
+    end
+    let pad = 2048
+    let p = 0
+    while p < pad
+      self.buf.push(u8(0))
+      p += 1
+    end
+    self.gap_start = n
+    self.gap_end = n + pad
+    self.rebuild_index()
+  end
+
+  def line_count(mut self) -> int
+    self.ensure_index()
+    return self.line_starts.len()
+  end
+
+  def line_start(mut self, line_idx: int) -> int
+    self.ensure_index()
+    if line_idx <= 0
+      return 0
+    elif line_idx >= self.line_starts.len()
+      return self.len()
+    end
+    return self.line_starts[line_idx]
+  end
+
+  def line_end(mut self, line_idx: int) -> int
+    self.ensure_index()
+    let lc = self.line_starts.len()
+    if line_idx < 0
+      return 0
+    elif line_idx + 1 < lc
+      let e = self.line_starts[line_idx + 1] - 1
+      if e > self.line_starts[line_idx] and self.byte_at(e - 1) == 13
+        e -= 1
+      end
+      return e
+    end
+    let e = self.len()
+    if e > self.line_starts[line_idx] and self.byte_at(e - 1) == 13
+      e -= 1
+    end
+    return e
+  end
+
+  def line_text(mut self, line_idx: int) -> str
+    let s = self.line_start(line_idx)
+    let e = self.line_end(line_idx)
+    if e <= s
+      return ""
+    end
+    let sb = str.raw_sb_new(e - s + 1)
+    let i = s
+    while i < e
+      str.raw_sb_append_byte(sb, u8(self.byte_at(i)))
+      i += 1
+    end
+    let out = str.raw_sb_to_str(sb)
+    str.raw_sb_free(sb)
+    return out
+  end
+
+  def relex_all(mut self)
+    let lc = self.line_starts.len()
+    self.line_states.clear()
+    let st = STATE_NORMAL
+    let i = 0
+    while i < lc
+      st = scan_line_end_state(self.line_text(i), st)
+      self.line_states.push(st)
+      i += 1
+    end
+  end
+
+  def line_start_state(mut self, line_idx: int) -> int
+    self.ensure_index()
+    if line_idx <= 0
+      return STATE_NORMAL
+    elif line_idx - 1 < self.line_states.len()
+      return self.line_states[line_idx - 1]
+    end
+    return STATE_NORMAL
+  end
+
+  def line_at_pos(mut self, pos: int) -> int
+    self.ensure_index()
+    let lo = 0
+    let hi = self.line_starts.len() - 1
+    while lo <= hi
+      let mid = (lo + hi) / 2
+      if self.line_starts[mid] <= pos
+        lo = mid + 1
+      else
+        hi = mid - 1
+      end
+    end
+    if hi < 0
+      return 0
+    end
+    return hi
+  end
+
+  def col_at_pos(mut self, pos: int) -> int
+    let line_idx = self.line_at_pos(pos)
+    let s = self.line_start(line_idx)
+    let e = self.line_end(line_idx)
+    let c = pos - s
+    if c < 0
+      return 0
+    elif c > e - s
+      return e - s
+    end
+    return c
+  end
+
+  def line_col_to_pos(mut self, line_idx: int, col: int) -> int
+    self.ensure_index()
+    let lc = self.line_starts.len()
+    let li = line_idx
+    if li < 0
+      li = 0
+    elif li >= lc
+      li = lc - 1
+    end
+    let s = self.line_start(li)
+    let e = self.line_end(li)
+    let c = col
+    if c < 0
+      c = 0
+    elif c > e - s
+      c = e - s
+    end
+    return s + c
+  end
+
+  def insert(mut self, pos: int, text: str)
+    let n = text.len()
+    if n <= 0
+      return
+    end
+    self.move_gap(pos)
+    self.ensure_gap(n)
+    let i = 0
+    while i < n
+      self.buf[self.gap_start] = u8(text[i])
+      self.gap_start += 1
+      i += 1
+    end
+    self.lines_dirty = true
+  end
+
+  def delete_range(mut self, pos: int, count: int)
+    if count <= 0
+      return
+    end
+    let total = self.len()
+    if pos < 0 or pos >= total
+      return
+    end
+    let del = count
+    if pos + del > total
+      del = total - pos
+    end
+    self.move_gap(pos)
+    self.gap_end += del
+    self.lines_dirty = true
+  end
+
+  def slice_str(self, start_pos: int, end_pos: int) -> str
+    let total = self.len()
+    let s = start_pos
+    let e = end_pos
+    if s < 0
+      s = 0
+    end
+    if e > total
+      e = total
+    end
+    if e <= s
+      return ""
+    end
+    let sb = str.raw_sb_new(e - s + 1)
+    let i = s
+    while i < e
+      str.raw_sb_append_byte(sb, u8(self.byte_at(i)))
+      i += 1
+    end
+    let out = str.raw_sb_to_str(sb)
+    str.raw_sb_free(sb)
+    return out
+  end
+
+  def to_str(self) -> str
+    return self.slice_str(0, self.len())
+  end
+end

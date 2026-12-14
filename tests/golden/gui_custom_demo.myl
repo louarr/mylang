@@ -1,4 +1,5 @@
 import lib.gui as gui
+import lib.mylang_syntax as syn
 
 def main() -> int
   # 1. Register a custom window class (managed trampoline)
@@ -54,13 +55,57 @@ def main() -> int
   assert(ctrl.unsubclass())
   assert(not ctrl.unsubclass())
 
-  # 5. PaintContext headless no-op safety
+  # 5. PaintContext + Retained Frame + Font/Caret/Scrollbar headless safety
   let pc = gui.begin_paint(int_to_ptr(0))
   assert(pc.width() == 0)
   assert(pc.height() == 0)
+  pc.set_font("Consolas", 16)
+  assert(pc.char_width() > 0)
+  assert(pc.line_height() > 0)
   pc.fill_rect(0, 0, 10, 10, "#1E293B")
   pc.draw_text("ok", 0, 0, 10, 10)
+  pc.draw_text_at("fast", 0, 0, "#FFFFFF")
+  pc.set_clip(0, 0, 10, 10)
+  pc.clear_clip()
   pc.end_paint()
+
+  ctrl.set_font("Consolas", 16)
+  assert(ctrl.char_width() > 0)
+  assert(ctrl.line_height() > 0)
+  ctrl.begin_frame()
+  ctrl.frame_fill_rect(0, 0, 100, 40, "#0F172A")
+  ctrl.frame_draw_rect(0, 0, 100, 40, "#334155")
+  ctrl.frame_draw_line(0, 0, 10, 10, "#475569")
+  ctrl.frame_fill_circle(12, 12, 5, "#EF4444")
+  ctrl.frame_clip(0, 0, 100, 40)
+  ctrl.frame_text_at("def main()", 4, 4, "#C084FC")
+  ctrl.frame_clear_clip()
+  ctrl.end_frame()
+  ctrl.set_capture()
+  gui.release_capture()
+  ctrl.create_caret(2, 16)
+  ctrl.set_caret_pos(4, 4)
+  ctrl.show_caret(true)
+  ctrl.destroy_caret()
+  let _sp = ctrl.set_scroll_info(true, 0, 100, 20, 0)
+  assert(ctrl.scroll_track_pos(true) == 0)
+  assert(gui.wheel_delta(gui.make_lparam(0, -120)) == -120)
+
+  # 6. GapBuffer + incremental mylang syntax tokenizer
+  let gb = syn.gap_buffer_new("def add(x: int) -> int\n  return x + 1\nend")
+  assert(gb.line_count() == 3)
+  assert(gb.line_text(0) == "def add(x: int) -> int")
+  gb.insert(22, " # sum")
+  assert(gb.line_text(0) == "def add(x: int) -> int # sum")
+  gb.delete_range(22, 6)
+  assert(gb.line_text(0) == "def add(x: int) -> int")
+  let lt = syn.tokenize_line(gb.line_text(0), syn.STATE_NORMAL)
+  assert(lt.spans.len() >= 3)
+  assert(lt.spans[0].kind == syn.TOK_KEYWORD)
+  assert(syn.token_color(syn.TOK_KEYWORD) == "#C084FC")
+  let ml = syn.gap_buffer_new("\"\"\"hello\nworld\"\"\"\nlet x = 42")
+  assert(ml.line_start_state(1) == syn.STATE_TRIPLE_DQ)
+  assert(ml.line_start_state(2) == syn.STATE_NORMAL)
 
   # 6. Per-message on_msg + catch-all on_custom_msg + on_notify through Window.run()
   ctrl.subscribe_msgs([gui.WM_LBUTTONDOWN, gui.WM_RBUTTONDOWN])
