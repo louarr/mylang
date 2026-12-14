@@ -899,7 +899,11 @@ int32_t mylang_proc_wait_timeout(void* cp, int32_t ms) {
     uint64_t elapsed = proc_now_ms() - start;
     if (elapsed >= (uint64_t)ms) return -1;
     uint64_t rem = (uint64_t)ms - elapsed;
-    usleep((useconds_t)(rem > 5 ? 5000 : rem * 1000));
+    uint64_t sleep_ms = rem > 5 ? 5 : rem;
+    struct timespec ts;
+    ts.tv_sec = (time_t)(sleep_ms / 1000);
+    ts.tv_nsec = (long)((sleep_ms % 1000) * 1000000ULL);
+    nanosleep(&ts, NULL);
   }
 #endif
 }

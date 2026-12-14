@@ -12,6 +12,7 @@ import lib.gui
 import lib.path
 import lib.str
 import lib.sys
+import lib.zip
 
 struct Topic
   id: str
@@ -19,6 +20,11 @@ struct Topic
   category: str
   file_path: str
   html: str
+end
+
+struct Heading
+  id: str
+  title: str
 end
 
 def html_escape(s: str) -> str
@@ -216,26 +222,263 @@ def is_help_file(name: str) -> bool
   return path.has_ext(name, ".html", ignore_case: true) or path.has_ext(name, ".htm", ignore_case: true) or path.has_ext(name, ".md", ignore_case: true) or path.has_ext(name, ".txt", ignore_case: true)
 end
 
-def load_file_as_html(fp: str) -> str
-  let raw = fs.read_text_or(fp, "")
-  if path.has_ext(fp, ".md", ignore_case: true)
-    return markdown_to_html(raw, path.basename(fp))
-  elif path.has_ext(fp, ".txt", ignore_case: true)
-    return f"<title>{html_escape(path.basename(fp))}</title><h2>{html_escape(path.basename(fp))}</h2><pre>{html_escape(raw)}</pre>"
+def is_zip_file(name: str) -> bool
+  return path.has_ext(name, ".zip", ignore_case: true) or path.has_ext(name, ".mhelp", ignore_case: true)
+end
+
+def raw_content_to_html(name: str, raw: str) -> str
+  if path.has_ext(name, ".md", ignore_case: true)
+    return markdown_to_html(raw, path.basename(name))
+  elif path.has_ext(name, ".txt", ignore_case: true)
+    return f"<title>{html_escape(path.basename(name))}</title><h2>{html_escape(path.basename(name))}</h2><pre>{html_escape(raw)}</pre>"
   end
   return raw
 end
 
+def zip_read_text_or(arc: zip.ZipArchive, entry_name: str, fallback: str) -> str
+  match arc.read_text(entry_name)
+    case zip.TextResult.Ok(txt):
+      return txt
+    case zip.TextResult.Err(_):
+      return fallback
+  end
+end
+
+def strip_html_tags(s: str) -> str
+  let out = ""
+  let in_tag = false
+  let n = len(s)
+  for i in 0..n
+    let b = s[i]
+    if b == u8(60)
+      in_tag = true
+    elif b == u8(62)
+      in_tag = false
+    elif not in_tag
+      out = out + s[i..i + 1]
+    end
+  end
+  out = str.replace(out, "&amp;", "&")
+  out = str.replace(out, "&lt;", "<")
+  out = str.replace(out, "&gt;", ">")
+  out = str.replace(out, "&quot;", "\"")
+  out = str.replace(out, "&rarr;", "->")
+  out = str.replace(out, "&larr;", "<-")
+  return str.trim(out)
+end
+
+def extract_html_title(html: str, fallback: str) -> str
+  let low = str.to_lower(html)
+  let s = str.find_from(low, "<title>", 0)
+  if s >= 0
+    let e = str.find_from(low, "</title>", s + 7)
+    if e > s + 7
+      let t = strip_html_tags(html[s + 7..e])
+      if len(t) > 0
+        return t
+      end
+    end
+  end
+  return fallback
+end
+
+def extract_headings_for_tag(html: str, low: str, tag: str) -> [Heading]
+  let out: [Heading] = []
+  let open_pat = f"<{tag} "
+  let close_pat = f"</{tag}>"
+  let pos = 0
+  let n = len(low)
+  while pos < n
+    let idx = str.find_from(low, open_pat, pos)
+    if idx < 0
+      break
+    end
+    let gt = str.find_from(low, ">", idx)
+    if gt < 0
+      break
+    end
+    let close_idx = str.find_from(low, close_pat, gt + 1)
+    if close_idx < 0
+      break
+    end
+    let attrs = low[idx..gt]
+    let id_pos = str.find_from(attrs, "id=\"", 0)
+    if id_pos >= 0
+      let id_start = idx + id_pos + 4
+      let id_end = str.find_from(html, "\"", id_start)
+      if id_end > id_start and id_end < gt
+        let hid = html[id_start..id_end]
+        let htitle = strip_html_tags(html[gt + 1..close_idx])
+        if len(hid) > 0 and len(htitle) > 0
+          out.push(Heading(hid, htitle))
+        end
+      end
+    end
+    pos = close_idx + len(close_pat)
+  end
+  return out
+end
+
+def extract_html_headings(html: str) -> [Heading]
+  let low = str.to_lower(html)
+  let h2s = extract_headings_for_tag(html, low, "h2")
+  if h2s.len() > 0
+    return h2s
+  end
+  h2s.free()
+  return extract_headings_for_tag(html, low, "h3")
+end
+
+def load_file_as_html(fp: str) -> str
+  let raw = fs.read_text_or(fp, "")
+  return raw_content_to_html(fp, raw)
+end
+
+def scan_zip_topics(zip_path: str) -> [Topic]
+  let out: [Topic] = []
+  match zip.open(zip_path)
+    case zip.ZipResult.Err(_):
+      return out
+    case zip.ZipResult.Ok(arc):
+      defer arc.free()
+      let files = arc.files()
+      defer files.free()
+      # Look for help.index at root or inside a top-level folder prefix
+      let manifest_entry = ""
+      let prefix = ""
+      for f in files
+        let norm = str.replace(f, "\\", "/")
+        let low = str.to_lower(norm)
+        if low == "help.index"
+          manifest_entry = f
+          prefix = ""
+          break
+        elif str.ends_with(low, "/help.index")
+          manifest_entry = f
+          prefix = norm[0..len(norm) - 10]
+          break
+        end
+      end
+      if len(manifest_entry) > 0
+        let raw = zip_read_text_or(arc, manifest_entry, "")
+        let ls = str.lines(raw)
+        defer ls.free()
+        for raw_line in ls
+          let line = str.trim(raw_line)
+          if len(line) == 0 or str.starts_with(line, "#")
+            continue
+          end
+          let cols = str.split(line, "|")
+          if cols.len() >= 4
+            let cat = str.trim(cols[0])
+            let tid = str.to_lower(str.trim(cols[1]))
+            let title = str.trim(cols[2])
+            let fname = str.trim(cols[3])
+            let entry_key = prefix + fname
+            if not arc.has(entry_key)
+              entry_key = str.replace(entry_key, "/", "\\")
+            end
+            if arc.has(entry_key)
+              let content = zip_read_text_or(arc, entry_key, "")
+              let html = raw_content_to_html(fname, content)
+              if len(title) == 0
+                title = extract_html_title(html, fname)
+              end
+              out.push(Topic(tid, title, cat, "", html))
+            end
+          end
+          cols.free()
+        end
+        if out.len() > 0
+          return out
+        end
+      end
+      # Fallback: load all HTML/Markdown/Text entries from the archive (index.* first)
+      let archive_cat = path.stem(zip_path)
+      let rest: [Topic] = []
+      defer rest.free()
+      for f in files
+        let norm = str.replace(f, "\\", "/")
+        let base = path.basename(norm)
+        if is_help_file(base)
+          let content = zip_read_text_or(arc, f, "")
+          let html = raw_content_to_html(base, content)
+          let tid = str.to_lower(path.stem(base))
+          let title = extract_html_title(html, base)
+          let cat = archive_cat
+          let d = path.dirname(norm)
+          if len(d) > 0 and d != "."
+            cat = path.basename(d)
+          end
+          let t = Topic(tid, title, cat, "", html)
+          if tid == "index"
+            out.push(t)
+          else
+            rest.push(t)
+          end
+        end
+      end
+      for t in rest
+        out.push(t)
+      end
+      return out
+  end
+end
+
 def scan_dir_topics(dir_path: str) -> [Topic]
   let out: [Topic] = []
+  # If a structured help.index manifest exists, load topics in exact book order
+  let manifest_path = path.join(dir_path, "help.index")
+  if path.is_file(manifest_path)
+    let raw = fs.read_text_or(manifest_path, "")
+    let ls = str.lines(raw)
+    defer ls.free()
+    for raw_line in ls
+      let line = str.trim(raw_line)
+      if len(line) == 0 or str.starts_with(line, "#")
+        continue
+      end
+      let cols = str.split(line, "|")
+      if cols.len() >= 4
+        let cat = str.trim(cols[0])
+        let tid = str.to_lower(str.trim(cols[1]))
+        let title = str.trim(cols[2])
+        let fname = str.trim(cols[3])
+        let full = path.join(dir_path, fname)
+        if path.is_file(full)
+          let html = load_file_as_html(full)
+          if len(title) == 0
+            title = extract_html_title(html, fname)
+          end
+          out.push(Topic(tid, title, cat, full, html))
+        end
+      end
+      cols.free()
+    end
+    if out.len() > 0
+      return out
+    end
+  end
   let entries = path.list_dir(dir_path)
   defer entries.free()
+  let rest: [Topic] = []
+  defer rest.free()
   for name in entries
     let full = path.join(dir_path, name)
     if path.is_file(full) and is_help_file(name)
       let html = load_file_as_html(full)
-      out.push(Topic(str.to_lower(path.stem(name)), name, path.basename(dir_path), full, html))
+      let tid = str.to_lower(path.stem(name))
+      let title = extract_html_title(html, name)
+      let t = Topic(tid, title, path.basename(dir_path), full, html)
+      if tid == "index"
+        out.push(t)
+      else
+        rest.push(t)
+      end
     end
+  end
+  for t in rest
+    out.push(t)
   end
   return out
 end
@@ -306,11 +549,26 @@ def main() -> int
         topics.push(t)
       end
       scanned.free()
+    elif path.is_file(pos_path) and is_zip_file(pos_path)
+      active_dir[0] = pos_path
+      let scanned = scan_zip_topics(pos_path)
+      for t in scanned
+        topics.push(t)
+      end
+      scanned.free()
     elif path.is_file(pos_path)
       initial_file[0] = pos_path
       let parent_d = path.dirname(pos_path)
       if len(active_dir[0]) == 0 and len(parent_d) > 0
         active_dir[0] = parent_d
+      end
+      # If the file sits inside a help.index folder and no --dir was given, load the whole book
+      if topics.len() == 0 and len(parent_d) > 0 and path.is_file(path.join(parent_d, "help.index"))
+        let scanned = scan_dir_topics(parent_d)
+        for t in scanned
+          topics.push(t)
+        end
+        scanned.free()
       end
       let already = false
       for t in topics
@@ -319,12 +577,16 @@ def main() -> int
         end
       end
       if not already
-        topics.push(Topic(str.to_lower(path.stem(pos_path)), path.basename(pos_path), "Opened", pos_path, load_file_as_html(pos_path)))
+        let html = load_file_as_html(pos_path)
+        let ftitle = extract_html_title(html, path.basename(pos_path))
+        topics.push(Topic(str.to_lower(path.stem(pos_path)), ftitle, "", pos_path, html))
       end
     end
   end
 
+  let used_builtins = false
   if topics.len() == 0
+    used_builtins = true
     let builtins = builtin_topics()
     for t in builtins
       topics.push(t)
@@ -349,11 +611,21 @@ def main() -> int
   win.set_min_size(680, 440)
 
   let dark_mode = [start_dark]
+  let using_builtins = [used_builtins]
   let cur_topic_idx = [-1]
   let cur_file_path = [""]
-  let history: [str] = []
+  let topic_map: {int: Topic} = {}
+  let topic_count = [0]
+  for ti in 0..topics.len()
+    topic_map[ti] = topics[ti]
+  end
+  topic_count[0] = topics.len()
+  topics.free()
+  let hist_map: {int: str} = {}
+  let hist_len = [0]
   let hist_pos = [-1]
   let node_to_topic: {int: int} = {}
+  let node_to_anchor: {int: str} = {}
 
   # --- Navigation & Search Toolbar ---
   win.begin_row(gap: 6)
@@ -415,7 +687,7 @@ def main() -> int
 
   let update_nav_buttons = fn() -> void
     back_btn.set_enabled(hist_pos[0] > 0)
-    fwd_btn.set_enabled(hist_pos[0] >= 0 and hist_pos[0] + 1 < history.len())
+    fwd_btn.set_enabled(hist_pos[0] >= 0 and hist_pos[0] + 1 < hist_len[0])
   end
 
   let apply_theme = fn() -> void
@@ -442,19 +714,39 @@ def main() -> int
     if mc > 0
       extra = f" | Match {hv.find_active_index() + 1}/{mc}"
     end
-    win.set_status(f"{msg}{extra} | Zoom {z}% | {topics.len()} topics")
+    win.set_status(f"{msg}{extra} | Zoom {z}% | {topic_count[0]} topics")
   end
 
   let rebuild_tree = fn(filter_text: str) -> void
     tree.clear_items()
+    let old_keys = keys(node_to_topic)
+    for ok in old_keys
+      let _d = del(node_to_topic, ok)
+    end
+    old_keys.free()
+    let old_akeys = keys(node_to_anchor)
+    for ak in old_akeys
+      let _d = del(node_to_anchor, ak)
+    end
+    old_akeys.free()
     let flt = str.to_lower(str.trim(filter_text))
     let cat_nodes: {str: int} = {}
-    for i in 0..topics.len()
-      let t = topics[i]
-      let matches = len(flt) == 0 or str.contains(str.to_lower(t.title), flt) or str.contains(str.to_lower(t.id), flt) or str.contains(str.to_lower(t.category), flt)
-      if matches
+    let single_doc = topic_count[0] == 1
+    for i in 0..topic_count[0]
+      let t = topic_map[i]
+      let headings = extract_html_headings(t.html)
+      let topic_matches = len(flt) == 0 or str.contains(str.to_lower(t.title), flt) or str.contains(str.to_lower(t.id), flt) or str.contains(str.to_lower(t.category), flt)
+      let any_heading_matches = false
+      if not topic_matches and len(flt) > 0
+        for h in headings
+          if str.contains(str.to_lower(h.title), flt)
+            any_heading_matches = true
+          end
+        end
+      end
+      if topic_matches or any_heading_matches
         let parent_id = 0
-        if len(t.category) > 0
+        if not single_doc and len(t.category) > 0
           if t.category in cat_nodes
             parent_id = cat_nodes[t.category]
           else
@@ -470,27 +762,41 @@ def main() -> int
           nid = tree.add_node(t.title)
         end
         node_to_topic[nid] = i
+        node_to_anchor[nid] = ""
+        for h in headings
+          if len(flt) == 0 or topic_matches or str.contains(str.to_lower(h.title), flt)
+            let hnid = tree.add_node(h.title, parent: nid)
+            node_to_topic[hnid] = i
+            node_to_anchor[hnid] = h.id
+          end
+        end
+        if single_doc or (len(flt) > 0 and any_heading_matches)
+          tree.expand(nid, true)
+        end
       end
+      headings.free()
     end
+    cat_nodes.free()
   end
 
   let push_history = fn(target: str) -> void
     # Drop forward history after current position
-    while history.len() > hist_pos[0] + 1
-      let _dropped = history.pop()
+    if hist_len[0] > hist_pos[0] + 1
+      hist_len[0] = hist_pos[0] + 1
     end
-    if history.len() == 0 or history[history.len() - 1] != target
-      history.push(target)
-      hist_pos[0] = history.len() - 1
+    if hist_len[0] == 0 or hist_map[hist_len[0] - 1] != target
+      hist_map[hist_len[0]] = target
+      hist_pos[0] = hist_len[0]
+      hist_len[0] = hist_len[0] + 1
     end
     update_nav_buttons()
   end
 
   let show_topic_index = fn(idx: int, record_hist: bool, anchor: str) -> void
-    if idx < 0 or idx >= topics.len()
+    if idx < 0 or idx >= topic_count[0]
       return
     end
-    let t = topics[idx]
+    let t = topic_map[idx]
     cur_topic_idx[0] = idx
     cur_file_path[0] = t.file_path
     if len(t.file_path) > 0
@@ -499,7 +805,9 @@ def main() -> int
         hv.set_base_dir(d)
       end
       if path.has_ext(t.file_path, ".html", ignore_case: true) or path.has_ext(t.file_path, ".htm", ignore_case: true)
-        let _ok = hv.set_file(t.file_path)
+        if not hv.set_file(t.file_path)
+          hv.set_html(t.html)
+        end
       else
         hv.set_html(t.html)
       end
@@ -530,16 +838,69 @@ def main() -> int
       update_status(f"File not found: {fp}")
       return false
     end
+    if is_zip_file(fp)
+      let scanned = scan_zip_topics(fp)
+      if scanned.len() > 0
+        active_dir[0] = fp
+        using_builtins[0] = false
+        for i in 0..scanned.len()
+          topic_map[i] = scanned[i]
+        end
+        topic_count[0] = scanned.len()
+        scanned.free()
+        rebuild_tree(filter_in.text())
+        show_topic_index(0, record_hist, anchor)
+        return true
+      else
+        scanned.free()
+        update_status(f"No help files found in archive: {path.basename(fp)}")
+        return false
+      end
+    end
+    let parent_d = path.dirname(fp)
+    # If this file belongs to a help.index folder we haven't loaded yet, load the full book
+    if len(parent_d) > 0 and path.is_file(path.join(parent_d, "help.index")) and active_dir[0] != parent_d
+      let scanned = scan_dir_topics(parent_d)
+      if scanned.len() > 0
+        active_dir[0] = parent_d
+        using_builtins[0] = false
+        for i in 0..scanned.len()
+          topic_map[i] = scanned[i]
+        end
+        topic_count[0] = scanned.len()
+        scanned.free()
+        rebuild_tree(filter_in.text())
+      else
+        scanned.free()
+      end
+    end
+    # Replace the built-in placeholder guide when opening a real file
+    if using_builtins[0]
+      using_builtins[0] = false
+      topic_count[0] = 0
+      if len(parent_d) > 0
+        active_dir[0] = parent_d
+      end
+    end
     let found = -1
-    for i in 0..topics.len()
-      if topics[i].file_path == fp
+    let fp_low = str.to_lower(str.replace(fp, "\\", "/"))
+    for i in 0..topic_count[0]
+      let tp_low = str.to_lower(str.replace(topic_map[i].file_path, "\\", "/"))
+      if tp_low == fp_low
         found = i
       end
     end
     if found < 0
       let html = load_file_as_html(fp)
-      topics.push(Topic(str.to_lower(path.stem(fp)), path.basename(fp), "Opened", fp, html))
-      found = topics.len() - 1
+      let ftitle = extract_html_title(html, path.basename(fp))
+      let idx = topic_count[0]
+      let cat = ""
+      if idx > 0
+        cat = "Opened"
+      end
+      topic_map[idx] = Topic(str.to_lower(path.stem(fp)), ftitle, cat, fp, html)
+      topic_count[0] = idx + 1
+      found = idx
       rebuild_tree(filter_in.text())
     end
     show_topic_index(found, record_hist, anchor)
@@ -548,13 +909,15 @@ def main() -> int
 
   let find_topic_by_name = fn(name: str) -> int
     let low = str.to_lower(str.trim(name))
-    for i in 0..topics.len()
-      if str.to_lower(topics[i].id) == low or str.to_lower(topics[i].title) == low
+    for i in 0..topic_count[0]
+      let t = topic_map[i]
+      if str.to_lower(t.id) == low or str.to_lower(t.title) == low
         return i
       end
     end
-    for i in 0..topics.len()
-      if str.contains(str.to_lower(topics[i].id), low) or str.contains(str.to_lower(topics[i].title), low)
+    for i in 0..topic_count[0]
+      let t = topic_map[i]
+      if str.contains(str.to_lower(t.id), low) or str.contains(str.to_lower(t.title), low)
         return i
       end
     end
@@ -589,8 +952,8 @@ def main() -> int
     parts.push(f"<h1>Search Results for <code>{html_escape(q)}</code></h1>")
     let total_topics = 0
     parts.push("<ul>")
-    for i in 0..topics.len()
-      let t = topics[i]
+    for i in 0..topic_count[0]
+      let t = topic_map[i]
       let hay = str.to_lower(t.title + " " + t.html)
       let c = str.count(hay, ql)
       if c > 0
@@ -657,27 +1020,32 @@ def main() -> int
         resolved = path.join(active_dir[0], fpart)
       end
     end
-    let _ok = open_file_path(resolved, record_hist, anc)
+    if not open_file_path(resolved, record_hist, anc)
+      let fallback_idx = find_topic_by_name(path.stem(fpart))
+      if fallback_idx >= 0
+        show_topic_index(fallback_idx, record_hist, anc)
+      end
+    end
   end
 
   let go_back = fn() -> void
     if hist_pos[0] > 0
       hist_pos[0] = hist_pos[0] - 1
-      navigate_target(history[hist_pos[0]], false)
+      navigate_target(hist_map[hist_pos[0]], false)
       update_nav_buttons()
     end
   end
 
   let go_forward = fn() -> void
-    if hist_pos[0] >= 0 and hist_pos[0] + 1 < history.len()
+    if hist_pos[0] >= 0 and hist_pos[0] + 1 < hist_len[0]
       hist_pos[0] = hist_pos[0] + 1
-      navigate_target(history[hist_pos[0]], false)
+      navigate_target(hist_map[hist_pos[0]], false)
       update_nav_buttons()
     end
   end
 
   let go_home = fn() -> void
-    if topics.len() > 0
+    if topic_count[0] > 0
       show_topic_index(0, true, "")
     end
   end
@@ -694,7 +1062,7 @@ def main() -> int
   end
 
   let do_open_file = fn() -> void
-    let fp = win.open_file(title: "Open Help File", filter_desc: "Help Files (*.html;*.htm;*.md;*.txt)", filter_pat: "*.html;*.htm;*.md;*.txt")
+    let fp = win.open_file(title: "Open Help File or Archive", filter_desc: "Help Files (*.html;*.htm;*.md;*.txt;*.zip;*.mhelp)", filter_pat: "*.html;*.htm;*.md;*.txt;*.zip;*.mhelp")
     if len(fp) > 0
       let _ok = open_file_path(fp, true, "")
     end
@@ -706,12 +1074,11 @@ def main() -> int
       let scanned = scan_dir_topics(dir)
       if scanned.len() > 0
         active_dir[0] = dir
-        while len(topics) > 0
-          let _dropped_topic = topics.pop()
+        using_builtins[0] = false
+        for i in 0..scanned.len()
+          topic_map[i] = scanned[i]
         end
-        for t in scanned
-          topics.push(t)
-        end
+        topic_count[0] = scanned.len()
         rebuild_tree(filter_in.text())
         show_topic_index(0, true, "")
       else
@@ -774,7 +1141,14 @@ def main() -> int
   win.on_change(tree.widget(), fn() -> void
     let nid = tree.selected()
     if nid in node_to_topic
-      show_topic_index(node_to_topic[nid], true, "")
+      let tidx = node_to_topic[nid]
+      let anc = get(node_to_anchor, nid, "")
+      if tidx == cur_topic_idx[0] and len(anc) > 0
+        let _sc = hv.scroll_to_id(anc)
+        update_status(f"Jumped to #{anc}")
+      else
+        show_topic_index(tidx, true, anc)
+      end
     end
   end)
   win.on_click(hv.widget(), fn() -> void
@@ -793,6 +1167,18 @@ def main() -> int
   let file_menu = win.add_menu("File")
   let _m_open = win.add_menu_item(file_menu, "Open File...", do_open_file, shortcut: "Ctrl+O")
   let _m_dir = win.add_menu_item(file_menu, "Open Folder...", do_open_folder, shortcut: "Ctrl+Shift+O")
+  let _m_builtin = win.add_menu_item(file_menu, "Built-in Viewer Guide", fn() -> void
+    let bs = builtin_topics()
+    active_dir[0] = ""
+    using_builtins[0] = true
+    for i in 0..bs.len()
+      topic_map[i] = bs[i]
+    end
+    topic_count[0] = bs.len()
+    bs.free()
+    rebuild_tree(filter_in.text())
+    show_topic_index(0, true, "")
+  end)
   win.add_menu_separator(file_menu)
   let _m_exit = win.add_menu_item(file_menu, "Exit", fn() -> void
     win.close()
@@ -868,14 +1254,18 @@ def main() -> int
   end
 
   if is_headless
-    print(f"help_viewer: topics={topics.len()} title={hv.title()} zoom={hv.zoom()} matches={hv.find_match_count()} hist={history.len()} dark={dark_mode[0]}")
-    topics.free()
-    history.free()
+    print(f"help_viewer: topics={topic_count[0]} title={hv.title()} zoom={hv.zoom()} matches={hv.find_match_count()} hist={hist_len[0]} dark={dark_mode[0]}")
+    topic_map.free()
+    hist_map.free()
+    node_to_topic.free()
+    node_to_anchor.free()
     return 0
   end
 
   win.run()
-  topics.free()
-  history.free()
+  topic_map.free()
+  hist_map.free()
+  node_to_topic.free()
+  node_to_anchor.free()
   return 0
 end

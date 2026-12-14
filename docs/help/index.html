@@ -1,0 +1,32 @@
+<title>mylang Help — Overview &amp; Index</title>
+<h1>mylang Language &amp; Library Help (v0.76.0)</h1>
+<p><b>mylang</b> is an ahead-of-time compiled programming language with Python-like expressions, <code>end</code>-delimited blocks (no indentation sensitivity and no colons on control headers), local type inference, deterministic memory management, zero-overhead C FFI, and a native Win32 GUI toolkit.</p>
+
+<div class="callout">
+  <b>Quick Navigation:</b> Use the sidebar topic tree (and expand any topic for its section headings), press <code>Ctrl+F</code> to search the current page, or press <code>Ctrl+Shift+F</code> (<b>All Topics</b>) to search the entire mylang Help Book.
+</div>
+
+<h2 id="getting-started">Getting Started</h2>
+<ul>
+  <li><a href="topic:cli"><b>Compiler CLI &amp; Toolchain</b></a> — <code>mylangc build</code>, <code>--gui</code>, <code>run</code>, <code>check</code>, <code>ir</code>, and environment variables.</li>
+</ul>
+
+<h2 id="core-language">Core Language</h2>
+<ul>
+  <li><a href="topic:syntax"><b>Syntax, Keywords &amp; Imports</b></a> — comments, literals, f-strings, <code>const</code>, imports, and operator precedence.</li>
+  <li><a href="topic:types"><b>Type System &amp; Inference</b></a> — primitives, collections, structs, enums, annotations, and LLVM lowerings.</li>
+  <li><a href="topic:collections"><b>Arrays, Strings &amp; Dicts</b></a> — indexing, slicing, splicing, f-strings, and hash maps.</li>
+  <li><a href="topic:control_flow"><b>Control Flow &amp; defer</b></a> — <code>if</code>/<code>elif</code>/<code>else</code>, <code>while</code>, <code>for</code>, <code>break</code>/<code>continue</code>, and LIFO <code>defer</code>.</li>
+  <li><a href="topic:structs_enums"><b>Structs, Enums &amp; match</b></a> — records, methods, tagged unions, and exhaustive pattern matching.</li>
+  <li><a href="topic:functions_builtins"><b>Functions &amp; Builtins</b></a> — <code>main</code>, callbacks, and core built-in functions.</li>
+</ul>
+
+<h2 id="systems-and-libraries">Systems, Libraries &amp; GUI</h2>
+<ul>
+  <li><a href="topic:memory_ffi"><b>Memory, Arenas &amp; FFI</b></a> — <code>.free()</code>, <code>lib.mem</code> bump arenas, <code>extern def</code>, <code>dlopen</code>/<code>dlsym</code>, and pointer ops.</li>
+  <li><a href="topic:stdlib"><b>Standard Library (28 Modules)</b></a> — complete index of <code>import lib.*</code> modules.</li>
+  <li><a href="topic:gui"><b>Native GUI, Canvas &amp; HTML Lite</b></a> — Win32 widgets, 2D Canvas (v0.76.0), and <code>HtmlView</code> (v0.75.0).</li>
+  <li><a href="topic:examples"><b>Curated Examples &amp; Docs</b></a> — runnable examples in <code>examples/</code> and companion specifications.</li>
+</ul>
+
+<p>Next: <a href="topic:cli">Compiler CLI &amp; Toolchain &rarr;</a></p>

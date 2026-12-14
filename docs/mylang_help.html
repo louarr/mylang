@@ -1,0 +1,304 @@
+<title>mylang Comprehensive Help Reference (v0.76.0)</title>
+
+<h1 id="top">mylang Comprehensive Help Reference</h1>
+<p><b>mylang</b> (v0.76.0) is a fast, ahead-of-time compiled programming language with Python-like expressions, <code>end</code>-delimited blocks (no indentation sensitivity and no colons on control headers), local type inference, deterministic memory management, zero-overhead C FFI, and a native Win32 GUI toolkit.</p>
+
+<div class="callout">
+  <b>Contents:</b>
+  <a href="#cli">1. Compiler CLI</a> |
+  <a href="#syntax">2. Syntax &amp; Keywords</a> |
+  <a href="#types">3. Types</a> |
+  <a href="#collections">4. Arrays, Strings &amp; Dicts</a> |
+  <a href="#control">5. Control Flow &amp; defer</a> |
+  <a href="#structs">6. Structs, Enums &amp; match</a> |
+  <a href="#functions">7. Functions &amp; Builtins</a> |
+  <a href="#memory">8. Memory &amp; Arenas</a> |
+  <a href="#ffi">9. Native FFI</a> |
+  <a href="#stdlib">10. Standard Library (28 Modules)</a> |
+  <a href="#gui">11. Native GUI, Canvas &amp; HTML Lite</a> |
+  <a href="#examples">12. Examples &amp; Docs</a>
+</div>
+
+<h2 id="cli">1. Compiler CLI &amp; Toolchain</h2>
+<p>The C++20 compiler (<code>mylangc</code>) compiles <code>.myl</code> source files and their import graphs through LLVM IR and links native executables with <code>clang -O2</code>.</p>
+
+<table border="1" width="100%">
+  <tr><th>Command</th><th>Purpose</th></tr>
+  <tr><td><code>mylangc build &lt;file.myl&gt; -o &lt;out.exe&gt;</code></td><td>Compile and link a console native executable</td></tr>
+  <tr><td><code>mylangc build --gui &lt;file.myl&gt; -o &lt;out.exe&gt;</code></td><td>Compile and link a Windows GUI subsystem executable (no console window)</td></tr>
+  <tr><td><code>mylangc build &lt;file.myl&gt; -o &lt;out.exe&gt; --emit-ir &lt;out.ll&gt;</code></td><td>Build executable and also save the generated LLVM IR</td></tr>
+  <tr><td><code>mylangc ir &lt;file.myl&gt; [-o &lt;out.ll&gt;]</code></td><td>Emit LLVM IR only</td></tr>
+  <tr><td><code>mylangc run &lt;file.myl&gt;</code></td><td>Compile to a temporary executable, run it, and return its exit code</td></tr>
+  <tr><td><code>mylangc check &lt;file.myl&gt;</code></td><td>Parse, resolve imports, and typecheck only (prints <code>ok</code>)</td></tr>
+</table>
+
+<p><b>Environment Variables:</b> <code>MYLANG_CLANG</code> overrides the <code>clang</code> binary path; <code>MYLANG_LDFLAGS</code> appends extra linker flags after <code>link</code> directives.</p>
+<p><a href="#top">Back to top</a></p>
+
+<h2 id="syntax">2. Lexical Structure, Keywords &amp; Imports</h2>
+<ul>
+  <li><b>Comments:</b> <code>#</code> starts a line comment to end of line.</li>
+  <li><b>Statements:</b> Newlines separate statements; indentation width is ignored; blocks close with <code>end</code>.</li>
+  <li><b>Keywords:</b> <code>def</code>, <code>end</code>, <code>if</code>, <code>elif</code>, <code>else</code>, <code>while</code>, <code>for</code>, <code>in</code>, <code>return</code>, <code>let</code>, <code>const</code>, <code>struct</code>, <code>enum</code>, <code>match</code>, <code>case</code>, <code>import</code>, <code>link</code>, <code>extern</code>, <code>dyn</code>, <code>defer</code>, <code>true</code>, <code>false</code>, <code>and</code>, <code>or</code>, <code>not</code>, <code>break</code>, <code>continue</code>, <code>pass</code>.</li>
+  <li><b>Literals:</b> Integers (<code>42</code>, <code>1_000_000</code>, <code>0xFF</code>, <code>0b1010</code>), floats (<code>3.14</code> — digits required on both sides of <code>.</code>), strings (<code>"hello\n"</code>, <code>'x'</code>), interpolated f-strings (<code>f"x={x + 1}"</code>, use <code>{{</code>/<code>}}</code> for literal braces), booleans (<code>true</code>/<code>false</code>).</li>
+  <li><b>Constants:</b> Top-level <code>const NAME = expr</code> (or <code>const MASK: u8 = 0x0F</code>) declares compile-time constants.</li>
+</ul>
+
+<h3 id="imports">Imports</h3>
+<pre>import lib.str            # qualified import -> str.trim(...), str.split(...)
+import lib.gui            # resolves from global lib/ directory
+import helpers            # flat merge of helpers.myl in current directory
+import "sub/utils.myl"    # relative path import</pre>
+
+<h3 id="precedence">Operator Precedence (High to Low)</h3>
+<ol>
+  <li>Primary &amp; Postfix: literals, <code>(...)</code>, <code>[...]</code>, <code>{...}</code>, calls <code>f(...)</code>, index/slice <code>a[i]</code> / <code>a[lo..hi]</code>, field <code>a.x</code></li>
+  <li>Unary: <code>-x</code>, <code>~x</code>, <code>not x</code></li>
+  <li>Multiplicative &amp; Additive: <code>* / %</code>, then <code>+ -</code> (also string/array concat)</li>
+  <li>Bitwise: <code>&lt;&lt; &gt;&gt;</code>, then <code>&amp;</code>, then <code>^</code>, then <code>|</code></li>
+  <li>Comparisons &amp; Logic: <code>== != &lt; &gt; &lt;= &gt;=</code>, then <code>and</code>, then <code>or</code></li>
+</ol>
+<p><a href="#top">Back to top</a></p>
+
+<h2 id="types">3. Type System</h2>
+<p>Local bindings, struct fields, and function signatures support type inference with optional annotations (<code>let x: int = 1</code>, <code>def f(a: str) -&gt; bool</code>).</p>
+
+<table border="1" width="100%">
+  <tr><th>Type</th><th>Description</th><th>LLVM Lowering</th></tr>
+  <tr><td><code>int</code></td><td>32-bit signed integer (default integer literal type)</td><td><code>i32</code></td></tr>
+  <tr><td><code>i64</code></td><td>64-bit signed integer (<code>i64(x)</code> conversion)</td><td><code>i64</code></td></tr>
+  <tr><td><code>u8</code></td><td>8-bit unsigned byte (<code>u8(x)</code>, packed in <code>[u8]</code>)</td><td><code>i8</code></td></tr>
+  <tr><td><code>usize</code></td><td>Unsigned pointer-width size (<code>size_t</code>, <code>sizeof</code>)</td><td><code>i64</code></td></tr>
+  <tr><td><code>float</code></td><td>IEEE-754 64-bit floating-point</td><td><code>double</code></td></tr>
+  <tr><td><code>bool</code></td><td>Boolean (<code>true</code> / <code>false</code>)</td><td><code>i1</code></td></tr>
+  <tr><td><code>str</code></td><td>Null-terminated UTF-8 string</td><td><code>ptr</code></td></tr>
+  <tr><td><code>ptr</code></td><td>Opaque native pointer (FFI handles, raw buffers)</td><td><code>ptr</code></td></tr>
+  <tr><td><code>[T]</code></td><td>Homogeneous heap-allocated dynamic array</td><td><code>{ i32, i32, ptr }</code></td></tr>
+  <tr><td><code>{K: V}</code></td><td>Open-addressing hash map (reference semantics)</td><td><code>ptr</code></td></tr>
+  <tr><td><code>Struct</code> / <code>Enum</code></td><td>User-defined record or tagged union</td><td>struct / tagged union</td></tr>
+  <tr><td><code>void</code></td><td>No return value</td><td><code>void</code></td></tr>
+</table>
+<p><a href="#top">Back to top</a></p>
+
+<h2 id="collections">4. Arrays, Strings &amp; Dictionaries</h2>
+
+<h3>Arrays (<code>[T]</code>)</h3>
+<pre>let xs: [int] = [10, 20, 30]
+defer xs.free()
+xs.push(40)              # append in place (~1.618x growth)
+let last = xs[-1]        # negative indexing -> 40
+let mid = xs[1..3]       # slice -> [20, 30] (supports [..hi], [lo..], [..])
+let joined = xs + [50]   # concatenation
+let popped = xs.pop()    # remove &amp; return last element
+splice_mut(xs, 1, 2, [99, 100])</pre>
+
+<h3>Strings (<code>str</code>)</h3>
+<pre>let s = "hello mylang"
+let n = len(s)           # byte length
+let b = s[0]             # byte at index as u8 (supports negative indices)
+let sub = s[6..12]       # byte-indexed substring slice -> "mylang"
+let msg = f"len={n}"     # f-string interpolation
+let raw = str_bytes(s)   # str -&gt; [u8]
+let back = bytes_to_str(raw)</pre>
+
+<h3>Dictionaries (<code>{K: V}</code>)</h3>
+<pre>let ages: {str: int} = {"alice": 30, "bob": 25}
+defer ages.free()
+ages["carol"] = 28
+let v = get(ages, "dan", 0)   # safe lookup with default
+if has(ages, "bob")
+  del(ages, "bob")
+end
+for k in ages
+  print(f"{k}: {ages[k]}")
+end</pre>
+<p>Hashable key types: <code>str</code>, <code>int</code>, <code>u8</code>, <code>usize</code>, <code>bool</code>, <code>ptr</code>, and unit enums. Also available: <code>len(d)</code>, <code>keys(d)</code>, <code>values(d)</code>.</p>
+<p><a href="#top">Back to top</a></p>
+
+<h2 id="control">5. Control Flow &amp; <code>defer</code></h2>
+<pre>if x &gt; 10
+  print("big")
+elif x &gt; 0
+  print("positive")
+else
+  print("non-positive")
+end
+
+for i in 0..10           # exclusive upper bound (0..9)
+  if i == 5
+    break
+  end
+end
+
+for item in items        # iterate array elements or dict keys
+  if item == ""
+    continue
+  end
+  print(item)
+end
+
+while running
+  step()
+end</pre>
+
+<div class="callout">
+  <b><code>defer</code> cleanup:</b> <code>defer stmt</code> registers a cleanup statement (such as <code>defer buf.free()</code> or <code>defer mem.arena_pop()</code>) that executes in LIFO order when the enclosing function returns, including on early <code>return</code>.
+</div>
+<p><a href="#top">Back to top</a></p>
+
+<h2 id="structs">6. Structs, Enums, Methods &amp; <code>match</code></h2>
+<pre>struct Point
+  x: float
+  y: float
+end
+
+def Point.dist_sq(self) -&gt; float
+  return self.x * self.x + self.y * self.y
+end
+
+enum ParseResult
+  Ok(int)
+  Err(str)
+end
+
+def show(r: ParseResult) -&gt; void
+  match r
+    case ParseResult.Ok(n):
+      print(f"value = {n}")
+    case ParseResult.Err(msg):
+      print(f"error = {msg}")
+  end
+end</pre>
+<ul>
+  <li>Structs are constructed positionally: <code>Point(3.0, 4.0)</code>. Nested and indexed field writes work directly (<code>pts[i].x = 1.0</code>).</li>
+  <li><code>match</code> works on enums, <code>int</code>, <code>u8</code>, <code>bool</code>, and <code>str</code>, and verifies exhaustiveness on enums (use <code>case _:</code> as a wildcard).</li>
+</ul>
+<p><a href="#top">Back to top</a></p>
+
+<h2 id="functions">7. Functions &amp; Core Builtins</h2>
+<p>Every executable requires <code>def main() -&gt; int</code> (taking no parameters and returning the process exit code). Anonymous function expressions (<code>fn(x: int) -&gt; int ... end</code>) are supported for callbacks (such as GUI event handlers).</p>
+
+<table border="1" width="100%">
+  <tr><th>Builtin</th><th>Behavior</th></tr>
+  <tr><td><code>print(x)</code></td><td>Print <code>int</code>, <code>i64</code>, <code>u8</code>, <code>usize</code>, <code>float</code>, <code>bool</code>, or <code>str</code> with newline</td></tr>
+  <tr><td><code>len(x)</code> / <code>cap(a)</code></td><td>Length of array, string, or dictionary; allocated capacity of array</td></tr>
+  <tr><td><code>assert(cond)</code></td><td>Abort with exit code 1 if <code>cond</code> is false</td></tr>
+  <tr><td><code>str(x)</code></td><td>Convert scalar value to string</td></tr>
+  <tr><td><code>int(x)</code> / <code>i64(x)</code> / <code>u8(x)</code> / <code>float(x)</code></td><td>Convert or parse numeric values</td></tr>
+</table>
+<p><a href="#top">Back to top</a></p>
+
+<h2 id="memory">8. Deterministic Memory Management</h2>
+<p>mylang has no garbage collector. All runtime allocations (arrays, dictionaries, string concatenations, f-strings) route through the runtime allocator (<code>mylang_mem.c</code>).</p>
+<ul>
+  <li><b>Explicit Free:</b> Call <code>xs.free()</code> on arrays and dictionaries (idiomatically paired with <code>defer xs.free()</code>).</li>
+  <li><b>Scoped Bump Arenas (<code>import lib.mem</code>):</b> Push an arena for temporary string/collection work and release everything in O(1) on exit:
+    <pre>import lib.mem
+mem.arena_push()
+defer mem.arena_pop()
+let keep = mem.persist_str(temp_str)   # promote outside arena</pre>
+  </li>
+  <li><b>Leak Diagnostics:</b> Inspect <code>mem.live_allocs()</code> and <code>mem.live_bytes()</code> in tests or headless runs.</li>
+</ul>
+<p><a href="#top">Back to top</a></p>
+
+<h2 id="ffi">9. Native FFI &amp; Dynamic Libraries</h2>
+<p>Call C libraries directly at link time or load DLLs/shared objects dynamically at runtime.</p>
+<pre>link "-luser32" if windows
+link "-lm" if unix
+
+extern def puts(s: str) -&gt; int
+extern def c_malloc as "malloc"(n: usize) -&gt; ptr
+extern def c_sprintf as "sprintf"(buf: ptr, fmt: str, ...) -&gt; int
+extern dyn def DynAdd(a: int, b: int) -&gt; int</pre>
+
+<table border="1" width="100%">
+  <tr><th>Category</th><th>Builtins</th></tr>
+  <tr><td>Dynamic Loading</td><td><code>dlopen(path)</code>, <code>dlsym(lib, name)</code>, <code>dlclose(lib)</code>, <code>dlerror()</code>, <code>null()</code>, <code>is_null(p)</code></td></tr>
+  <tr><td>Pointer Math &amp; Casts</td><td><code>ptr_add(p, off)</code>, <code>ptr_diff(a, b)</code>, <code>ptr_to_usize(p)</code>, <code>usize_to_ptr(n)</code>, <code>ptr_to_str(p)</code>, <code>str_to_ptr(s)</code></td></tr>
+  <tr><td>Typed Memory Access</td><td><code>load_u8/store_u8</code>, <code>load_u16/store_u16</code>, <code>load_i16/store_i16</code>, <code>load_i32/store_i32</code>, <code>load_i64/store_i64</code>, <code>load_f32/store_f32</code>, <code>load_f64/store_f64</code>, <code>load_usize/store_usize</code>, <code>load_ptr/store_ptr</code></td></tr>
+  <tr><td>Layout &amp; Callbacks</td><td><code>sizeof(T)</code>, <code>alignof(T)</code>, <code>offsetof(Struct, field)</code>, <code>addr_of(x)</code>, <code>fn_ptr(f)</code>, <code>array_ptr(a)</code>, <code>bytes_from_ptr(p, n)</code></td></tr>
+</table>
+<p><a href="#top">Back to top</a></p>
+
+<h2 id="stdlib">10. Standard Library Reference (<code>import lib.*</code>)</h2>
+<p>All 28 modules in <code>lib/</code> resolve globally from any working directory.</p>
+
+<table border="1" width="100%">
+  <tr><th>Module</th><th>Purpose &amp; Key Highlights</th></tr>
+  <tr><td><code>lib.args</code></td><td>CLI parser: <code>new_parser</code>, <code>.positional</code>, <code>.option</code>, <code>.flag</code>, <code>.version</code>, <code>.parse_os_or_exit</code></td></tr>
+  <tr><td><code>lib.str</code></td><td>String utilities: <code>trim</code>, <code>split</code>, <code>lines</code>, <code>join</code>, <code>replace</code>, <code>starts_with</code>, <code>contains</code>, <code>find_from</code>, <code>to_lower</code>, <code>parse_i64</code>, <code>parse_float</code></td></tr>
+  <tr><td><code>lib.fs</code></td><td>File I/O: <code>read_text_or</code>, <code>try_read_text</code>, <code>try_read_u8</code>, <code>write_text</code>, <code>exists</code>, <code>try_open</code></td></tr>
+  <tr><td><code>lib.path</code></td><td>Path ops: <code>join</code>, <code>dirname</code>, <code>basename</code>, <code>stem</code>, <code>has_ext</code>, <code>is_file</code>, <code>is_dir</code>, <code>is_abs</code>, <code>list_dir</code></td></tr>
+  <tr><td><code>lib.os</code></td><td>OS &amp; environment: <code>args()</code>, <code>env(name)</code>, <code>cwd()</code>, <code>clock_ms()</code></td></tr>
+  <tr><td><code>lib.sys</code></td><td>Compiler &amp; host metadata: <code>version()</code>, platform helpers</td></tr>
+  <tr><td><code>lib.mem</code></td><td>Bump arenas &amp; leak tracking: <code>arena_push</code>, <code>arena_pop</code>, <code>arena_reset</code>, <code>persist_str</code>, <code>live_allocs</code>, <code>live_bytes</code></td></tr>
+  <tr><td><code>lib.math</code></td><td>Math functions &amp; constants (trig, sqrt, pow, clamp, min/max, rounding)</td></tr>
+  <tr><td><code>lib.time</code></td><td>Timestamps, monotonic clocks, sleep, and date/time formatting</td></tr>
+  <tr><td><code>lib.json</code></td><td>JSON parser and serializer: <code>parse</code>, <code>stringify</code>, <code>stringify_pretty</code></td></tr>
+  <tr><td><code>lib.csv</code></td><td>CSV reading and writing with quoting support</td></tr>
+  <tr><td><code>lib.toml</code></td><td>TOML configuration file parsing</td></tr>
+  <tr><td><code>lib.regex</code></td><td>Regular expression matching, searching, and replacement</td></tr>
+  <tr><td><code>lib.soup</code></td><td>HTML/XML parsing and querying</td></tr>
+  <tr><td><code>lib.http</code></td><td>HTTP client requests and response handling</td></tr>
+  <tr><td><code>lib.crypto</code></td><td>Hashing and cryptographic utilities (SHA-256, HMAC, hex/base64)</td></tr>
+  <tr><td><code>lib.zip</code></td><td>ZIP archive reading and writing</td></tr>
+  <tr><td><code>lib.process</code></td><td>Spawning subprocesses, capturing stdout/stderr, exit codes</td></tr>
+  <tr><td><code>lib.thread</code></td><td>Multithreading, mutexes, and concurrent task primitives</td></tr>
+  <tr><td><code>lib.iter</code></td><td>Functional iteration helpers (map, filter, reduce, ranges)</td></tr>
+  <tr><td><code>lib.result</code></td><td>Generic <code>Result</code> / error-handling helpers</td></tr>
+  <tr><td><code>lib.log</code></td><td>Structured leveled logging (info, warn, error, debug)</td></tr>
+  <tr><td><code>lib.test</code></td><td>Unit test assertions and test runner helpers</td></tr>
+  <tr><td><code>lib.gui</code></td><td>Native Win32 desktop UI toolkit (windows, layouts, menus, Canvas, HtmlView)</td></tr>
+  <tr><td><code>lib.plot</code></td><td>2D charting and data plotting built on <code>lib.gui</code></td></tr>
+  <tr><td><code>lib.ffi</code></td><td>Higher-level FFI wrappers and pointer helpers</td></tr>
+  <tr><td><code>lib.c_rt</code></td><td>C runtime FFI bindings (<code>malloc</code>, <code>free</code>, <code>puts</code>, etc.)</td></tr>
+  <tr><td><code>lib.user32</code></td><td>Direct Win32 <code>user32.dll</code> FFI declarations</td></tr>
+</table>
+<p><a href="#top">Back to top</a></p>
+
+<h2 id="gui">11. Native Win32 GUI (<code>lib.gui</code>)</h2>
+<p><code>lib.gui</code> provides a zero-dependency native Win32 desktop UI framework with automatic layout containers, dark mode, menus, dialogs, drag-and-drop, and two rich custom controls: <b>2D Canvas</b> and <b>HTML Lite (<code>HtmlView</code>)</b>.</p>
+
+<ul>
+  <li><b>Layouts &amp; Containers:</b> <code>Window</code>, <code>VBox</code>, <code>HBox</code>, <code>Splitter</code>, <code>TabControl</code>, <code>ScrollArea</code>, <code>GroupBox</code>.</li>
+  <li><b>Controls:</b> <code>Label</code>, <code>Button</code>, <code>Input</code>, <code>TextArea</code>, <code>CheckBox</code>, <code>RadioButton</code>, <code>ComboBox</code>, <code>Slider</code>, <code>ProgressBar</code>, <code>ListView</code>, <code>TreeView</code>, <code>MenuBar</code>, <code>StatusBar</code>, <code>Canvas</code>, <code>HtmlView</code>.</li>
+  <li><b>Dialogs &amp; Events:</b> <code>open_file</code>, <code>save_file</code>, <code>open_folder</code>, <code>msg_box</code>, <code>on_click</code>, <code>on_change</code>, <code>on_submit</code>, <code>on_drop_files</code>, <code>on_timer</code>.</li>
+</ul>
+
+<h3 id="canvas">2D Canvas Control (v0.76.0)</h3>
+<ul>
+  <li><b>Drawing &amp; Style:</b> Lines, rectangles, adaptive rounded rectangles, circles, ellipses, polygons, polylines, filled pie/wedge arcs (<code>draw_arc</code> with <code>fill</code>), and text with <code>align</code> (<code>left</code>/<code>center</code>/<code>right</code>), <code>valign</code> (<code>top</code>/<code>middle</code>/<code>bottom</code>), and custom <code>font</code>.</li>
+  <li><b>Alpha &amp; Clipping:</b> <code>#RRGGBBAA</code> colors and <code>set_alpha(a)</code> (GDI+ antialiased compositing), plus <code>clip_rect(x, y, w, h)</code> / <code>reset_clip()</code> integrated with <code>save()</code> / <code>restore()</code>.</li>
+  <li><b>Viewport &amp; Editing:</b> <code>width()</code>, <code>height()</code>, <code>set_bg(color)</code>, <code>cmd_count()</code>, <code>pop()</code>, <code>truncate(n)</code>, <code>set_zoom_limits</code>, <code>fit_to_content</code>, <code>screen_to_world_x/y</code>, <code>world_to_screen_x/y</code>, and text metrics (<code>measure_text_width/height</code>).</li>
+  <li><b>Input &amp; Export:</b> <code>on_mouse_down</code>, <code>on_canvas_double_click</code>, <code>mouse_button()</code> (<code>1=Left</code>, <code>2=Right</code>, <code>3=Middle</code>), <code>mouse_modifiers()</code> (<code>1=Shift</code>, <code>2=Ctrl</code>, <code>4=Alt</code>), and 2x supersampled <code>save_png(path, scale)</code> / <code>save_bmp(path, scale)</code>.</li>
+</ul>
+
+<h3 id="html-lite">HTML Lite Control — <code>HtmlView</code> (v0.75.0)</h3>
+<ul>
+  <li><b>Loading &amp; CSS:</b> <code>set_html(html)</code>, <code>append_html(frag)</code>, <code>set_file(path)</code> (UTF-16 safe, auto-sets <code>base_dir</code>), <code>set_base_dir(dir)</code>, and persistent theme CSS via <code>set_css(css)</code>.</li>
+  <li><b>Navigation &amp; Scroll:</b> <code>scroll_to(y)</code>, <code>scroll_to_x(x)</code>, <code>scroll_to_bottom()</code>, <code>scroll_to_id(anchor)</code>, <code>last_link()</code>, <code>hovered_link()</code>, <code>title()</code>, <code>plain_text()</code>.</li>
+  <li><b>Search, Zoom &amp; Selection:</b> <code>find(q)</code>, <code>find_next()</code>, <code>find_prev()</code>, <code>find_match_count()</code>, <code>find_active_index()</code>, <code>clear_find()</code>, <code>set_zoom(50..300)</code>, <code>zoom()</code>, <code>select_all()</code>, <code>clear_selection()</code>.</li>
+</ul>
+<p><a href="#top">Back to top</a></p>
+
+<h2 id="examples">12. Curated Examples &amp; Documentation</h2>
+<table border="1" width="100%">
+  <tr><th>File</th><th>Description</th></tr>
+  <tr><td><code>examples/hello.myl</code></td><td>Minimal hello world entry point</td></tr>
+  <tr><td><code>examples/factorial.myl</code></td><td>Recursion and basic control flow</td></tr>
+  <tr><td><code>examples/features.myl</code></td><td>Language tour (arrays, structs, loops, assertions)</td></tr>
+  <tr><td><code>examples/gui_counter.myl</code></td><td>Minimal <code>lib.gui</code> interactive counter app</td></tr>
+  <tr><td><code>examples/gui_showcase.myl</code></td><td>Broad widget and layout gallery</td></tr>
+  <tr><td><code>examples/gui_explorer.myl</code></td><td>Multi-tab GUI explorer including Canvas &amp; HtmlView demos</td></tr>
+  <tr><td><code>examples/help_viewer.myl</code></td><td>Native HTML Lite Help Viewer with navigation, search &amp; CLI flags</td></tr>
+  <tr><td><code>examples/win32_messagebox.myl</code></td><td>Direct Win32 FFI <code>MessageBoxA</code> demo</td></tr>
+  <tr><td><code>examples/win32_hello_window.myl</code></td><td>Low-level Win32 window &amp; message loop via FFI</td></tr>
+</table>
+
+<div class="callout">
+  <b>Related Docs in <code>docs/</code>:</b>
+  Open <a href="LANGUAGE.md">Canonical Language Specification (LANGUAGE.md)</a> or
+  <a href="HELP_VIEWER.md">Help Viewer Authoring &amp; CLI Guide (HELP_VIEWER.md)</a>.
+</div>
+<p><a href="#top">Back to top</a></p>

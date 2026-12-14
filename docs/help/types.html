@@ -1,0 +1,30 @@
+<title>Type System &amp; Inference — mylang Help</title>
+<h1>Type System &amp; Inference</h1>
+<p>Local bindings, struct fields, and function signatures support local type inference with optional annotations (<code>let x: int = 1</code>, <code>def f(a: str) -&gt; bool</code>).</p>
+
+<h2 id="builtin-types">Built-in &amp; Composite Types</h2>
+<table border="1" width="100%">
+  <tr><th>Type</th><th>Description</th><th>LLVM Lowering</th></tr>
+  <tr><td><code>int</code></td><td>32-bit signed integer (default integer literal type)</td><td><code>i32</code></td></tr>
+  <tr><td><code>i64</code></td><td>64-bit signed integer (<code>i64(x)</code> conversion)</td><td><code>i64</code></td></tr>
+  <tr><td><code>u8</code></td><td>8-bit unsigned byte (<code>u8(x)</code>, packed in <code>[u8]</code>)</td><td><code>i8</code></td></tr>
+  <tr><td><code>usize</code></td><td>Unsigned pointer-width size (<code>size_t</code>, <code>sizeof</code>)</td><td><code>i64</code></td></tr>
+  <tr><td><code>float</code></td><td>IEEE-754 64-bit floating-point</td><td><code>double</code></td></tr>
+  <tr><td><code>bool</code></td><td>Boolean (<code>true</code> / <code>false</code>)</td><td><code>i1</code></td></tr>
+  <tr><td><code>str</code></td><td>Null-terminated UTF-8 string</td><td><code>ptr</code></td></tr>
+  <tr><td><code>ptr</code></td><td>Opaque native pointer (FFI handles, raw buffers)</td><td><code>ptr</code></td></tr>
+  <tr><td><code>[T]</code></td><td>Homogeneous heap-allocated dynamic array</td><td><code>{ i32, i32, ptr }</code></td></tr>
+  <tr><td><code>{K: V}</code></td><td>Open-addressing hash map (reference semantics)</td><td><code>ptr</code></td></tr>
+  <tr><td><code>Struct</code> / <code>Enum</code></td><td>User-defined record or tagged union</td><td>struct / tagged union</td></tr>
+  <tr><td><code>void</code></td><td>No return value</td><td><code>void</code></td></tr>
+</table>
+
+<h2 id="inference">Inference Rules</h2>
+<ul>
+  <li>Literals fix concrete types; empty <code>[]</code> defaults to <code>[int]</code> unless annotated.</li>
+  <li><code>int</code> and <code>float</code> may mix in arithmetic (promoted to <code>float</code>); <code>%</code> requires <code>int</code>.</li>
+  <li><code>==</code> / <code>!=</code> on <code>str</code> compares string contents.</li>
+  <li><code>and</code> / <code>or</code> / <code>not</code> require <code>bool</code> and short-circuit.</li>
+</ul>
+
+<p><a href="topic:syntax">&larr; Syntax</a> | <a href="topic:index">Index</a> | <a href="topic:collections">Next: Arrays, Strings &amp; Dicts &rarr;</a></p>

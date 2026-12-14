@@ -1,0 +1,35 @@
+<title>Syntax, Keywords &amp; Imports — mylang Help</title>
+<h1>Syntax, Keywords &amp; Imports</h1>
+
+<h2 id="lexical">Lexical Rules &amp; Comments</h2>
+<ul>
+  <li>UTF-8 source files; ASCII identifiers (<code>[A-Za-z_][A-Za-z0-9_]*</code>).</li>
+  <li><code>#</code> starts a line comment to end of line.</li>
+  <li>Newlines separate statements; indentation width is ignored; blocks close with <code>end</code> (no colons on headers).</li>
+</ul>
+
+<h2 id="keywords">Keywords &amp; Literals</h2>
+<ul>
+  <li><b>Keywords:</b> <code>def</code>, <code>end</code>, <code>if</code>, <code>elif</code>, <code>else</code>, <code>while</code>, <code>for</code>, <code>in</code>, <code>return</code>, <code>let</code>, <code>const</code>, <code>struct</code>, <code>enum</code>, <code>match</code>, <code>case</code>, <code>import</code>, <code>link</code>, <code>extern</code>, <code>dyn</code>, <code>defer</code>, <code>true</code>, <code>false</code>, <code>and</code>, <code>or</code>, <code>not</code>, <code>break</code>, <code>continue</code>, <code>pass</code>.</li>
+  <li><b>Integers:</b> <code>42</code>, <code>1_000_000</code>, <code>0xFF</code>, <code>0b1010</code>.</li>
+  <li><b>Floats:</b> <code>3.14</code>, <code>0.5</code> (digits required on both sides of <code>.</code>).</li>
+  <li><b>Strings &amp; f-strings:</b> <code>"hello\n"</code>, <code>'x'</code>, and <code>f"x={x + 1}"</code> (use <code>{{</code>/<code>}}</code> for literal braces).</li>
+  <li><b>Constants:</b> <code>const WM_DESTROY = 0x0002</code> or <code>const MASK: u8 = 0x0F</code>.</li>
+</ul>
+
+<h2 id="imports">Imports</h2>
+<pre>import lib.str            # qualified import -&gt; str.trim(...), str.split(...)
+import lib.gui            # resolves globally from lib/
+import helpers            # flat merge of helpers.myl in current directory
+import "sub/utils.myl"    # relative path import</pre>
+
+<h2 id="precedence">Operator Precedence (High to Low)</h2>
+<ol>
+  <li>Primary &amp; Postfix: literals, <code>(...)</code>, <code>[...]</code>, <code>{...}</code>, calls <code>f(...)</code>, index/slice <code>a[i]</code> / <code>a[lo..hi]</code>, field <code>a.x</code></li>
+  <li>Unary: <code>-x</code>, <code>~x</code>, <code>not x</code></li>
+  <li><code>* / %</code>, then <code>+ -</code> (also string and array concatenation)</li>
+  <li>Bitwise: <code>&lt;&lt; &gt;&gt;</code>, then <code>&amp;</code>, then <code>^</code>, then <code>|</code></li>
+  <li>Comparisons: <code>== != &lt; &gt; &lt;= &gt;=</code>, then <code>and</code>, then <code>or</code></li>
+</ol>
+
+<p><a href="topic:cli">&larr; Compiler CLI</a> | <a href="topic:index">Index</a> | <a href="topic:types">Next: Type System &rarr;</a></p>

@@ -1,0 +1,35 @@
+<title>Memory, Arenas &amp; FFI — mylang Help</title>
+<h1>Deterministic Memory, Arenas &amp; Native FFI</h1>
+
+<h2 id="memory">Deterministic Memory &amp; Bump Arenas</h2>
+<p>mylang has no garbage collector. All managed allocations route through <code>mylang_mem.c</code>:</p>
+<ul>
+  <li><b>Explicit Free:</b> Call <code>xs.free()</code> on arrays and dictionaries (idiomatically via <code>defer xs.free()</code>).</li>
+  <li><b>Scoped Bump Arenas (<code>import lib.mem</code>):</b>
+    <pre>import lib.mem
+mem.arena_push()
+defer mem.arena_pop()
+let keep = mem.persist_str(temp_str)</pre>
+  </li>
+  <li><b>Leak Diagnostics:</b> Check <code>mem.live_allocs()</code> and <code>mem.live_bytes()</code>.</li>
+</ul>
+
+<h2 id="extern">Link-Time &amp; Dynamic FFI</h2>
+<pre>link "-luser32" if windows
+link "-lm" if unix
+
+extern def puts(s: str) -&gt; int
+extern def c_malloc as "malloc"(n: usize) -&gt; ptr
+extern def c_sprintf as "sprintf"(buf: ptr, fmt: str, ...) -&gt; int
+extern dyn def DynAdd(a: int, b: int) -&gt; int</pre>
+
+<h2 id="ffi-builtins">FFI &amp; Pointer Builtins</h2>
+<table border="1" width="100%">
+  <tr><th>Category</th><th>Builtins</th></tr>
+  <tr><td>Dynamic Loading</td><td><code>dlopen(path)</code>, <code>dlsym(lib, name)</code>, <code>dlclose(lib)</code>, <code>dlerror()</code>, <code>null()</code>, <code>is_null(p)</code></td></tr>
+  <tr><td>Pointer Math &amp; Casts</td><td><code>ptr_add(p, off)</code>, <code>ptr_diff(a, b)</code>, <code>ptr_to_usize(p)</code>, <code>usize_to_ptr(n)</code>, <code>ptr_to_str(p)</code>, <code>str_to_ptr(s)</code></td></tr>
+  <tr><td>Typed Loads / Stores</td><td><code>load_u8/store_u8</code>, <code>load_u16/store_u16</code>, <code>load_i16/store_i16</code>, <code>load_i32/store_i32</code>, <code>load_i64/store_i64</code>, <code>load_f32/store_f32</code>, <code>load_f64/store_f64</code>, <code>load_usize/store_usize</code>, <code>load_ptr/store_ptr</code></td></tr>
+  <tr><td>Layout &amp; Callbacks</td><td><code>sizeof(T)</code>, <code>alignof(T)</code>, <code>offsetof(Struct, field)</code>, <code>addr_of(x)</code>, <code>fn_ptr(f)</code>, <code>array_ptr(a)</code>, <code>bytes_from_ptr(p, n)</code></td></tr>
+</table>
+
+<p><a href="topic:functions_builtins">&larr; Functions &amp; Builtins</a> | <a href="topic:index">Index</a> | <a href="topic:stdlib">Next: Standard Library &rarr;</a></p>

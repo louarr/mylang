@@ -1,0 +1,43 @@
+<title>Structs, Enums &amp; match — mylang Help</title>
+<h1>Structs, Methods, Enums &amp; <code>match</code></h1>
+
+<h2 id="structs">Structs &amp; Methods</h2>
+<pre>struct Point
+  x: float
+  y: float
+end
+
+def Point.dist_sq(self) -&gt; float
+  return self.x * self.x + self.y * self.y
+end
+
+let p = Point(3.0, 4.0)
+p.x = 5.0
+print(p.dist_sq())</pre>
+<p>Struct fields are constructed in declaration order. Nested and indexed field assignments work directly (<code>pts[i].x = 1.0</code>).</p>
+
+<h2 id="enums">Enums &amp; Tagged Unions</h2>
+<pre>enum Color
+  Red
+  Green
+  Blue
+end
+
+enum ParseResult
+  Ok(int)
+  Err(str)
+end</pre>
+<p>Unit-only enums lower to <code>i32</code> and support <code>==</code> / <code>!=</code>. Payload enums lower to compact tagged unions.</p>
+
+<h2 id="match">Exhaustive Pattern Matching (<code>match</code>)</h2>
+<pre>def show(r: ParseResult) -&gt; void
+  match r
+    case ParseResult.Ok(n):
+      print(f"value = {n}")
+    case ParseResult.Err(_):
+      print("parse failed")
+  end
+end</pre>
+<p><code>match</code> works on enums, <code>int</code>, <code>u8</code>, <code>bool</code>, and <code>str</code>. Enum matches are checked for exhaustiveness unless a <code>case _:</code> wildcard arm is included.</p>
+
+<p><a href="topic:control_flow">&larr; Control Flow</a> | <a href="topic:index">Index</a> | <a href="topic:functions_builtins">Next: Functions &amp; Builtins &rarr;</a></p>

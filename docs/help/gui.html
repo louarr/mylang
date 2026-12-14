@@ -1,0 +1,27 @@
+<title>Native GUI, Canvas &amp; HTML Lite — mylang Help</title>
+<h1>Native Win32 GUI (<code>lib.gui</code>)</h1>
+<p><code>lib.gui</code> is a zero-dependency native Win32 desktop UI toolkit with automatic layout containers, dark mode, menus, dialogs, drag-and-drop, 2D Canvas, and HTML Lite.</p>
+
+<h2 id="widgets">Layouts, Controls &amp; Dialogs</h2>
+<ul>
+  <li><b>Containers:</b> <code>Window</code>, <code>VBox</code>, <code>HBox</code>, <code>Splitter</code>, <code>TabControl</code>, <code>ScrollArea</code>, <code>GroupBox</code>.</li>
+  <li><b>Controls:</b> <code>Label</code>, <code>Button</code>, <code>Input</code>, <code>TextArea</code>, <code>CheckBox</code>, <code>RadioButton</code>, <code>ComboBox</code>, <code>Slider</code>, <code>ProgressBar</code>, <code>ListView</code>, <code>TreeView</code>, <code>MenuBar</code>, <code>StatusBar</code>, <code>Canvas</code>, <code>HtmlView</code>.</li>
+  <li><b>Dialogs &amp; Events:</b> <code>open_file</code>, <code>save_file</code>, <code>open_folder</code>, <code>msg_box</code>, <code>on_click</code>, <code>on_change</code>, <code>on_submit</code>, <code>on_drop_files</code>, <code>on_timer</code>.</li>
+</ul>
+
+<h2 id="canvas">2D Canvas Control (v0.76.0)</h2>
+<ul>
+  <li><b>Drawing &amp; Text:</b> Lines, rectangles, adaptive rounded rectangles, circles, ellipses, polygons, polylines, filled pie/wedge arcs (<code>draw_arc</code> with <code>fill</code>), and <code>draw_text</code> with <code>align</code>, <code>valign</code>, and <code>font</code>.</li>
+  <li><b>Alpha &amp; Clipping:</b> <code>#RRGGBBAA</code> colors and <code>set_alpha(a)</code> (GDI+ antialiased compositing), plus <code>clip_rect(x, y, w, h)</code> / <code>reset_clip()</code> integrated with <code>save()</code> / <code>restore()</code>.</li>
+  <li><b>Viewport &amp; Editing:</b> <code>width()</code>, <code>height()</code>, <code>set_bg(color)</code>, <code>cmd_count()</code>, <code>pop()</code>, <code>truncate(n)</code>, <code>set_zoom_limits</code>, <code>fit_to_content</code>, <code>screen_to_world_x/y</code>, <code>world_to_screen_x/y</code>, and <code>measure_text_width/height</code>.</li>
+  <li><b>Input &amp; Export:</b> <code>on_mouse_down</code>, <code>on_canvas_double_click</code>, <code>mouse_button()</code> (<code>1=Left</code>, <code>2=Right</code>, <code>3=Middle</code>), <code>mouse_modifiers()</code> (<code>1=Shift</code>, <code>2=Ctrl</code>, <code>4=Alt</code>), and 2x supersampled <code>save_png(path, scale)</code> / <code>save_bmp(path, scale)</code>.</li>
+</ul>
+
+<h2 id="html-lite">HTML Lite Control — <code>HtmlView</code> (v0.75.0)</h2>
+<ul>
+  <li><b>Loading &amp; CSS:</b> <code>set_html(html)</code>, <code>append_html(frag)</code>, <code>set_file(path)</code> (UTF-16 safe, auto-sets <code>base_dir</code>), <code>set_base_dir(dir)</code>, and persistent <code>set_css(css)</code>.</li>
+  <li><b>Navigation &amp; Scroll:</b> <code>scroll_to(y)</code>, <code>scroll_to_x(x)</code>, <code>scroll_to_bottom()</code>, <code>scroll_to_id(anchor)</code>, <code>last_link()</code>, <code>hovered_link()</code>, <code>title()</code>, <code>plain_text()</code>.</li>
+  <li><b>Search, Zoom &amp; Selection:</b> <code>find(q)</code>, <code>find_next()</code>, <code>find_prev()</code>, <code>find_match_count()</code>, <code>find_active_index()</code>, <code>clear_find()</code>, <code>set_zoom(50..300)</code>, <code>zoom()</code>, <code>select_all()</code>, <code>clear_selection()</code>.</li>
+</ul>
+
+<p><a href="topic:stdlib">&larr; Standard Library</a> | <a href="topic:index">Index</a> | <a href="topic:examples">Next: Curated Examples &rarr;</a></p>

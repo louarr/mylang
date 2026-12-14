@@ -1,0 +1,28 @@
+<title>Compiler CLI &amp; Toolchain — mylang Help</title>
+<h1>Compiler CLI &amp; Toolchain</h1>
+<p>The C++20 compiler (<code>mylangc</code>) compiles <code>.myl</code> source files and their import graphs through LLVM IR and links native executables with <code>clang -O2</code>.</p>
+
+<h2 id="commands">Compiler Subcommands</h2>
+<table border="1" width="100%">
+  <tr><th>Command</th><th>Purpose</th></tr>
+  <tr><td><code>mylangc build &lt;file.myl&gt; -o &lt;out.exe&gt;</code></td><td>Compile and link a console native executable</td></tr>
+  <tr><td><code>mylangc build --gui &lt;file.myl&gt; -o &lt;out.exe&gt;</code></td><td>Compile and link a Windows GUI subsystem executable (no console window)</td></tr>
+  <tr><td><code>mylangc build &lt;file.myl&gt; -o &lt;out.exe&gt; --emit-ir &lt;out.ll&gt;</code></td><td>Build executable and save the generated LLVM IR</td></tr>
+  <tr><td><code>mylangc ir &lt;file.myl&gt; [-o &lt;out.ll&gt;]</code></td><td>Emit LLVM IR only</td></tr>
+  <tr><td><code>mylangc run &lt;file.myl&gt;</code></td><td>Compile to a temp executable, run it, and propagate exit code</td></tr>
+  <tr><td><code>mylangc check &lt;file.myl&gt;</code></td><td>Parse, resolve imports, and typecheck only (prints <code>ok</code>)</td></tr>
+</table>
+
+<h2 id="pipeline">Compilation Pipeline</h2>
+<p><code>lex &rarr; parse &rarr; resolve imports &rarr; monomorphize &rarr; typecheck/infer &rarr; emit LLVM IR &rarr; LLVM verify &rarr; clang -O2 link</code></p>
+
+<h2 id="environment">Environment Variables &amp; Building</h2>
+<ul>
+  <li><code>MYLANG_CLANG</code> — overrides the <code>clang</code> binary used for IR verification and linking.</li>
+  <li><code>MYLANG_LDFLAGS</code> — extra linker flags appended after <code>link "..."</code> entries.</li>
+</ul>
+<pre>cmake -S . -B build-cpp -G Ninja -DCMAKE_CXX_COMPILER=g++
+cmake --build build-cpp
+ctest --test-dir build-cpp --output-on-failure -j4</pre>
+
+<p><a href="topic:index">&larr; Index</a> | <a href="topic:syntax">Next: Syntax, Keywords &amp; Imports &rarr;</a></p>

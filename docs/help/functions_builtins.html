@@ -1,0 +1,29 @@
+<title>Functions &amp; Builtins — mylang Help</title>
+<h1>Functions, Callbacks &amp; Core Builtins</h1>
+
+<h2 id="functions">Defining Functions</h2>
+<pre>def add(a: int, b: int) -&gt; int
+  return a + b
+end
+
+def main() -&gt; int
+  print(add(2, 3))
+  return 0
+end</pre>
+<ul>
+  <li>Every executable defines <code>def main() -&gt; int</code> with no parameters; its return value is the process exit code.</li>
+  <li>Anonymous callbacks (<code>fn(...) -&gt; R ... end</code>) are supported for GUI events and higher-order utilities.</li>
+  <li>Note: arrays <code>[T]</code> are value structs when captured in closures; use dictionaries <code>{K: V}</code> or 1-element boxes <code>[val]</code> for shared mutable state across closures.</li>
+</ul>
+
+<h2 id="builtins">Core Builtins</h2>
+<table border="1" width="100%">
+  <tr><th>Builtin</th><th>Behavior</th></tr>
+  <tr><td><code>print(x)</code></td><td>Print scalar or string followed by a newline</td></tr>
+  <tr><td><code>len(x)</code> / <code>cap(a)</code></td><td>Length of array, string, or dict; capacity of array</td></tr>
+  <tr><td><code>assert(cond)</code></td><td>Abort with exit code 1 if <code>cond</code> is false</td></tr>
+  <tr><td><code>str(x)</code></td><td>Convert value to string</td></tr>
+  <tr><td><code>int(x)</code> / <code>i64(x)</code> / <code>u8(x)</code> / <code>float(x)</code></td><td>Convert or parse numeric types</td></tr>
+</table>
+
+<p><a href="topic:structs_enums">&larr; Structs &amp; Enums</a> | <a href="topic:index">Index</a> | <a href="topic:memory_ffi">Next: Memory &amp; FFI &rarr;</a></p>

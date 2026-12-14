@@ -5,6 +5,7 @@ param(
 )
 
 $ErrorActionPreference = "Continue"
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $raw = & $Compiler run $Source 2>&1
 $code = $LASTEXITCODE
 # Keep stdout-like lines; drop compiler/linker warnings on stderr
@@ -23,7 +24,7 @@ if ($code -ne 0) {
   Write-Host ($raw | Out-String)
   exit 1
 }
-$expectedText = (Get-Content -Raw $Expected).TrimEnd() -replace "`r`n", "`n"
+$expectedText = (Get-Content -Raw -Encoding UTF8 $Expected).TrimEnd() -replace "`r`n", "`n"
 if ($actualText -ne $expectedText) {
   Write-Host "stdout mismatch"
   Write-Host "--- expected ---"

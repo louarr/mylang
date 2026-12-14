@@ -1,0 +1,38 @@
+<title>Control Flow &amp; defer — mylang Help</title>
+<h1>Control Flow &amp; <code>defer</code></h1>
+
+<h2 id="conditionals">Conditionals (<code>if</code> / <code>elif</code> / <code>else</code>)</h2>
+<pre>if x &gt; 10
+  print("big")
+elif x &gt; 0
+  print("positive")
+else
+  print("non-positive")
+end</pre>
+
+<h2 id="loops">Loops (<code>for</code> &amp; <code>while</code>)</h2>
+<pre># Exclusive integer range (0..9)
+for i in 0..10
+  if i == 5
+    break
+  end
+end
+
+# Iterate array elements or dictionary keys
+for item in items
+  if item == ""
+    continue
+  end
+  print(item)
+end
+
+while running
+  step()
+end</pre>
+
+<h2 id="defer">Scoped Cleanup (<code>defer</code>)</h2>
+<div class="callout">
+  <b>LIFO Cleanup:</b> <code>defer stmt</code> registers a cleanup statement (such as <code>defer buf.free()</code>, <code>defer dlclose(lib)</code>, or <code>defer mem.arena_pop()</code>) that runs in reverse order when the enclosing function exits — including on early <code>return</code>.
+</div>
+
+<p><a href="topic:collections">&larr; Collections</a> | <a href="topic:index">Index</a> | <a href="topic:structs_enums">Next: Structs, Enums &amp; match &rarr;</a></p>
