@@ -91,5 +91,34 @@ def main() -> int
     let eall_ok = eall["MYLANG_PORT"] == "8080"
     print(f"os67=u8:{u8_ok} int:{ei} b:{eb},{eb_def} env:{eks.len() > 0},{eall_ok} exp:{exp}")
     print(f"os67b=clk:{clk_ok} info:{info_ok} plat:{plat_ok} wc:{wc_ok},{inside_tmp[0]},{restored} nocol:{col_off}")
+
+    # 7. v0.68.0 lib.sys upgrades: version_info, platform_triple, script_args, program_name, mem_stats, term_size, write_bytes, uptime_ms, ensure, atexit
+    let vi = sys.version_info()
+    let vi_ok = vi.major == 0 and vi.minor == 68 and vi.patch == 0
+    let triple_ok = sys.platform_triple() == sys.arch() + "-" + sys.os()
+    let sargs = sys.script_args()
+    defer sargs.free()
+    let all_args = sys.args()
+    defer all_args.free()
+    let args_ok = sargs.len() == all_args.len() - 1 and len(sys.program_name()) > 0
+    let ms = sys.mem_stats()
+    let mem_ok = ms.total_allocs > i64(0) and ms.live_allocs >= i64(0) and ms.live_bytes >= i64(0) and ms.arena_depth >= 0
+    let ts = sys.term_size()
+    let ts_ok = ts.cols >= 0 and ts.rows >= 0
+    let _ansi = sys.enable_ansi()
+    let _tty_err = sys.is_tty_stderr()
+    let up_ok = sys.uptime_ms() >= i64(0)
+    sys.ensure(vi_ok and triple_ok, "sys68 invariant failed")
+    let raw_b: [u8] = [u8(66), u8(89), u8(84), u8(69), u8(10)]
+    defer raw_b.free()
+    let wb_ok = sys.write_bytes(raw_b) == i64(5)
+    sys.flush()
+    let ae1 = sys.atexit(fn() -> void
+        sys.writeln("atexit:1")
+    end)
+    let ae2 = sys.atexit(fn() -> void
+        sys.writeln("atexit:2")
+    end)
+    print(f"sys68=vi:{vi_ok} b64:{sys.is_64bit()} tr:{triple_ok} args:{args_ok} mem:{mem_ok} ts:{ts_ok} up:{up_ok} wb:{wb_ok} ae:{ae1 and ae2}")
     return 0
 end

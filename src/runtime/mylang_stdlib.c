@@ -31,6 +31,7 @@ static char* mylang_path_wide_to_utf8(const wchar_t* w) {
 }
 #else
 #include <dirent.h>
+#include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -40,17 +41,176 @@ extern char** environ;
 #endif
 #endif
 
+int64_t mylang_os_clock_ms(void);
+
 static int32_t g_mylang_argc = 0;
 static char** g_mylang_argv = NULL;
+static int64_t g_mylang_start_clock_ms = 0;
+
+#ifdef _WIN32
+static int32_t g_mylang_utf8_argc = 0;
+static char** g_mylang_utf8_argv = NULL;
+
+static void mylang_win32_init_utf8_argv(void) {
+  if (g_mylang_utf8_argv) return;
+  const wchar_t* cmd = GetCommandLineW();
+  if (!cmd || !cmd[0]) return;
+
+  size_t argv_cap = 8;
+  size_t argv_len = 0;
+  char** argv_out = (char**)malloc(argv_cap * sizeof(char*));
+  if (!argv_out) return;
+
+  const wchar_t* p = cmd;
+  int arg_idx = 0;
+  for (;;) {
+    while (*p == L' ' || *p == L'\t') p++;
+    if (*p == L'\0') break;
+
+    size_t wcap = 64;
+    size_t wlen = 0;
+    wchar_t* wbuf = (wchar_t*)malloc(wcap * sizeof(wchar_t));
+    if (!wbuf) break;
+
+    if (arg_idx == 0) {
+      int in_q = 0;
+      if (*p == L'"') {
+        in_q = 1;
+        p++;
+      }
+      while (*p) {
+        if (in_q) {
+          if (*p == L'"') {
+            p++;
+            break;
+          }
+        } else {
+          if (*p == L' ' || *p == L'\t') break;
+        }
+        if (wlen + 2 > wcap) {
+          wcap = (wcap * 1618 + 999) / 1000;
+          wchar_t* nw = (wchar_t*)realloc(wbuf, wcap * sizeof(wchar_t));
+          if (!nw) {
+            free(wbuf);
+            wbuf = NULL;
+            break;
+          }
+          wbuf = nw;
+        }
+        wbuf[wlen++] = *p++;
+      }
+    } else {
+      int in_q = 0;
+      while (*p) {
+        if (!in_q && (*p == L' ' || *p == L'\t')) break;
+        size_t bs = 0;
+        while (*p == L'\\') {
+          bs++;
+          p++;
+        }
+        if (*p == L'"') {
+          size_t emit_bs = bs / 2;
+          if (wlen + emit_bs + 2 > wcap) {
+            while (wlen + emit_bs + 2 > wcap) wcap = (wcap * 1618 + 999) / 1000;
+            wchar_t* nw = (wchar_t*)realloc(wbuf, wcap * sizeof(wchar_t));
+            if (!nw) {
+              free(wbuf);
+              wbuf = NULL;
+              break;
+            }
+            wbuf = nw;
+          }
+          for (size_t k = 0; k < emit_bs; k++) wbuf[wlen++] = L'\\';
+          if ((bs % 2) == 1) {
+            wbuf[wlen++] = L'"';
+            p++;
+          } else {
+            if (in_q && p[1] == L'"') {
+              wbuf[wlen++] = L'"';
+              p += 2;
+            } else {
+              in_q = !in_q;
+              p++;
+            }
+          }
+        } else {
+          if (wlen + bs + 2 > wcap) {
+            while (wlen + bs + 2 > wcap) wcap = (wcap * 1618 + 999) / 1000;
+            wchar_t* nw = (wchar_t*)realloc(wbuf, wcap * sizeof(wchar_t));
+            if (!nw) {
+              free(wbuf);
+              wbuf = NULL;
+              break;
+            }
+            wbuf = nw;
+          }
+          for (size_t k = 0; k < bs; k++) wbuf[wlen++] = L'\\';
+          if (*p == L'\0') break;
+          if (!in_q && (*p == L' ' || *p == L'\t')) break;
+          wbuf[wlen++] = *p++;
+        }
+      }
+    }
+
+    if (!wbuf) break;
+    wbuf[wlen] = L'\0';
+
+    int need = WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, NULL, 0, NULL, NULL);
+    if (need <= 0) need = 1;
+    char* u8 = (char*)malloc((size_t)need);
+    if (!u8) {
+      free(wbuf);
+      break;
+    }
+    if (WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, u8, need, NULL, NULL) <= 0)
+      u8[0] = '\0';
+    free(wbuf);
+
+    if (argv_len + 1 > argv_cap) {
+      argv_cap = (argv_cap * 1618 + 999) / 1000;
+      char** na = (char**)realloc(argv_out, argv_cap * sizeof(char*));
+      if (!na) {
+        free(u8);
+        break;
+      }
+      argv_out = na;
+    }
+    argv_out[argv_len++] = u8;
+    arg_idx++;
+  }
+
+  if (argv_len > 0) {
+    g_mylang_utf8_argc = (int32_t)argv_len;
+    g_mylang_utf8_argv = argv_out;
+  } else {
+    free(argv_out);
+  }
+}
+#endif
 
 void mylang_init_args(int32_t argc, char** argv) {
+  g_mylang_start_clock_ms = mylang_os_clock_ms();
   g_mylang_argc = argc;
   g_mylang_argv = argv;
+#ifdef _WIN32
+  mylang_win32_init_utf8_argv();
+#endif
 }
 
-int32_t mylang_os_argc(void) { return g_mylang_argc; }
+int32_t mylang_os_argc(void) {
+#ifdef _WIN32
+  if (g_mylang_utf8_argv) return g_mylang_utf8_argc;
+#endif
+  return g_mylang_argc;
+}
 
 const char* mylang_os_argv(int32_t i) {
+#ifdef _WIN32
+  if (g_mylang_utf8_argv) {
+    if (i < 0 || i >= g_mylang_utf8_argc) return "";
+    return g_mylang_utf8_argv[i] ? g_mylang_utf8_argv[i] : "";
+  }
+#endif
   if (!g_mylang_argv || i < 0 || i >= g_mylang_argc) return "";
   return g_mylang_argv[i] ? g_mylang_argv[i] : "";
 }
@@ -1713,14 +1873,24 @@ const char* mylang_sys_endian(void) {
 
 char* mylang_sys_executable(void) {
 #ifdef _WIN32
-  char buf[MAX_PATH + 2];
-  DWORD n = GetModuleFileNameA(NULL, buf, MAX_PATH + 1);
-  if (n > 0 && n <= MAX_PATH) {
-    char* out = (char*)mylang_alloc((size_t)n + 1);
-    if (!out) exit(1);
-    memcpy(out, buf, (size_t)n);
-    out[n] = '\0';
-    return out;
+  DWORD cap = 512;
+  for (;;) {
+    wchar_t* wbuf = (wchar_t*)mylang_alloc((size_t)cap * sizeof(wchar_t));
+    if (!wbuf) exit(1);
+    DWORD n = GetModuleFileNameW(NULL, wbuf, cap);
+    if (n == 0) {
+      mylang_free(wbuf);
+      break;
+    }
+    if (n < cap) {
+      char* out = mylang_path_wide_to_utf8(wbuf);
+      mylang_free(wbuf);
+      return out;
+    }
+    mylang_free(wbuf);
+    if (cap >= 32768) break;
+    cap = (DWORD)((cap * 1618ULL + 999ULL) / 1000ULL);
+    if (cap > 32768) cap = 32768;
   }
 #elif defined(__APPLE__)
   uint32_t sz = 0;
@@ -1796,12 +1966,20 @@ int32_t mylang_sys_isatty_stdin(void) {
 #endif
 }
 
+int32_t mylang_sys_isatty_stderr(void) {
+#ifdef _WIN32
+  return _isatty(_fileno(stderr)) ? 1 : 0;
+#else
+  return isatty(fileno(stderr)) ? 1 : 0;
+#endif
+}
+
 char* mylang_sys_read_all_stdin(void) {
-  size_t cap = 256;
+  size_t cap = 4096;
   size_t len = 0;
   char* buf = (char*)mylang_alloc(cap);
   if (!buf) exit(1);
-  char chunk[512];
+  char chunk[4096];
   for (;;) {
     size_t got = fread(chunk, 1, sizeof(chunk), stdin);
     if (got == 0) break;
@@ -1818,8 +1996,171 @@ char* mylang_sys_read_all_stdin(void) {
   return buf;
 }
 
+char* mylang_sys_read_line_stdin(void) {
+  size_t cap = 128;
+  size_t len = 0;
+  char* buf = (char*)mylang_alloc(cap);
+  if (!buf) exit(1);
+  for (;;) {
+    int c = fgetc(stdin);
+    if (c == EOF) break;
+    if (c == '\n') break;
+    if (len + 2 > cap) {
+      cap = (cap * 1618 + 999) / 1000;
+      char* nb = (char*)mylang_realloc(buf, cap);
+      if (!nb) exit(1);
+      buf = nb;
+    }
+    buf[len++] = (char)c;
+  }
+  if (len > 0 && buf[len - 1] == '\r') len--;
+  buf[len] = '\0';
+  return buf;
+}
+
+uint8_t* mylang_sys_read_bytes_stdin(size_t* out_len) {
+  size_t cap = 4096;
+  size_t len = 0;
+  uint8_t* buf = (uint8_t*)mylang_alloc(cap);
+  if (!buf) exit(1);
+  uint8_t chunk[4096];
+  for (;;) {
+    size_t got = fread(chunk, 1, sizeof(chunk), stdin);
+    if (got == 0) break;
+    if (len + got > cap) {
+      while (len + got > cap) cap = (cap * 1618 + 999) / 1000;
+      uint8_t* nb = (uint8_t*)mylang_realloc(buf, cap);
+      if (!nb) exit(1);
+      buf = nb;
+    }
+    memcpy(buf + len, chunk, got);
+    len += got;
+  }
+  if (out_len) *out_len = len;
+  return buf;
+}
+
+int64_t mylang_sys_write_bytes(const void* data, size_t len) {
+  if (!data || len == 0) return 0;
+  return (int64_t)fwrite(data, 1, len, stdout);
+}
+
+int64_t mylang_sys_ewrite_bytes(const void* data, size_t len) {
+  if (!data || len == 0) return 0;
+  return (int64_t)fwrite(data, 1, len, stderr);
+}
+
+int32_t mylang_sys_term_cols(void) {
+#ifdef _WIN32
+  CONSOLE_SCREEN_BUFFER_INFO csbi;
+  HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+  if (h && h != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(h, &csbi)) {
+    return (int32_t)(csbi.srWindow.Right - csbi.srWindow.Left + 1);
+  }
+  h = GetStdHandle(STD_ERROR_HANDLE);
+  if (h && h != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(h, &csbi)) {
+    return (int32_t)(csbi.srWindow.Right - csbi.srWindow.Left + 1);
+  }
+  return 0;
+#else
+  struct winsize ws;
+  if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0)
+    return (int32_t)ws.ws_col;
+  if (ioctl(STDERR_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0)
+    return (int32_t)ws.ws_col;
+  return 0;
+#endif
+}
+
+int32_t mylang_sys_term_rows(void) {
+#ifdef _WIN32
+  CONSOLE_SCREEN_BUFFER_INFO csbi;
+  HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+  if (h && h != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(h, &csbi)) {
+    return (int32_t)(csbi.srWindow.Bottom - csbi.srWindow.Top + 1);
+  }
+  h = GetStdHandle(STD_ERROR_HANDLE);
+  if (h && h != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(h, &csbi)) {
+    return (int32_t)(csbi.srWindow.Bottom - csbi.srWindow.Top + 1);
+  }
+  return 0;
+#else
+  struct winsize ws;
+  if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0)
+    return (int32_t)ws.ws_row;
+  if (ioctl(STDERR_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0)
+    return (int32_t)ws.ws_row;
+  return 0;
+#endif
+}
+
+int32_t mylang_sys_enable_ansi(void) {
+#ifdef _WIN32
+  DWORD mode = 0;
+  HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+  int ok = 0;
+  if (h && h != INVALID_HANDLE_VALUE && GetConsoleMode(h, &mode)) {
+    if (SetConsoleMode(h, mode | 0x0004)) ok = 1;
+  }
+  HANDLE he = GetStdHandle(STD_ERROR_HANDLE);
+  if (he && he != INVALID_HANDLE_VALUE && GetConsoleMode(he, &mode)) {
+    if (SetConsoleMode(he, mode | 0x0004)) ok = 1;
+  }
+  return ok;
+#else
+  return 1;
+#endif
+}
+
+int64_t mylang_sys_uptime_ms(void) {
+  int64_t now = mylang_os_clock_ms();
+  int64_t d = now - g_mylang_start_clock_ms;
+  return d < 0 ? 0 : d;
+}
+
 void mylang_sys_panic(const char* msg) {
   fprintf(stderr, "panic: %s\n", msg ? msg : "");
   fflush(stderr);
   exit(1);
+}
+
+void mylang_sys_abort(void) {
+  fflush(stdout);
+  fflush(stderr);
+  abort();
+}
+
+typedef void (*MylangSysAtExitFn)(void*);
+typedef struct {
+  MylangSysAtExitFn fn;
+  void* env;
+} MylangSysAtExitEntry;
+
+static MylangSysAtExitEntry g_mylang_atexit[64];
+static int32_t g_mylang_atexit_count = 0;
+static int32_t g_mylang_atexit_registered = 0;
+
+static void mylang_sys_run_atexit(void) {
+  while (g_mylang_atexit_count > 0) {
+    MylangSysAtExitEntry e = g_mylang_atexit[--g_mylang_atexit_count];
+    if (e.fn) e.fn(e.env);
+  }
+}
+
+int32_t mylang_sys_atexit(const void* closure_ptr) {
+  if (!closure_ptr || g_mylang_atexit_count >= 64) return 0;
+  MylangSysAtExitFn fn = NULL;
+  void* env = NULL;
+  const char* raw = (const char*)closure_ptr;
+  memcpy(&fn, raw, sizeof(void*));
+  memcpy(&env, raw + sizeof(void*), sizeof(void*));
+  if (!fn) return 0;
+  if (!g_mylang_atexit_registered) {
+    if (atexit(mylang_sys_run_atexit) != 0) return 0;
+    g_mylang_atexit_registered = 1;
+  }
+  g_mylang_atexit[g_mylang_atexit_count].fn = fn;
+  g_mylang_atexit[g_mylang_atexit_count].env = env;
+  g_mylang_atexit_count++;
+  return 1;
 }

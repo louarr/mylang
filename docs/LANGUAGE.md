@@ -558,6 +558,13 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.68.0
+
+- Upgraded **`lib.sys`** (`src/runtime/mylang_stdlib.c`, `lib/sys.myl`):
+  - **Windows UTF-16 `executable()` & `args()`**: Upgraded `mylang_sys_executable()` to `GetModuleFileNameW` with dynamic golden-ratio buffer growth (up to 32 KiB) and parsed `GetCommandLineW()` into UTF-8 `argv` in `mylang_init_args()` so non-ASCII paths and CLI arguments round-trip cleanly on Windows (zero extra link flags)
+  - **Standard Streams & Terminal Helpers**: Added `sys.is_tty_stderr()`, `sys.read_line()`, `sys.read_lines_stdin()`, `sys.read_bytes_stdin() -> [u8]`, `sys.write_bytes(data)` / `sys.ewrite_bytes(data)`, `sys.term_cols()` / `sys.term_rows()` / `sys.term_size() -> TermSize`, and `sys.enable_ansi()` (Win32 `ENABLE_VIRTUAL_TERMINAL_PROCESSING`); increased `read_all_stdin` chunk size to 4096 bytes
+  - **Runtime Introspection, CLI & Lifecycle Helpers**: Exposed `mylang_mem.c` allocator counters (`sys.live_allocs()`, `sys.live_bytes()`, `sys.total_allocs()`, `sys.arena_used()`, `sys.arena_depth()`, `sys.mem_stats() -> MemStats`); added `sys.version_info() -> VersionInfo`, `sys.is_64bit()`, `sys.platform_triple()`, `sys.script_args()`, `sys.program_name()`, `sys.uptime_ms()`, `sys.abort()`, `sys.ensure(cond, msg)`, `sys.unreachable(msg)`, `sys.todo(msg)`, and LIFO `sys.atexit(fn() -> void) -> bool`
+
 ### 0.67.0
 
 - Upgraded **`lib.os`** (`src/runtime/mylang_stdlib.c`, `lib/os.myl`):

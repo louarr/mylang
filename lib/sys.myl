@@ -1,11 +1,11 @@
-# System/runtime introspection, standard streams, and process control.
+# System/runtime introspection, standard streams, terminal info, and process control.
 # Import qualified: import lib.sys -> sys.os(), sys.arch(), sys.write(...), sys.eprint(...), etc.
 
 extern def os as "mylang_os_platform"() -> str
 extern def arch as "mylang_sys_arch"() -> str
 extern def pointer_size as "mylang_sys_pointer_size"() -> int
 extern def endian as "mylang_sys_endian"() -> str
-extern def raw_executable as "mylang_sys_executable"() -> ptr
+extern def executable as "mylang_sys_executable"() -> str
 extern def raw_argc as "mylang_os_argc"() -> int
 extern def raw_argv as "mylang_os_argv"(i: int) -> str
 extern def write as "mylang_sys_write"(s: str) -> void
@@ -15,14 +15,59 @@ extern def eprint as "mylang_sys_eprint"(s: str) -> void
 extern def flush as "mylang_sys_flush"() -> void
 extern def is_tty_stdout as "mylang_sys_isatty_stdout"() -> bool
 extern def is_tty_stdin as "mylang_sys_isatty_stdin"() -> bool
+extern def is_tty_stderr as "mylang_sys_isatty_stderr"() -> bool
 extern def read_all_stdin as "mylang_sys_read_all_stdin"() -> str
+extern def read_line as "mylang_sys_read_line_stdin"() -> str
+extern def raw_read_bytes_stdin as "mylang_sys_read_bytes_stdin"(out_len: ptr) -> ptr
+extern def raw_write_bytes as "mylang_sys_write_bytes"(data: ptr, n: usize) -> i64
+extern def raw_ewrite_bytes as "mylang_sys_ewrite_bytes"(data: ptr, n: usize) -> i64
+extern def term_cols as "mylang_sys_term_cols"() -> int
+extern def term_rows as "mylang_sys_term_rows"() -> int
+extern def enable_ansi as "mylang_sys_enable_ansi"() -> bool
+extern def uptime_ms as "mylang_sys_uptime_ms"() -> i64
 extern def exit as "mylang_os_exit"(code: int) -> void
 extern def panic as "mylang_sys_panic"(msg: str) -> void
+extern def abort as "mylang_sys_abort"() -> void
+extern def raw_atexit as "mylang_sys_atexit"(cb: ptr) -> bool
 
-const VERSION: str = "0.67.0"
+extern def live_allocs as "mylang_mem_live_allocs"() -> i64
+extern def live_bytes as "mylang_mem_live_bytes"() -> i64
+extern def total_allocs as "mylang_mem_total_allocs"() -> i64
+extern def arena_used as "mylang_mem_arena_used"() -> i64
+extern def arena_depth as "mylang_mem_arena_depth"() -> int
+
+const VERSION: str = "0.68.0"
+
+struct VersionInfo
+  major: int
+  minor: int
+  patch: int
+end
+
+struct TermSize
+  cols: int
+  rows: int
+  ok: bool
+end
+
+struct MemStats
+  live_allocs: i64
+  live_bytes: i64
+  total_allocs: i64
+  arena_used: i64
+  arena_depth: int
+end
+
+struct ExitBox
+  func: fn() -> void
+end
 
 def version() -> str
   return VERSION
+end
+
+def version_info() -> VersionInfo
+  return VersionInfo(0, 68, 0)
 end
 
 def is_windows() -> bool
@@ -37,12 +82,12 @@ def is_macos() -> bool
   return os() == "macos"
 end
 
-def executable() -> str
-  let p = raw_executable()
-  if is_null(p)
-    return ""
-  end
-  return ptr_to_str(p)
+def is_64bit() -> bool
+  return pointer_size() == 8
+end
+
+def platform_triple() -> str
+  return arch() + "-" + os()
 end
 
 def args() -> [str]
@@ -52,4 +97,107 @@ def args() -> [str]
     out.push(raw_argv(i))
   end
   return out
+end
+
+def script_args() -> [str]
+  let out: [str] = []
+  let n = raw_argc()
+  for i in 1..n
+    out.push(raw_argv(i))
+  end
+  return out
+end
+
+def program_name() -> str
+  let s = raw_argv(0)
+  let n = len(s)
+  let start = 0
+  for i in 0..n
+    let b = s[i]
+    if b == u8(47) or b == u8(92)
+      start = i + 1
+    end
+  end
+  return s[start..n]
+end
+
+def read_lines_stdin() -> [str]
+  let raw = read_all_stdin()
+  let out: [str] = []
+  let n = len(raw)
+  if n == 0
+    return out
+  end
+  let start = 0
+  for i in 0..n
+    if raw[i] == u8(10)
+      let stop = i
+      if stop > start and raw[stop - 1] == u8(13)
+        stop = stop - 1
+      end
+      out.push(raw[start..stop])
+      start = i + 1
+    end
+  end
+  if start < n
+    let stop = n
+    if stop > start and raw[stop - 1] == u8(13)
+      stop = stop - 1
+    end
+    out.push(raw[start..stop])
+  end
+  return out
+end
+
+def read_bytes_stdin() -> [u8]
+  let n: usize = 0
+  let p = raw_read_bytes_stdin(addr_of(n))
+  if is_null(p)
+    let empty: [u8] = []
+    return empty
+  end
+  return bytes_from_ptr(p, n)
+end
+
+def write_bytes(data: [u8]) -> i64
+  if len(data) == 0
+    return i64(0)
+  end
+  return raw_write_bytes(array_ptr(data), len(data))
+end
+
+def ewrite_bytes(data: [u8]) -> i64
+  if len(data) == 0
+    return i64(0)
+  end
+  return raw_ewrite_bytes(array_ptr(data), len(data))
+end
+
+def term_size() -> TermSize
+  let c = term_cols()
+  let r = term_rows()
+  return TermSize(c, r, c > 0 and r > 0)
+end
+
+def mem_stats() -> MemStats
+  return MemStats(live_allocs(), live_bytes(), total_allocs(), arena_used(), arena_depth())
+end
+
+def ensure(cond: bool, msg: str) -> void
+  if not cond
+    panic(msg)
+  end
+end
+
+def unreachable(msg: str = "entered unreachable code") -> void
+  panic("unreachable: " + msg)
+end
+
+def todo(msg: str = "not yet implemented") -> void
+  panic("todo: " + msg)
+end
+
+def atexit(f: fn() -> void) -> bool
+  let box = ExitBox(f)
+  return raw_atexit(addr_of(box))
 end
