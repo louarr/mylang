@@ -1,0 +1,881 @@
+# Native HTML Lite Help Viewer with navigation, history, in-page & cross-topic search,
+# Markdown/HTML support, dark mode, drag-and-drop, and full CLI parameter handling.
+#
+# Run:       mylangc run examples/help_viewer.myl -- --help
+#            mylangc run examples/help_viewer.myl
+#            mylangc run examples/help_viewer.myl -- docs/LANGUAGE.md --search "Canvas"
+# Build app: mylangc build --gui examples/help_viewer.myl -o out/help_viewer.exe
+
+import lib.args
+import lib.fs
+import lib.gui
+import lib.path
+import lib.str
+import lib.sys
+
+struct Topic
+  id: str
+  title: str
+  category: str
+  file_path: str
+  html: str
+end
+
+def html_escape(s: str) -> str
+  let r = str.replace(s, "&", "&amp;")
+  r = str.replace(r, "<", "&lt;")
+  r = str.replace(r, ">", "&gt;")
+  return r
+end
+
+def slugify(s: str) -> str
+  let low = str.to_lower(str.trim(s))
+  let out = ""
+  let prev_dash = false
+  let n = len(low)
+  for i in 0..n
+    let b = low[i]
+    let is_alnum = (b >= u8(97) and b <= u8(122)) or (b >= u8(48) and b <= u8(57))
+    if is_alnum
+      out = out + low[i..i + 1]
+      prev_dash = false
+    elif not prev_dash and len(out) > 0
+      out = out + "-"
+      prev_dash = true
+    end
+  end
+  return str.trim_chars(out, "-")
+end
+
+def format_inline_md(s: str) -> str
+  let esc = html_escape(s)
+  # Format `code` spans
+  let out = ""
+  let in_code = false
+  let i = 0
+  let n = len(esc)
+  while i < n
+    if esc[i] == u8(96)
+      if in_code
+        out = out + "</code>"
+        in_code = false
+      else
+        out = out + "<code>"
+        in_code = true
+      end
+      i = i + 1
+    elif not in_code and i + 1 < n and esc[i] == u8(42) and esc[i + 1] == u8(42)
+      let end_idx = str.find_from(esc, "**", i + 2)
+      if end_idx > i + 2
+        out = out + "<b>" + esc[i + 2..end_idx] + "</b>"
+        i = end_idx + 2
+      else
+        out = out + "**"
+        i = i + 2
+      end
+    else
+      out = out + esc[i..i + 1]
+      i = i + 1
+    end
+  end
+  if in_code
+    out = out + "</code>"
+  end
+  return out
+end
+
+def markdown_to_html(md: str, fallback_title: str) -> str
+  let ls = str.lines(md)
+  defer ls.free()
+  let parts: [str] = []
+  defer parts.free()
+  parts.push(f"<title>{html_escape(fallback_title)}</title>")
+  let in_code = false
+  let in_list = false
+  for raw_line in ls
+    let line = str.trim_right(raw_line)
+    if str.starts_with(line, "```")
+      if in_list
+        parts.push("</ul>")
+        in_list = false
+      end
+      if in_code
+        parts.push("</pre>")
+        in_code = false
+      else
+        parts.push("<pre>")
+        in_code = true
+      end
+    elif in_code
+      parts.push(html_escape(line))
+    elif len(str.trim(line)) == 0
+      if in_list
+        parts.push("</ul>")
+        in_list = false
+      end
+    elif str.starts_with(line, "### ")
+      if in_list
+        parts.push("</ul>")
+        in_list = false
+      end
+      let h = str.trim(str.strip_prefix(line, "### "))
+      parts.push(f"<h3 id=\"{slugify(h)}\">{format_inline_md(h)}</h3>")
+    elif str.starts_with(line, "## ")
+      if in_list
+        parts.push("</ul>")
+        in_list = false
+      end
+      let h = str.trim(str.strip_prefix(line, "## "))
+      parts.push(f"<h2 id=\"{slugify(h)}\">{format_inline_md(h)}</h2>")
+    elif str.starts_with(line, "# ")
+      if in_list
+        parts.push("</ul>")
+        in_list = false
+      end
+      let h = str.trim(str.strip_prefix(line, "# "))
+      parts.push(f"<h1 id=\"{slugify(h)}\">{format_inline_md(h)}</h1>")
+    elif str.starts_with(line, "- ") or str.starts_with(line, "* ")
+      if not in_list
+        parts.push("<ul>")
+        in_list = true
+      end
+      let item = str.trim(line[2..len(line)])
+      parts.push(f"<li>{format_inline_md(item)}</li>")
+    elif str.starts_with(line, "---")
+      if in_list
+        parts.push("</ul>")
+        in_list = false
+      end
+      parts.push("<hr>")
+    else
+      if in_list
+        parts.push("</ul>")
+        in_list = false
+      end
+      parts.push(f"<p>{format_inline_md(line)}</p>")
+    end
+  end
+  if in_list
+    parts.push("</ul>")
+  end
+  if in_code
+    parts.push("</pre>")
+  end
+  return str.join(parts, "\n")
+end
+
+def default_light_css() -> str
+  return "body { font-family: Segoe UI; font-size: 11pt; line-height: 1.45; color: #0F172A; background-color: #FFFFFF; } h1 { color: #0F172A; margin-bottom: 8px; } h2 { color: #1E3A8A; margin-top: 14px; } h3 { color: #334155; } code { background-color: #F1F5F9; color: #0F172A; padding: 2px; } pre { background-color: #F8FAFC; border: 1px solid #CBD5E1; padding: 10px; border-radius: 6px; } .callout { background-color: #EFF6FF; border: 1px solid #BFDBFE; border-radius: 6px; padding: 10px; margin: 8px 0; } table th { background-color: #E2E8F0; color: #0F172A; } a { color: #0067C0; }"
+end
+
+def default_dark_css() -> str
+  return "body { font-family: Segoe UI; font-size: 11pt; line-height: 1.45; color: #E2E8F0; background-color: #0F172A; } h1 { color: #F8FAFC; margin-bottom: 8px; } h2 { color: #93C5FD; margin-top: 14px; } h3 { color: #CBD5E1; } code { background-color: #1E293B; color: #F8FAFC; padding: 2px; } pre { background-color: #1E293B; border: 1px solid #334155; color: #E2E8F0; padding: 10px; border-radius: 6px; } .callout { background-color: #1E293B; border: 1px solid #3B82F6; border-radius: 6px; padding: 10px; margin: 8px 0; } table th { background-color: #1E293B; color: #F8FAFC; } table td { background-color: #0F172A; color: #E2E8F0; } a { color: #60A5FA; }"
+end
+
+def builtin_topics() -> [Topic]
+  let out: [Topic] = []
+  out.push(Topic(
+    "welcome",
+    "Welcome & Overview",
+    "Getting Started",
+    "",
+    "<title>Welcome — mylang Help</title><h1>mylang Help Viewer</h1><p>A native Win32 documentation browser built with <b>lib.gui</b> <code>HtmlView</code> and <b>lib.args</b>.</p><div class=\"callout\"><b>Quick Links:</b> Jump to <a href=\"topic:cli\">CLI Parameters</a>, <a href=\"topic:navigation\">Navigation &amp; Shortcuts</a>, <a href=\"topic:search\">Search Guide</a>, or <a href=\"topic:html_lite\">HTML Lite Reference</a>.</div><h2 id=\"features\">Key Features</h2><ul><li><b>Rich Navigation:</b> Back/Forward history stack, Home button, sidebar topic tree, relative file links, and in-page <code>#anchor</code> jumps.</li><li><b>Dual Search:</b> Press <code>Ctrl+F</code> for highlighted in-page find with Next/Prev match stepping, or click <b>All Topics</b> to search across the entire help set.</li><li><b>HTML &amp; Markdown:</b> Opens local <code>.html</code>, <code>.htm</code>, <code>.md</code>, and <code>.txt</code> files or entire documentation folders.</li><li><b>Zoom &amp; Themes:</b> Adjust zoom (50%–300%), toggle Dark Mode, or supply a custom CSS file via <code>--css</code>.</li></ul>"
+  ))
+  out.push(Topic(
+    "cli",
+    "CLI Parameters",
+    "Getting Started",
+    "",
+    "<title>CLI Parameters — mylang Help</title><h1>Command-Line Parameters</h1><p>Launch <code>help_viewer</code> directly into a specific file, folder, topic, anchor, or search query.</p><h2 id=\"options\">Supported Flags</h2><table border=\"1\" width=\"100%\"><tr><th>Option</th><th>Short</th><th>Description</th></tr><tr><td><code>[path]</code></td><td></td><td>Optional HTML/Markdown file or help folder to open</td></tr><tr><td><code>--dir &lt;path&gt;</code></td><td><code>-d</code></td><td>Load all <code>.html</code>/<code>.md</code> files from a folder into the topic tree</td></tr><tr><td><code>--topic &lt;name&gt;</code></td><td><code>-t</code></td><td>Open a specific topic ID or filename on startup</td></tr><tr><td><code>--anchor &lt;id&gt;</code></td><td><code>-a</code></td><td>Scroll immediately to an <code>#anchor</code> ID</td></tr><tr><td><code>--search &lt;query&gt;</code></td><td><code>-s</code></td><td>Highlight matches for <code>query</code> on startup</td></tr><tr><td><code>--zoom &lt;pct&gt;</code></td><td><code>-z</code></td><td>Set initial zoom percentage (50–300)</td></tr><tr><td><code>--css &lt;file&gt;</code></td><td></td><td>Apply an external CSS stylesheet file</td></tr><tr><td><code>--dark</code></td><td></td><td>Start with dark mode and dark theme CSS</td></tr><tr><td><code>--title &lt;text&gt;</code></td><td></td><td>Custom window title</td></tr><tr><td><code>--width / --height</code></td><td></td><td>Initial window dimensions in pixels</td></tr></table><h2 id=\"examples\">Examples</h2><pre>help_viewer docs/LANGUAGE.md --search \"Canvas\" --zoom 115\nhelp_viewer --dir docs --dark\nhelp_viewer --topic navigation --anchor shortcuts</pre><p>Back to <a href=\"topic:welcome\">Welcome</a>.</p>"
+  ))
+  out.push(Topic(
+    "navigation",
+    "Navigation & Shortcuts",
+    "Using the Viewer",
+    "",
+    "<title>Navigation &amp; Shortcuts — mylang Help</title><h1>Navigation &amp; Keyboard Shortcuts</h1><p>Navigate between topics, local files, and in-page anchors seamlessly.</p><h2 id=\"history\">History &amp; Links</h2><ul><li><b>Back / Forward:</b> Every topic or file visit is pushed onto the history stack.</li><li><b>In-Page Anchors:</b> Clicking <a href=\"#shortcuts\">#shortcuts</a> jumps straight to that heading.</li><li><b>Relative Links:</b> Links like <code>guide.html#install</code> resolve relative to the active file directory.</li><li><b>Drag &amp; Drop:</b> Drop any <code>.html</code> or <code>.md</code> file onto the window to view it immediately.</li></ul><h2 id=\"shortcuts\">Keyboard Shortcuts</h2><table border=\"1\" width=\"100%\"><tr><th>Shortcut</th><th>Action</th></tr><tr><td><code>Ctrl+O</code></td><td>Open HTML/Markdown file</td></tr><tr><td><code>Ctrl+Shift+O</code></td><td>Open documentation folder</td></tr><tr><td><code>Alt+Left / Alt+Right</code></td><td>Navigate Back / Forward</td></tr><tr><td><code>Alt+Home</code></td><td>Return to Home topic</td></tr><tr><td><code>Ctrl+F</code></td><td>Focus in-page Find bar</td></tr><tr><td><code>F3</code></td><td>Next search match</td></tr><tr><td><code>Ctrl+Shift+F</code></td><td>Search across all topics</td></tr><tr><td><code>Ctrl++ / Ctrl+- / Ctrl+0</code></td><td>Zoom In / Out / Reset 100%</td></tr><tr><td><code>Ctrl+D</code></td><td>Toggle Dark Mode</td></tr></table><p>See also <a href=\"topic:search\">Search Guide</a>.</p>"
+  ))
+  out.push(Topic(
+    "search",
+    "Search Guide",
+    "Using the Viewer",
+    "",
+    "<title>Search Guide — mylang Help</title><h1>Searching Documentation</h1><p>The viewer supports both fast in-page find and full cross-topic search.</p><h2 id=\"in-page\">In-Page Find</h2><p>Type a query into the top Find box and press <b>Enter</b>. All matches are highlighted in yellow (with the active match highlighted in orange). Use <b>Prev</b> / <b>Next</b> (or <code>F3</code>) to step through matches.</p><h2 id=\"cross-topic\">Cross-Topic Search</h2><p>Click <b>All Topics</b> (or press <code>Ctrl+Shift+F</code>) to search every loaded topic or file in the sidebar. Results are ranked by match count with clickable links directly to each topic.</p><p>Jump back to <a href=\"topic:welcome\">Welcome</a> or inspect <a href=\"topic:html_lite\">HTML Lite Reference</a>.</p>"
+  ))
+  out.push(Topic(
+    "html_lite",
+    "HTML Lite Reference",
+    "Reference",
+    "",
+    "<title>HTML Lite Reference — mylang Help</title><h1>HTML Lite Engine</h1><p><code>HtmlView</code> is a zero-dependency native Win32 HTML &amp; CSS renderer built into <code>lib.gui</code>.</p><h2 id=\"supported\">Supported Capabilities</h2><ul><li><b>Blocks &amp; Tables:</b> Headings, paragraphs, callout divs, blockquotes, lists, code blocks, and full tables with <code>colspan</code>/<code>rowspan</code>.</li><li><b>CSS:</b> Persistent user stylesheets (<code>set_css</code>), embedded <code>&lt;style&gt;</code> blocks, inline styles, <code>border-radius</code>, and <code>line-height</code>.</li><li><b>Files &amp; Images:</b> Local UTF-16 file loading (<code>set_file</code>), relative image resolution via <code>base_dir</code>, and GDI+ image rendering.</li><li><b>Interaction:</b> Zoom (<code>50%–300%</code>), selection + <code>Ctrl+C</code>, find/highlight, and clickable <code>#anchor</code> / document links.</li></ul><p>Return to <a href=\"topic:welcome#features\">Welcome Features</a>.</p>"
+  ))
+  return out
+end
+
+def is_help_file(name: str) -> bool
+  return path.has_ext(name, ".html", ignore_case: true) or path.has_ext(name, ".htm", ignore_case: true) or path.has_ext(name, ".md", ignore_case: true) or path.has_ext(name, ".txt", ignore_case: true)
+end
+
+def load_file_as_html(fp: str) -> str
+  let raw = fs.read_text_or(fp, "")
+  if path.has_ext(fp, ".md", ignore_case: true)
+    return markdown_to_html(raw, path.basename(fp))
+  elif path.has_ext(fp, ".txt", ignore_case: true)
+    return f"<title>{html_escape(path.basename(fp))}</title><h2>{html_escape(path.basename(fp))}</h2><pre>{html_escape(raw)}</pre>"
+  end
+  return raw
+end
+
+def scan_dir_topics(dir_path: str) -> [Topic]
+  let out: [Topic] = []
+  let entries = path.list_dir(dir_path)
+  defer entries.free()
+  for name in entries
+    let full = path.join(dir_path, name)
+    if path.is_file(full) and is_help_file(name)
+      let html = load_file_as_html(full)
+      out.push(Topic(str.to_lower(path.stem(name)), name, path.basename(dir_path), full, html))
+    end
+  end
+  return out
+end
+
+def main() -> int
+  let parser = args.new_parser("help_viewer", "Native HTML Lite Help Viewer with navigation, search, and CLI support")
+  parser = parser.version(sys.version())
+  parser = parser.positional("path", "Optional HTML/Markdown file or help folder to open")
+  parser = parser.option("dir", "d", "", "Help folder to populate sidebar topics")
+  parser = parser.option("topic", "t", "", "Initial topic ID or filename to open")
+  parser = parser.option("anchor", "a", "", "Scroll to an #anchor ID on startup")
+  parser = parser.option("search", "s", "", "Highlight in-page search matches on startup")
+  parser = parser.option("css", "", "", "Custom CSS stylesheet file to apply")
+  parser = parser.option("zoom", "z", "100", "Initial zoom percentage (50-300)")
+  parser = parser.option("title", "", "mylang Help Viewer", "Window title")
+  parser = parser.option("width", "", "1020", "Window width in pixels")
+  parser = parser.option("height", "", "680", "Window height in pixels")
+  parser = parser.flag("dark", "", "Start in dark mode")
+  parser = parser.flag("headless", "", "Run headlessly, print diagnostic summary, and exit")
+  defer parser.free()
+
+  let parsed = parser.parse_os_or_exit()
+  defer parsed.free()
+
+  let pos_path = parsed.pos(0)
+  let cli_dir = parsed.get("dir")
+  let cli_topic = parsed.get("topic")
+  let cli_anchor = parsed.get("anchor")
+  let cli_search = parsed.get("search")
+  let cli_css_file = parsed.get("css")
+  let cli_zoom = parsed.get_int("zoom", 100)
+  if cli_zoom < 50
+    cli_zoom = 50
+  elif cli_zoom > 300
+    cli_zoom = 300
+  end
+  let win_title = parsed.get_or("title", "mylang Help Viewer")
+  let win_w = parsed.get_int("width", 1020)
+  let win_h = parsed.get_int("height", 680)
+  if win_w < 640
+    win_w = 640
+  end
+  if win_h < 420
+    win_h = 420
+  end
+  let start_dark = parsed.get_bool("dark", false)
+  let is_headless = parsed.get_bool("headless", false)
+
+  # Build initial topic catalog from CLI path / --dir or built-in docs
+  let topics: [Topic] = []
+  let active_dir = [""]
+  let initial_file = [""]
+
+  if len(cli_dir) > 0 and path.is_dir(cli_dir)
+    active_dir[0] = cli_dir
+    let scanned = scan_dir_topics(cli_dir)
+    for t in scanned
+      topics.push(t)
+    end
+    scanned.free()
+  end
+
+  if len(pos_path) > 0
+    if path.is_dir(pos_path)
+      active_dir[0] = pos_path
+      let scanned = scan_dir_topics(pos_path)
+      for t in scanned
+        topics.push(t)
+      end
+      scanned.free()
+    elif path.is_file(pos_path)
+      initial_file[0] = pos_path
+      let parent_d = path.dirname(pos_path)
+      if len(active_dir[0]) == 0 and len(parent_d) > 0
+        active_dir[0] = parent_d
+      end
+      let already = false
+      for t in topics
+        if t.file_path == pos_path
+          already = true
+        end
+      end
+      if not already
+        topics.push(Topic(str.to_lower(path.stem(pos_path)), path.basename(pos_path), "Opened", pos_path, load_file_as_html(pos_path)))
+      end
+    end
+  end
+
+  if topics.len() == 0
+    let builtins = builtin_topics()
+    for t in builtins
+      topics.push(t)
+    end
+    builtins.free()
+  end
+
+  let custom_css = [""]
+  if len(cli_css_file) > 0 and path.is_file(cli_css_file)
+    custom_css[0] = fs.read_text_or(cli_css_file, "")
+  end
+
+  let win = gui.window(
+    title: win_title,
+    width: win_w,
+    height: win_h,
+    visible: not is_headless,
+    resizable: true,
+  )
+  defer win.free()
+  win.set_padding(pad: 10, gap: 6)
+  win.set_min_size(680, 440)
+
+  let dark_mode = [start_dark]
+  let cur_topic_idx = [-1]
+  let cur_file_path = [""]
+  let history: [str] = []
+  let hist_pos = [-1]
+  let node_to_topic: {int: int} = {}
+
+  # --- Navigation & Search Toolbar ---
+  win.begin_row(gap: 6)
+  let back_btn = win.button(text: "Back", width: 58, height: 26)
+  let fwd_btn = win.button(text: "Fwd", width: 52, height: 26)
+  let home_btn = win.button(text: "Home", width: 58, height: 26)
+  let open_btn = win.button(text: "Open...", width: 66, height: 26)
+  let find_in = win.input(text: cli_search, placeholder: "Search in page (Enter) or All Topics...", width: 220, height: 26, stretch: true)
+  let prev_btn = win.button(text: "Prev", width: 50, height: 26)
+  let next_btn = win.button(text: "Next", width: 50, height: 26)
+  let all_btn = win.button(text: "All Topics", width: 78, height: 26)
+  let clr_btn = win.button(text: "Clear", width: 52, height: 26)
+  let zout_btn = win.button(text: "-", width: 28, height: 26)
+  let zlbl_btn = win.button(text: f"{cli_zoom}%", width: 50, height: 26)
+  let zin_btn = win.button(text: "+", width: 28, height: 26)
+  let dark_btn = win.button(text: "Dark", width: 52, height: 26)
+  win.end_row()
+
+  back_btn.set_tooltip("Navigate Back (Alt+Left)")
+  fwd_btn.set_tooltip("Navigate Forward (Alt+Right)")
+  home_btn.set_tooltip("Go to Home topic (Alt+Home)")
+  open_btn.set_tooltip("Open HTML or Markdown file (Ctrl+O)")
+  prev_btn.set_tooltip("Previous match")
+  next_btn.set_tooltip("Next match (F3)")
+  all_btn.set_tooltip("Search across all loaded topics (Ctrl+Shift+F)")
+  zout_btn.set_tooltip("Zoom Out (Ctrl+-)")
+  zlbl_btn.set_tooltip("Reset Zoom to 100% (Ctrl+0)")
+  zin_btn.set_tooltip("Zoom In (Ctrl++)")
+  dark_btn.set_tooltip("Toggle Dark Mode (Ctrl+D)")
+
+  let _sep = win.separator(width: win_w - 20, stretch: true)
+
+  # --- Main Split Pane: Sidebar Topics (left) | HtmlView (right) ---
+  let split = win.splitter(
+    vertical: true,
+    pos: 240,
+    min_first: 160,
+    min_second: 360,
+    width: win_w - 20,
+    height: win_h - 104,
+    stretch: true,
+    stretch_h: true,
+  )
+  win.begin_pane(split, 0)
+  let filter_in = win.input(text: "", placeholder: "Filter topics...", width: 224, height: 24, stretch: true)
+  let tree = win.treeview(width: 224, height: win_h - 140, stretch: true, stretch_h: true)
+  win.end_pane()
+
+  win.begin_pane(split, 1)
+  let hv = win.html_view(
+    html: "",
+    width: win_w - 270,
+    height: win_h - 110,
+    bg: "#FFFFFF",
+    stretch: true,
+    stretch_h: true,
+  )
+  win.end_pane()
+
+  let update_nav_buttons = fn() -> void
+    back_btn.set_enabled(hist_pos[0] > 0)
+    fwd_btn.set_enabled(hist_pos[0] >= 0 and hist_pos[0] + 1 < history.len())
+  end
+
+  let apply_theme = fn() -> void
+    win.set_dark_mode(dark_mode[0])
+    let base_css = default_light_css()
+    if dark_mode[0]
+      base_css = default_dark_css()
+      dark_btn.set_text("Light")
+    else
+      dark_btn.set_text("Dark")
+    end
+    if len(custom_css[0]) > 0
+      hv.set_css(base_css + "\n" + custom_css[0])
+    else
+      hv.set_css(base_css)
+    end
+  end
+
+  let update_status = fn(msg: str) -> void
+    let z = hv.zoom()
+    zlbl_btn.set_text(f"{z}%")
+    let mc = hv.find_match_count()
+    let extra = ""
+    if mc > 0
+      extra = f" | Match {hv.find_active_index() + 1}/{mc}"
+    end
+    win.set_status(f"{msg}{extra} | Zoom {z}% | {topics.len()} topics")
+  end
+
+  let rebuild_tree = fn(filter_text: str) -> void
+    tree.clear_items()
+    let flt = str.to_lower(str.trim(filter_text))
+    let cat_nodes: {str: int} = {}
+    for i in 0..topics.len()
+      let t = topics[i]
+      let matches = len(flt) == 0 or str.contains(str.to_lower(t.title), flt) or str.contains(str.to_lower(t.id), flt) or str.contains(str.to_lower(t.category), flt)
+      if matches
+        let parent_id = 0
+        if len(t.category) > 0
+          if t.category in cat_nodes
+            parent_id = cat_nodes[t.category]
+          else
+            parent_id = tree.add_node(t.category)
+            cat_nodes[t.category] = parent_id
+          end
+        end
+        let nid = 0
+        if parent_id > 0
+          nid = tree.add_node(t.title, parent: parent_id)
+          tree.expand(parent_id, true)
+        else
+          nid = tree.add_node(t.title)
+        end
+        node_to_topic[nid] = i
+      end
+    end
+  end
+
+  let push_history = fn(target: str) -> void
+    # Drop forward history after current position
+    while history.len() > hist_pos[0] + 1
+      let _dropped = history.pop()
+    end
+    if history.len() == 0 or history[history.len() - 1] != target
+      history.push(target)
+      hist_pos[0] = history.len() - 1
+    end
+    update_nav_buttons()
+  end
+
+  let show_topic_index = fn(idx: int, record_hist: bool, anchor: str) -> void
+    if idx < 0 or idx >= topics.len()
+      return
+    end
+    let t = topics[idx]
+    cur_topic_idx[0] = idx
+    cur_file_path[0] = t.file_path
+    if len(t.file_path) > 0
+      let d = path.dirname(t.file_path)
+      if len(d) > 0
+        hv.set_base_dir(d)
+      end
+      if path.has_ext(t.file_path, ".html", ignore_case: true) or path.has_ext(t.file_path, ".htm", ignore_case: true)
+        let _ok = hv.set_file(t.file_path)
+      else
+        hv.set_html(t.html)
+      end
+    else
+      if len(active_dir[0]) > 0
+        hv.set_base_dir(active_dir[0])
+      end
+      hv.set_html(t.html)
+    end
+    if len(anchor) > 0
+      let _sc = hv.scroll_to_id(anchor)
+    else
+      hv.scroll_to(0)
+    end
+    if record_hist
+      push_history(f"topic:{t.id}")
+    end
+    let page_title = hv.title()
+    if len(page_title) == 0
+      page_title = t.title
+    end
+    win.set_title(f"{page_title} — {win_title}")
+    update_status(f"Viewing: {t.title}")
+  end
+
+  let open_file_path = fn(fp: str, record_hist: bool, anchor: str) -> bool
+    if not path.is_file(fp)
+      update_status(f"File not found: {fp}")
+      return false
+    end
+    let found = -1
+    for i in 0..topics.len()
+      if topics[i].file_path == fp
+        found = i
+      end
+    end
+    if found < 0
+      let html = load_file_as_html(fp)
+      topics.push(Topic(str.to_lower(path.stem(fp)), path.basename(fp), "Opened", fp, html))
+      found = topics.len() - 1
+      rebuild_tree(filter_in.text())
+    end
+    show_topic_index(found, record_hist, anchor)
+    return true
+  end
+
+  let find_topic_by_name = fn(name: str) -> int
+    let low = str.to_lower(str.trim(name))
+    for i in 0..topics.len()
+      if str.to_lower(topics[i].id) == low or str.to_lower(topics[i].title) == low
+        return i
+      end
+    end
+    for i in 0..topics.len()
+      if str.contains(str.to_lower(topics[i].id), low) or str.contains(str.to_lower(topics[i].title), low)
+        return i
+      end
+    end
+    return -1
+  end
+
+  let run_in_page_find = fn(query: str) -> void
+    let q = str.trim(query)
+    if len(q) == 0
+      hv.clear_find()
+      update_status("Search cleared")
+      return
+    end
+    let hits = hv.find(q)
+    if hits > 0
+      update_status(f"Found {hits} match(es) for \"{q}\"")
+    else
+      update_status(f"No matches for \"{q}\" in current page")
+    end
+  end
+
+  let run_cross_topic_search = fn(query: str) -> void
+    let q = str.trim(query)
+    if len(q) == 0
+      update_status("Enter a search query first")
+      return
+    end
+    let ql = str.to_lower(q)
+    let parts: [str] = []
+    defer parts.free()
+    parts.push(f"<title>Search: {html_escape(q)}</title>")
+    parts.push(f"<h1>Search Results for <code>{html_escape(q)}</code></h1>")
+    let total_topics = 0
+    parts.push("<ul>")
+    for i in 0..topics.len()
+      let t = topics[i]
+      let hay = str.to_lower(t.title + " " + t.html)
+      let c = str.count(hay, ql)
+      if c > 0
+        total_topics = total_topics + 1
+        parts.push(f"<li><a href=\"topic:{html_escape(t.id)}\"><b>{html_escape(t.title)}</b></a> ({c} match(es)) — <i>{html_escape(t.category)}</i></li>")
+      end
+    end
+    parts.push("</ul>")
+    if total_topics == 0
+      parts.push("<p>No topics matched your query. Try a shorter keyword.</p>")
+    end
+    hv.set_html(str.join(parts, "\n"))
+    hv.scroll_to(0)
+    push_history(f"search:{q}")
+    update_status(f"Search \"{q}\": {total_topics} topic(s) matched")
+  end
+
+  let navigate_target = fn(target: str, record_hist: bool) -> void
+    if str.starts_with(target, "search:")
+      let q = str.strip_prefix(target, "search:")
+      find_in.set_text(q)
+      run_cross_topic_search(q)
+      return
+    end
+    if str.starts_with(target, "topic:")
+      let rest = str.strip_prefix(target, "topic:")
+      let parts = str.split_once(rest, "#")
+      let tid = parts[0]
+      let anc = ""
+      if parts.len() > 1
+        anc = parts[1]
+      end
+      parts.free()
+      let idx = find_topic_by_name(tid)
+      if idx >= 0
+        show_topic_index(idx, record_hist, anc)
+      else
+        update_status(f"Topic not found: {tid}")
+      end
+      return
+    end
+    if str.starts_with(target, "#")
+      let anc = str.strip_prefix(target, "#")
+      if hv.scroll_to_id(anc)
+        update_status(f"Jumped to #{anc}")
+      else
+        update_status(f"Anchor not found: #{anc}")
+      end
+      return
+    end
+    # Relative or absolute local file link (with optional #anchor)
+    let parts = str.split_once(target, "#")
+    let fpart = parts[0]
+    let anc = ""
+    if parts.len() > 1
+      anc = parts[1]
+    end
+    parts.free()
+    let resolved = fpart
+    if not path.is_abs(fpart)
+      if len(cur_file_path[0]) > 0
+        resolved = path.join(path.dirname(cur_file_path[0]), fpart)
+      elif len(active_dir[0]) > 0
+        resolved = path.join(active_dir[0], fpart)
+      end
+    end
+    let _ok = open_file_path(resolved, record_hist, anc)
+  end
+
+  let go_back = fn() -> void
+    if hist_pos[0] > 0
+      hist_pos[0] = hist_pos[0] - 1
+      navigate_target(history[hist_pos[0]], false)
+      update_nav_buttons()
+    end
+  end
+
+  let go_forward = fn() -> void
+    if hist_pos[0] >= 0 and hist_pos[0] + 1 < history.len()
+      hist_pos[0] = hist_pos[0] + 1
+      navigate_target(history[hist_pos[0]], false)
+      update_nav_buttons()
+    end
+  end
+
+  let go_home = fn() -> void
+    if topics.len() > 0
+      show_topic_index(0, true, "")
+    end
+  end
+
+  let do_zoom = fn(delta: int) -> void
+    let nz = hv.zoom() + delta
+    if nz < 50
+      nz = 50
+    elif nz > 300
+      nz = 300
+    end
+    hv.set_zoom(nz)
+    update_status(f"Zoom set to {nz}%")
+  end
+
+  let do_open_file = fn() -> void
+    let fp = win.open_file(title: "Open Help File", filter_desc: "Help Files (*.html;*.htm;*.md;*.txt)", filter_pat: "*.html;*.htm;*.md;*.txt")
+    if len(fp) > 0
+      let _ok = open_file_path(fp, true, "")
+    end
+  end
+
+  let do_open_folder = fn() -> void
+    let dir = win.open_folder(title: "Open Help Folder")
+    if len(dir) > 0 and path.is_dir(dir)
+      let scanned = scan_dir_topics(dir)
+      if scanned.len() > 0
+        active_dir[0] = dir
+        while len(topics) > 0
+          let _dropped_topic = topics.pop()
+        end
+        for t in scanned
+          topics.push(t)
+        end
+        rebuild_tree(filter_in.text())
+        show_topic_index(0, true, "")
+      else
+        update_status(f"No HTML/Markdown files found in {dir}")
+      end
+      scanned.free()
+    end
+  end
+
+  # --- Wire Toolbar & Widget Events ---
+  win.on_click(back_btn, go_back)
+  win.on_click(fwd_btn, go_forward)
+  win.on_click(home_btn, go_home)
+  win.on_click(open_btn, do_open_file)
+  win.on_submit(find_in, fn() -> void
+    run_in_page_find(find_in.text())
+  end)
+  win.on_click(next_btn, fn() -> void
+    if hv.find_match_count() == 0
+      run_in_page_find(find_in.text())
+    else
+      let _ok = hv.find_next()
+      update_status(f"Next match for \"{find_in.text()}\"")
+    end
+  end)
+  win.on_click(prev_btn, fn() -> void
+    if hv.find_match_count() == 0
+      run_in_page_find(find_in.text())
+    else
+      let _ok = hv.find_prev()
+      update_status(f"Previous match for \"{find_in.text()}\"")
+    end
+  end)
+  win.on_click(all_btn, fn() -> void
+    run_cross_topic_search(find_in.text())
+  end)
+  win.on_click(clr_btn, fn() -> void
+    find_in.set_text("")
+    hv.clear_find()
+    update_status("Search cleared")
+  end)
+  win.on_click(zout_btn, fn() -> void
+    do_zoom(-15)
+  end)
+  win.on_click(zlbl_btn, fn() -> void
+    hv.set_zoom(100)
+    update_status("Zoom reset to 100%")
+  end)
+  win.on_click(zin_btn, fn() -> void
+    do_zoom(15)
+  end)
+  win.on_click(dark_btn, fn() -> void
+    dark_mode[0] = not dark_mode[0]
+    apply_theme()
+    update_status("Theme updated")
+  end)
+  win.on_change(filter_in, fn() -> void
+    rebuild_tree(filter_in.text())
+  end)
+  win.on_change(tree.widget(), fn() -> void
+    let nid = tree.selected()
+    if nid in node_to_topic
+      show_topic_index(node_to_topic[nid], true, "")
+    end
+  end)
+  win.on_click(hv.widget(), fn() -> void
+    let href = hv.last_link()
+    if len(href) > 0
+      navigate_target(href, true)
+    end
+  end)
+  win.on_drop_files(fn(files: [str]) -> void
+    if files.len() > 0
+      let _ok = open_file_path(files[0], true, "")
+    end
+  end)
+
+  # --- Menus & Shortcuts ---
+  let file_menu = win.add_menu("File")
+  let _m_open = win.add_menu_item(file_menu, "Open File...", do_open_file, shortcut: "Ctrl+O")
+  let _m_dir = win.add_menu_item(file_menu, "Open Folder...", do_open_folder, shortcut: "Ctrl+Shift+O")
+  win.add_menu_separator(file_menu)
+  let _m_exit = win.add_menu_item(file_menu, "Exit", fn() -> void
+    win.close()
+  end, shortcut: "Ctrl+Q")
+
+  let nav_menu = win.add_menu("Navigate")
+  let _m_back = win.add_menu_item(nav_menu, "Back", go_back, shortcut: "Alt+Left")
+  let _m_fwd = win.add_menu_item(nav_menu, "Forward", go_forward, shortcut: "Alt+Right")
+  let _m_home = win.add_menu_item(nav_menu, "Home", go_home, shortcut: "Alt+Home")
+  win.add_menu_separator(nav_menu)
+  let _m_top = win.add_menu_item(nav_menu, "Scroll to Top", fn() -> void
+    hv.scroll_to(0)
+  end)
+  let _m_bot = win.add_menu_item(nav_menu, "Scroll to Bottom", fn() -> void
+    hv.scroll_to_bottom()
+  end)
+
+  let search_menu = win.add_menu("Search")
+  let _m_find = win.add_menu_item(search_menu, "Find in Page", fn() -> void
+    find_in.focus()
+  end, shortcut: "Ctrl+F")
+  let _m_fnext = win.add_menu_item(search_menu, "Find Next", fn() -> void
+    let _ok = hv.find_next()
+    update_status(f"Next match for \"{find_in.text()}\"")
+  end, shortcut: "F3")
+  let _m_fall = win.add_menu_item(search_menu, "Search All Topics", fn() -> void
+    run_cross_topic_search(find_in.text())
+  end, shortcut: "Ctrl+Shift+F")
+  let _m_fclr = win.add_menu_item(search_menu, "Clear Find", fn() -> void
+    hv.clear_find()
+    update_status("Search cleared")
+  end)
+
+  let view_menu = win.add_menu("View")
+  let _m_zin = win.add_menu_item(view_menu, "Zoom In", fn() -> void
+    do_zoom(15)
+  end, shortcut: "Ctrl++")
+  let _m_zout = win.add_menu_item(view_menu, "Zoom Out", fn() -> void
+    do_zoom(-15)
+  end, shortcut: "Ctrl+-")
+  let _m_zrst = win.add_menu_item(view_menu, "Reset Zoom", fn() -> void
+    hv.set_zoom(100)
+    update_status("Zoom reset to 100%")
+  end, shortcut: "Ctrl+0")
+  win.add_menu_separator(view_menu)
+  let _m_dark = win.add_menu_item(view_menu, "Toggle Dark Mode", fn() -> void
+    dark_mode[0] = not dark_mode[0]
+    apply_theme()
+    update_status("Theme updated")
+  end, shortcut: "Ctrl+D")
+
+  # --- Initial State ---
+  apply_theme()
+  hv.set_zoom(cli_zoom)
+  rebuild_tree("")
+
+  if len(initial_file[0]) > 0
+    let _ok = open_file_path(initial_file[0], true, cli_anchor)
+  elif len(cli_topic) > 0
+    let idx = find_topic_by_name(cli_topic)
+    if idx >= 0
+      show_topic_index(idx, true, cli_anchor)
+    else
+      show_topic_index(0, true, cli_anchor)
+      update_status(f"Topic \"{cli_topic}\" not found; opened Home")
+    end
+  else
+    show_topic_index(0, true, cli_anchor)
+  end
+
+  if len(cli_search) > 0
+    run_in_page_find(cli_search)
+  end
+
+  if is_headless
+    print(f"help_viewer: topics={topics.len()} title={hv.title()} zoom={hv.zoom()} matches={hv.find_match_count()} hist={history.len()} dark={dark_mode[0]}")
+    topics.free()
+    history.free()
+    return 0
+  end
+
+  win.run()
+  topics.free()
+  history.free()
+  return 0
+end

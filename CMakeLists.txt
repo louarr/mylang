@@ -282,3 +282,8 @@ add_test(
   COMMAND $<TARGET_FILE:mylangc> build --gui ${CMAKE_SOURCE_DIR}/examples/gui_explorer.myl
           -o ${CMAKE_BINARY_DIR}/gui_explorer_test${CMAKE_EXECUTABLE_SUFFIX}
 )
+add_test(
+  NAME build_help_viewer
+  COMMAND $<TARGET_FILE:mylangc> build --gui ${CMAKE_SOURCE_DIR}/examples/help_viewer.myl
+          -o ${CMAKE_BINARY_DIR}/help_viewer_test${CMAKE_EXECUTABLE_SUFFIX}
+)
