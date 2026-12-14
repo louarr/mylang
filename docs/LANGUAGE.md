@@ -578,6 +578,9 @@ Not implemented (document when added):
 - **`impl` blocks & interface implementations (`src/ast.hpp`, `src/parser.cpp`, `src/driver.cpp`, `src/monomorph.cpp`)**:
   - Added contextual `impl Type ... end` and generic `impl Type[T: Bound] ... end` blocks to group `self` / `mut self` methods and associated functions (`Type.new(...)`) on structs and enums while keeping standalone `def Type.method(...)` syntax and identifiers named `impl` 100% compatible.
   - Added `impl Interface for Type ... end` (and `impl Interface for Type[T] ... end`) with immediate compile-time verification against all required `interface` method signatures.
+- **Dynamically-loaded WebView2 module (`lib/webview.myl`, `src/runtime/mylang_webview.c`, `src/runtime/webview2_abi.h`)**:
+  - Added `lib.webview` with zero-SDK two-tier dynamic loading on Windows (`WebView2Loader.dll` or direct Evergreen WebView2 Runtime registry discovery -> `EmbeddedBrowserWebView.dll`) and clean unavailable stubs on non-Windows platforms.
+  - Exposes `WebView.is_available()`, `WebView.runtime_version()`, `WebView.set_loader_path(path)`, `WebView.create(...)`, `WebView.attach(parent_hwnd, ...)`, navigation (`navigate`, `set_html`, `reload`, `go_back`, `go_forward`, `url`, `title`), JS bridge (`eval`, `eval_async`, `post_message`, `on_message`, `on_ready`, `on_title_changed`), settings (`set_bounds`, `set_zoom`, `set_devtools`, `set_context_menu`), startup command queueing, and `run()` / `step()` / `destroy()`.
 
 - **String literals (`src/lexer.cpp`, `src/parser.cpp`)**:
   - Added raw strings (`r"..."`, `r'...'`), triple-quoted multiline strings (`"""..."""`, `'''...'''`, `r"""..."""`, `f"""..."""`, `rf"..."` / `fr"..."`) with automatic `\r\n` → `\n` normalization, and `\xNN` / `\uNNNN` / `\u{H...}` UTF-8 escapes.

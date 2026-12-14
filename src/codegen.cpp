@@ -22,8 +22,8 @@ std::string llvm_fn_name(const std::string& name) {
 std::string callee_name(Expr* func) {
   if (auto* fname = dynamic_cast<Name*>(func)) return fname->id;
   if (auto* fg = dynamic_cast<FieldGet*>(func)) {
-    if (auto* nm = dynamic_cast<Name*>(fg->base.get()))
-      return nm->id + "." + fg->field;
+    std::string b = callee_name(fg->base.get());
+    if (!b.empty()) return b + "." + fg->field;
   }
   return {};
 }

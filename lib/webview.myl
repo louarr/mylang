@@ -1,0 +1,205 @@
+# Dynamically-loaded Microsoft Edge WebView2 module (zero SDK / zero bundled DLL).
+# Import qualified: import lib.webview -> let wv = webview.WebView.create("App", 960, 640)
+
+extern def raw_wv_set_loader_path as "mylang_wv_set_loader_path"(path: str) -> void
+extern def raw_wv_is_available as "mylang_wv_is_available"() -> int
+extern def raw_wv_runtime_version as "mylang_wv_runtime_version"() -> str
+extern def raw_wv_create as "mylang_wv_create"(title: str, width: int, height: int, user_data_dir: str) -> ptr
+extern def raw_wv_attach as "mylang_wv_attach"(parent_hwnd: ptr, x: int, y: int, width: int, height: int, user_data_dir: str) -> ptr
+extern def raw_wv_destroy as "mylang_wv_destroy"(wv: ptr) -> void
+extern def raw_wv_navigate as "mylang_wv_navigate"(wv: ptr, url: str) -> void
+extern def raw_wv_set_html as "mylang_wv_set_html"(wv: ptr, html: str) -> void
+extern def raw_wv_reload as "mylang_wv_reload"(wv: ptr) -> void
+extern def raw_wv_go_back as "mylang_wv_go_back"(wv: ptr) -> void
+extern def raw_wv_go_forward as "mylang_wv_go_forward"(wv: ptr) -> void
+extern def raw_wv_url as "mylang_wv_url"(wv: ptr) -> str
+extern def raw_wv_title as "mylang_wv_title"(wv: ptr) -> str
+extern def raw_wv_eval_id as "mylang_wv_eval_id"(wv: ptr, js: str, req_id: int) -> void
+extern def raw_wv_post_message as "mylang_wv_post_message"(wv: ptr, json: str) -> void
+extern def raw_wv_set_bounds as "mylang_wv_set_bounds"(wv: ptr, x: int, y: int, width: int, height: int) -> void
+extern def raw_wv_set_zoom as "mylang_wv_set_zoom"(wv: ptr, factor: float) -> void
+extern def raw_wv_set_devtools as "mylang_wv_set_devtools"(wv: ptr, enabled: int) -> void
+extern def raw_wv_set_context_menu as "mylang_wv_set_context_menu"(wv: ptr, enabled: int) -> void
+extern def raw_wv_poll_event as "mylang_wv_poll_event"(wv: ptr) -> int
+extern def raw_wv_step as "mylang_wv_step"(wv: ptr) -> int
+extern def raw_wv_event_data as "mylang_wv_event_data"(wv: ptr) -> str
+extern def raw_wv_event_id as "mylang_wv_event_id"(wv: ptr) -> int
+
+struct WebView
+  handle: ptr
+  ready_cbs: {int: fn() -> void}
+  msg_cbs: {int: fn(str) -> void}
+  title_cbs: {int: fn(str) -> void}
+  eval_cbs: {int: fn(str) -> void}
+  next_id: int
+end
+
+impl WebView
+  def set_loader_path(path: str)
+    raw_wv_set_loader_path(path)
+  end
+
+  def is_available() -> bool
+    return raw_wv_is_available() != 0
+  end
+
+  def runtime_version() -> str
+    return raw_wv_runtime_version()
+  end
+
+  def create(title: str, width: int = 960, height: int = 640, user_data_dir: str = "") -> WebView
+    let h = raw_wv_create(title, width, height, user_data_dir)
+    let ready_cbs: {int: fn() -> void} = {}
+    let msg_cbs: {int: fn(str) -> void} = {}
+    let title_cbs: {int: fn(str) -> void} = {}
+    let eval_cbs: {int: fn(str) -> void} = {}
+    return WebView(h, ready_cbs, msg_cbs, title_cbs, eval_cbs, 1)
+  end
+
+  def attach(parent_hwnd: ptr, x: int, y: int, width: int, height: int, user_data_dir: str = "") -> WebView
+    let h = raw_wv_attach(parent_hwnd, x, y, width, height, user_data_dir)
+    let ready_cbs: {int: fn() -> void} = {}
+    let msg_cbs: {int: fn(str) -> void} = {}
+    let title_cbs: {int: fn(str) -> void} = {}
+    let eval_cbs: {int: fn(str) -> void} = {}
+    return WebView(h, ready_cbs, msg_cbs, title_cbs, eval_cbs, 1)
+  end
+
+  def is_valid(self) -> bool
+    return not is_null(self.handle)
+  end
+
+  def destroy(mut self)
+    if not is_null(self.handle)
+      raw_wv_destroy(self.handle)
+      self.handle = int_to_ptr(0)
+    end
+  end
+
+  def navigate(self, url: str)
+    raw_wv_navigate(self.handle, url)
+  end
+
+  def set_html(self, html: str)
+    raw_wv_set_html(self.handle, html)
+  end
+
+  def reload(self)
+    raw_wv_reload(self.handle)
+  end
+
+  def go_back(self)
+    raw_wv_go_back(self.handle)
+  end
+
+  def go_forward(self)
+    raw_wv_go_forward(self.handle)
+  end
+
+  def url(self) -> str
+    return raw_wv_url(self.handle)
+  end
+
+  def title(self) -> str
+    return raw_wv_title(self.handle)
+  end
+
+  def eval(self, js: str)
+    raw_wv_eval_id(self.handle, js, 0)
+  end
+
+  def eval_async(mut self, js: str, cb: fn(str) -> void)
+    let rid = self.next_id
+    self.next_id += 1
+    self.eval_cbs[rid] = cb
+    raw_wv_eval_id(self.handle, js, rid)
+  end
+
+  def post_message(self, json: str)
+    raw_wv_post_message(self.handle, json)
+  end
+
+  def on_ready(mut self, cb: fn() -> void)
+    let id = self.next_id
+    self.next_id += 1
+    self.ready_cbs[id] = cb
+  end
+
+  def on_message(mut self, cb: fn(str) -> void)
+    let id = self.next_id
+    self.next_id += 1
+    self.msg_cbs[id] = cb
+  end
+
+  def on_title_changed(mut self, cb: fn(str) -> void)
+    let id = self.next_id
+    self.next_id += 1
+    self.title_cbs[id] = cb
+  end
+
+  def set_bounds(self, x: int, y: int, width: int, height: int)
+    raw_wv_set_bounds(self.handle, x, y, width, height)
+  end
+
+  def set_zoom(self, factor: float)
+    raw_wv_set_zoom(self.handle, factor)
+  end
+
+  def set_devtools(self, enabled: bool)
+    if enabled
+      raw_wv_set_devtools(self.handle, 1)
+    else
+      raw_wv_set_devtools(self.handle, 0)
+    end
+  end
+
+  def set_context_menu(self, enabled: bool)
+    if enabled
+      raw_wv_set_context_menu(self.handle, 1)
+    else
+      raw_wv_set_context_menu(self.handle, 0)
+    end
+  end
+
+  def step(self) -> bool
+    return raw_wv_step(self.handle) != 0
+  end
+
+  def run(mut self)
+    if is_null(self.handle)
+      return
+    end
+    while true
+      let ev = raw_wv_poll_event(self.handle)
+      if ev == 0
+        break
+      elif ev == 1
+        for k in self.ready_cbs.keys()
+          let cb = self.ready_cbs[k]
+          cb()
+        end
+      elif ev == 2
+        let data = raw_wv_event_data(self.handle)
+        for k in self.msg_cbs.keys()
+          let cb = self.msg_cbs[k]
+          cb(data)
+        end
+      elif ev == 3
+        let t = raw_wv_event_data(self.handle)
+        for k in self.title_cbs.keys()
+          let cb = self.title_cbs[k]
+          cb(t)
+        end
+      elif ev == 4
+        let rid = raw_wv_event_id(self.handle)
+        let res = raw_wv_event_data(self.handle)
+        if self.eval_cbs.has(rid)
+          let cb = self.eval_cbs[rid]
+          self.eval_cbs.del(rid)
+          cb(res)
+        end
+      end
+    end
+    self.destroy()
+  end
+end

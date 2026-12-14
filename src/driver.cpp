@@ -681,7 +681,9 @@ static std::string unique_temp_stem(const char* kind) {
 #ifdef _WIN32
 static bool program_uses_gui(const Program& p) {
   for (const auto& fn : p.funcs) {
-    if (fn.abi_name.rfind("mylang_gui_", 0) == 0) return true;
+    if (fn.abi_name.rfind("mylang_gui_", 0) == 0 ||
+        fn.abi_name.rfind("mylang_wv_", 0) == 0)
+      return true;
   }
   return false;
 }

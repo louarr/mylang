@@ -1746,3 +1746,4 @@ void mylang_map_free(void* mp) {
 #include "mylang_thread.c"
 #include "mylang_soup.c"
 #include "mylang_zip.c"
+#include "mylang_webview.c"

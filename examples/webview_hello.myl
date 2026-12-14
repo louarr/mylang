@@ -1,0 +1,44 @@
+import lib.webview as wv
+
+def main() -> int
+  if not wv.WebView.is_available()
+    print("WebView2 runtime not available on this platform.")
+    return 1
+  end
+
+  print(f"WebView2 runtime: {wv.WebView.runtime_version()}")
+  let view = wv.WebView.create("mylang WebView2 Demo", 800, 560)
+  view.set_devtools(true)
+  view.set_html("""<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>mylang + WebView2</title>
+  <style>
+    body { font-family: system-ui, sans-serif; padding: 2rem; background: #0f172a; color: #e2e8f0; }
+    button { padding: 0.6rem 1.2rem; font-size: 1rem; border-radius: 8px; border: none; background: #38bdf8; color: #0f172a; cursor: pointer; }
+    pre { margin-top: 1rem; padding: 1rem; background: #1e293b; border-radius: 8px; }
+  </style>
+</head>
+<body>
+  <h1>mylang WebView2 (Dynamic Loader)</h1>
+  <button onclick="window.chrome.webview.postMessage('ping')">Send Ping to mylang</button>
+  <pre id="log">Waiting for reply...</pre>
+  <script>
+    window.chrome.webview.addEventListener('message', e => {
+      document.getElementById('log').textContent = 'Reply from mylang: ' + JSON.stringify(e.data);
+    });
+  </script>
+</body>
+</html>""")
+
+  let clicks = 0
+  view.on_message(fn(msg: str)
+    clicks += 1
+    print(f"JS -> mylang: {msg} (#{clicks})")
+    view.post_message(f"{{\"ok\":true,\"clicks\":{clicks}}}")
+  end)
+
+  view.run()
+  return 0
+end

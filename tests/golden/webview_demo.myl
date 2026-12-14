@@ -1,0 +1,26 @@
+import lib.webview as wv
+
+def main() -> int
+  # Headless-safe runtime discovery & API smoke test (runs cleanly on Windows & Linux CI)
+  let avail = wv.WebView.is_available()
+  let ver = wv.WebView.runtime_version()
+
+  # On Windows with Evergreen WebView2 installed, avail is true and version is non-empty.
+  # On headless/non-Windows platforms, avail is false and version is "".
+  if avail
+    assert(len(ver) > 0)
+  else
+    assert(len(ver) == 0)
+  end
+
+  # Verify invalid/null handle operations are safe no-ops
+  let empty = wv.WebView.attach(int_to_ptr(0), 0, 0, 100, 100)
+  assert(not empty.is_valid())
+  empty.navigate("https://example.com")
+  empty.set_html("<h1>ok</h1>")
+  empty.eval("1 + 1")
+  empty.destroy()
+
+  print("webview_ok")
+  return 0
+end
