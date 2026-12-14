@@ -7,6 +7,7 @@ import lib.mylang_syntax as syn
 const VK_BACK = 8
 const VK_TAB = 9
 const VK_RETURN = 13
+const VK_ESCAPE = 27
 const VK_PRIOR = 33
 const VK_NEXT = 34
 const VK_END = 35
@@ -16,6 +17,7 @@ const VK_UP = 38
 const VK_RIGHT = 39
 const VK_DOWN = 40
 const VK_DELETE = 46
+const VK_F3 = 114
 const VK_F9 = 120
 const VK_F10 = 121
 
@@ -30,6 +32,7 @@ struct EditorMetrics
   cw: int
   lh: int
   vis: int
+  vis_cols: int
   max_sc: int
 end
 
@@ -38,11 +41,16 @@ struct ThumbGeom
   h: int
 end
 
+struct SelRange
+  has_sel: bool
+  a: int
+  b: int
+end
+
 def initial_sample() -> str
   return """# mylang Pure Custom-Control Code Editor
-# - Click left gutter (or F9) to toggle breakpoints
-# - Right-click gutter for bookmarks | F10 to step debugger
-# - Click "Load 10k Lines" and drag the scrollbar to test speed
+# Shortcuts: Ctrl+S Save | Ctrl+O Open | Ctrl+F / F3 Find | Ctrl+Z/Y Undo/Redo
+#            Ctrl+A/X/C/V Select/Cut/Copy/Paste | F9 Breakpoint | F10 Step
 
 import lib.gui as gui
 
@@ -81,6 +89,74 @@ def build_stress_sample(lines: int) -> str
   return out
 end
 
+def is_block_opener(trimmed: str) -> bool
+  return str.starts_with(trimmed, "def ") or str.starts_with(trimmed, "if ") or str.starts_with(trimmed, "elif ") or trimmed == "else" or str.starts_with(trimmed, "while ") or str.starts_with(trimmed, "for ") or str.starts_with(trimmed, "struct ") or str.starts_with(trimmed, "enum ") or str.starts_with(trimmed, "impl ") or str.starts_with(trimmed, "match ") or str.starts_with(trimmed, "case ")
+end
+
+def find_matching_bracket(gb: syn.GapBuffer, pos: int) -> int
+  let n = gb.len()
+  if pos < 0 or pos > n
+    return -1
+  end
+  let probe = -1
+  if pos < n
+    let b = gb.byte_at(pos)
+    if b == 40 or b == 41 or b == 91 or b == 93 or b == 123 or b == 125
+      probe = pos
+    end
+  end
+  if probe < 0 and pos > 0
+    let b = gb.byte_at(pos - 1)
+    if b == 40 or b == 41 or b == 91 or b == 93 or b == 123 or b == 125
+      probe = pos - 1
+    end
+  end
+  if probe < 0
+    return -1
+  end
+  let open_b = gb.byte_at(probe)
+  let close_b = 0
+  let dir = 1
+  if open_b == 40
+    close_b = 41
+    dir = 1
+  elif open_b == 91
+    close_b = 93
+    dir = 1
+  elif open_b == 123
+    close_b = 125
+    dir = 1
+  elif open_b == 41
+    close_b = 40
+    dir = -1
+  elif open_b == 93
+    close_b = 91
+    dir = -1
+  elif open_b == 125
+    close_b = 123
+    dir = -1
+  else
+    return -1
+  end
+  let depth = 0
+  let i = probe
+  let steps = 0
+  while i >= 0 and i < n and steps < 8000
+    let ch = gb.byte_at(i)
+    if ch == open_b
+      depth += 1
+    elif ch == close_b
+      depth -= 1
+      if depth == 0
+        return i
+      end
+    end
+    i += dir
+    steps += 1
+  end
+  return -1
+end
+
 def main() -> int
   assert(gui.register_class(
     name: "MylangCodeEditor",
@@ -89,21 +165,23 @@ def main() -> int
     double_clicks: true,
   ))
 
-  let win = gui.window(title: "mylang Pure Custom-Control Editor", width: 960, height: 660)
+  let win = gui.window(title: "mylang Pure Custom-Control Editor", width: 1000, height: 680)
 
   win.begin_row()
-  let btn_open = win.button("Open...", width: 78)
-  let btn_save = win.button("Save", width: 66)
-  let btn_stress = win.button("Load 10k Lines", width: 118)
-  let btn_step = win.button("Step (F10)", width: 92)
-  let btn_stop = win.button("Clear Debug", width: 94)
-  let status = win.label("Ready", width: 420, stretch: true)
+  let btn_open = win.button("Open...", width: 70)
+  let btn_save = win.button("Save", width: 58)
+  let btn_stress = win.button("10k Lines", width: 80)
+  let btn_step = win.button("Step", width: 54)
+  let btn_stop = win.button("Stop", width: 54)
+  let find_box = win.input(placeholder: "Find (Ctrl+F)...", width: 180)
+  let btn_find = win.button("Next (F3)", width: 80)
+  let status = win.label("Ready", width: 320, stretch: true)
   win.end_row()
 
   let ed = win.add_custom(
     class_name: "MylangCodeEditor",
-    width: 920,
-    height: 560,
+    width: 960,
+    height: 580,
     style: gui.WS_TABSTOP,
     ex_style: gui.WS_EX_CLIENTEDGE,
     stretch: true,
@@ -112,29 +190,40 @@ def main() -> int
   ed.set_font("Consolas", 16, bold: false)
 
   let gb = syn.gap_buffer_new(initial_sample())
+  let undo = syn.undo_stack_new()
   let cur_pos = 0
+  let sel_anchor = -1
   let scroll_y = 0
+  let scroll_x = 0
   let current_path = ""
+  let modified = false
   let has_focus = false
   let breakpoints: {int: bool} = {}
   let bookmarks: {int: bool} = {}
   let debug_line = -1
-
-  # Pre-seed a sample breakpoint so the gutter is immediately visible
   breakpoints[14] = true
 
-  # Custom scrollbar drag state
   let dragging_sb = false
   let drag_thumb_offset = 0
+  let dragging_sel = false
+
+  let get_sel = fn() -> SelRange
+    if sel_anchor < 0 or sel_anchor == cur_pos
+      return SelRange(false, cur_pos, cur_pos)
+    elif sel_anchor < cur_pos
+      return SelRange(true, sel_anchor, cur_pos)
+    end
+    return SelRange(true, cur_pos, sel_anchor)
+  end
 
   let get_metrics = fn() -> EditorMetrics
     let w = ed.width()
     let h = ed.height()
     if w <= 0
-      w = 920
+      w = 960
     end
     if h <= 0
-      h = 560
+      h = 580
     end
     let cw = ed.char_width()
     let lh = ed.line_height()
@@ -148,12 +237,17 @@ def main() -> int
     if vis < 1
       vis = 1
     end
+    let code_w = (w - SCROLLBAR_W) - CODE_X
+    let vis_cols = code_w / cw
+    if vis_cols < 10
+      vis_cols = 10
+    end
     let total = gb.line_count()
     let max_sc = total - vis
     if max_sc < 0
       max_sc = 0
     end
-    return EditorMetrics(w, h, cw, lh, vis, max_sc)
+    return EditorMetrics(w, h, cw, lh, vis, vis_cols, max_sc)
   end
 
   let calc_thumb = fn(h: int, total: int, vis: int, max_sc: int, cur_sc: int) -> ThumbGeom
@@ -175,58 +269,61 @@ def main() -> int
   let render = fn()
     let t0 = time.monotonic_ns()
     let m = get_metrics()
-    let w = m.w
-    let h = m.h
-    let cw = m.cw
-    let lh = m.lh
-    let vis_lines = m.vis
-    let max_scroll = m.max_sc
     let total_lines = gb.line_count()
 
-    if scroll_y > max_scroll
-      scroll_y = max_scroll
+    if scroll_y > m.max_sc
+      scroll_y = m.max_sc
     end
     if scroll_y < 0
       scroll_y = 0
     end
+    if scroll_x < 0
+      scroll_x = 0
+    end
 
     let cur_line = gb.line_at_pos(cur_pos)
     let cur_col = gb.col_at_pos(cur_pos)
-    let sb_x = w - SCROLLBAR_W
+    let sel = get_sel()
+    let match_pos = find_matching_bracket(gb, cur_pos)
+    let match_line = -1
+    let match_col = -1
+    if match_pos >= 0
+      match_line = gb.line_at_pos(match_pos)
+      match_col = gb.col_at_pos(match_pos)
+    end
+
+    let sb_x = m.w - SCROLLBAR_W
     let content_right = sb_x
 
     ed.begin_frame()
-    # Background & multi-lane gutter
-    ed.frame_fill_rect(0, 0, w, h, "#0F172A")
-    ed.frame_fill_rect(0, 0, MARKER_W, h, "#162032")
-    ed.frame_fill_rect(MARKER_W, 0, GUTTER_W - MARKER_W, h, "#1E293B")
-    ed.frame_draw_line(MARKER_W, 0, MARKER_W, h, "#273549", 1)
-    ed.frame_draw_line(GUTTER_W, 0, GUTTER_W, h, "#334155", 1)
+    ed.frame_fill_rect(0, 0, m.w, m.h, "#0F172A")
+    ed.frame_fill_rect(0, 0, MARKER_W, m.h, "#162032")
+    ed.frame_fill_rect(MARKER_W, 0, GUTTER_W - MARKER_W, m.h, "#1E293B")
+    ed.frame_draw_line(MARKER_W, 0, MARKER_W, m.h, "#273549", 1)
+    ed.frame_draw_line(GUTTER_W, 0, GUTTER_W, m.h, "#334155", 1)
 
     let first_line = scroll_y
-    let last_line = first_line + vis_lines + 1
+    let last_line = first_line + m.vis + 1
     if last_line > total_lines
       last_line = total_lines
     end
 
     let li = first_line
     while li < last_line
-      let y = (li - first_line) * lh
+      let y = (li - first_line) * m.lh
       let has_bp = breakpoints.has(li) and breakpoints[li]
       let has_bm = bookmarks.has(li) and bookmarks[li]
       let is_dbg = li == debug_line
 
-      # Line background highlight (debug > breakpoint > active cursor line)
       if is_dbg
-        ed.frame_fill_rect(GUTTER_W + 1, y, content_right - GUTTER_W - 1, lh, "#332E14")
+        ed.frame_fill_rect(GUTTER_W + 1, y, content_right - GUTTER_W - 1, m.lh, "#332E14")
       elif has_bp
-        ed.frame_fill_rect(GUTTER_W + 1, y, content_right - GUTTER_W - 1, lh, "#2D161E")
-      elif li == cur_line
-        ed.frame_fill_rect(GUTTER_W + 1, y, content_right - GUTTER_W - 1, lh, "#1E293B")
+        ed.frame_fill_rect(GUTTER_W + 1, y, content_right - GUTTER_W - 1, m.lh, "#2D161E")
+      elif li == cur_line and not sel.has_sel
+        ed.frame_fill_rect(GUTTER_W + 1, y, content_right - GUTTER_W - 1, m.lh, "#1E293B")
       end
 
-      # Gutter markers: breakpoint (red), bookmark (cyan), debug IP (yellow)
-      let mid_y = y + (lh / 2)
+      let mid_y = y + (m.lh / 2)
       if has_bp
         ed.frame_fill_circle(12, mid_y, 5, "#EF4444")
       elif has_bm
@@ -236,9 +333,8 @@ def main() -> int
         ed.frame_fill_circle(12, mid_y, 3, "#FACC15")
       end
 
-      # Line number right-aligned in number lane
       let lnum = f"{li + 1}"
-      let lx = GUTTER_W - 6 - (lnum.len() * cw)
+      let lx = GUTTER_W - 6 - (lnum.len() * m.cw)
       if lx < MARKER_W + 2
         lx = MARKER_W + 2
       end
@@ -252,15 +348,50 @@ def main() -> int
       end
       ed.frame_text_at(lnum, lx, y, lcolor)
 
-      # Syntax-colored line spans (viewport only!)
+      let ls = gb.line_start(li)
+      let le = gb.line_end(li)
+      let line_len = le - ls
+
+      # Selection highlight on this line
+      if sel.has_sel and sel.b > ls and sel.a <= le
+        let sc0 = sel.a - ls
+        if sc0 < 0
+          sc0 = 0
+        end
+        let sc1 = sel.b - ls
+        if sc1 > line_len
+          sc1 = line_len + 1
+        end
+        let sx0 = CODE_X + ((sc0 - scroll_x) * m.cw)
+        let sx1 = CODE_X + ((sc1 - scroll_x) * m.cw)
+        if sx0 < GUTTER_W + 1
+          sx0 = GUTTER_W + 1
+        end
+        if sx1 > content_right
+          sx1 = content_right
+        end
+        if sx1 > sx0
+          ed.frame_fill_rect(sx0, y, sx1 - sx0, m.lh, "#264F78")
+        end
+      end
+
+      # Matching bracket highlight
+      if li == match_line and match_col >= scroll_x
+        let bx = CODE_X + ((match_col - scroll_x) * m.cw)
+        if bx >= GUTTER_W + 1 and bx + m.cw <= content_right
+          ed.frame_draw_rect(bx, y, m.cw, m.lh, "#64748B", 1)
+        end
+      end
+
       let line_str = gb.line_text(li)
       if line_str.len() > 0
-        ed.frame_clip(GUTTER_W + 1, y, content_right - GUTTER_W - 1, lh)
+        ed.frame_clip(GUTTER_W + 1, y, content_right - GUTTER_W - 1, m.lh)
         let toks = syn.tokenize_line(line_str, gb.line_start_state(li))
         for sp in toks.spans
-          let seg = line_str[sp.start_col..sp.end_col]
-          let sx = CODE_X + (sp.start_col * cw)
-          if sx < content_right
+          let sx = CODE_X + ((sp.start_col - scroll_x) * m.cw)
+          let ex = CODE_X + ((sp.end_col - scroll_x) * m.cw)
+          if ex > GUTTER_W + 1 and sx < content_right
+            let seg = line_str[sp.start_col..sp.end_col]
             ed.frame_text_at(seg, sx, y, syn.token_color(sp.kind))
           end
         end
@@ -270,10 +401,9 @@ def main() -> int
       li += 1
     end
 
-    # Custom dark vertical scrollbar (live-draggable with zero OS modal blocking)
-    ed.frame_fill_rect(sb_x, 0, SCROLLBAR_W, h, "#1E293B")
-    ed.frame_draw_line(sb_x, 0, sb_x, h, "#334155", 1)
-    let tg = calc_thumb(h, total_lines, vis_lines, max_scroll, scroll_y)
+    ed.frame_fill_rect(sb_x, 0, SCROLLBAR_W, m.h, "#1E293B")
+    ed.frame_draw_line(sb_x, 0, sb_x, m.h, "#334155", 1)
+    let tg = calc_thumb(m.h, total_lines, m.vis, m.max_sc, scroll_y)
     let thumb_color = "#475569"
     if dragging_sb
       thumb_color = "#94A3B8"
@@ -283,9 +413,9 @@ def main() -> int
     ed.end_frame()
 
     if has_focus
-      let cy = (cur_line - scroll_y) * lh
-      let cx = CODE_X + (cur_col * cw)
-      if cy >= 0 and cy < h and cx >= GUTTER_W and cx < content_right
+      let cy = (cur_line - scroll_y) * m.lh
+      let cx = CODE_X + ((cur_col - scroll_x) * m.cw)
+      if cy >= 0 and cy < m.h and cx >= GUTTER_W and cx < content_right
         ed.set_caret_pos(cx, cy)
         ed.show_caret(true)
       else
@@ -298,16 +428,105 @@ def main() -> int
     if current_path.len() > 0
       fname = current_path
     end
-    status.set_text(f"{fname} | Ln {cur_line + 1}, Col {cur_col + 1} | {total_lines} lines | frame {dt_us} us")
+    let dirty_mark = ""
+    if modified
+      dirty_mark = "*"
+    end
+    status.set_text(f"{fname}{dirty_mark} | Ln {cur_line + 1}, Col {cur_col + 1} | {total_lines}L | {dt_us} us")
   end
 
   let ensure_cursor_visible = fn()
     let m = get_metrics()
     let cl = gb.line_at_pos(cur_pos)
+    let cc = gb.col_at_pos(cur_pos)
     if cl < scroll_y
       scroll_y = cl
     elif cl >= scroll_y + m.vis
       scroll_y = cl - m.vis + 1
+    end
+    if cc < scroll_x
+      scroll_x = cc
+    elif cc >= scroll_x + m.vis_cols - 2
+      scroll_x = cc - m.vis_cols + 3
+    end
+  end
+
+  let apply_edit = fn(pos: int, del_count: int, ins_text: str, new_cursor: int)
+    let deleted = ""
+    if del_count > 0
+      deleted = gb.slice_str(pos, pos + del_count)
+      gb.delete_range(pos, del_count)
+    end
+    if ins_text.len() > 0
+      gb.insert(pos, ins_text)
+    end
+    undo.record(pos, deleted, ins_text, cur_pos, new_cursor)
+    cur_pos = new_cursor
+    sel_anchor = -1
+    modified = true
+  end
+
+  let replace_selection_with = fn(ins_text: str)
+    let sel = get_sel()
+    if sel.has_sel
+      apply_edit(sel.a, sel.b - sel.a, ins_text, sel.a + ins_text.len())
+    else
+      apply_edit(cur_pos, 0, ins_text, cur_pos + ins_text.len())
+    end
+  end
+
+  let do_open = fn()
+    let path = gui.open_file("Open mylang file", "mylang files (*.myl)", "*.myl")
+    if path.len() > 0
+      let content = fs.read_text_or(path, "")
+      gb.load(content)
+      undo.clear()
+      current_path = path
+      modified = false
+      cur_pos = 0
+      sel_anchor = -1
+      scroll_y = 0
+      scroll_x = 0
+      debug_line = -1
+      render()
+    end
+  end
+
+  let do_save = fn()
+    let path = current_path
+    if path.len() == 0
+      path = gui.save_file("Save mylang file", "mylang files (*.myl)", "*.myl")
+    end
+    if path.len() > 0
+      fs.write_text(path, gb.to_str())
+      current_path = path
+      modified = false
+      render()
+    end
+  end
+
+  let do_find_next = fn()
+    let needle = find_box.text()
+    if needle.len() == 0
+      return
+    end
+    let start = cur_pos
+    let sel = get_sel()
+    if sel.has_sel
+      start = sel.b
+    end
+    let found = gb.find_from(needle, start)
+    if found < 0 and start > 0
+      found = gb.find_from(needle, 0)
+    end
+    if found >= 0
+      sel_anchor = found
+      cur_pos = found + needle.len()
+      ensure_cursor_visible()
+      ed.focus()
+      render()
+    else
+      status.set_text(f"Not found: \"{needle}\"")
     end
   end
 
@@ -320,6 +539,17 @@ def main() -> int
     else
       breakpoints[li] = true
     end
+  end
+
+  let move_cursor = fn(new_pos: int, extend_sel: bool)
+    if extend_sel
+      if sel_anchor < 0
+        sel_anchor = cur_pos
+      end
+    else
+      sel_anchor = -1
+    end
+    cur_pos = new_pos
   end
 
   win.on_msg(ed, gui.WM_SETFOCUS, fn(wp: i64, lp: i64)
@@ -348,7 +578,6 @@ def main() -> int
     let m = get_metrics()
     let total_lines = gb.line_count()
 
-    # 1. Scrollbar hit-test (live drag)
     if mx >= m.w - SCROLLBAR_W
       if m.max_sc > 0
         let tg = calc_thumb(m.h, total_lines, m.vis, m.max_sc, scroll_y)
@@ -374,7 +603,6 @@ def main() -> int
       return
     end
 
-    # 2. Gutter click -> toggle breakpoint
     let clicked_line = scroll_y + (my / m.lh)
     if mx < GUTTER_W
       toggle_breakpoint(clicked_line)
@@ -382,44 +610,85 @@ def main() -> int
       return
     end
 
-    # 3. Code area click -> move cursor
-    let clicked_col = (mx - CODE_X + (m.cw / 2)) / m.cw
+    let clicked_col = scroll_x + ((mx - CODE_X + (m.cw / 2)) / m.cw)
     if clicked_col < 0
       clicked_col = 0
     end
-    cur_pos = gb.line_col_to_pos(clicked_line, clicked_col)
+    let next_pos = gb.line_col_to_pos(clicked_line, clicked_col)
+    move_cursor(next_pos, gui.is_shift_down())
+    if sel_anchor < 0
+      sel_anchor = cur_pos
+    end
+    dragging_sel = true
+    ed.set_capture()
     render()
   end)
 
-  win.on_msg(ed, gui.WM_MOUSEMOVE, fn(wp: i64, lp: i64)
-    if not dragging_sb
-      return
-    end
+  win.on_msg(ed, gui.WM_LBUTTONDBLCLK, fn(wp: i64, lp: i64)
+    let mx = gui.lparam_x(lp)
     let my = gui.lparam_y(lp)
     let m = get_metrics()
-    let total_lines = gb.line_count()
-    if m.max_sc > 0
-      let tg = calc_thumb(m.h, total_lines, m.vis, m.max_sc, scroll_y)
-      let track_avail = m.h - tg.h
-      if track_avail > 0
-        let new_ty = my - drag_thumb_offset
-        if new_ty < 0
-          new_ty = 0
-        elif new_ty > track_avail
-          new_ty = track_avail
+    if mx >= GUTTER_W and mx < m.w - SCROLLBAR_W
+      let clicked_line = scroll_y + (my / m.lh)
+      let clicked_col = scroll_x + ((mx - CODE_X) / m.cw)
+      if clicked_col < 0
+        clicked_col = 0
+      end
+      let p = gb.line_col_to_pos(clicked_line, clicked_col)
+      let ws = gb.word_start_at(p)
+      let we = gb.word_end_at(p)
+      sel_anchor = ws
+      cur_pos = we
+      render()
+    end
+  end)
+
+  win.on_msg(ed, gui.WM_MOUSEMOVE, fn(wp: i64, lp: i64)
+    let mx = gui.lparam_x(lp)
+    let my = gui.lparam_y(lp)
+    let m = get_metrics()
+    if dragging_sb
+      let total_lines = gb.line_count()
+      if m.max_sc > 0
+        let tg = calc_thumb(m.h, total_lines, m.vis, m.max_sc, scroll_y)
+        let track_avail = m.h - tg.h
+        if track_avail > 0
+          let new_ty = my - drag_thumb_offset
+          if new_ty < 0
+            new_ty = 0
+          elif new_ty > track_avail
+            new_ty = track_avail
+          end
+          let next_scroll = (new_ty * m.max_sc) / track_avail
+          if next_scroll != scroll_y
+            scroll_y = next_scroll
+            render()
+          end
         end
-        let next_scroll = (new_ty * m.max_sc) / track_avail
-        if next_scroll != scroll_y
-          scroll_y = next_scroll
-          render()
-        end
+      end
+      return
+    end
+    if dragging_sel
+      let target_line = scroll_y + (my / m.lh)
+      let target_col = scroll_x + ((mx - CODE_X + (m.cw / 2)) / m.cw)
+      if target_col < 0
+        target_col = 0
+      end
+      let next_pos = gb.line_col_to_pos(target_line, target_col)
+      if next_pos != cur_pos
+        cur_pos = next_pos
+        render()
       end
     end
   end)
 
   win.on_msg(ed, gui.WM_LBUTTONUP, fn(wp: i64, lp: i64)
-    if dragging_sb
+    if dragging_sb or dragging_sel
       dragging_sb = false
+      dragging_sel = false
+      if sel_anchor == cur_pos
+        sel_anchor = -1
+      end
       gui.release_capture()
       render()
     end
@@ -447,56 +716,137 @@ def main() -> int
 
   win.on_msg(ed, gui.WM_MOUSEWHEEL, fn(wp: i64, lp: i64)
     let delta = gui.wheel_delta(wp)
-    if delta > 0
-      scroll_y -= 4
-    elif delta < 0
-      scroll_y += 4
+    if gui.is_shift_down()
+      if delta > 0
+        scroll_x -= 4
+      elif delta < 0
+        scroll_x += 4
+      end
+    else
+      if delta > 0
+        scroll_y -= 4
+      elif delta < 0
+        scroll_y += 4
+      end
     end
     render()
   end)
 
   win.on_msg(ed, gui.WM_CHAR, fn(wp: i64, lp: i64)
     let ch = int(wp)
-    if ch == 22
-      let clip = gui.clipboard_get()
-      if clip.len() > 0
-        gb.insert(cur_pos, clip)
-        cur_pos += clip.len()
+    if ch == 1
+      # Ctrl+A Select All
+      sel_anchor = 0
+      cur_pos = gb.len()
+      render()
+      return
+    elif ch == 3
+      # Ctrl+C Copy selection (or current line)
+      let sel = get_sel()
+      if sel.has_sel
+        gui.clipboard_set(gb.slice_str(sel.a, sel.b))
+      else
+        let cl = gb.line_at_pos(cur_pos)
+        gui.clipboard_set(gb.line_text(cl))
+      end
+      return
+    elif ch == 24
+      # Ctrl+X Cut selection (or current line)
+      let sel = get_sel()
+      if sel.has_sel
+        gui.clipboard_set(gb.slice_str(sel.a, sel.b))
+        replace_selection_with("")
         ensure_cursor_visible()
         render()
       end
       return
-    elif ch == 3
-      let cl = gb.line_at_pos(cur_pos)
-      gui.clipboard_set(gb.line_text(cl))
+    elif ch == 22
+      # Ctrl+V Paste
+      let clip = gui.clipboard_get()
+      if clip.len() > 0
+        replace_selection_with(clip)
+        ensure_cursor_visible()
+        render()
+      end
+      return
+    elif ch == 26
+      # Ctrl+Z Undo
+      let np = undo.undo(gb)
+      if np >= 0
+        cur_pos = np
+        sel_anchor = -1
+        modified = true
+        ensure_cursor_visible()
+        render()
+      end
+      return
+    elif ch == 25
+      # Ctrl+Y Redo
+      let np = undo.redo(gb)
+      if np >= 0
+        cur_pos = np
+        sel_anchor = -1
+        modified = true
+        ensure_cursor_visible()
+        render()
+      end
+      return
+    elif ch == 19
+      # Ctrl+S Save
+      do_save()
+      return
+    elif ch == 15
+      # Ctrl+O Open
+      do_open()
+      return
+    elif ch == 6
+      # Ctrl+F Focus Find bar
+      find_box.focus()
       return
     elif ch == 13
-      gb.insert(cur_pos, "\n")
-      cur_pos += 1
+      # Enter with smart auto-indent
+      let cl = gb.line_at_pos(cur_pos)
+      let line_s = gb.line_text(cl)
+      let indent_len = 0
+      while indent_len < line_s.len() and int(line_s[indent_len]) == 32
+        indent_len += 1
+      end
+      let indent = ""
+      if indent_len > 0
+        indent = line_s[0..indent_len]
+      end
+      let trimmed = str.trim(line_s)
+      if is_block_opener(trimmed)
+        indent = indent + "  "
+      end
+      replace_selection_with("\n" + indent)
       ensure_cursor_visible()
       render()
       return
     elif ch == 9
-      gb.insert(cur_pos, "  ")
-      cur_pos += 2
+      replace_selection_with("  ")
       ensure_cursor_visible()
       render()
       return
     elif ch == 8
-      if cur_pos > 0
-        gb.delete_range(cur_pos - 1, 1)
-        cur_pos -= 1
-        ensure_cursor_visible()
-        render()
+      let sel = get_sel()
+      if sel.has_sel
+        replace_selection_with("")
+      elif gui.is_ctrl_down() and cur_pos > 0
+        let wl = gb.word_left(cur_pos)
+        apply_edit(wl, cur_pos - wl, "", wl)
+      elif cur_pos > 0
+        apply_edit(cur_pos - 1, 1, "", cur_pos - 1)
       end
+      ensure_cursor_visible()
+      render()
       return
     elif ch >= 32 and ch < 127
       let sb = str.raw_sb_new(2)
       str.raw_sb_append_byte(sb, u8(ch))
       let s = str.raw_sb_to_str(sb)
       str.raw_sb_free(sb)
-      gb.insert(cur_pos, s)
-      cur_pos += 1
+      replace_selection_with(s)
       ensure_cursor_visible()
       render()
     end
@@ -504,40 +854,64 @@ def main() -> int
 
   win.on_msg(ed, gui.WM_KEYDOWN, fn(wp: i64, lp: i64)
     let vk = int(wp)
+    let shift = gui.is_shift_down()
+    let ctrl = gui.is_ctrl_down()
     let cl = gb.line_at_pos(cur_pos)
     let cc = gb.col_at_pos(cur_pos)
     if vk == VK_LEFT
-      if cur_pos > 0
-        cur_pos -= 1
+      if ctrl
+        move_cursor(gb.word_left(cur_pos), shift)
+      elif cur_pos > 0
+        move_cursor(cur_pos - 1, shift)
+      else
+        move_cursor(0, shift)
       end
     elif vk == VK_RIGHT
-      if cur_pos < gb.len()
-        cur_pos += 1
+      if ctrl
+        move_cursor(gb.word_right(cur_pos), shift)
+      elif cur_pos < gb.len()
+        move_cursor(cur_pos + 1, shift)
+      else
+        move_cursor(gb.len(), shift)
       end
     elif vk == VK_UP
       if cl > 0
-        cur_pos = gb.line_col_to_pos(cl - 1, cc)
+        move_cursor(gb.line_col_to_pos(cl - 1, cc), shift)
       end
     elif vk == VK_DOWN
       if cl + 1 < gb.line_count()
-        cur_pos = gb.line_col_to_pos(cl + 1, cc)
+        move_cursor(gb.line_col_to_pos(cl + 1, cc), shift)
       end
     elif vk == VK_HOME
-      cur_pos = gb.line_col_to_pos(cl, 0)
+      if ctrl
+        move_cursor(0, shift)
+      else
+        move_cursor(gb.line_col_to_pos(cl, 0), shift)
+      end
     elif vk == VK_END
-      cur_pos = gb.line_end(cl)
+      if ctrl
+        move_cursor(gb.len(), shift)
+      else
+        move_cursor(gb.line_end(cl), shift)
+      end
     elif vk == VK_PRIOR
       let nl = cl - 20
       if nl < 0
         nl = 0
       end
-      cur_pos = gb.line_col_to_pos(nl, cc)
+      move_cursor(gb.line_col_to_pos(nl, cc), shift)
     elif vk == VK_NEXT
-      cur_pos = gb.line_col_to_pos(cl + 20, cc)
+      move_cursor(gb.line_col_to_pos(cl + 20, cc), shift)
     elif vk == VK_DELETE
-      if cur_pos < gb.len()
-        gb.delete_range(cur_pos, 1)
+      let sel = get_sel()
+      if sel.has_sel
+        replace_selection_with("")
+      elif cur_pos < gb.len()
+        apply_edit(cur_pos, 1, "", cur_pos)
       end
+    elif vk == VK_F3
+      do_find_next()
+      return
     elif vk == VK_F9
       toggle_breakpoint(cl)
     elif vk == VK_F10
@@ -549,7 +923,9 @@ def main() -> int
           debug_line = 0
         end
       end
-      cur_pos = gb.line_col_to_pos(debug_line, 0)
+      move_cursor(gb.line_col_to_pos(debug_line, 0), false)
+    elif vk == VK_ESCAPE
+      sel_anchor = -1
     else
       return
     end
@@ -557,40 +933,30 @@ def main() -> int
     render()
   end)
 
+  win.on_submit(find_box, fn()
+    do_find_next()
+  end)
+  win.on_click(btn_find, fn()
+    do_find_next()
+  end)
   win.on_click(btn_open, fn()
-    let path = gui.open_file("Open mylang file", "mylang files (*.myl)", "*.myl")
-    if path.len() > 0
-      let content = fs.read_text_or(path, "")
-      gb.load(content)
-      current_path = path
-      cur_pos = 0
-      scroll_y = 0
-      debug_line = -1
-      render()
-    end
+    do_open()
   end)
-
   win.on_click(btn_save, fn()
-    let path = current_path
-    if path.len() == 0
-      path = gui.save_file("Save mylang file", "mylang files (*.myl)", "*.myl")
-    end
-    if path.len() > 0
-      fs.write_text(path, gb.to_str())
-      current_path = path
-      render()
-    end
+    do_save()
   end)
-
   win.on_click(btn_stress, fn()
     gb.load(build_stress_sample(10000))
+    undo.clear()
     current_path = "<10,000-line stress buffer>"
+    modified = false
     cur_pos = 0
+    sel_anchor = -1
     scroll_y = 0
+    scroll_x = 0
     debug_line = -1
     render()
   end)
-
   win.on_click(btn_step, fn()
     if debug_line < 0
       debug_line = gb.line_at_pos(cur_pos)
@@ -600,16 +966,21 @@ def main() -> int
         debug_line = 0
       end
     end
-    cur_pos = gb.line_col_to_pos(debug_line, 0)
+    move_cursor(gb.line_col_to_pos(debug_line, 0), false)
     ensure_cursor_visible()
     ed.focus()
     render()
   end)
-
   win.on_click(btn_stop, fn()
     debug_line = -1
     ed.focus()
     render()
+  end)
+  win.on_close(fn() -> bool
+    if not modified
+      return true
+    end
+    return win.confirm("Unsaved Changes", "You have unsaved edits. Close anyway?")
   end)
 
   render()

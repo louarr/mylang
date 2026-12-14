@@ -616,4 +616,166 @@ impl GapBuffer
   def to_str(self) -> str
     return self.slice_str(0, self.len())
   end
+
+  def word_left(self, pos: int) -> int
+    let p = pos
+    if p <= 0
+      return 0
+    end
+    while p > 0 and not is_alnum_or_us(self.byte_at(p - 1))
+      p -= 1
+    end
+    while p > 0 and is_alnum_or_us(self.byte_at(p - 1))
+      p -= 1
+    end
+    return p
+  end
+
+  def word_right(self, pos: int) -> int
+    let n = self.len()
+    let p = pos
+    if p >= n
+      return n
+    end
+    while p < n and is_alnum_or_us(self.byte_at(p))
+      p += 1
+    end
+    while p < n and not is_alnum_or_us(self.byte_at(p))
+      p += 1
+    end
+    return p
+  end
+
+  def word_start_at(self, pos: int) -> int
+    let n = self.len()
+    let p = pos
+    if p >= n
+      p = n - 1
+    end
+    if p < 0
+      return 0
+    end
+    if not is_alnum_or_us(self.byte_at(p))
+      return pos
+    end
+    while p > 0 and is_alnum_or_us(self.byte_at(p - 1))
+      p -= 1
+    end
+    return p
+  end
+
+  def word_end_at(self, pos: int) -> int
+    let n = self.len()
+    if pos < 0 or pos >= n
+      return pos
+    end
+    if not is_alnum_or_us(self.byte_at(pos))
+      return pos + 1
+    end
+    let p = pos
+    while p < n and is_alnum_or_us(self.byte_at(p))
+      p += 1
+    end
+    return p
+  end
+
+  def find_from(self, needle: str, start_pos: int) -> int
+    let m = needle.len()
+    let n = self.len()
+    if m <= 0 or n < m
+      return -1
+    end
+    let i = start_pos
+    if i < 0
+      i = 0
+    end
+    let first = int(needle[0])
+    while i <= n - m
+      if self.byte_at(i) == first
+        let j = 1
+        while j < m and self.byte_at(i + j) == int(needle[j])
+          j += 1
+        end
+        if j == m
+          return i
+        end
+      end
+      i += 1
+    end
+    return -1
+  end
+end
+
+struct UndoOp
+  pos: int
+  deleted: str
+  inserted: str
+  cursor_before: int
+  cursor_after: int
+end
+
+struct UndoStack
+  undo_ops: [UndoOp]
+  redo_ops: [UndoOp]
+end
+
+def undo_stack_new() -> UndoStack
+  let u: [UndoOp] = []
+  let r: [UndoOp] = []
+  return UndoStack(u, r)
+end
+
+impl UndoStack
+  def clear(mut self)
+    self.undo_ops.clear()
+    self.redo_ops.clear()
+  end
+
+  def record(mut self, pos: int, deleted: str, inserted: str, cursor_before: int, cursor_after: int)
+    if deleted.len() == 0 and inserted.len() == 0
+      return
+    end
+    self.undo_ops.push(UndoOp(pos, deleted, inserted, cursor_before, cursor_after))
+    self.redo_ops.clear()
+  end
+
+  def can_undo(self) -> bool
+    return self.undo_ops.len() > 0
+  end
+
+  def can_redo(self) -> bool
+    return self.redo_ops.len() > 0
+  end
+
+  def undo(mut self, mut gb: GapBuffer) -> int
+    if self.undo_ops.len() == 0
+      return -1
+    end
+    let op = self.undo_ops[self.undo_ops.len() - 1]
+    self.undo_ops.pop()
+    if op.inserted.len() > 0
+      gb.delete_range(op.pos, op.inserted.len())
+    end
+    if op.deleted.len() > 0
+      gb.insert(op.pos, op.deleted)
+    end
+    self.redo_ops.push(op)
+    return op.cursor_before
+  end
+
+  def redo(mut self, mut gb: GapBuffer) -> int
+    if self.redo_ops.len() == 0
+      return -1
+    end
+    let op = self.redo_ops[self.redo_ops.len() - 1]
+    self.redo_ops.pop()
+    if op.deleted.len() > 0
+      gb.delete_range(op.pos, op.deleted.len())
+    end
+    if op.inserted.len() > 0
+      gb.insert(op.pos, op.inserted)
+    end
+    self.undo_ops.push(op)
+    return op.cursor_after
+  end
 end
