@@ -101,6 +101,7 @@ mylang_golden(memory_arena tests/golden/memory_arena.myl tests/golden/memory_are
 mylang_golden(generics_demo tests/golden/generics_demo.myl tests/golden/generics_demo.out)
 mylang_golden(closures_demo tests/golden/closures_demo.myl tests/golden/closures_demo.out)
 mylang_golden(path_demo tests/golden/path_demo.myl tests/golden/path_demo.out)
+mylang_golden(str_demo tests/golden/str_demo.myl tests/golden/str_demo.out)
 mylang_golden(args_demo tests/golden/args_demo.myl tests/golden/args_demo.out)
 mylang_golden(os_sys_demo tests/golden/os_sys_demo.myl tests/golden/os_sys_demo.out)
 mylang_golden(toml_demo tests/golden/toml_demo.myl tests/golden/toml_demo.out)

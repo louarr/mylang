@@ -558,6 +558,14 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.66.0
+
+- Upgraded **`lib.str`** (`src/runtime/mylang_stdlib.c`, `lib/str.myl`):
+  - **$O(N)$ `join`, `split` & Mutable `StringBuilder`**: Rewrote `str.join` (via `StringBuilder`) and `str.split` (via `find_from`) from $O(N^2)$ to $O(N)$; added `str.builder(cap: int = 64) -> StringBuilder` (`append`, `append_line`, `append_int`, `append_i64`, `append_float`, `append_byte`, `len`, `is_empty`, `clear`, `to_str`, `free`) with golden-ratio buffer growth
+  - **Trimming, Searching, Splitting, Padding & Parsing**: Added `trim_left`, `trim_right`, `trim_chars`, `strip_prefix`, `strip_suffix`, `find_from`, `rfind`, `count`, `replace_n`, `replace_first`, `lines`, `split_whitespace`, `split_n`, `split_once`, `repeat`, `pad_left`, `pad_right`, `center`, UTF-8-safe `reverse`, `parse_int`, `parse_int_or`, `parse_i64_or`, `parse_i64_radix`, `parse_float_or`, and `parse_bool_or`
+  - **UTF-8, Classification, Layout & Fuzzy Matching**: Added `char_len`, `is_valid_utf8`, `chars`, `char_slice`, `eq_ignore_case`, `contains_ignore_case`, `starts_with_ignore_case`, `ends_with_ignore_case`, `is_empty`, `is_blank`, `is_ascii`, `is_digit`, `is_alpha`, `is_alnum`, `is_hex`, `capitalize`, `title`, `truncate`, `indent`, `dedent`, `wrap`, and UTF-8 `levenshtein`
+- Added `tests/golden/str_demo.myl` golden test
+
 ### 0.65.0
 
 - Upgraded **`lib.path`** (`src/runtime/mylang_stdlib.c`, `lib/path.myl`):

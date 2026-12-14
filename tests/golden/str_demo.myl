@@ -1,0 +1,103 @@
+import lib.str
+
+def main() -> int
+  # 1. Trimming & stripping
+  print(str.trim_left("  hi  "))
+  print(str.trim_right("  hi  "))
+  print(str.trim_chars("--==hello==--", "-="))
+  print(str.strip_prefix("https://example.com", "https://"))
+  print(str.strip_suffix("report.tar.gz", ".gz"))
+
+  # 2. Searching, counting, bounded replace
+  let ff = str.find_from("banana", "na", 3)
+  let rf = str.rfind("banana", "na")
+  let cnt = str.count("banana", "na")
+  print(f"find={ff} rfind={rf} cnt={cnt}")
+  print(str.replace_first("a-b-c-d", "-", ":"))
+  print(str.replace_n("a-b-c-d", "-", ":", 2))
+
+  # 3. O(N) split, split_n, split_once, split_whitespace, lines, O(N) join
+  let sp = str.split("a,b,c,d", ",")
+  defer sp.free()
+  let sn = str.split_n("a:b:c:d", ":", 2)
+  defer sn.free()
+  let so = str.split_once("key=val=extra", "=")
+  defer so.free()
+  let sw = str.split_whitespace("  one\t\ttwo\n  three ")
+  defer sw.free()
+  let ls = str.lines("l1\r\nl2\nl3")
+  defer ls.free()
+  let sp_j = str.join(sp, "|")
+  let sw_j = str.join(sw, ",")
+  print(f"split={sp_j} sn={sn.len()}:{sn[2]} so={so[0]}/{so[1]} sw={sw_j} ls={ls.len()}:{ls[1]}")
+
+  # 4. Repeat, padding, reverse (UTF-8 safe)
+  let rep = str.repeat("ab", 3)
+  let pl = str.pad_left("42", 5, "0")
+  let pr = str.pad_right("hi", 5, ".")
+  let cen = str.center("ok", 6, "*")
+  print(f"rep={rep} pl=[{pl}] pr=[{pr}] cen=[{cen}]")
+  let rev1 = str.reverse("hello")
+  let rev2 = str.reverse("日本語")
+  print(f"rev={rev1} rev_u8={rev2}")
+
+  # 5. Parsing helpers
+  let p_int = str.parse_int_or("  -42 ", 0)
+  let p_bad = str.parse_int_or("nope", 99)
+  let p_hex = 0
+  match str.parse_i64_radix("0xff", 0)
+    case str.I64Result.Ok(v):
+      p_hex = int(v)
+    case str.I64Result.Err(_):
+      p_hex = -1
+  end
+  let p_flt = str.parse_float_or("3.5", 0.0)
+  let p_b1 = str.parse_bool_or("YES", false)
+  let p_b2 = str.parse_bool_or("off", true)
+  let p_b3 = str.parse_bool_or("maybe", true)
+  print(f"parse={p_int},{p_bad},{p_hex},{p_flt},{p_b1},{p_b2},{p_b3}")
+
+  # 6. Case-insensitive & classification & capitalization
+  let ci = str.eq_ignore_case("Hello", "hElLo") and str.contains_ignore_case("MyLang", "lang") and str.starts_with_ignore_case("HTTP/1.1", "http") and str.ends_with_ignore_case("README.MD", ".md")
+  let cls = str.is_empty("") and str.is_blank(" \t\n") and str.is_ascii("abc123") and (not str.is_ascii("日本")) and str.is_digit("012345") and str.is_alpha("Hello") and str.is_alnum("abc123") and str.is_hex("deadBEEF")
+  let cap_s = str.capitalize("hELLO")
+  let tit_s = str.title("hello world_test")
+  print(f"ci={ci} cls={cls} cap={cap_s} title={tit_s}")
+
+  # 7. UTF-8 helpers (char_len, is_valid_utf8, chars, char_slice)
+  let u8s = "a日本z"
+  let chs = str.chars(u8s)
+  defer chs.free()
+  let sl_u8 = str.char_slice(u8s, 1, 3)
+  print(f"u8=blen:{len(u8s)} clen:{str.char_len(u8s)} valid:{str.is_valid_utf8(u8s)} chs:{chs.len()}:{chs[1]} slice:{sl_u8}")
+
+  # 8. StringBuilder
+  let sb = str.builder(8)
+  defer sb.free()
+  sb.append("sum=")
+  sb.append_int(42)
+  sb.append_byte(u8(33))
+  sb.append_line("")
+  sb.append("pi=")
+  sb.append_float(3.25)
+  let sb_len = sb.len()
+  let built = sb.to_str()
+  let built_flat = str.replace(built, "\n", "|")
+  sb.clear()
+  print(f"sb=len:{sb_len} empty:{sb.is_empty()} out:{built_flat}")
+
+  # 9. Nice-to-have: truncate, indent, dedent, wrap, levenshtein
+  let tr1 = str.truncate("hello world", 8)
+  let tr2 = str.truncate("日本語テスト", 5)
+  print(f"trunc={tr1}|{tr2}")
+  let ind_s = str.replace(str.indent("a\nb", "> "), "\n", "|")
+  let ded_s = str.replace(str.dedent("    a\n      b\n    c"), "\n", "|")
+  let wrp_s = str.replace(str.wrap("one two three four five", 10), "\n", "|")
+  let lev1 = str.levenshtein("kitten", "sitting")
+  let lev2 = str.levenshtein("日本語", "日本")
+  print(f"ind={ind_s}")
+  print(f"ded={ded_s}")
+  print(f"wrap={wrp_s}")
+  print(f"lev={lev1},{lev2}")
+  return 0
+end

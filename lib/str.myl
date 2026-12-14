@@ -1,19 +1,53 @@
 # Portable string utilities (backed by mylang_stdlib.c + native slicing).
-# Import qualified: import lib.str -> str.trim(...), str.split(...), etc.
+# Import qualified: import lib.str -> str.trim(...), str.split(...), str.builder(), etc.
 
 extern def trim as "mylang_str_trim"(s: str) -> str
+extern def trim_left as "mylang_str_trim_left"(s: str) -> str
+extern def trim_right as "mylang_str_trim_right"(s: str) -> str
+extern def trim_chars as "mylang_str_trim_chars"(s: str, chars: str) -> str
 extern def starts_with as "mylang_str_starts_with"(s: str, prefix: str) -> bool
 extern def ends_with as "mylang_str_ends_with"(s: str, suffix: str) -> bool
 extern def contains as "mylang_str_contains"(s: str, sub: str) -> bool
 extern def find as "mylang_str_find"(s: str, sub: str) -> int
+extern def find_from as "mylang_str_find_from"(s: str, sub: str, start: int) -> int
+extern def rfind as "mylang_str_rfind"(s: str, sub: str) -> int
+extern def count as "mylang_str_count"(s: str, sub: str) -> int
 extern def replace as "mylang_str_replace"(s: str, old_s: str, new_s: str) -> str
+extern def replace_n as "mylang_str_replace_n"(s: str, old_s: str, new_s: str, max_count: int) -> str
 extern def to_upper as "mylang_str_to_upper"(s: str) -> str
 extern def to_lower as "mylang_str_to_lower"(s: str) -> str
+extern def repeat as "mylang_str_repeat"(s: str, count: int) -> str
+extern def reverse as "mylang_str_reverse"(s: str) -> str
+extern def eq_ignore_case as "mylang_str_eq_ci"(a: str, b: str) -> bool
+extern def starts_with_ignore_case as "mylang_str_starts_with_ci"(s: str, prefix: str) -> bool
+extern def ends_with_ignore_case as "mylang_str_ends_with_ci"(s: str, suffix: str) -> bool
+extern def contains_ignore_case as "mylang_str_contains_ci"(s: str, sub: str) -> bool
+extern def char_len as "mylang_str_char_len"(s: str) -> int
+extern def is_valid_utf8 as "mylang_str_is_valid_utf8"(s: str) -> bool
+extern def char_slice as "mylang_str_char_slice"(s: str, start: int, end_idx: int) -> str
+extern def levenshtein as "mylang_str_levenshtein"(a: str, b: str) -> int
+
 extern def raw_parse_i64 as "mylang_str_parse_i64"(s: str, out: ptr) -> bool
+extern def raw_parse_i64_radix as "mylang_str_parse_i64_radix"(s: str, base: int, out: ptr) -> bool
 extern def raw_parse_float as "mylang_str_parse_float"(s: str, out: ptr) -> bool
+
+extern def raw_sb_new as "mylang_sb_new"(cap: int) -> ptr
+extern def raw_sb_append as "mylang_sb_append"(bp: ptr, s: str) -> void
+extern def raw_sb_append_byte as "mylang_sb_append_byte"(bp: ptr, b: u8) -> void
+extern def raw_sb_append_i64 as "mylang_sb_append_i64"(bp: ptr, v: i64) -> void
+extern def raw_sb_append_float as "mylang_sb_append_float"(bp: ptr, v: float) -> void
+extern def raw_sb_len as "mylang_sb_len"(bp: ptr) -> int
+extern def raw_sb_clear as "mylang_sb_clear"(bp: ptr) -> void
+extern def raw_sb_to_str as "mylang_sb_to_str"(bp: ptr) -> str
+extern def raw_sb_free as "mylang_sb_free"(bp: ptr) -> void
 
 enum I64Result
   Ok(i64)
+  Err(str)
+end
+
+enum IntResult
+  Ok(int)
   Err(str)
 end
 
@@ -22,12 +56,46 @@ enum FloatResult
   Err(str)
 end
 
+# ---- Parsing ----
+
 def parse_i64(s: str) -> I64Result
   let out: i64 = 0
   if raw_parse_i64(s, addr_of(out))
     return I64Result.Ok(out)
   end
   return I64Result.Err("invalid integer")
+end
+
+def parse_i64_or(s: str, default: i64) -> i64
+  let out: i64 = 0
+  if raw_parse_i64(s, addr_of(out))
+    return out
+  end
+  return default
+end
+
+def parse_i64_radix(s: str, base: int) -> I64Result
+  let out: i64 = 0
+  if raw_parse_i64_radix(s, base, addr_of(out))
+    return I64Result.Ok(out)
+  end
+  return I64Result.Err("invalid integer")
+end
+
+def parse_int(s: str) -> IntResult
+  let out: i64 = 0
+  if raw_parse_i64(s, addr_of(out))
+    return IntResult.Ok(int(out))
+  end
+  return IntResult.Err("invalid integer")
+end
+
+def parse_int_or(s: str, default: int) -> int
+  let out: i64 = 0
+  if raw_parse_i64(s, addr_of(out))
+    return int(out)
+  end
+  return default
 end
 
 def parse_float(s: str) -> FloatResult
@@ -38,6 +106,47 @@ def parse_float(s: str) -> FloatResult
   return FloatResult.Err("invalid float")
 end
 
+def parse_float_or(s: str, default: float) -> float
+  let out: float = 0.0
+  if raw_parse_float(s, addr_of(out))
+    return out
+  end
+  return default
+end
+
+def parse_bool_or(s: str, default: bool) -> bool
+  let t = trim(s)
+  if eq_ignore_case(t, "true") or t == "1" or eq_ignore_case(t, "yes") or eq_ignore_case(t, "on")
+    return true
+  end
+  if eq_ignore_case(t, "false") or t == "0" or eq_ignore_case(t, "no") or eq_ignore_case(t, "off")
+    return false
+  end
+  return default
+end
+
+# ---- Stripping & Bounded Replace ----
+
+def strip_prefix(s: str, prefix: str) -> str
+  if starts_with(s, prefix)
+    return s[len(prefix)..]
+  end
+  return s
+end
+
+def strip_suffix(s: str, suffix: str) -> str
+  if ends_with(s, suffix)
+    return s[..len(s) - len(suffix)]
+  end
+  return s
+end
+
+def replace_first(s: str, old_s: str, new_s: str) -> str
+  return replace_n(s, old_s, new_s, 1)
+end
+
+# ---- O(N) Splitting, Lines & Joining ----
+
 def split(s: str, sep: str) -> [str]
   let out: [str] = []
   let slen = len(sep)
@@ -45,27 +154,445 @@ def split(s: str, sep: str) -> [str]
     push(out, s)
     return out
   end
-  let rem = s
+  let pos = 0
+  let n = len(s)
   while true
-    let idx = find(rem, sep)
+    let idx = find_from(s, sep, pos)
     if idx < 0
-      push(out, rem)
+      push(out, s[pos..n])
       break
     end
-    push(out, rem[..idx])
-    rem = rem[idx + slen..]
+    push(out, s[pos..idx])
+    pos = idx + slen
+  end
+  return out
+end
+
+def split_n(s: str, sep: str, max_splits: int) -> [str]
+  let out: [str] = []
+  let slen = len(sep)
+  if slen == 0 or max_splits <= 0
+    push(out, s)
+    return out
+  end
+  let pos = 0
+  let n = len(s)
+  let splits = 0
+  while splits < max_splits
+    let idx = find_from(s, sep, pos)
+    if idx < 0
+      break
+    end
+    push(out, s[pos..idx])
+    pos = idx + slen
+    splits += 1
+  end
+  push(out, s[pos..n])
+  return out
+end
+
+def split_once(s: str, sep: str) -> [str]
+  return split_n(s, sep, 1)
+end
+
+def is_ws_byte(b: u8) -> bool
+  return b == u8(32) or b == u8(9) or b == u8(10) or b == u8(13) or b == u8(11) or b == u8(12)
+end
+
+def split_whitespace(s: str) -> [str]
+  let out: [str] = []
+  let n = len(s)
+  let i = 0
+  while i < n
+    while i < n and is_ws_byte(s[i])
+      i += 1
+    end
+    let start = i
+    while i < n and not is_ws_byte(s[i])
+      i += 1
+    end
+    if i > start
+      push(out, s[start..i])
+    end
+  end
+  return out
+end
+
+def lines(s: str) -> [str]
+  let out: [str] = []
+  let n = len(s)
+  if n == 0
+    return out
+  end
+  let pos = 0
+  while pos < n
+    let start = pos
+    while pos < n and s[pos] != u8(10)
+      pos += 1
+    end
+    let end_i = pos
+    if end_i > start and s[end_i - 1] == u8(13)
+      end_i -= 1
+    end
+    push(out, s[start..end_i])
+    if pos < n and s[pos] == u8(10)
+      pos += 1
+    end
   end
   return out
 end
 
 def join(parts: [str], sep: str) -> str
-  let out = ""
   let n = len(parts)
+  if n == 0
+    return ""
+  end
+  if n == 1
+    return parts[0]
+  end
+  let sb = raw_sb_new(64)
+  defer raw_sb_free(sb)
   for i in 0..n
     if i > 0
-      out = out + sep
+      raw_sb_append(sb, sep)
     end
-    out = out + parts[i]
+    raw_sb_append(sb, parts[i])
+  end
+  return raw_sb_to_str(sb)
+end
+
+# ---- Padding ----
+
+def pad_left(s: str, width: int, fill: str = " ") -> str
+  let cur = char_len(s)
+  if cur >= width or len(fill) == 0
+    return s
+  end
+  let need = width - cur
+  let f = char_slice(fill, 0, 1)
+  return repeat(f, need) + s
+end
+
+def pad_right(s: str, width: int, fill: str = " ") -> str
+  let cur = char_len(s)
+  if cur >= width or len(fill) == 0
+    return s
+  end
+  let need = width - cur
+  let f = char_slice(fill, 0, 1)
+  return s + repeat(f, need)
+end
+
+def center(s: str, width: int, fill: str = " ") -> str
+  let cur = char_len(s)
+  if cur >= width or len(fill) == 0
+    return s
+  end
+  let need = width - cur
+  let left = need / 2
+  let right = need - left
+  let f = char_slice(fill, 0, 1)
+  return repeat(f, left) + s + repeat(f, right)
+end
+
+# ---- Classification & Capitalization ----
+
+def is_empty(s: str) -> bool
+  return len(s) == 0
+end
+
+def is_blank(s: str) -> bool
+  for i in 0..len(s)
+    if not is_ws_byte(s[i])
+      return false
+    end
+  end
+  return true
+end
+
+def is_ascii(s: str) -> bool
+  for i in 0..len(s)
+    if s[i] >= u8(128)
+      return false
+    end
+  end
+  return true
+end
+
+def is_digit(s: str) -> bool
+  if len(s) == 0
+    return false
+  end
+  for i in 0..len(s)
+    let b = s[i]
+    if b < u8(48) or b > u8(57)
+      return false
+    end
+  end
+  return true
+end
+
+def is_alpha_byte(b: u8) -> bool
+  return (b >= u8(65) and b <= u8(90)) or (b >= u8(97) and b <= u8(122))
+end
+
+def is_alpha(s: str) -> bool
+  if len(s) == 0
+    return false
+  end
+  for i in 0..len(s)
+    if not is_alpha_byte(s[i])
+      return false
+    end
+  end
+  return true
+end
+
+def is_alnum(s: str) -> bool
+  if len(s) == 0
+    return false
+  end
+  for i in 0..len(s)
+    let b = s[i]
+    if not is_alpha_byte(b) and not (b >= u8(48) and b <= u8(57))
+      return false
+    end
+  end
+  return true
+end
+
+def is_hex(s: str) -> bool
+  if len(s) == 0
+    return false
+  end
+  for i in 0..len(s)
+    let b = s[i]
+    let ok = (b >= u8(48) and b <= u8(57)) or (b >= u8(65) and b <= u8(70)) or (b >= u8(97) and b <= u8(102))
+    if not ok
+      return false
+    end
+  end
+  return true
+end
+
+def capitalize(s: str) -> str
+  if len(s) == 0
+    return ""
+  end
+  return to_upper(s[..1]) + to_lower(s[1..])
+end
+
+def title(s: str) -> str
+  let n = len(s)
+  if n == 0
+    return ""
+  end
+  let sb = raw_sb_new(n)
+  defer raw_sb_free(sb)
+  let new_word = true
+  for i in 0..n
+    let b = s[i]
+    if is_ws_byte(b)
+      raw_sb_append_byte(sb, b)
+      new_word = true
+    else
+      if new_word and b >= u8(97) and b <= u8(122)
+        raw_sb_append_byte(sb, b - u8(32))
+      elif not new_word and b >= u8(65) and b <= u8(90)
+        raw_sb_append_byte(sb, b + u8(32))
+      else
+        raw_sb_append_byte(sb, b)
+      end
+      new_word = false
+    end
+  end
+  return raw_sb_to_str(sb)
+end
+
+# ---- UTF-8 Codepoint Splitting ----
+
+def chars(s: str) -> [str]
+  let out: [str] = []
+  let n = len(s)
+  let i = 0
+  while i < n
+    let b = s[i]
+    let step = 1
+    if b < u8(128)
+      step = 1
+    elif b >= u8(192) and b < u8(224) and i + 1 < n
+      step = 2
+    elif b >= u8(224) and b < u8(240) and i + 2 < n
+      step = 3
+    elif b >= u8(240) and i + 3 < n
+      step = 4
+    end
+    push(out, s[i..i + step])
+    i += step
   end
   return out
+end
+
+# ---- Mutable StringBuilder ----
+
+struct StringBuilder
+  handle: ptr
+end
+
+def builder(cap: int = 64) -> StringBuilder
+  return StringBuilder(raw_sb_new(cap))
+end
+
+def StringBuilder.append(self, s: str) -> void
+  raw_sb_append(self.handle, s)
+end
+
+def StringBuilder.append_line(self, s: str) -> void
+  raw_sb_append(self.handle, s)
+  raw_sb_append_byte(self.handle, u8(10))
+end
+
+def StringBuilder.append_int(self, v: int) -> void
+  raw_sb_append_i64(self.handle, i64(v))
+end
+
+def StringBuilder.append_i64(self, v: i64) -> void
+  raw_sb_append_i64(self.handle, v)
+end
+
+def StringBuilder.append_float(self, v: float) -> void
+  raw_sb_append_float(self.handle, v)
+end
+
+def StringBuilder.append_byte(self, b: u8) -> void
+  raw_sb_append_byte(self.handle, b)
+end
+
+def StringBuilder.len(self) -> int
+  return raw_sb_len(self.handle)
+end
+
+def StringBuilder.is_empty(self) -> bool
+  return raw_sb_len(self.handle) == 0
+end
+
+def StringBuilder.clear(self) -> void
+  raw_sb_clear(self.handle)
+end
+
+def StringBuilder.to_str(self) -> str
+  return raw_sb_to_str(self.handle)
+end
+
+def StringBuilder.free(self) -> void
+  raw_sb_free(self.handle)
+end
+
+# ---- Formatting & Text Layout ----
+
+def truncate(s: str, max_chars: int, suffix: str = "...") -> str
+  if max_chars <= 0
+    return ""
+  end
+  if char_len(s) <= max_chars
+    return s
+  end
+  let suf_len = char_len(suffix)
+  if suf_len >= max_chars
+    return char_slice(suffix, 0, max_chars)
+  end
+  return char_slice(s, 0, max_chars - suf_len) + suffix
+end
+
+def indent(s: str, prefix: str) -> str
+  let ls = lines(s)
+  defer ls.free()
+  let n = len(ls)
+  if n == 0
+    return ""
+  end
+  let sb = raw_sb_new(len(s) + n * len(prefix))
+  defer raw_sb_free(sb)
+  for i in 0..n
+    if i > 0
+      raw_sb_append_byte(sb, u8(10))
+    end
+    if not is_blank(ls[i])
+      raw_sb_append(sb, prefix)
+    end
+    raw_sb_append(sb, ls[i])
+  end
+  return raw_sb_to_str(sb)
+end
+
+def dedent(s: str) -> str
+  let ls = lines(s)
+  defer ls.free()
+  let n = len(ls)
+  if n == 0
+    return ""
+  end
+  let min_ind = -1
+  for i in 0..n
+    let line = ls[i]
+    if is_blank(line)
+      continue
+    end
+    let k = 0
+    while k < len(line) and (line[k] == u8(32) or line[k] == u8(9))
+      k += 1
+    end
+    if min_ind < 0 or k < min_ind
+      min_ind = k
+    end
+  end
+  if min_ind <= 0
+    return join(ls, "\n")
+  end
+  let sb = raw_sb_new(len(s))
+  defer raw_sb_free(sb)
+  for i in 0..n
+    if i > 0
+      raw_sb_append_byte(sb, u8(10))
+    end
+    let line = ls[i]
+    if len(line) >= min_ind
+      raw_sb_append(sb, line[min_ind..])
+    else
+      raw_sb_append(sb, trim(line))
+    end
+  end
+  return raw_sb_to_str(sb)
+end
+
+def wrap(s: str, width: int) -> str
+  if width <= 0
+    return s
+  end
+  let words = split_whitespace(s)
+  defer words.free()
+  let n = len(words)
+  if n == 0
+    return ""
+  end
+  let sb = raw_sb_new(len(s) + 16)
+  defer raw_sb_free(sb)
+  let cur_len = 0
+  for i in 0..n
+    let w = words[i]
+    let wl = char_len(w)
+    if cur_len == 0
+      raw_sb_append(sb, w)
+      cur_len = wl
+    elif cur_len + 1 + wl <= width
+      raw_sb_append_byte(sb, u8(32))
+      raw_sb_append(sb, w)
+      cur_len += 1 + wl
+    else
+      raw_sb_append_byte(sb, u8(10))
+      raw_sb_append(sb, w)
+      cur_len = wl
+    end
+  end
+  return raw_sb_to_str(sb)
 end

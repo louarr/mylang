@@ -1,0 +1,20 @@
+hi  
+  hi
+hello
+example.com
+report.tar
+find=4 rfind=4 cnt=2
+a:b-c-d
+a:b:c-d
+split=a|b|c|d sn=3:c:d so=key/val=extra sw=one,two,three ls=3:l2
+rep=ababab pl=[00042] pr=[hi...] cen=[**ok**]
+rev=olleh rev_u8=語本日
+parse=-42,99,255,3.5,1,0,1
+ci=1 cls=1 cap=Hello title=Hello World_test
+u8=blen:8 clen:4 valid:1 chs:4:日 slice:日本
+sb=len:15 empty:1 out:sum=42!|pi=3.25
+trunc=hello...|日本...
+ind=> a|> b
+ded=a|  b|c
+wrap=one two|three four|five
+lev=3,1

@@ -252,6 +252,492 @@ int32_t mylang_str_parse_float(const char* s, double* out) {
   return 1;
 }
 
+int32_t mylang_str_parse_i64_radix(const char* s, int32_t base, int64_t* out) {
+  if (!s || !out) return 0;
+  if (base != 0 && (base < 2 || base > 36)) return 0;
+  while (*s && isspace((unsigned char)*s)) ++s;
+  if (!*s) return 0;
+  errno = 0;
+  char* endp = NULL;
+  long long v = strtoll(s, &endp, (int)base);
+  if (endp == s || errno == ERANGE) return 0;
+  while (*endp && isspace((unsigned char)*endp)) ++endp;
+  if (*endp != '\0') return 0;
+  *out = (int64_t)v;
+  return 1;
+}
+
+char* mylang_str_trim_left(const char* s) {
+  if (!s) s = "";
+  while (*s && isspace((unsigned char)*s)) ++s;
+  size_t n = strlen(s);
+  char* out = (char*)mylang_alloc(n + 1);
+  if (!out) exit(1);
+  memcpy(out, s, n + 1);
+  return out;
+}
+
+char* mylang_str_trim_right(const char* s) {
+  if (!s) s = "";
+  size_t n = strlen(s);
+  while (n > 0 && isspace((unsigned char)s[n - 1])) --n;
+  char* out = (char*)mylang_alloc(n + 1);
+  if (!out) exit(1);
+  if (n > 0) memcpy(out, s, n);
+  out[n] = '\0';
+  return out;
+}
+
+char* mylang_str_trim_chars(const char* s, const char* chars) {
+  if (!s) s = "";
+  if (!chars || !chars[0]) {
+    size_t n = strlen(s);
+    char* out = (char*)mylang_alloc(n + 1);
+    if (!out) exit(1);
+    memcpy(out, s, n + 1);
+    return out;
+  }
+  const char* a = s;
+  while (*a && strchr(chars, (unsigned char)*a) != NULL) ++a;
+  size_t n = strlen(a);
+  while (n > 0 && strchr(chars, (unsigned char)a[n - 1]) != NULL) --n;
+  char* out = (char*)mylang_alloc(n + 1);
+  if (!out) exit(1);
+  if (n > 0) memcpy(out, a, n);
+  out[n] = '\0';
+  return out;
+}
+
+int32_t mylang_str_find_from(const char* s, const char* sub, int32_t start) {
+  if (!s || !sub) return -1;
+  size_t slen = strlen(s);
+  if (start < 0) start = 0;
+  if ((size_t)start > slen) return -1;
+  if (!sub[0]) return start;
+  const char* p = strstr(s + start, sub);
+  if (!p) return -1;
+  return (int32_t)(p - s);
+}
+
+int32_t mylang_str_rfind(const char* s, const char* sub) {
+  if (!s || !sub) return -1;
+  size_t slen = strlen(s);
+  size_t sublen = strlen(sub);
+  if (sublen == 0) return (int32_t)slen;
+  if (sublen > slen) return -1;
+  for (size_t i = slen - sublen + 1; i > 0; --i) {
+    if (memcmp(s + (i - 1), sub, sublen) == 0) return (int32_t)(i - 1);
+  }
+  return -1;
+}
+
+int32_t mylang_str_count(const char* s, const char* sub) {
+  if (!s || !sub || !sub[0]) return 0;
+  size_t sublen = strlen(sub);
+  int32_t cnt = 0;
+  const char* cur = s;
+  while (*cur) {
+    const char* hit = strstr(cur, sub);
+    if (!hit) break;
+    cnt += 1;
+    cur = hit + sublen;
+  }
+  return cnt;
+}
+
+char* mylang_str_replace_n(const char* s, const char* old_s, const char* new_s,
+                           int32_t max_count) {
+  if (!s) s = "";
+  if (!old_s) old_s = "";
+  if (!new_s) new_s = "";
+  size_t slen = strlen(s);
+  size_t olen = strlen(old_s);
+  size_t nlen = strlen(new_s);
+  if (olen == 0 || max_count == 0) {
+    char* cp = (char*)mylang_alloc(slen + 1);
+    if (!cp) exit(1);
+    memcpy(cp, s, slen + 1);
+    return cp;
+  }
+  size_t cap = slen + 16;
+  size_t len = 0;
+  char* out = (char*)mylang_alloc(cap);
+  if (!out) exit(1);
+  const char* cur = s;
+  int32_t replaced = 0;
+  while (*cur) {
+    const char* hit =
+        (max_count < 0 || replaced < max_count) ? strstr(cur, old_s) : NULL;
+    if (!hit) {
+      size_t rem = strlen(cur);
+      if (len + rem + 1 > cap) {
+        while (len + rem + 1 > cap) cap = (cap * 1618 + 999) / 1000;
+        out = (char*)mylang_realloc(out, cap);
+        if (!out) exit(1);
+      }
+      memcpy(out + len, cur, rem);
+      len += rem;
+      break;
+    }
+    size_t chunk = (size_t)(hit - cur);
+    if (len + chunk + nlen + 1 > cap) {
+      while (len + chunk + nlen + 1 > cap) cap = (cap * 1618 + 999) / 1000;
+      out = (char*)mylang_realloc(out, cap);
+      if (!out) exit(1);
+    }
+    if (chunk > 0) {
+      memcpy(out + len, cur, chunk);
+      len += chunk;
+    }
+    if (nlen > 0) {
+      memcpy(out + len, new_s, nlen);
+      len += nlen;
+    }
+    cur = hit + olen;
+    replaced += 1;
+  }
+  out[len] = '\0';
+  return out;
+}
+
+char* mylang_str_repeat(const char* s, int32_t count) {
+  if (!s || count <= 0) {
+    char* empty = (char*)mylang_alloc(1);
+    empty[0] = '\0';
+    return empty;
+  }
+  size_t n = strlen(s);
+  if (n == 0) {
+    char* empty = (char*)mylang_alloc(1);
+    empty[0] = '\0';
+    return empty;
+  }
+  size_t total = n * (size_t)count;
+  char* out = (char*)mylang_alloc(total + 1);
+  if (!out) exit(1);
+  for (int32_t i = 0; i < count; ++i) {
+    memcpy(out + (size_t)i * n, s, n);
+  }
+  out[total] = '\0';
+  return out;
+}
+
+static size_t mylang_utf8_step(const unsigned char* s, size_t len, size_t pos) {
+  if (pos >= len) return 0;
+  unsigned char b = s[pos];
+  if (b < 0x80) return 1;
+  if ((b & 0xE0) == 0xC0 && pos + 1 < len && (s[pos + 1] & 0xC0) == 0x80)
+    return 2;
+  if ((b & 0xF0) == 0xE0 && pos + 2 < len && (s[pos + 1] & 0xC0) == 0x80 &&
+      (s[pos + 2] & 0xC0) == 0x80)
+    return 3;
+  if ((b & 0xF8) == 0xF0 && pos + 3 < len && (s[pos + 1] & 0xC0) == 0x80 &&
+      (s[pos + 2] & 0xC0) == 0x80 && (s[pos + 3] & 0xC0) == 0x80)
+    return 4;
+  return 1;
+}
+
+char* mylang_str_reverse(const char* s) {
+  if (!s) s = "";
+  size_t n = strlen(s);
+  char* out = (char*)mylang_alloc(n + 1);
+  if (!out) exit(1);
+  const unsigned char* us = (const unsigned char*)s;
+  size_t pos = 0;
+  size_t dst = n;
+  while (pos < n) {
+    size_t step = mylang_utf8_step(us, n, pos);
+    dst -= step;
+    memcpy(out + dst, s + pos, step);
+    pos += step;
+  }
+  out[n] = '\0';
+  return out;
+}
+
+int32_t mylang_str_eq_ci(const char* a, const char* b) {
+  if (!a || !b) return (a == b) ? 1 : 0;
+  while (*a && *b) {
+    if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0;
+    ++a;
+    ++b;
+  }
+  return (*a == '\0' && *b == '\0') ? 1 : 0;
+}
+
+int32_t mylang_str_starts_with_ci(const char* s, const char* prefix) {
+  if (!s || !prefix) return 0;
+  while (*prefix) {
+    if (!*s || tolower((unsigned char)*s) != tolower((unsigned char)*prefix))
+      return 0;
+    ++s;
+    ++prefix;
+  }
+  return 1;
+}
+
+int32_t mylang_str_ends_with_ci(const char* s, const char* suffix) {
+  if (!s || !suffix) return 0;
+  size_t sn = strlen(s), xn = strlen(suffix);
+  if (xn > sn) return 0;
+  return mylang_str_eq_ci(s + (sn - xn), suffix);
+}
+
+int32_t mylang_str_contains_ci(const char* s, const char* sub) {
+  if (!s || !sub) return 0;
+  size_t sn = strlen(s), subn = strlen(sub);
+  if (subn == 0) return 1;
+  if (subn > sn) return 0;
+  for (size_t i = 0; i + subn <= sn; ++i) {
+    size_t j = 0;
+    while (j < subn &&
+           tolower((unsigned char)s[i + j]) == tolower((unsigned char)sub[j])) {
+      ++j;
+    }
+    if (j == subn) return 1;
+  }
+  return 0;
+}
+
+int32_t mylang_str_char_len(const char* s) {
+  if (!s) return 0;
+  size_t n = strlen(s);
+  const unsigned char* us = (const unsigned char*)s;
+  size_t pos = 0;
+  int32_t count = 0;
+  while (pos < n) {
+    pos += mylang_utf8_step(us, n, pos);
+    count += 1;
+  }
+  return count;
+}
+
+int32_t mylang_str_is_valid_utf8(const char* s) {
+  if (!s) return 1;
+  const unsigned char* us = (const unsigned char*)s;
+  size_t n = strlen(s);
+  size_t i = 0;
+  while (i < n) {
+    unsigned char b = us[i];
+    if (b < 0x80) {
+      i += 1;
+    } else if (b >= 0xC2 && b <= 0xDF) {
+      if (i + 1 >= n || (us[i + 1] & 0xC0) != 0x80) return 0;
+      i += 2;
+    } else if (b >= 0xE0 && b <= 0xEF) {
+      if (i + 2 >= n || (us[i + 1] & 0xC0) != 0x80 ||
+          (us[i + 2] & 0xC0) != 0x80)
+        return 0;
+      uint32_t cp = ((uint32_t)(b & 0x0F) << 12) |
+                    ((uint32_t)(us[i + 1] & 0x3F) << 6) |
+                    (uint32_t)(us[i + 2] & 0x3F);
+      if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)) return 0;
+      i += 3;
+    } else if (b >= 0xF0 && b <= 0xF4) {
+      if (i + 3 >= n || (us[i + 1] & 0xC0) != 0x80 ||
+          (us[i + 2] & 0xC0) != 0x80 || (us[i + 3] & 0xC0) != 0x80)
+        return 0;
+      uint32_t cp = ((uint32_t)(b & 0x07) << 18) |
+                    ((uint32_t)(us[i + 1] & 0x3F) << 12) |
+                    ((uint32_t)(us[i + 2] & 0x3F) << 6) |
+                    (uint32_t)(us[i + 3] & 0x3F);
+      if (cp < 0x10000 || cp > 0x10FFFF) return 0;
+      i += 4;
+    } else {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+char* mylang_str_char_slice(const char* s, int32_t start, int32_t end) {
+  if (!s) s = "";
+  int32_t total = mylang_str_char_len(s);
+  if (start < 0) start += total;
+  if (end < 0) end += total;
+  if (start < 0) start = 0;
+  if (end > total) end = total;
+  if (start >= end) {
+    char* empty = (char*)mylang_alloc(1);
+    empty[0] = '\0';
+    return empty;
+  }
+  size_t n = strlen(s);
+  const unsigned char* us = (const unsigned char*)s;
+  size_t pos = 0;
+  int32_t ci = 0;
+  size_t b_start = 0, b_end = n;
+  while (pos < n) {
+    if (ci == start) b_start = pos;
+    if (ci == end) {
+      b_end = pos;
+      break;
+    }
+    pos += mylang_utf8_step(us, n, pos);
+    ci += 1;
+  }
+  if (ci == end) b_end = pos;
+  size_t out_n = b_end > b_start ? (b_end - b_start) : 0;
+  char* out = (char*)mylang_alloc(out_n + 1);
+  if (!out) exit(1);
+  if (out_n > 0) memcpy(out, s + b_start, out_n);
+  out[out_n] = '\0';
+  return out;
+}
+
+static uint32_t mylang_utf8_decode(const unsigned char* s, size_t len,
+                                   size_t* pos) {
+  size_t p = *pos;
+  size_t step = mylang_utf8_step(s, len, p);
+  *pos = p + step;
+  if (step == 1) return (uint32_t)s[p];
+  if (step == 2)
+    return ((uint32_t)(s[p] & 0x1F) << 6) | (uint32_t)(s[p + 1] & 0x3F);
+  if (step == 3)
+    return ((uint32_t)(s[p] & 0x0F) << 12) |
+           ((uint32_t)(s[p + 1] & 0x3F) << 6) | (uint32_t)(s[p + 2] & 0x3F);
+  return ((uint32_t)(s[p] & 0x07) << 18) | ((uint32_t)(s[p + 1] & 0x3F) << 12) |
+         ((uint32_t)(s[p + 2] & 0x3F) << 6) | (uint32_t)(s[p + 3] & 0x3F);
+}
+
+int32_t mylang_str_levenshtein(const char* a, const char* b) {
+  if (!a) a = "";
+  if (!b) b = "";
+  int32_t m = mylang_str_char_len(a);
+  int32_t n = mylang_str_char_len(b);
+  if (m == 0) return n;
+  if (n == 0) return m;
+  uint32_t* ca = (uint32_t*)mylang_alloc((size_t)m * sizeof(uint32_t));
+  uint32_t* cb = (uint32_t*)mylang_alloc((size_t)n * sizeof(uint32_t));
+  size_t alen = strlen(a), blen = strlen(b), pos = 0;
+  for (int32_t i = 0; i < m; ++i)
+    ca[i] = mylang_utf8_decode((const unsigned char*)a, alen, &pos);
+  pos = 0;
+  for (int32_t j = 0; j < n; ++j)
+    cb[j] = mylang_utf8_decode((const unsigned char*)b, blen, &pos);
+  int32_t* prev = (int32_t*)mylang_alloc((size_t)(n + 1) * sizeof(int32_t));
+  int32_t* curr = (int32_t*)mylang_alloc((size_t)(n + 1) * sizeof(int32_t));
+  for (int32_t j = 0; j <= n; ++j) prev[j] = j;
+  for (int32_t i = 1; i <= m; ++i) {
+    curr[0] = i;
+    for (int32_t j = 1; j <= n; ++j) {
+      int32_t cost = (ca[i - 1] == cb[j - 1]) ? 0 : 1;
+      int32_t del = prev[j] + 1;
+      int32_t ins = curr[j - 1] + 1;
+      int32_t sub = prev[j - 1] + cost;
+      int32_t best = del < ins ? del : ins;
+      if (sub < best) best = sub;
+      curr[j] = best;
+    }
+    int32_t* tmp = prev;
+    prev = curr;
+    curr = tmp;
+  }
+  int32_t ans = prev[n];
+  mylang_free(ca);
+  mylang_free(cb);
+  mylang_free(prev);
+  mylang_free(curr);
+  return ans;
+}
+
+/* ---- Mutable StringBuilder ---- */
+
+typedef struct {
+  char* data;
+  size_t len;
+  size_t cap;
+} MylangStrBuilder;
+
+static void mylang_sb_reserve(MylangStrBuilder* sb, size_t extra) {
+  size_t need = sb->len + extra + 1;
+  if (need <= sb->cap) return;
+  size_t ncap = sb->cap > 0 ? sb->cap : 64;
+  while (ncap < need) {
+    size_t next = (ncap * 1618 + 999) / 1000;
+    if (next <= ncap) next = ncap + 64;
+    ncap = next;
+  }
+  char* nd = (char*)realloc(sb->data, ncap);
+  if (!nd) exit(1);
+  sb->data = nd;
+  sb->cap = ncap;
+}
+
+void* mylang_sb_new(int32_t cap) {
+  MylangStrBuilder* sb = (MylangStrBuilder*)calloc(1, sizeof(MylangStrBuilder));
+  if (!sb) exit(1);
+  size_t c = cap > 0 ? (size_t)cap : 64;
+  sb->data = (char*)malloc(c);
+  if (!sb->data) exit(1);
+  sb->data[0] = '\0';
+  sb->len = 0;
+  sb->cap = c;
+  return (void*)sb;
+}
+
+void mylang_sb_append(void* bp, const char* s) {
+  MylangStrBuilder* sb = (MylangStrBuilder*)bp;
+  if (!sb || !s || !s[0]) return;
+  size_t n = strlen(s);
+  mylang_sb_reserve(sb, n);
+  memcpy(sb->data + sb->len, s, n);
+  sb->len += n;
+  sb->data[sb->len] = '\0';
+}
+
+void mylang_sb_append_byte(void* bp, uint8_t b) {
+  MylangStrBuilder* sb = (MylangStrBuilder*)bp;
+  if (!sb) return;
+  mylang_sb_reserve(sb, 1);
+  sb->data[sb->len++] = (char)b;
+  sb->data[sb->len] = '\0';
+}
+
+void mylang_sb_append_i64(void* bp, int64_t v) {
+  char tmp[32];
+  snprintf(tmp, sizeof(tmp), "%lld", (long long)v);
+  mylang_sb_append(bp, tmp);
+}
+
+void mylang_sb_append_float(void* bp, double v) {
+  char tmp[64];
+  snprintf(tmp, sizeof(tmp), "%.15g", v);
+  mylang_sb_append(bp, tmp);
+}
+
+int32_t mylang_sb_len(void* bp) {
+  MylangStrBuilder* sb = (MylangStrBuilder*)bp;
+  return sb ? (int32_t)sb->len : 0;
+}
+
+void mylang_sb_clear(void* bp) {
+  MylangStrBuilder* sb = (MylangStrBuilder*)bp;
+  if (!sb) return;
+  sb->len = 0;
+  if (sb->data) sb->data[0] = '\0';
+}
+
+char* mylang_sb_to_str(void* bp) {
+  MylangStrBuilder* sb = (MylangStrBuilder*)bp;
+  if (!sb || sb->len == 0) {
+    char* empty = (char*)mylang_alloc(1);
+    empty[0] = '\0';
+    return empty;
+  }
+  char* out = (char*)mylang_alloc(sb->len + 1);
+  if (!out) exit(1);
+  memcpy(out, sb->data, sb->len + 1);
+  return out;
+}
+
+void mylang_sb_free(void* bp) {
+  MylangStrBuilder* sb = (MylangStrBuilder*)bp;
+  if (!sb) return;
+  free(sb->data);
+  free(sb);
+}
+
 /* ---- Path & directory stdlib helpers ---- */
 
 #ifdef _WIN32
