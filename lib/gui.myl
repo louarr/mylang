@@ -311,6 +311,17 @@ extern def raw_custom_frame_fill_circle as "mylang_gui_custom_frame_fill_circle"
 extern def raw_custom_set_capture as "mylang_gui_custom_set_capture"(win: ptr, id: int) -> void
 extern def raw_release_capture as "mylang_gui_release_capture"() -> void
 extern def raw_custom_end_frame as "mylang_gui_custom_end_frame"(win: ptr, id: int) -> void
+extern def raw_begin_layout_batch as "mylang_gui_begin_layout_batch"(win: ptr, count: int) -> void
+extern def raw_end_layout_batch as "mylang_gui_end_layout_batch"(win: ptr) -> void
+extern def raw_widget_set_bounds as "mylang_gui_widget_set_bounds"(win: ptr, id: int, x: int, y: int, w: int, h: int) -> void
+extern def raw_cursor_client_x as "mylang_gui_cursor_client_x"(win: ptr) -> int
+extern def raw_cursor_client_y as "mylang_gui_cursor_client_y"(win: ptr) -> int
+extern def raw_popup_menu as "mylang_gui_popup_menu"(win: ptr, items: str, x: int, y: int) -> int
+extern def raw_overlay_begin as "mylang_gui_overlay_begin"(win: ptr) -> void
+extern def raw_overlay_fill_rect as "mylang_gui_overlay_fill_rect"(win: ptr, x: int, y: int, w: int, h: int, color: str, alpha: int) -> void
+extern def raw_overlay_draw_rect as "mylang_gui_overlay_draw_rect"(win: ptr, x: int, y: int, w: int, h: int, color: str, alpha: int, thickness: int) -> void
+extern def raw_overlay_end as "mylang_gui_overlay_end"(win: ptr) -> void
+extern def raw_overlay_hide as "mylang_gui_overlay_hide"(win: ptr) -> void
 extern def raw_html_set as "mylang_gui_html_set"(win: ptr, id: int, html: str) -> void
 extern def raw_html_get as "mylang_gui_html_get"(win: ptr, id: int) -> str
 extern def raw_html_last_link as "mylang_gui_html_last_link"(win: ptr, id: int) -> str
@@ -422,6 +433,7 @@ const WM_LBUTTONDBLCLK = 515
 const WM_RBUTTONDOWN = 516
 const WM_RBUTTONUP = 517
 const WM_MOUSEWHEEL = 522
+const WM_CAPTURECHANGED = 533
 const WM_USER = 1024
 const WM_APP = 32768
 
@@ -781,6 +793,10 @@ impl CustomControl
 
   def set_capture(self)
     raw_custom_set_capture(self.win, self.id)
+  end
+
+  def set_bounds(self, x: int, y: int, w: int, h: int)
+    raw_widget_set_bounds(self.win, self.id, x, y, w, h)
   end
 
   def end_frame(self)
@@ -1987,6 +2003,50 @@ end
 
 def Widget.set_visible(self, v: bool) -> void
   raw_set_visible(self.win, self.id, v)
+end
+
+def Widget.set_bounds(self, x: int, y: int, w: int, h: int) -> void
+  raw_widget_set_bounds(self.win, self.id, x, y, w, h)
+end
+
+def Window.begin_layout_batch(self, count: int = 12) -> void
+  raw_begin_layout_batch(self.handle, count)
+end
+
+def Window.end_layout_batch(self) -> void
+  raw_end_layout_batch(self.handle)
+end
+
+def Window.cursor_client_x(self) -> int
+  return raw_cursor_client_x(self.handle)
+end
+
+def Window.cursor_client_y(self) -> int
+  return raw_cursor_client_y(self.handle)
+end
+
+def Window.popup_menu(self, items: str, x: int, y: int) -> int
+  return raw_popup_menu(self.handle, items, x, y)
+end
+
+def Window.overlay_begin(self) -> void
+  raw_overlay_begin(self.handle)
+end
+
+def Window.overlay_fill_rect(self, x: int, y: int, w: int, h: int, color: str, alpha: int = 128) -> void
+  raw_overlay_fill_rect(self.handle, x, y, w, h, color, alpha)
+end
+
+def Window.overlay_draw_rect(self, x: int, y: int, w: int, h: int, color: str, alpha: int = 255, thickness: int = 2) -> void
+  raw_overlay_draw_rect(self.handle, x, y, w, h, color, alpha, thickness)
+end
+
+def Window.overlay_end(self) -> void
+  raw_overlay_end(self.handle)
+end
+
+def Window.overlay_hide(self) -> void
+  raw_overlay_hide(self.handle)
 end
 
 def Widget.is_visible(self) -> bool

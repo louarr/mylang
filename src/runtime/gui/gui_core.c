@@ -150,6 +150,7 @@ typedef struct {
   int32_t visible;
   int32_t stretch;
   int32_t stretch_h;
+  int32_t manual_layout;
   int32_t min_val;
   int32_t max_val;
   int32_t value;
@@ -288,8 +289,13 @@ typedef struct {
   int32_t drop_len;
   int32_t drop_cap;
   char* headless_clip;
+  void* overlay_cmds;
+  int32_t overlay_len;
+  int32_t overlay_cap;
 #ifdef _WIN32
   HWND hwnd;
+  HWND overlay_hwnd;
+  HDWP layout_hdwp;
   HWND status_hwnd;
   HWND tooltip_hwnd;
   HWND custom_tooltip_hwnd;

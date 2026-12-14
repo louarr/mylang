@@ -81,7 +81,7 @@ static void gui_create_win32_ctrl(MylangGuiWindow* win, GuiWidget* gw,
                                   DWORD ex_style, int32_t win32_h) {
   if (!win->hwnd) return;
   if (!gw->visible) style &= ~(DWORD)WS_VISIBLE;
-  if (gw->tab_owner_id > 0 || gw->group_owner_id > 0) style |= WS_CLIPSIBLINGS;
+  style |= WS_CLIPSIBLINGS;
   if (gw->kind != GUI_W_RADIO && win->w_len >= 2 &&
       win->widgets[win->w_len - 2].kind == GUI_W_RADIO) {
     style |= WS_GROUP;
@@ -165,6 +165,13 @@ int32_t mylang_gui_add_textarea(void* wp, const char* text, int32_t x,
                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL |
                             ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN,
                         WS_EX_CLIENTEDGE, gw->h);
+  if (gw->hwnd) {
+    WNDPROC prev = (WNDPROC)SetWindowLongPtrW(
+        gw->hwnd, GWLP_WNDPROC, (LONG_PTR)mylang_gui_edit_wndproc);
+    if (!g_orig_edit_wndproc && prev && prev != mylang_gui_edit_wndproc) {
+      g_orig_edit_wndproc = prev;
+    }
+  }
 #endif
   return gw->id;
 }

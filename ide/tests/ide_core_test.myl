@@ -2,6 +2,7 @@
 # Run: build-cpp/mylangc run ide/tests/ide_core_test.myl
 
 import "../src/config.myl" as cfgmod
+import "../src/dock.myl" as dock
 import "../src/runner.myl" as runner
 import "../src/tabs.myl" as tabs
 import "../src/workspace.myl" as ws
@@ -98,6 +99,47 @@ def main() -> int
   assert(tabs.hit_test_tab(rects, rects[1].x + 10) == 1)
   assert(tabs.hit_test_close(rects, rects[1].close_x + 4) == 1)
   assert(tabs.plus_button_x(rects) > rects[1].x + rects[1].w)
+
+  # 6. Dockable panels: left/right full height, tabbed groups, guides & serialization
+  let dst = dock.default_dock_state()
+  assert(dock.find_panel_zone(dst, dock.PANEL_EXPLORER) == dock.ZONE_LEFT)
+  assert(dock.find_panel_zone(dst, dock.PANEL_OUTPUT) == dock.ZONE_BOTTOM)
+  let dlay = dock.compute_layout(dst, 6, 38, 1200, 700)
+  assert(dlay.left_visible and not dlay.right_visible and dlay.bottom_visible)
+  # Left is full height; Bottom starts after Left + sash and aligns with Editor width.
+  assert(dlay.left_tab.h + dlay.left_body.h == 700)
+  assert(dlay.bottom_tab.x == dlay.editor_tab.x)
+  assert(dlay.bottom_tab.w == dlay.editor_tab.w)
+  assert(dlay.editor_body.y + dlay.editor_body.h + dock.SASH_SIZE == dlay.bottom_tab.y)
+
+  # Move Explorer into Bottom -> Left collapses, Bottom becomes a 2-tab group!
+  assert(dst.move_panel(dock.PANEL_EXPLORER, dock.ZONE_BOTTOM))
+  assert(dst.left_panels.len() == 0)
+  assert(dst.bottom_panels.len() == 2)
+  assert(dock.zone_active_panel(dst, dock.ZONE_BOTTOM) == dock.PANEL_EXPLORER)
+  let dlay2 = dock.compute_layout(dst, 6, 38, 1200, 700)
+  assert(not dlay2.left_visible and dlay2.bottom_visible)
+  assert(dlay2.editor_tab.x == 6 and dlay2.editor_tab.w == 1200)
+
+  # Reorder tabs inside Bottom group
+  assert(dst.reorder_panel(dock.ZONE_BOTTOM, 1, 0))
+  assert(dst.bottom_panels[0] == dock.PANEL_EXPLORER)
+  assert(dst.bottom_panels[1] == dock.PANEL_OUTPUT)
+
+  # Move Output to Right -> Right is full height
+  assert(dst.move_panel(dock.PANEL_OUTPUT, dock.ZONE_RIGHT))
+  let dlay3 = dock.compute_layout(dst, 6, 38, 1200, 700)
+  assert(dlay3.right_visible and dlay3.right_tab.h + dlay3.right_body.h == 700)
+
+  # Guide hit-testing & serialization round-trip
+  let guides = dock.compute_guides(dlay3)
+  assert(dock.hit_test_dock_target(dlay3, guides, guides.left_box.x + 10, guides.left_box.y + 10) == dock.ZONE_LEFT)
+  assert(dock.hit_test_dock_target(dlay3, guides, guides.right_box.x + 10, guides.right_box.y + 10) == dock.ZONE_RIGHT)
+  assert(dock.hit_test_dock_target(dlay3, guides, guides.bottom_box.x + 10, guides.bottom_box.y + 10) == dock.ZONE_BOTTOM)
+  let ser = dock.serialize_panels([dock.PANEL_EXPLORER, dock.PANEL_OUTPUT])
+  assert(ser == "explorer,output")
+  let parsed = dock.parse_panels(ser)
+  assert(parsed.len() == 2 and parsed[0] == dock.PANEL_EXPLORER and parsed[1] == dock.PANEL_OUTPUT)
 
   print("ide_core_test: ok")
   return 0

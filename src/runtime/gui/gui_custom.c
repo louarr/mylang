@@ -374,6 +374,20 @@ static LRESULT CALLBACK mylang_gui_custom_wndproc(HWND hwnd, UINT msg,
             wfam);
         HGDIOBJ old_font = font ? SelectObject(draw_dc, font) : NULL;
         SetBkMode(draw_dc, TRANSPARENT);
+        /* Pre-fill full client rect with the frame's background color so
+         * widening a custom control during live resize never exposes stale
+         * or uninitialized offscreen bitmap pixels. */
+        if (cs->frame_len > 0 && cs->frame_cmds[0].kind == GUI_FCMD_FILL_RECT) {
+          uint32_t bg_rgb = cs->frame_cmds[0].rgb;
+          HBRUSH bg_br = CreateSolidBrush(RGB((bg_rgb >> 16) & 0xFF,
+                                              (bg_rgb >> 8) & 0xFF,
+                                              bg_rgb & 0xFF));
+          if (bg_br) {
+            RECT full_rc = {0, 0, w, h};
+            FillRect(draw_dc, &full_rc, bg_br);
+            DeleteObject(bg_br);
+          }
+        }
         SCRIPT_CACHE paint_sc = NULL;
         for (int32_t i = 0; i < cs->frame_len; ++i) {
           GuiFrameCmd* c = &cs->frame_cmds[i];
@@ -1655,6 +1669,375 @@ void mylang_gui_custom_end_frame(void* wp, int32_t id) {
   gui_frame_cmds_clear(cs->build_cmds, cs->build_len);
   cs->build_len = 0;
 #ifdef _WIN32
-  if (gw->hwnd) InvalidateRect(gw->hwnd, NULL, FALSE);
+  if (gw->hwnd) {
+    InvalidateRect(gw->hwnd, NULL, FALSE);
+    UpdateWindow(gw->hwnd);
+  }
+#endif
+}
+
+/* ---------- Manual Bounds, Layout Batching, Cursor, Popup Menu & Translucent Overlay ---------- */
+
+void mylang_gui_begin_layout_batch(void* wp, int32_t count) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+#ifdef _WIN32
+  if (!win || !win->hwnd) return;
+  if (win->layout_hdwp) {
+    EndDeferWindowPos(win->layout_hdwp);
+    win->layout_hdwp = NULL;
+  }
+  win->layout_hdwp = BeginDeferWindowPos(count > 0 ? count : 12);
+#else
+  (void)win;
+  (void)count;
+#endif
+}
+
+void mylang_gui_end_layout_batch(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+#ifdef _WIN32
+  if (!win || !win->layout_hdwp) return;
+  EndDeferWindowPos(win->layout_hdwp);
+  win->layout_hdwp = NULL;
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* gw = &win->widgets[i];
+    if (gw->manual_layout && gw->visible && gw->hwnd &&
+        gw->kind == GUI_W_TEXTAREA) {
+      RedrawWindow(gw->hwnd, NULL, NULL,
+                   RDW_INVALIDATE | RDW_UPDATENOW | RDW_FRAME);
+    }
+  }
+#else
+  (void)win;
+#endif
+}
+
+void mylang_gui_widget_set_bounds(void* wp, int32_t id, int32_t x, int32_t y,
+                                  int32_t w, int32_t h) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = gui_find_widget(win, id);
+  if (!gw) return;
+  int32_t nw = w > 0 ? w : 1;
+  int32_t nh = h > 0 ? h : 1;
+  if (gw->manual_layout && gw->x == x && gw->y == y && gw->w == nw &&
+      gw->h == nh) {
+    return;
+  }
+  gw->manual_layout = 1;
+  gw->x = x;
+  gw->y = y;
+  gw->w = nw;
+  gw->h = nh;
+#ifdef _WIN32
+  if (gw->hwnd) {
+    int32_t win32_h = (gw->kind == GUI_W_SELECT) ? (gw->h + 180) : gw->h;
+    UINT flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    if (gw->kind == GUI_W_CUSTOM || gw->kind == GUI_W_TEXTAREA) {
+      flags |= SWP_NOCOPYBITS;
+    }
+    int sx = gui_scale(win, gw->x);
+    int sy = gui_scale(win, gw->y);
+    int sw = gui_scale(win, gw->w);
+    int sh = gui_scale(win, win32_h);
+    if (win->layout_hdwp) {
+      win->layout_hdwp =
+          DeferWindowPos(win->layout_hdwp, gw->hwnd, NULL, sx, sy, sw, sh, flags);
+    } else {
+      SetWindowPos(gw->hwnd, NULL, sx, sy, sw, sh, flags);
+    }
+  }
+#endif
+}
+
+int32_t mylang_gui_cursor_client_x(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+#ifdef _WIN32
+  if (!win || !win->hwnd) return 0;
+  POINT pt;
+  if (!GetCursorPos(&pt)) return 0;
+  ScreenToClient(win->hwnd, &pt);
+  return gui_unscale(win, (int32_t)pt.x);
+#else
+  (void)win;
+  return 0;
+#endif
+}
+
+int32_t mylang_gui_cursor_client_y(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+#ifdef _WIN32
+  if (!win || !win->hwnd) return 0;
+  POINT pt;
+  if (!GetCursorPos(&pt)) return 0;
+  ScreenToClient(win->hwnd, &pt);
+  return gui_unscale(win, (int32_t)pt.y);
+#else
+  (void)win;
+  return 0;
+#endif
+}
+
+int32_t mylang_gui_popup_menu(void* wp, const char* items, int32_t x,
+                              int32_t y) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+#ifdef _WIN32
+  if (!win || !win->hwnd || !items || !items[0]) return -1;
+  HMENU hm = CreatePopupMenu();
+  if (!hm) return -1;
+  int32_t idx = 0;
+  const char* p = items;
+  while (*p) {
+    const char* sep = strchr(p, '|');
+    size_t len = sep ? (size_t)(sep - p) : strlen(p);
+    if (len == 1 && p[0] == '-') {
+      AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
+    } else {
+      UINT flags = MF_STRING;
+      const char* lbl = p;
+      size_t llen = len;
+      if (llen > 0 && lbl[0] == '~') {
+        flags |= MF_GRAYED;
+        lbl++;
+        llen--;
+      }
+      char* tmp = (char*)mylang_alloc(llen + 1);
+      if (!tmp) {
+        DestroyMenu(hm);
+        return -1;
+      }
+      memcpy(tmp, lbl, llen);
+      tmp[llen] = '\0';
+      wchar_t* wlbl = gui_utf8_to_wide(tmp);
+      AppendMenuW(hm, flags, (UINT_PTR)(idx + 1), wlbl ? wlbl : L"");
+      mylang_free(wlbl);
+      mylang_free(tmp);
+    }
+    idx++;
+    if (!sep) break;
+    p = sep + 1;
+  }
+  POINT pt = {gui_scale(win, x), gui_scale(win, y)};
+  ClientToScreen(win->hwnd, &pt);
+  SetForegroundWindow(win->hwnd);
+  int cmd = TrackPopupMenu(hm, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD |
+                                   TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                           pt.x, pt.y, 0, win->hwnd, NULL);
+  DestroyMenu(hm);
+  return cmd > 0 ? (int32_t)(cmd - 1) : -1;
+#else
+  (void)win;
+  (void)items;
+  (void)x;
+  (void)y;
+  return -1;
+#endif
+}
+
+typedef struct {
+  int32_t kind; /* 1 = fill_rect, 2 = draw_rect */
+  int32_t x, y, w, h;
+  uint32_t rgb;
+  int32_t alpha;
+  int32_t thick;
+} GuiOverlayCmd;
+
+static void gui_overlay_push(MylangGuiWindow* win, GuiOverlayCmd cmd) {
+  if (!win) return;
+  if (win->overlay_len >= win->overlay_cap) {
+    int32_t ncap = win->overlay_cap == 0 ? 16 : win->overlay_cap * 2;
+    GuiOverlayCmd* nc = (GuiOverlayCmd*)mylang_realloc(
+        win->overlay_cmds, (size_t)ncap * sizeof(GuiOverlayCmd));
+    if (!nc) exit(1);
+    win->overlay_cmds = nc;
+    win->overlay_cap = ncap;
+  }
+  ((GuiOverlayCmd*)win->overlay_cmds)[win->overlay_len++] = cmd;
+}
+
+void mylang_gui_overlay_begin(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+  win->overlay_len = 0;
+}
+
+void mylang_gui_overlay_fill_rect(void* wp, int32_t x, int32_t y, int32_t w,
+                                  int32_t h, const char* color, int32_t alpha) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || w <= 0 || h <= 0) return;
+  GuiOverlayCmd cmd;
+  memset(&cmd, 0, sizeof(cmd));
+  cmd.kind = 1;
+  cmd.x = x;
+  cmd.y = y;
+  cmd.w = w;
+  cmd.h = h;
+  gui_custom_parse_hex_rgb(color, &cmd.rgb);
+  if (alpha < 0) alpha = 0;
+  if (alpha > 255) alpha = 255;
+  cmd.alpha = alpha;
+  gui_overlay_push(win, cmd);
+}
+
+void mylang_gui_overlay_draw_rect(void* wp, int32_t x, int32_t y, int32_t w,
+                                  int32_t h, const char* color, int32_t alpha,
+                                  int32_t thickness) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || w <= 0 || h <= 0) return;
+  GuiOverlayCmd cmd;
+  memset(&cmd, 0, sizeof(cmd));
+  cmd.kind = 2;
+  cmd.x = x;
+  cmd.y = y;
+  cmd.w = w;
+  cmd.h = h;
+  gui_custom_parse_hex_rgb(color, &cmd.rgb);
+  if (alpha < 0) alpha = 0;
+  if (alpha > 255) alpha = 255;
+  cmd.alpha = alpha;
+  cmd.thick = thickness > 0 ? thickness : 1;
+  gui_overlay_push(win, cmd);
+}
+
+#ifdef _WIN32
+static int g_gui_overlay_class_reg = 0;
+
+static void gui_overlay_blend_rect(uint32_t* pixels, int32_t bw, int32_t bh,
+                                   int32_t rx, int32_t ry, int32_t rw,
+                                   int32_t rh, uint32_t rgb, int32_t alpha) {
+  if (!pixels || rw <= 0 || rh <= 0 || alpha <= 0) return;
+  int32_t x0 = rx < 0 ? 0 : rx;
+  int32_t y0 = ry < 0 ? 0 : ry;
+  int32_t x1 = rx + rw;
+  int32_t y1 = ry + rh;
+  if (x1 > bw) x1 = bw;
+  if (y1 > bh) y1 = bh;
+  if (x0 >= x1 || y0 >= y1) return;
+  uint32_t sr = (rgb >> 16) & 0xFFu;
+  uint32_t sg = (rgb >> 8) & 0xFFu;
+  uint32_t sb = rgb & 0xFFu;
+  uint32_t sa = (uint32_t)alpha;
+  uint32_t spr = (sr * sa + 127u) / 255u;
+  uint32_t spg = (sg * sa + 127u) / 255u;
+  uint32_t spb = (sb * sa + 127u) / 255u;
+  uint32_t inv = 255u - sa;
+  for (int32_t y = y0; y < y1; ++y) {
+    uint32_t* row = pixels + (size_t)y * (size_t)bw;
+    for (int32_t x = x0; x < x1; ++x) {
+      uint32_t d = row[x];
+      uint32_t da = (d >> 24) & 0xFFu;
+      uint32_t dr = (d >> 16) & 0xFFu;
+      uint32_t dg = (d >> 8) & 0xFFu;
+      uint32_t db = d & 0xFFu;
+      uint32_t oa = sa + (da * inv + 127u) / 255u;
+      uint32_t or_ = spr + (dr * inv + 127u) / 255u;
+      uint32_t og = spg + (dg * inv + 127u) / 255u;
+      uint32_t ob = spb + (db * inv + 127u) / 255u;
+      if (oa > 255u) oa = 255u;
+      if (or_ > 255u) or_ = 255u;
+      if (og > 255u) og = 255u;
+      if (ob > 255u) ob = 255u;
+      row[x] = (oa << 24) | (or_ << 16) | (og << 8) | ob;
+    }
+  }
+}
+#endif
+
+void mylang_gui_overlay_end(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+#ifdef _WIN32
+  if (!win || !win->hwnd) return;
+  if (!g_gui_overlay_class_reg) {
+    WNDCLASSEXW wc;
+    memset(&wc, 0, sizeof(wc));
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"MylangDockOverlay";
+    RegisterClassExW(&wc);
+    g_gui_overlay_class_reg = 1;
+  }
+  if (!win->overlay_hwnd) {
+    win->overlay_hwnd = CreateWindowExW(
+        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE |
+            WS_EX_TOOLWINDOW,
+        L"MylangDockOverlay", L"", WS_POPUP, 0, 0, 1, 1, win->hwnd, NULL,
+        GetModuleHandleW(NULL), NULL);
+  }
+  if (!win->overlay_hwnd) return;
+  RECT crc;
+  if (!GetClientRect(win->hwnd, &crc)) return;
+  int32_t bw = (int32_t)(crc.right - crc.left);
+  int32_t bh = (int32_t)(crc.bottom - crc.top);
+  if (bw <= 0 || bh <= 0) return;
+  POINT origin = {0, 0};
+  ClientToScreen(win->hwnd, &origin);
+
+  BITMAPINFO bmi;
+  memset(&bmi, 0, sizeof(bmi));
+  bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bmi.bmiHeader.biWidth = bw;
+  bmi.bmiHeader.biHeight = -bh; /* top-down */
+  bmi.bmiHeader.biPlanes = 1;
+  bmi.bmiHeader.biBitCount = 32;
+  bmi.bmiHeader.biCompression = BI_RGB;
+
+  HDC screen_dc = GetDC(NULL);
+  HDC mem_dc = CreateCompatibleDC(screen_dc);
+  void* bits = NULL;
+  HBITMAP dib = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+  if (dib && bits) {
+    memset(bits, 0, (size_t)bw * (size_t)bh * 4u);
+    uint32_t* pixels = (uint32_t*)bits;
+    GuiOverlayCmd* cmds = (GuiOverlayCmd*)win->overlay_cmds;
+    for (int32_t i = 0; i < win->overlay_len; ++i) {
+      int32_t sx = gui_scale(win, cmds[i].x);
+      int32_t sy = gui_scale(win, cmds[i].y);
+      int32_t sw = gui_scale(win, cmds[i].w);
+      int32_t sh = gui_scale(win, cmds[i].h);
+      if (cmds[i].kind == 1) {
+        gui_overlay_blend_rect(pixels, bw, bh, sx, sy, sw, sh, cmds[i].rgb,
+                               cmds[i].alpha);
+      } else if (cmds[i].kind == 2) {
+        int32_t t = gui_scale(win, cmds[i].thick);
+        if (t < 1) t = 1;
+        gui_overlay_blend_rect(pixels, bw, bh, sx, sy, sw, t, cmds[i].rgb,
+                               cmds[i].alpha);
+        gui_overlay_blend_rect(pixels, bw, bh, sx, sy + sh - t, sw, t,
+                               cmds[i].rgb, cmds[i].alpha);
+        gui_overlay_blend_rect(pixels, bw, bh, sx, sy + t, t, sh - 2 * t,
+                               cmds[i].rgb, cmds[i].alpha);
+        gui_overlay_blend_rect(pixels, bw, bh, sx + sw - t, sy + t, t,
+                               sh - 2 * t, cmds[i].rgb, cmds[i].alpha);
+      }
+    }
+    HGDIOBJ old_bmp = SelectObject(mem_dc, dib);
+    SIZE sz = {bw, bh};
+    POINT src_pt = {0, 0};
+    BLENDFUNCTION bf;
+    bf.BlendOp = AC_SRC_OVER;
+    bf.BlendFlags = 0;
+    bf.SourceConstantAlpha = 255;
+    bf.AlphaFormat = AC_SRC_ALPHA;
+    UpdateLayeredWindow(win->overlay_hwnd, screen_dc, &origin, &sz, mem_dc,
+                        &src_pt, 0, &bf, ULW_ALPHA);
+    SelectObject(mem_dc, old_bmp);
+    DeleteObject(dib);
+    ShowWindow(win->overlay_hwnd, SW_SHOWNOACTIVATE);
+  }
+  if (mem_dc) DeleteDC(mem_dc);
+  if (screen_dc) ReleaseDC(NULL, screen_dc);
+#else
+  (void)win;
+#endif
+}
+
+void mylang_gui_overlay_hide(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+#ifdef _WIN32
+  if (win && win->overlay_hwnd) {
+    ShowWindow(win->overlay_hwnd, SW_HIDE);
+  }
+#else
+  (void)win;
 #endif
 }

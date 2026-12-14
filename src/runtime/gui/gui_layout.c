@@ -516,7 +516,8 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
   for (int32_t i = 0; i < win->w_len; ++i) {
     GuiWidget* gw = &win->widgets[i];
     if (gw->split_owner_id > 0 || gw->tab_owner_id > 0 ||
-        gw->group_owner_id > 0 || gw->scroll_owner_id > 0) {
+        gw->group_owner_id > 0 || gw->scroll_owner_id > 0 ||
+        gw->manual_layout) {
       continue;
     }
     int32_t right_edge = client_w - win->pad;
@@ -889,13 +890,14 @@ static void gui_relayout_widgets(MylangGuiWindow* win) {
 
   int32_t hwnd_count = 0;
   for (int32_t i = 0; i < win->w_len; ++i) {
-    if (win->widgets[i].hwnd && win->widgets[i].scroll_owner_id == 0)
+    if (win->widgets[i].hwnd && win->widgets[i].scroll_owner_id == 0 &&
+        !win->widgets[i].manual_layout)
       hwnd_count++;
   }
   HDWP hdwp = hwnd_count > 0 ? BeginDeferWindowPos(hwnd_count) : NULL;
   for (int32_t i = 0; i < win->w_len; ++i) {
     GuiWidget* gw = &win->widgets[i];
-    if (!gw->hwnd || gw->scroll_owner_id > 0) continue;
+    if (!gw->hwnd || gw->scroll_owner_id > 0 || gw->manual_layout) continue;
     int sx, sy, sw, sh;
     if (gw->kind == GUI_W_SPLITTER) {
       int32_t span = gw->split_vertical ? rw[i] : rh[i];

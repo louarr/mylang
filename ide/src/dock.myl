@@ -1,0 +1,618 @@
+# Dockable Panel Layout, Tabbed Dock Groups & Docking Guide Geometry (pure mylang).
+# Supports 3 dock zones (Left, Right, Bottom) with Left/Right full-height,
+# tabbed panel groups per zone, draggable sashes, and floating docking guides.
+
+import lib.str as str
+
+const ZONE_NONE = -1
+const ZONE_LEFT = 0
+const ZONE_RIGHT = 1
+const ZONE_BOTTOM = 2
+
+const PANEL_EXPLORER = 0
+const PANEL_OUTPUT = 1
+
+const DOCK_TAB_H = 26
+const EDITOR_TAB_H = 30
+const SASH_SIZE = 5
+const GUIDE_SIZE = 44
+
+struct DockRect
+  x: int
+  y: int
+  w: int
+  h: int
+end
+
+struct DockTabRect
+  panel_id: int
+  x: int
+  w: int
+end
+
+struct DockState
+  left_panels: [int]
+  left_active: int
+  left_size: int
+  right_panels: [int]
+  right_active: int
+  right_size: int
+  bottom_panels: [int]
+  bottom_active: int
+  bottom_size: int
+end
+
+impl DockState
+  def ensure_all_panels(mut self) -> void
+    let rp: [int] = []
+    let i = 0
+    while i < self.right_panels.len()
+      let p = self.right_panels[i]
+      if not list_contains(self.left_panels, p) and not list_contains(rp, p)
+        rp.push(p)
+      end
+      i += 1
+    end
+    self.right_panels = rp
+
+    let bp: [int] = []
+    i = 0
+    while i < self.bottom_panels.len()
+      let p = self.bottom_panels[i]
+      if not list_contains(self.left_panels, p) and not list_contains(self.right_panels, p) and not list_contains(bp, p)
+        bp.push(p)
+      end
+      i += 1
+    end
+    self.bottom_panels = bp
+
+    if not list_contains(self.left_panels, PANEL_EXPLORER) and not list_contains(self.right_panels, PANEL_EXPLORER) and not list_contains(self.bottom_panels, PANEL_EXPLORER)
+      self.left_panels.push(PANEL_EXPLORER)
+    end
+    if not list_contains(self.left_panels, PANEL_OUTPUT) and not list_contains(self.right_panels, PANEL_OUTPUT) and not list_contains(self.bottom_panels, PANEL_OUTPUT)
+      self.bottom_panels.push(PANEL_OUTPUT)
+    end
+
+    if self.left_size < 140
+      self.left_size = 240
+    end
+    if self.right_size < 140
+      self.right_size = 240
+    end
+    if self.bottom_size < 90
+      self.bottom_size = 155
+    end
+    self.left_active = clamp_active(self.left_panels, self.left_active)
+    self.right_active = clamp_active(self.right_panels, self.right_active)
+    self.bottom_active = clamp_active(self.bottom_panels, self.bottom_active)
+  end
+
+  def set_zone_active_idx(mut self, zone: int, idx: int) -> void
+    if zone == ZONE_LEFT
+      self.left_active = clamp_active(self.left_panels, idx)
+    elif zone == ZONE_RIGHT
+      self.right_active = clamp_active(self.right_panels, idx)
+    elif zone == ZONE_BOTTOM
+      self.bottom_active = clamp_active(self.bottom_panels, idx)
+    end
+  end
+
+  def activate_panel(mut self, panel_id: int) -> void
+    let z = find_panel_zone(self, panel_id)
+    let arr = zone_panels(self, z)
+    let i = 0
+    while i < arr.len()
+      if arr[i] == panel_id
+        self.set_zone_active_idx(z, i)
+        return
+      end
+      i += 1
+    end
+  end
+
+  def move_panel(mut self, panel_id: int, target_zone: int) -> bool
+    if target_zone != ZONE_LEFT and target_zone != ZONE_RIGHT and target_zone != ZONE_BOTTOM
+      return false
+    end
+    let cur_zone = find_panel_zone(self, panel_id)
+    if cur_zone == target_zone
+      self.activate_panel(panel_id)
+      return false
+    end
+    self.left_panels = list_remove(self.left_panels, panel_id)
+    self.right_panels = list_remove(self.right_panels, panel_id)
+    self.bottom_panels = list_remove(self.bottom_panels, panel_id)
+
+    if target_zone == ZONE_LEFT
+      self.left_panels.push(panel_id)
+      self.left_active = self.left_panels.len() - 1
+    elif target_zone == ZONE_RIGHT
+      self.right_panels.push(panel_id)
+      self.right_active = self.right_panels.len() - 1
+    elif target_zone == ZONE_BOTTOM
+      self.bottom_panels.push(panel_id)
+      self.bottom_active = self.bottom_panels.len() - 1
+    end
+
+    self.left_active = clamp_active(self.left_panels, self.left_active)
+    self.right_active = clamp_active(self.right_panels, self.right_active)
+    self.bottom_active = clamp_active(self.bottom_panels, self.bottom_active)
+    return true
+  end
+
+  def reorder_panel(mut self, zone: int, from_idx: int, to_idx: int) -> bool
+    let arr = zone_panels(self, zone)
+    let n = arr.len()
+    if from_idx < 0 or from_idx >= n or to_idx < 0 or to_idx >= n or from_idx == to_idx
+      return false
+    end
+    let moving = arr[from_idx]
+    let temp: [int] = []
+    let i = 0
+    while i < n
+      if i != from_idx
+        temp.push(arr[i])
+      end
+      i += 1
+    end
+    let out: [int] = []
+    i = 0
+    while i < temp.len()
+      if i == to_idx
+        out.push(moving)
+      end
+      out.push(temp[i])
+      i += 1
+    end
+    if to_idx >= temp.len()
+      out.push(moving)
+    end
+    if zone == ZONE_LEFT
+      self.left_panels = out
+      self.left_active = to_idx
+    elif zone == ZONE_RIGHT
+      self.right_panels = out
+      self.right_active = to_idx
+    elif zone == ZONE_BOTTOM
+      self.bottom_panels = out
+      self.bottom_active = to_idx
+    end
+    return true
+  end
+end
+
+struct DockLayout
+  work_x: int
+  work_y: int
+  work_w: int
+  work_h: int
+  left_visible: bool
+  left_tab: DockRect
+  left_body: DockRect
+  left_sash: DockRect
+  right_visible: bool
+  right_tab: DockRect
+  right_body: DockRect
+  right_sash: DockRect
+  bottom_visible: bool
+  bottom_tab: DockRect
+  bottom_body: DockRect
+  bottom_sash: DockRect
+  editor_tab: DockRect
+  editor_body: DockRect
+end
+
+struct DockGuides
+  left_box: DockRect
+  right_box: DockRect
+  bottom_box: DockRect
+end
+
+def empty_rect() -> DockRect
+  return DockRect(0, 0, 0, 0)
+end
+
+def point_in_rect(r: DockRect, px: int, py: int) -> bool
+  return r.w > 0 and r.h > 0 and px >= r.x and px < r.x + r.w and py >= r.y and py < r.y + r.h
+end
+
+def panel_title(panel_id: int) -> str
+  if panel_id == PANEL_EXPLORER
+    return "Explorer"
+  elif panel_id == PANEL_OUTPUT
+    return "Output"
+  end
+  return "Panel"
+end
+
+def panel_key(panel_id: int) -> str
+  if panel_id == PANEL_EXPLORER
+    return "explorer"
+  elif panel_id == PANEL_OUTPUT
+    return "output"
+  end
+  return ""
+end
+
+def panel_from_key(k: str) -> int
+  let t = str.to_lower(str.trim(k))
+  if t == "explorer"
+    return PANEL_EXPLORER
+  elif t == "output"
+    return PANEL_OUTPUT
+  end
+  return -1
+end
+
+def default_dock_state() -> DockState
+  let lp: [int] = [PANEL_EXPLORER]
+  let rp: [int] = []
+  let bp: [int] = [PANEL_OUTPUT]
+  return DockState(lp, 0, 240, rp, 0, 240, bp, 0, 155)
+end
+
+def list_contains(arr: [int], v: int) -> bool
+  let i = 0
+  while i < arr.len()
+    if arr[i] == v
+      return true
+    end
+    i += 1
+  end
+  return false
+end
+
+def list_remove(arr: [int], v: int) -> [int]
+  let out: [int] = []
+  let i = 0
+  while i < arr.len()
+    if arr[i] != v
+      out.push(arr[i])
+    end
+    i += 1
+  end
+  return out
+end
+
+def serialize_panels(arr: [int]) -> str
+  let out = ""
+  let i = 0
+  while i < arr.len()
+    let k = panel_key(arr[i])
+    if k.len() > 0
+      if out.len() > 0
+        out = out + ","
+      end
+      out = out + k
+    end
+    i += 1
+  end
+  return out
+end
+
+def parse_panels(raw: str) -> [int]
+  let out: [int] = []
+  if str.trim(raw).len() == 0
+    return out
+  end
+  let parts = str.split(raw, ",")
+  let i = 0
+  while i < parts.len()
+    let pid = panel_from_key(parts[i])
+    if pid >= 0 and not list_contains(out, pid)
+      out.push(pid)
+    end
+    i += 1
+  end
+  return out
+end
+
+def clamp_active(arr: [int], act: int) -> int
+  if arr.len() == 0
+    return 0
+  end
+  if act < 0
+    return 0
+  elif act >= arr.len()
+    return arr.len() - 1
+  end
+  return act
+end
+
+def zone_panels(st: DockState, zone: int) -> [int]
+  if zone == ZONE_LEFT
+    return st.left_panels
+  elif zone == ZONE_RIGHT
+    return st.right_panels
+  elif zone == ZONE_BOTTOM
+    return st.bottom_panels
+  end
+  let empty: [int] = []
+  return empty
+end
+
+def zone_active_idx(st: DockState, zone: int) -> int
+  if zone == ZONE_LEFT
+    return st.left_active
+  elif zone == ZONE_RIGHT
+    return st.right_active
+  elif zone == ZONE_BOTTOM
+    return st.bottom_active
+  end
+  return 0
+end
+
+def zone_active_panel(st: DockState, zone: int) -> int
+  let arr = zone_panels(st, zone)
+  if arr.len() == 0
+    return -1
+  end
+  let idx = clamp_active(arr, zone_active_idx(st, zone))
+  return arr[idx]
+end
+
+def find_panel_zone(st: DockState, panel_id: int) -> int
+  if list_contains(st.left_panels, panel_id)
+    return ZONE_LEFT
+  elif list_contains(st.right_panels, panel_id)
+    return ZONE_RIGHT
+  elif list_contains(st.bottom_panels, panel_id)
+    return ZONE_BOTTOM
+  end
+  return ZONE_NONE
+end
+
+def compute_layout(st: DockState, wx: int, wy: int, ww: int, wh: int) -> DockLayout
+  let min_center_w = 260
+  let min_editor_h = 140
+  let left_vis = st.left_panels.len() > 0
+  let right_vis = st.right_panels.len() > 0
+  let bottom_vis = st.bottom_panels.len() > 0
+
+  let lw = 0
+  let rw = 0
+  if left_vis
+    lw = st.left_size
+    if lw < 140
+      lw = 140
+    end
+  end
+  if right_vis
+    rw = st.right_size
+    if rw < 140
+      rw = 140
+    end
+  end
+  let sash_w_total = 0
+  if left_vis
+    sash_w_total += SASH_SIZE
+  end
+  if right_vis
+    sash_w_total += SASH_SIZE
+  end
+  let max_side_sum = ww - min_center_w - sash_w_total
+  if max_side_sum < 0
+    max_side_sum = 0
+  end
+  if lw + rw > max_side_sum
+    if left_vis and right_vis
+      let half = max_side_sum / 2
+      if lw > half
+        lw = half
+      end
+      if rw > max_side_sum - lw
+        rw = max_side_sum - lw
+      end
+    elif left_vis
+      lw = max_side_sum
+    elif right_vis
+      rw = max_side_sum
+    end
+  end
+
+  let left_tab = empty_rect()
+  let left_body = empty_rect()
+  let left_sash = empty_rect()
+  let mid_x = wx
+  if left_vis
+    left_tab = DockRect(wx, wy, lw, DOCK_TAB_H)
+    let lbh = wh - DOCK_TAB_H
+    if lbh < 20
+      lbh = 20
+    end
+    left_body = DockRect(wx, wy + DOCK_TAB_H, lw, lbh)
+    left_sash = DockRect(wx + lw, wy, SASH_SIZE, wh)
+    mid_x = wx + lw + SASH_SIZE
+  end
+
+  let right_tab = empty_rect()
+  let right_body = empty_rect()
+  let right_sash = empty_rect()
+  let right_edge = wx + ww
+  if right_vis
+    let rx = right_edge - rw
+    right_tab = DockRect(rx, wy, rw, DOCK_TAB_H)
+    let rbh = wh - DOCK_TAB_H
+    if rbh < 20
+      rbh = 20
+    end
+    right_body = DockRect(rx, wy + DOCK_TAB_H, rw, rbh)
+    right_sash = DockRect(rx - SASH_SIZE, wy, SASH_SIZE, wh)
+    right_edge = rx - SASH_SIZE
+  end
+
+  let mid_w = right_edge - mid_x
+  if mid_w < 80
+    mid_w = 80
+  end
+
+  let bottom_tab = empty_rect()
+  let bottom_body = empty_rect()
+  let bottom_sash = empty_rect()
+  let ed_total_h = wh
+  if bottom_vis
+    let bh = st.bottom_size
+    if bh < 90
+      bh = 90
+    end
+    let max_bh = wh - min_editor_h - SASH_SIZE
+    if max_bh < 90
+      max_bh = 90
+    end
+    if bh > max_bh
+      bh = max_bh
+    end
+    let by = wy + wh - bh
+    bottom_sash = DockRect(mid_x, by - SASH_SIZE, mid_w, SASH_SIZE)
+    bottom_tab = DockRect(mid_x, by, mid_w, DOCK_TAB_H)
+    let bbh = bh - DOCK_TAB_H
+    if bbh < 20
+      bbh = 20
+    end
+    bottom_body = DockRect(mid_x, by + DOCK_TAB_H, mid_w, bbh)
+    ed_total_h = by - SASH_SIZE - wy
+    if ed_total_h < 60
+      ed_total_h = 60
+    end
+  end
+
+  let ed_tab = DockRect(mid_x, wy, mid_w, EDITOR_TAB_H)
+  let ed_bh = ed_total_h - EDITOR_TAB_H
+  if ed_bh < 30
+    ed_bh = 30
+  end
+  let ed_body = DockRect(mid_x, wy + EDITOR_TAB_H, mid_w, ed_bh)
+
+  return DockLayout(
+    wx, wy, ww, wh,
+    left_vis, left_tab, left_body, left_sash,
+    right_vis, right_tab, right_body, right_sash,
+    bottom_vis, bottom_tab, bottom_body, bottom_sash,
+    ed_tab, ed_body,
+  )
+end
+
+def compute_zone_tabs(panels: [int], char_w: int) -> [DockTabRect]
+  let out: [DockTabRect] = []
+  let cw = char_w
+  if cw <= 0
+    cw = 7
+  end
+  let x = 2
+  let i = 0
+  while i < panels.len()
+    let pid = panels[i]
+    let lbl = panel_title(pid)
+    let w = (lbl.len() * cw) + 22
+    if w < 64
+      w = 64
+    elif w > 180
+      w = 180
+    end
+    out.push(DockTabRect(pid, x, w))
+    x += w + 2
+    i += 1
+  end
+  return out
+end
+
+def hit_test_zone_tab(rects: [DockTabRect], mx: int) -> int
+  let i = 0
+  while i < rects.len()
+    if mx >= rects[i].x and mx < rects[i].x + rects[i].w
+      return i
+    end
+    i += 1
+  end
+  return -1
+end
+
+def compute_guides(lay: DockLayout) -> DockGuides
+  let gs = GUIDE_SIZE
+  let margin = 24
+  let lx = lay.work_x + margin
+  let ly = lay.work_y + ((lay.work_h - gs) / 2)
+  let rx = lay.work_x + lay.work_w - margin - gs
+  let ry = ly
+  let bx = lay.work_x + ((lay.work_w - gs) / 2)
+  let by = lay.work_y + lay.work_h - margin - gs
+  return DockGuides(
+    DockRect(lx, ly, gs, gs),
+    DockRect(rx, ry, gs, gs),
+    DockRect(bx, by, gs, gs),
+  )
+end
+
+def hit_test_dock_target(lay: DockLayout, g: DockGuides, mx: int, my: int) -> int
+  if point_in_rect(g.left_box, mx, my)
+    return ZONE_LEFT
+  elif point_in_rect(g.right_box, mx, my)
+    return ZONE_RIGHT
+  elif point_in_rect(g.bottom_box, mx, my)
+    return ZONE_BOTTOM
+  end
+  # Also allow dropping onto an existing zone's tab bar to join that tabbed group.
+  if lay.left_visible and point_in_rect(lay.left_tab, mx, my)
+    return ZONE_LEFT
+  elif lay.right_visible and point_in_rect(lay.right_tab, mx, my)
+    return ZONE_RIGHT
+  elif lay.bottom_visible and point_in_rect(lay.bottom_tab, mx, my)
+    return ZONE_BOTTOM
+  end
+  # Hot strips along the outer 28px of Left / Right / Bottom workspace edges.
+  let edge = 28
+  if my >= lay.work_y and my < lay.work_y + lay.work_h
+    if mx >= lay.work_x and mx < lay.work_x + edge
+      return ZONE_LEFT
+    elif mx >= lay.work_x + lay.work_w - edge and mx < lay.work_x + lay.work_w
+      return ZONE_RIGHT
+    end
+  end
+  if mx >= lay.work_x and mx < lay.work_x + lay.work_w
+    if my >= lay.work_y + lay.work_h - edge and my < lay.work_y + lay.work_h
+      return ZONE_BOTTOM
+    end
+  end
+  return ZONE_NONE
+end
+
+def compute_drop_preview(st: DockState, lay: DockLayout, target_zone: int) -> DockRect
+  if target_zone == ZONE_LEFT
+    if lay.left_visible
+      return DockRect(lay.left_tab.x, lay.left_tab.y, lay.left_tab.w, lay.work_h)
+    end
+    let w = st.left_size
+    if w < 140
+      w = 240
+    end
+    if w > lay.work_w / 2
+      w = lay.work_w / 2
+    end
+    return DockRect(lay.work_x, lay.work_y, w, lay.work_h)
+  elif target_zone == ZONE_RIGHT
+    if lay.right_visible
+      return DockRect(lay.right_tab.x, lay.right_tab.y, lay.right_tab.w, lay.work_h)
+    end
+    let w = st.right_size
+    if w < 140
+      w = 240
+    end
+    if w > lay.work_w / 2
+      w = lay.work_w / 2
+    end
+    return DockRect(lay.work_x + lay.work_w - w, lay.work_y, w, lay.work_h)
+  elif target_zone == ZONE_BOTTOM
+    if lay.bottom_visible
+      return DockRect(lay.bottom_tab.x, lay.bottom_tab.y, lay.bottom_tab.w, lay.bottom_tab.h + lay.bottom_body.h)
+    end
+    let h = st.bottom_size
+    if h < 90
+      h = 155
+    end
+    if h > lay.work_h / 2
+      h = lay.work_h / 2
+    end
+    return DockRect(lay.editor_tab.x, lay.work_y + lay.work_h - h, lay.editor_tab.w, h)
+  end
+  return empty_rect()
+end

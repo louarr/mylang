@@ -360,9 +360,18 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
   }
   if (msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLORBTN) {
     HDC hdc = (HDC)wp;
-    SetBkMode(hdc, TRANSPARENT);
     if (win) {
       GuiWidget* cw = gui_find_by_hwnd(win, (HWND)lp);
+      if (cw && (cw->kind == GUI_W_TEXTAREA || cw->kind == GUI_W_INPUT)) {
+        SetBkMode(hdc, OPAQUE);
+        SetBkColor(hdc, GetSysColor(COLOR_BTNFACE));
+        if (cw->has_text_color) {
+          uint32_t c = cw->text_color_rgb;
+          SetTextColor(hdc, RGB((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF));
+        }
+        return (LRESULT)GetSysColorBrush(COLOR_BTNFACE);
+      }
+      SetBkMode(hdc, TRANSPARENT);
       if (cw && cw->has_text_color) {
         uint32_t c = cw->text_color_rgb;
         SetTextColor(hdc, RGB((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF));
@@ -370,6 +379,8 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
       if (cw && (cw->tab_owner_id > 0 || cw->scroll_owner_id > 0)) {
         return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
       }
+    } else {
+      SetBkMode(hdc, TRANSPARENT);
     }
     return (LRESULT)GetSysColorBrush(COLOR_BTNFACE);
   }
@@ -664,6 +675,53 @@ static LRESULT CALLBACK mylang_gui_tab_wndproc(HWND hwnd, UINT msg, WPARAM wp,
   }
   return g_orig_tab_wndproc
              ? CallWindowProcW(g_orig_tab_wndproc, hwnd, msg, wp, lp)
+             : DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static WNDPROC g_orig_edit_wndproc = NULL;
+
+static LRESULT CALLBACK mylang_gui_edit_wndproc(HWND hwnd, UINT msg, WPARAM wp,
+                                                LPARAM lp) {
+  if (msg == WM_ERASEBKGND) {
+    return 1;
+  }
+  if (msg == WM_SIZE && g_orig_edit_wndproc) {
+    LRESULT r = CallWindowProcW(g_orig_edit_wndproc, hwnd, msg, wp, lp);
+    InvalidateRect(hwnd, NULL, FALSE);
+    return r;
+  }
+  if (msg == WM_PAINT && g_orig_edit_wndproc) {
+    PAINTSTRUCT ps;
+    HDC hdc = BeginPaint(hwnd, &ps);
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    int w = rc.right - rc.left;
+    int h = rc.bottom - rc.top;
+    if (w > 0 && h > 0) {
+      HDC memdc = CreateCompatibleDC(hdc);
+      HBITMAP membmp = CreateCompatibleBitmap(hdc, w, h);
+      if (memdc && membmp) {
+        HGDIOBJ old = SelectObject(memdc, membmp);
+        LONG st = GetWindowLongW(hwnd, GWL_STYLE);
+        HBRUSH bg = GetSysColorBrush((st & ES_READONLY) ? COLOR_BTNFACE
+                                                        : COLOR_WINDOW);
+        FillRect(memdc, &rc, bg);
+        CallWindowProcW(g_orig_edit_wndproc, hwnd, WM_PRINTCLIENT,
+                        (WPARAM)memdc, PRF_CLIENT | PRF_ERASEBKGND);
+        int had_focus = (GetFocus() == hwnd) ? 1 : 0;
+        if (had_focus) HideCaret(hwnd);
+        BitBlt(hdc, 0, 0, w, h, memdc, 0, 0, SRCCOPY);
+        if (had_focus) ShowCaret(hwnd);
+        SelectObject(memdc, old);
+      }
+      if (membmp) DeleteObject(membmp);
+      if (memdc) DeleteDC(memdc);
+    }
+    EndPaint(hwnd, &ps);
+    return 0;
+  }
+  return g_orig_edit_wndproc
+             ? CallWindowProcW(g_orig_edit_wndproc, hwnd, msg, wp, lp)
              : DefWindowProcW(hwnd, msg, wp, lp);
 }
 #endif

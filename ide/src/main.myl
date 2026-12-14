@@ -12,6 +12,7 @@ import lib.path as path
 import lib.str as str
 import lib.time as time
 import "config.myl" as cfgmod
+import "dock.myl" as dock
 import "runner.myl" as runner
 import "tabs.myl" as tabs
 import "workspace.myl" as ws
@@ -232,6 +233,24 @@ def main() -> int
     cursor: "arrow",
     double_clicks: false,
   ))
+  assert(gui.register_class(
+    "MylangDockTabBar",
+    bg_color: "none",
+    cursor: "arrow",
+    double_clicks: false,
+  ))
+  assert(gui.register_class(
+    "MylangDockSashV",
+    bg_color: "none",
+    cursor: "sizewe",
+    double_clicks: false,
+  ))
+  assert(gui.register_class(
+    "MylangDockSashH",
+    bg_color: "none",
+    cursor: "sizens",
+    double_clicks: false,
+  ))
 
   let win = gui.window(
     title: "Mylang IDE",
@@ -254,49 +273,52 @@ def main() -> int
   let btn_find = win.button("Next", width: 54, height: 26)
   win.end_row()
 
-  # --- Main Split Pane: Project Explorer (Left) | Editor + Output (Right) ---
-  let split = win.splitter(
-    vertical: true,
-    pos: 240,
-    min_first: 160,
-    min_second: 420,
-    width: 1200,
-    height: 670,
-    stretch: true,
-    stretch_h: true,
+  # --- Dockable Workspace (Left / Right full-height, Bottom under Editor) ---
+  let dock_st = dock.DockState(
+    dock.parse_panels(ide_cfg.dock_left),
+    0,
+    ide_cfg.dock_left_size,
+    dock.parse_panels(ide_cfg.dock_right),
+    0,
+    ide_cfg.dock_right_size,
+    dock.parse_panels(ide_cfg.dock_bottom),
+    0,
+    ide_cfg.dock_bottom_size,
   )
+  dock_st.ensure_all_panels()
 
-  win.begin_pane(split, 0)
-  let tree_hdr = win.label("Project Explorer", width: 230, height: 20, stretch: true, size: 10, bold: true)
-  let tree = win.treeview(width: 230, height: 640, stretch: true, stretch_h: true)
-  win.end_pane()
+  let dock_tab_left = win.add_custom("MylangDockTabBar", x: 6, y: 38, width: 240, height: 26)
+  let dock_tab_right = win.add_custom("MylangDockTabBar", x: 960, y: 38, width: 240, height: 26)
+  let dock_tab_bottom = win.add_custom("MylangDockTabBar", x: 252, y: 580, width: 920, height: 26)
+  let sash_left = win.add_custom("MylangDockSashV", x: 246, y: 38, width: 5, height: 670)
+  let sash_right = win.add_custom("MylangDockSashV", x: 955, y: 38, width: 5, height: 670)
+  let sash_bottom = win.add_custom("MylangDockSashH", x: 252, y: 575, width: 920, height: 5)
 
-  win.begin_pane(split, 1)
-  let tabbar = win.add_custom(
-    "MylangIdeTabBar",
-    width: 920,
-    height: 30,
-    stretch: true,
-  )
-  let ed = win.add_custom(
-    "MylangIdeEditor",
-    width: 920,
-    height: 480,
-    stretch: true,
-    stretch_h: true,
-  )
-  let out_hdr = win.label("Output & Diagnostics", width: 920, height: 18, stretch: true, size: 9, bold: true)
+  let tree = win.treeview(x: 6, y: 64, width: 240, height: 640)
+  let tabbar = win.add_custom("MylangIdeTabBar", x: 252, y: 38, width: 920, height: 30)
+  let ed = win.add_custom("MylangIdeEditor", x: 252, y: 68, width: 920, height: 480)
   let out_box = win.textarea(
     text: to_crlf(f"Compiler: {compiler_path}\nReady. Press F7 to check, F5 to run, or F6 to build."),
+    x: 252,
+    y: 606,
     width: 920,
     height: 130,
-    stretch: true,
     readonly: true,
     monospace: true,
   )
-  win.end_pane()
+  let status = win.label("Ready", x: 6, y: 754, width: 1200, height: 20)
 
-  let status = win.label("Ready", width: 1200, height: 22, stretch: true)
+  let dock_lay = dock.compute_layout(dock_st, 6, 38, 1208, 712)
+  let dock_drag_panel = -1
+  let dock_drag_zone = dock.ZONE_NONE
+  let dock_drag_start_x = 0
+  let dock_drag_start_y = 0
+  let dock_dragging = false
+  let dock_hover_target = dock.ZONE_NONE
+  let sash_drag_zone = dock.ZONE_NONE
+  let sash_drag_size = 0
+  let hover_dock_zone = dock.ZONE_NONE
+  let hover_dock_tab = -1
 
   # --- Editor, Tabs & Workspace State ---
   let SCROLLBAR_W = 14
@@ -326,7 +348,207 @@ def main() -> int
   let node_is_dir: {int: bool} = {}
 
   tabbar.set_font("Segoe UI", 13, bold: false)
+  dock_tab_left.set_font("Segoe UI", 12, bold: true)
+  dock_tab_right.set_font("Segoe UI", 12, bold: true)
+  dock_tab_bottom.set_font("Segoe UI", 12, bold: true)
   ed.set_font(cfg.font_family, cfg.font_size, bold: cfg.font_bold, ligatures: cfg.ligatures)
+
+  let render_one_dock_tabbar = fn(bar: gui.CustomControl, zone: int, w: int, h: int)
+    let panels = dock.zone_panels(dock_st, zone)
+    if panels.len() == 0
+      return
+    end
+    let bw = w
+    if bw <= 0
+      bw = bar.width()
+    end
+    let bh = h
+    if bh <= 0
+      bh = 26
+    end
+    let cw = bar.char_width()
+    if cw <= 0
+      cw = 7
+    end
+    let rects = dock.compute_zone_tabs(panels, cw)
+    let act = dock.zone_active_idx(dock_st, zone)
+
+    bar.begin_frame()
+    bar.frame_fill_rect(0, 0, bw, bh, theme.gutter_bg)
+    bar.frame_draw_line(0, bh - 1, bw, bh - 1, theme.gutter_border, 1)
+    let i = 0
+    while i < panels.len()
+      let r = rects[i]
+      let is_act = i == act
+      let is_hov = hover_dock_zone == zone and hover_dock_tab == i
+      let bg = theme.gutter_bg
+      if is_act
+        bg = theme.bg
+      elif is_hov
+        bg = theme.active_line
+      end
+      bar.frame_fill_rect(r.x, 2, r.w, bh - 2, bg)
+      bar.frame_draw_line(r.x + r.w, 4, r.x + r.w, bh - 4, theme.gutter_border, 1)
+      if is_act
+        bar.frame_fill_rect(r.x, 0, r.w, 2, theme.token_color(syn.TOK_KEYWORD))
+      end
+      let fg = theme.line_num
+      if is_act
+        fg = theme.line_num_active
+      end
+      bar.frame_text_at(dock.panel_title(panels[i]), r.x + 10, 5, fg)
+      i += 1
+    end
+    bar.end_frame()
+  end
+
+  let render_dock_tabs = fn()
+    if dock_lay.left_visible
+      render_one_dock_tabbar(dock_tab_left, dock.ZONE_LEFT, dock_lay.left_tab.w, dock_lay.left_tab.h)
+    end
+    if dock_lay.right_visible
+      render_one_dock_tabbar(dock_tab_right, dock.ZONE_RIGHT, dock_lay.right_tab.w, dock_lay.right_tab.h)
+    end
+    if dock_lay.bottom_visible
+      render_one_dock_tabbar(dock_tab_bottom, dock.ZONE_BOTTOM, dock_lay.bottom_tab.w, dock_lay.bottom_tab.h)
+    end
+  end
+
+  let render_sashes = fn()
+    if dock_lay.left_visible
+      sash_left.begin_frame()
+      sash_left.frame_fill_rect(0, 0, dock_lay.left_sash.w, dock_lay.left_sash.h, theme.gutter_border)
+      sash_left.end_frame()
+    end
+    if dock_lay.right_visible
+      sash_right.begin_frame()
+      sash_right.frame_fill_rect(0, 0, dock_lay.right_sash.w, dock_lay.right_sash.h, theme.gutter_border)
+      sash_right.end_frame()
+    end
+    if dock_lay.bottom_visible
+      sash_bottom.begin_frame()
+      sash_bottom.frame_fill_rect(0, 0, dock_lay.bottom_sash.w, dock_lay.bottom_sash.h, theme.gutter_border)
+      sash_bottom.end_frame()
+    end
+  end
+
+  let apply_dock_layout = fn()
+    let ww = win.width()
+    let wh = win.height()
+    if ww < 400
+      ww = 1220
+    end
+    if wh < 300
+      wh = 780
+    end
+    let work_x = 6
+    let work_y = 38
+    let work_w = ww - 12
+    let work_h = wh - work_y - 26
+    if work_h < 180
+      work_h = 180
+    end
+    dock_lay = dock.compute_layout(dock_st, work_x, work_y, work_w, work_h)
+
+    win.begin_layout_batch(14)
+    status.set_bounds(6, wh - 24, ww - 12, 20)
+    tabbar.set_bounds(dock_lay.editor_tab.x, dock_lay.editor_tab.y, dock_lay.editor_tab.w, dock_lay.editor_tab.h)
+    ed.set_bounds(dock_lay.editor_body.x, dock_lay.editor_body.y, dock_lay.editor_body.w, dock_lay.editor_body.h)
+
+    dock_tab_left.set_visible(dock_lay.left_visible)
+    sash_left.set_visible(dock_lay.left_visible)
+    if dock_lay.left_visible
+      dock_tab_left.set_bounds(dock_lay.left_tab.x, dock_lay.left_tab.y, dock_lay.left_tab.w, dock_lay.left_tab.h)
+      sash_left.set_bounds(dock_lay.left_sash.x, dock_lay.left_sash.y, dock_lay.left_sash.w, dock_lay.left_sash.h)
+    end
+
+    dock_tab_right.set_visible(dock_lay.right_visible)
+    sash_right.set_visible(dock_lay.right_visible)
+    if dock_lay.right_visible
+      dock_tab_right.set_bounds(dock_lay.right_tab.x, dock_lay.right_tab.y, dock_lay.right_tab.w, dock_lay.right_tab.h)
+      sash_right.set_bounds(dock_lay.right_sash.x, dock_lay.right_sash.y, dock_lay.right_sash.w, dock_lay.right_sash.h)
+    end
+
+    dock_tab_bottom.set_visible(dock_lay.bottom_visible)
+    sash_bottom.set_visible(dock_lay.bottom_visible)
+    if dock_lay.bottom_visible
+      dock_tab_bottom.set_bounds(dock_lay.bottom_tab.x, dock_lay.bottom_tab.y, dock_lay.bottom_tab.w, dock_lay.bottom_tab.h)
+      sash_bottom.set_bounds(dock_lay.bottom_sash.x, dock_lay.bottom_sash.y, dock_lay.bottom_sash.w, dock_lay.bottom_sash.h)
+    end
+
+    let exp_z = dock.find_panel_zone(dock_st, dock.PANEL_EXPLORER)
+    let exp_active = exp_z >= 0 and dock.zone_active_panel(dock_st, exp_z) == dock.PANEL_EXPLORER
+    if exp_active
+      let r = dock_lay.left_body
+      if exp_z == dock.ZONE_RIGHT
+        r = dock_lay.right_body
+      elif exp_z == dock.ZONE_BOTTOM
+        r = dock_lay.bottom_body
+      end
+      tree.widget().set_bounds(r.x, r.y, r.w, r.h)
+      tree.widget().set_visible(true)
+    else
+      tree.widget().set_visible(false)
+    end
+
+    let out_z = dock.find_panel_zone(dock_st, dock.PANEL_OUTPUT)
+    let out_active = out_z >= 0 and dock.zone_active_panel(dock_st, out_z) == dock.PANEL_OUTPUT
+    if out_active
+      let r = dock_lay.bottom_body
+      if out_z == dock.ZONE_LEFT
+        r = dock_lay.left_body
+      elif out_z == dock.ZONE_RIGHT
+        r = dock_lay.right_body
+      end
+      out_box.set_bounds(r.x, r.y, r.w, r.h)
+      out_box.set_visible(true)
+    else
+      out_box.set_visible(false)
+    end
+    win.end_layout_batch()
+
+    render_dock_tabs()
+    render_sashes()
+  end
+
+  let draw_guide_card = fn(box: dock.DockRect, zone: int, hovered: bool)
+    let card_bg = "#1E293B"
+    let card_alpha = 225
+    let border_col = "#60A5FA"
+    let bar_col = "#38BDF8"
+    if hovered
+      card_bg = "#1D4ED8"
+      card_alpha = 245
+      border_col = "#BFDBFE"
+      bar_col = "#FFFFFF"
+    end
+    win.overlay_fill_rect(box.x, box.y, box.w, box.h, card_bg, card_alpha)
+    win.overlay_draw_rect(box.x, box.y, box.w, box.h, border_col, 245, 2)
+    win.overlay_fill_rect(box.x + 6, box.y + 6, box.w - 12, box.h - 12, "#0F172A", 190)
+    if zone == dock.ZONE_LEFT
+      win.overlay_fill_rect(box.x + 6, box.y + 6, 12, box.h - 12, bar_col, 250)
+    elif zone == dock.ZONE_RIGHT
+      win.overlay_fill_rect(box.x + box.w - 18, box.y + 6, 12, box.h - 12, bar_col, 250)
+    elif zone == dock.ZONE_BOTTOM
+      win.overlay_fill_rect(box.x + 6, box.y + box.h - 18, box.w - 12, 12, bar_col, 250)
+    end
+  end
+
+  let render_dock_guides = fn(target_zone: int)
+    let g = dock.compute_guides(dock_lay)
+    win.overlay_begin()
+    if target_zone != dock.ZONE_NONE
+      let prev = dock.compute_drop_preview(dock_st, dock_lay, target_zone)
+      if prev.w > 0 and prev.h > 0
+        win.overlay_fill_rect(prev.x, prev.y, prev.w, prev.h, "#3B82F6", 75)
+        win.overlay_draw_rect(prev.x, prev.y, prev.w, prev.h, "#60A5FA", 235, 2)
+      end
+    end
+    draw_guide_card(g.left_box, dock.ZONE_LEFT, target_zone == dock.ZONE_LEFT)
+    draw_guide_card(g.right_box, dock.ZONE_RIGHT, target_zone == dock.ZONE_RIGHT)
+    draw_guide_card(g.bottom_box, dock.ZONE_BOTTOM, target_zone == dock.ZONE_BOTTOM)
+    win.overlay_end()
+  end
 
   let save_active_to_tab = fn()
     if active_tab >= 0 and active_tab < open_tabs.len()
@@ -458,6 +680,12 @@ def main() -> int
     ide_cfg.compiler_path = compiler_path
     ide_cfg.last_folder = project_root
     ide_cfg.last_file = current_path
+    ide_cfg.dock_left = dock.serialize_panels(dock_st.left_panels)
+    ide_cfg.dock_right = dock.serialize_panels(dock_st.right_panels)
+    ide_cfg.dock_bottom = dock.serialize_panels(dock_st.bottom_panels)
+    ide_cfg.dock_left_size = dock_st.left_size
+    ide_cfg.dock_right_size = dock_st.right_size
+    ide_cfg.dock_bottom_size = dock_st.bottom_size
     cfgmod.save_config(settings_path, ide_cfg)
   end
 
@@ -682,6 +910,8 @@ def main() -> int
       ind_mode = "Spaces"
     end
     render_tabs()
+    render_dock_tabs()
+    render_sashes()
     status.set_text(f"{fname}{dirty_mark} | {theme.name} | {ind_mode}:{cfg.tab_width} | {cfg.font_size}pt | Ln {cur_line + 1}, Col {cur_col + 1} | {dt_us} us")
   end
 
@@ -957,7 +1187,7 @@ def main() -> int
     node_is_dir.clear()
     project_root = root_dir
     compiler_path = runner.find_compiler(ide_cfg.compiler_path, project_root)
-    tree_hdr.set_text(f"Project: {path.basename(root_dir)}")
+    win.set_title(f"Mylang IDE - {path.basename(root_dir)}")
 
     let entries = ws.list_entries(root_dir)
     let i = 0
@@ -1061,6 +1291,8 @@ def main() -> int
     if not ensure_saved_for_compiler()
       return
     end
+    dock_st.activate_panel(dock.PANEL_OUTPUT)
+    apply_dock_layout()
     out_box.set_text(f"Checking {current_path}...")
     let res = runner.run_check(compiler_path, current_path, project_root)
     show_run_result(res)
@@ -1071,6 +1303,8 @@ def main() -> int
     if not ensure_saved_for_compiler()
       return
     end
+    dock_st.activate_panel(dock.PANEL_OUTPUT)
+    apply_dock_layout()
     out_box.set_text(f"Running {current_path}...")
     let res = runner.run_file(compiler_path, current_path, project_root)
     show_run_result(res)
@@ -1081,6 +1315,8 @@ def main() -> int
     if not ensure_saved_for_compiler()
       return
     end
+    dock_st.activate_panel(dock.PANEL_OUTPUT)
+    apply_dock_layout()
     let stem = path.stem(current_path)
     let out_exe = path.join(project_root, f"out/{stem}.exe")
     out_box.set_text(f"Building {current_path} -> {out_exe}...")
@@ -1205,6 +1441,12 @@ def main() -> int
     persist_settings()
     render()
   end, checked: cfg.highlight_brackets)
+  let _mi_reset_dock = win.add_menu_item(m_view, "Reset Panel Layout", fn()
+    dock_st = dock.default_dock_state()
+    apply_dock_layout()
+    persist_settings()
+    render()
+  end)
 
   let m_font = win.add_menu("Font")
   let mi_f_cons = 0
@@ -1353,7 +1595,9 @@ def main() -> int
   end)
 
   win.on_msg(ed, gui.WM_SIZE, fn(wp: i64, lp: i64)
-    render()
+    if sash_drag_zone == dock.ZONE_NONE
+      render()
+    end
   end)
 
   win.on_msg(ed, gui.WM_LBUTTONDOWN, fn(wp: i64, lp: i64)
@@ -1828,6 +2072,332 @@ def main() -> int
     end
   end)
 
+  # --- Dock Tab Bar Drag-and-Drop, Right-Click Menu & Sash Resizing ---
+  let cancel_dock_drag = fn()
+    if dock_drag_panel >= 0 or dock_dragging
+      dock_drag_panel = -1
+      dock_drag_zone = dock.ZONE_NONE
+      dock_dragging = false
+      dock_hover_target = dock.ZONE_NONE
+      win.overlay_hide()
+      gui.release_capture()
+    end
+  end
+
+  let on_dock_down = fn(bar: gui.CustomControl, zone: int, lp: i64)
+    let mx = gui.lparam_x(lp)
+    let panels = dock.zone_panels(dock_st, zone)
+    let cw = bar.char_width()
+    if cw <= 0
+      cw = 7
+    end
+    let rects = dock.compute_zone_tabs(panels, cw)
+    let ti = dock.hit_test_zone_tab(rects, mx)
+    if ti >= 0 and ti < panels.len()
+      dock_st.set_zone_active_idx(zone, ti)
+      apply_dock_layout()
+      dock_drag_panel = panels[ti]
+      dock_drag_zone = zone
+      dock_drag_start_x = win.cursor_client_x()
+      dock_drag_start_y = win.cursor_client_y()
+      dock_dragging = false
+      dock_hover_target = dock.ZONE_NONE
+      bar.set_capture()
+    end
+  end
+
+  let on_dock_move = fn(bar: gui.CustomControl, zone: int, lp: i64)
+    if dock_drag_panel >= 0
+      let cx = win.cursor_client_x()
+      let cy = win.cursor_client_y()
+      if not dock_dragging
+        let dx = cx - dock_drag_start_x
+        let dy = cy - dock_drag_start_y
+        if dx < 0
+          dx = -dx
+        end
+        if dy < 0
+          dy = -dy
+        end
+        if dx > 5 or dy > 5
+          dock_dragging = true
+        end
+      end
+      if dock_dragging
+        let g = dock.compute_guides(dock_lay)
+        let tgt = dock.hit_test_dock_target(dock_lay, g, cx, cy)
+        dock_hover_target = tgt
+        render_dock_guides(tgt)
+      end
+      return
+    end
+    let mx = gui.lparam_x(lp)
+    let panels = dock.zone_panels(dock_st, zone)
+    let cw = bar.char_width()
+    if cw <= 0
+      cw = 7
+    end
+    let rects = dock.compute_zone_tabs(panels, cw)
+    let ti = dock.hit_test_zone_tab(rects, mx)
+    if ti >= 0
+      bar.set_cursor("hand")
+    else
+      bar.set_cursor("arrow")
+    end
+    if hover_dock_zone != zone or hover_dock_tab != ti
+      hover_dock_zone = zone
+      hover_dock_tab = ti
+      render_dock_tabs()
+    end
+  end
+
+  let on_dock_up = fn(bar: gui.CustomControl, zone: int, lp: i64)
+    if dock_drag_panel < 0
+      return
+    end
+    let pid = dock_drag_panel
+    let src_zone = dock_drag_zone
+    let was_dragging = dock_dragging
+    let tgt = dock_hover_target
+    dock_drag_panel = -1
+    dock_drag_zone = dock.ZONE_NONE
+    dock_dragging = false
+    dock_hover_target = dock.ZONE_NONE
+    win.overlay_hide()
+    gui.release_capture()
+    if was_dragging and tgt != dock.ZONE_NONE
+      if tgt == src_zone
+        # Reorder tabs within the same tabbed dock zone.
+        let mx = gui.lparam_x(lp)
+        let panels = dock.zone_panels(dock_st, src_zone)
+        let cw = bar.char_width()
+        if cw <= 0
+          cw = 7
+        end
+        let rects = dock.compute_zone_tabs(panels, cw)
+        let to_idx = dock.hit_test_zone_tab(rects, mx)
+        let from_idx = dock.zone_active_idx(dock_st, src_zone)
+        if to_idx >= 0 and to_idx != from_idx
+          if dock_st.reorder_panel(src_zone, from_idx, to_idx)
+            apply_dock_layout()
+            persist_settings()
+          end
+        end
+      else
+        if dock_st.move_panel(pid, tgt)
+          apply_dock_layout()
+          persist_settings()
+          render()
+        end
+      end
+    end
+  end
+
+  let on_dock_rclick = fn(bar: gui.CustomControl, zone: int, lp: i64)
+    cancel_dock_drag()
+    let mx = gui.lparam_x(lp)
+    let panels = dock.zone_panels(dock_st, zone)
+    if panels.len() == 0
+      return
+    end
+    let cw = bar.char_width()
+    if cw <= 0
+      cw = 7
+    end
+    let rects = dock.compute_zone_tabs(panels, cw)
+    let ti = dock.hit_test_zone_tab(rects, mx)
+    let pid = dock.zone_active_panel(dock_st, zone)
+    if ti >= 0 and ti < panels.len()
+      pid = panels[ti]
+      dock_st.set_zone_active_idx(zone, ti)
+      apply_dock_layout()
+    end
+    if pid < 0
+      return
+    end
+    let m_left = "Move to Left"
+    let m_right = "Move to Right"
+    let m_bottom = "Move to Bottom"
+    if zone == dock.ZONE_LEFT
+      m_left = "~Move to Left"
+    elif zone == dock.ZONE_RIGHT
+      m_right = "~Move to Right"
+    elif zone == dock.ZONE_BOTTOM
+      m_bottom = "~Move to Bottom"
+    end
+    let items = f"{m_left}|{m_right}|{m_bottom}"
+    let choice = win.popup_menu(items, win.cursor_client_x(), win.cursor_client_y())
+    let dst = dock.ZONE_NONE
+    if choice == 0
+      dst = dock.ZONE_LEFT
+    elif choice == 1
+      dst = dock.ZONE_RIGHT
+    elif choice == 2
+      dst = dock.ZONE_BOTTOM
+    end
+    if dst != dock.ZONE_NONE and dst != zone
+      if dock_st.move_panel(pid, dst)
+        apply_dock_layout()
+        persist_settings()
+        render()
+      end
+    end
+  end
+
+  let bind_dock_bar = fn(bar: gui.CustomControl, zone: int)
+    win.on_msg(bar, gui.WM_LBUTTONDOWN, fn(wp: i64, lp: i64) on_dock_down(bar, zone, lp) end)
+    win.on_msg(bar, gui.WM_MOUSEMOVE, fn(wp: i64, lp: i64) on_dock_move(bar, zone, lp) end)
+    win.on_msg(bar, gui.WM_LBUTTONUP, fn(wp: i64, lp: i64) on_dock_up(bar, zone, lp) end)
+    win.on_msg(bar, gui.WM_RBUTTONUP, fn(wp: i64, lp: i64) on_dock_rclick(bar, zone, lp) end)
+    win.on_msg(bar, gui.WM_CAPTURECHANGED, fn(wp: i64, lp: i64) cancel_dock_drag() end)
+    win.on_msg(bar, gui.WM_KEYDOWN, fn(wp: i64, lp: i64)
+      if int(wp) == 27
+        cancel_dock_drag()
+      end
+    end)
+  end
+
+  bind_dock_bar(dock_tab_left, dock.ZONE_LEFT)
+  bind_dock_bar(dock_tab_right, dock.ZONE_RIGHT)
+  bind_dock_bar(dock_tab_bottom, dock.ZONE_BOTTOM)
+
+  let render_sash_drag_bar = fn(zone: int, sz: int)
+    win.overlay_begin()
+    if zone == dock.ZONE_LEFT
+      let bx = dock_lay.work_x + sz
+      win.overlay_fill_rect(bx, dock_lay.work_y, dock.SASH_SIZE, dock_lay.work_h, "#3B82F6", 200)
+      win.overlay_draw_rect(bx, dock_lay.work_y, dock.SASH_SIZE, dock_lay.work_h, "#93C5FD", 245, 1)
+    elif zone == dock.ZONE_RIGHT
+      let bx = (dock_lay.work_x + dock_lay.work_w) - sz - dock.SASH_SIZE
+      win.overlay_fill_rect(bx, dock_lay.work_y, dock.SASH_SIZE, dock_lay.work_h, "#3B82F6", 200)
+      win.overlay_draw_rect(bx, dock_lay.work_y, dock.SASH_SIZE, dock_lay.work_h, "#93C5FD", 245, 1)
+    elif zone == dock.ZONE_BOTTOM
+      let by = (dock_lay.work_y + dock_lay.work_h) - sz - dock.SASH_SIZE
+      win.overlay_fill_rect(dock_lay.bottom_sash.x, by, dock_lay.bottom_sash.w, dock.SASH_SIZE, "#3B82F6", 200)
+      win.overlay_draw_rect(dock_lay.bottom_sash.x, by, dock_lay.bottom_sash.w, dock.SASH_SIZE, "#93C5FD", 245, 1)
+    end
+    win.overlay_end()
+  end
+
+  let cancel_sash_drag = fn()
+    if sash_drag_zone != dock.ZONE_NONE
+      sash_drag_zone = dock.ZONE_NONE
+      win.overlay_hide()
+      gui.release_capture()
+    end
+  end
+
+  let bind_sash = fn(sash: gui.CustomControl, zone: int)
+    win.on_msg(sash, gui.WM_LBUTTONDOWN, fn(wp: i64, lp: i64)
+      sash_drag_zone = zone
+      if zone == dock.ZONE_LEFT
+        sash_drag_size = dock_lay.left_body.w
+      elif zone == dock.ZONE_RIGHT
+        sash_drag_size = dock_lay.right_body.w
+      elif zone == dock.ZONE_BOTTOM
+        sash_drag_size = dock_lay.bottom_body.h + dock.DOCK_TAB_H
+      end
+      sash.set_capture()
+      render_sash_drag_bar(zone, sash_drag_size)
+    end)
+    win.on_msg(sash, gui.WM_MOUSEMOVE, fn(wp: i64, lp: i64)
+      if sash_drag_zone != zone
+        return
+      end
+      if zone == dock.ZONE_LEFT
+        let nw = win.cursor_client_x() - dock_lay.work_x
+        let right_taken = 0
+        if dock_lay.right_visible
+          right_taken = dock_lay.right_body.w + dock.SASH_SIZE
+        end
+        let max_w = dock_lay.work_w - 260 - dock.SASH_SIZE - right_taken
+        if max_w < 140
+          max_w = 140
+        end
+        if nw < 140
+          nw = 140
+        elif nw > max_w
+          nw = max_w
+        end
+        if nw != sash_drag_size
+          sash_drag_size = nw
+          render_sash_drag_bar(zone, sash_drag_size)
+        end
+      elif zone == dock.ZONE_RIGHT
+        let nw = (dock_lay.work_x + dock_lay.work_w) - win.cursor_client_x()
+        let left_taken = 0
+        if dock_lay.left_visible
+          left_taken = dock_lay.left_body.w + dock.SASH_SIZE
+        end
+        let max_w = dock_lay.work_w - 260 - dock.SASH_SIZE - left_taken
+        if max_w < 140
+          max_w = 140
+        end
+        if nw < 140
+          nw = 140
+        elif nw > max_w
+          nw = max_w
+        end
+        if nw != sash_drag_size
+          sash_drag_size = nw
+          render_sash_drag_bar(zone, sash_drag_size)
+        end
+      elif zone == dock.ZONE_BOTTOM
+        let nh = (dock_lay.work_y + dock_lay.work_h) - win.cursor_client_y()
+        let max_h = dock_lay.work_h - 140 - dock.SASH_SIZE
+        if max_h < 90
+          max_h = 90
+        end
+        if nh < 90
+          nh = 90
+        elif nh > max_h
+          nh = max_h
+        end
+        if nh != sash_drag_size
+          sash_drag_size = nh
+          render_sash_drag_bar(zone, sash_drag_size)
+        end
+      end
+    end)
+    win.on_msg(sash, gui.WM_LBUTTONUP, fn(wp: i64, lp: i64)
+      if sash_drag_zone == zone
+        sash_drag_zone = dock.ZONE_NONE
+        win.overlay_hide()
+        gui.release_capture()
+        if zone == dock.ZONE_LEFT
+          dock_st.left_size = sash_drag_size
+        elif zone == dock.ZONE_RIGHT
+          dock_st.right_size = sash_drag_size
+        elif zone == dock.ZONE_BOTTOM
+          dock_st.bottom_size = sash_drag_size
+        end
+        apply_dock_layout()
+        render()
+        persist_settings()
+      end
+    end)
+    win.on_msg(sash, gui.WM_CAPTURECHANGED, fn(wp: i64, lp: i64)
+      if sash_drag_zone == zone
+        sash_drag_zone = dock.ZONE_NONE
+        win.overlay_hide()
+      end
+    end)
+    win.on_msg(sash, gui.WM_KEYDOWN, fn(wp: i64, lp: i64)
+      if int(wp) == 27
+        cancel_sash_drag()
+      end
+    end)
+  end
+
+  bind_sash(sash_left, dock.ZONE_LEFT)
+  bind_sash(sash_right, dock.ZONE_RIGHT)
+  bind_sash(sash_bottom, dock.ZONE_BOTTOM)
+
+  win.on_resize(fn()
+    apply_dock_layout()
+    render()
+  end)
+
   # --- TreeView & Toolbar Event Handlers ---
   win.on_double_click(tree.widget(), fn()
     let nid = tree.selected()
@@ -1874,11 +2444,15 @@ def main() -> int
     open_file_path(ide_cfg.last_file)
   end
 
+  apply_dock_layout()
   ed.focus()
   render()
   win.run()
   win.free()
   gui.unregister_class("MylangIdeEditor")
   gui.unregister_class("MylangIdeTabBar")
+  gui.unregister_class("MylangDockTabBar")
+  gui.unregister_class("MylangDockSashV")
+  gui.unregister_class("MylangDockSashH")
   return 0
 end

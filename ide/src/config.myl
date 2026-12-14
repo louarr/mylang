@@ -21,6 +21,12 @@ struct IdeConfig
   compiler_path: str
   last_folder: str
   last_file: str
+  dock_left: str
+  dock_right: str
+  dock_bottom: str
+  dock_left_size: int
+  dock_right_size: int
+  dock_bottom_size: int
 end
 
 def default_config() -> IdeConfig
@@ -41,6 +47,12 @@ def default_config() -> IdeConfig
     "",
     "",
     "",
+    "explorer",
+    "",
+    "output",
+    240,
+    240,
+    155,
   )
 end
 
@@ -105,6 +117,12 @@ def load_config(path: str) -> IdeConfig
   cfg.compiler_path = doc.get_str("compiler_path", cfg.compiler_path)
   cfg.last_folder = doc.get_str("last_folder", cfg.last_folder)
   cfg.last_file = doc.get_str("last_file", cfg.last_file)
+  cfg.dock_left = doc.get_str("dock_left", cfg.dock_left)
+  cfg.dock_right = doc.get_str("dock_right", cfg.dock_right)
+  cfg.dock_bottom = doc.get_str("dock_bottom", cfg.dock_bottom)
+  cfg.dock_left_size = doc.get_int("dock_left_size", cfg.dock_left_size)
+  cfg.dock_right_size = doc.get_int("dock_right_size", cfg.dock_right_size)
+  cfg.dock_bottom_size = doc.get_int("dock_bottom_size", cfg.dock_bottom_size)
   doc.free()
   return cfg
 end
@@ -127,6 +145,12 @@ def save_config(path: str, cfg: IdeConfig) -> bool
   t.set_str("compiler_path", cfg.compiler_path)
   t.set_str("last_folder", cfg.last_folder)
   t.set_str("last_file", cfg.last_file)
+  t.set_str("dock_left", cfg.dock_left)
+  t.set_str("dock_right", cfg.dock_right)
+  t.set_str("dock_bottom", cfg.dock_bottom)
+  t.set_int("dock_left_size", cfg.dock_left_size)
+  t.set_int("dock_right_size", cfg.dock_right_size)
+  t.set_int("dock_bottom_size", cfg.dock_bottom_size)
   let ok = t.save_file(path)
   t.free()
   return ok

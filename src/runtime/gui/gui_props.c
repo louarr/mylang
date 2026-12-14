@@ -549,7 +549,9 @@ int32_t mylang_gui_widget_is_enabled(void* wp, int32_t id) {
 void mylang_gui_widget_set_visible(void* wp, int32_t id, int32_t visible) {
   GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
   if (!w) return;
-  w->visible = visible ? 1 : 0;
+  int32_t nv = visible ? 1 : 0;
+  if (w->visible == nv) return;
+  w->visible = nv;
 #ifdef _WIN32
   if (w->hwnd) ShowWindow(w->hwnd, w->visible ? SW_SHOW : SW_HIDE);
 #endif
@@ -778,6 +780,10 @@ void mylang_gui_window_free(void* wp) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   if (!win) return;
 #ifdef _WIN32
+  if (win->overlay_hwnd) {
+    DestroyWindow(win->overlay_hwnd);
+    win->overlay_hwnd = NULL;
+  }
   if (win->hwnd) {
     for (int32_t i = 0; i < win->t_len; ++i) {
       if (win->timers[i].active) {
@@ -858,6 +864,7 @@ void mylang_gui_window_free(void* wp) {
   gui_clear_drop_files(win);
   mylang_free(win->drop_files);
   mylang_free(win->headless_clip);
+  mylang_free(win->overlay_cmds);
   mylang_free(win->widgets);
   mylang_free(win->timers);
   mylang_free(win->menus);
