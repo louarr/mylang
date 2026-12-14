@@ -19,6 +19,8 @@ def kind_name(v: ptr) -> str
       return "array"
     case toml.TomlKind.Table:
       return "table"
+    case toml.TomlKind.DateTime:
+      return "datetime"
   end
 end
 
@@ -169,6 +171,58 @@ def main() -> int
       return 1
     case toml.TomlResult.Err(msg):
       print(f"err_reported={len(msg) > 0}")
+  end
+
+  # 5. v0.62.0: Typed Toml wrapper, array-aware path lookup, datetimes,
+  # mutators/clone/merge/equals, save_file/parse_doc_file, and inf/nan round-trip.
+  let tdoc = toml.loads("created = 2026-12-14T09:30:00Z\ndate = 2026-12-14\nratio = 3.14159265\ninf_v = inf\nninf_v = -inf\nnan_v = nan\n[[plugins]]\nname = \"fmt\"\n[[plugins]]\nname = \"lint\"\n")
+  defer tdoc.free()
+  assert(tdoc.is_valid() and tdoc.is_table())
+  assert(tdoc.get("created").is_datetime())
+  assert(tdoc.get_str("created") == "2026-12-14T09:30:00Z")
+  assert(tdoc.get("date").is_datetime() and tdoc.get_str("date") == "2026-12-14")
+  assert(tdoc.path_str("plugins.0.name") == "fmt")
+  assert(tdoc.path_str("plugins.-1.name") == "lint")
+  assert(tdoc.path_str("plugins.9.name", "none") == "none")
+
+  # Round-trip inf/-inf/nan and datetime via save_file + parse_doc_file
+  let v62_file = path.join(os.temp_dir(), f"mylang_toml_v62_{os.pid()}.toml")
+  defer fs.remove(v62_file)
+  let built = toml.new_table()
+  defer built.free()
+  built.set_str("name", "mylang")
+  built.set_int("port", 8080)
+  built.set_datetime("released", "2026-12-14")
+  built.set_float("pos_inf", 1.0 / 0.0)
+  built.set_float("neg_inf", -1.0 / 0.0)
+  built.set_float("not_num", 0.0 / 0.0)
+  let items = toml.new_array()
+  items.push_str("a")
+  items.push_str("b")
+  items.push_str("c")
+  assert(items.set_at(1, toml.of_str("B")))
+  assert(items.pop())
+  built.set("items", items)
+
+  let cp = built.clone()
+  defer cp.free()
+  let extra = toml.loads("port = 9090\nenv = \"prod\"\n")
+  defer extra.free()
+  cp.merge(extra)
+  assert(cp.get_int("port") == 9090)
+  assert(cp.get_str("env") == "prod")
+  assert(cp.remove("not_num"))
+  assert(cp.save_file(v62_file))
+
+  match toml.parse_doc_file(v62_file)
+    case toml.DocResult.Ok(rt2):
+      defer rt2.free()
+      assert(rt2.equals(cp))
+      let ls = rt2.get("items").as_str_list()
+      print(f"v62=ok dt={tdoc.get_str("created")} p={tdoc.path_str("plugins.0.name")}/{tdoc.path_str("plugins.-1.name")} port={rt2.get_int("port")} env={rt2.get_str("env")} items={ls[0]},{ls[1]} keys={rt2.keys().len()}")
+    case toml.DocResult.Err(e):
+      print(f"v62 error: {e}")
+      return 1
   end
 
   return 0

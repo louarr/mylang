@@ -19,3 +19,4 @@ rt_db=localhost:16
 rt_ports=80,443
 file_ok=demo pool=16
 err_reported=1
+v62=ok dt=2026-12-14T09:30:00Z p=fmt/lint port=9090 env=prod items=a,B keys=7

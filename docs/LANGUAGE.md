@@ -558,6 +558,13 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.62.0
+
+- Upgraded **`lib.toml`** (`src/runtime/mylang_toml.c`, `lib/toml.myl`):
+  - **Typed `Toml` Struct & Fluent API**: Added `Toml` struct wrapper (`toml.wrap`, `toml.loads`, `toml.load_file`, `toml.parse_doc`, `toml.parse_doc_file`, `toml.new_table`, `toml.new_array`, `of_str`/`of_int`/`of_i64`/`of_float`/`of_bool`/`of_datetime`) with chainable methods, type predicates (`is_valid`, `is_bool`, `is_int`, `is_float`, `is_str`, `is_array`, `is_table`, `is_datetime`), typed defaults (`get_*`, `path_*`, `as_*`), `keys()`, `as_str_list`/`as_int_list`/`as_float_list`, primitive builders (`set_*`, `push_*`), `remove`, `merge`, `set_at`, `remove_at`, `pop`, `clear`, `clone`, `equals`, and `save_file`, while keeping all existing `ptr`-based functions 100% backwards-compatible (with optional `fallback` defaults on `toml.get_*`)
+  - **TOML v1.0 Datetimes & Array-Aware Paths**: Added `TomlKind.DateTime` parsing/serialization for ISO-8601 offset datetimes, local datetimes (both `T` and space-separated), local dates, and local times; extended `get_path` with numeric/negative array indexing (e.g., `"plugins.-1.name"`) and added negative indexing to `at()` and `key_at()`
+  - **Parser, Serializer & Safety Fixes**: Fixed `inf`/`-inf`/`nan` serialization (eliminating invalid `.0` suffix) and upgraded float precision to `%.15g`; escaped `\b`, `\f`, and `< 0x20` control characters in `toml_emit_str`; added `256` nesting depth limit, UTF-8 BOM stripping, and thread-local `g_toml_err`
+
 ### 0.61.0
 
 - Upgraded **`lib.json`** (`src/runtime/mylang_json.c`, `lib/json.myl`):

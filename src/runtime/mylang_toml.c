@@ -10,7 +10,8 @@ typedef enum {
   MYLANG_TOML_FLOAT = 3,
   MYLANG_TOML_STR = 4,
   MYLANG_TOML_ARRAY = 5,
-  MYLANG_TOML_TABLE = 6
+  MYLANG_TOML_TABLE = 6,
+  MYLANG_TOML_DATETIME = 7
 } MylangTomlKind;
 
 typedef struct MylangTomlVal MylangTomlVal;
@@ -34,7 +35,11 @@ struct MylangTomlVal {
   int32_t tbl_cap;
 };
 
-static char g_toml_err[256] = "";
+#if defined(_MSC_VER)
+static __declspec(thread) char g_toml_err[256] = "";
+#else
+static _Thread_local char g_toml_err[256] = "";
+#endif
 
 static void toml_set_err(int line, const char* msg) {
   if (line > 0)
@@ -64,7 +69,7 @@ static char* toml_strdup_n(const char* s, size_t n) {
 void mylang_toml_free(void* vp) {
   MylangTomlVal* v = (MylangTomlVal*)vp;
   if (!v) return;
-  if (v->kind == MYLANG_TOML_STR) {
+  if (v->kind == MYLANG_TOML_STR || v->kind == MYLANG_TOML_DATETIME) {
     mylang_free(v->str_v);
   } else if (v->kind == MYLANG_TOML_ARRAY) {
     for (int32_t i = 0; i < v->arr_len; ++i) mylang_toml_free(v->items[i]);
@@ -100,6 +105,13 @@ void* mylang_toml_float(double f) {
 void* mylang_toml_str(const char* s) {
   if (!s) s = "";
   MylangTomlVal* v = toml_new(MYLANG_TOML_STR);
+  v->str_v = toml_strdup_n(s, strlen(s));
+  return v;
+}
+
+void* mylang_toml_datetime(const char* s) {
+  if (!s) s = "";
+  MylangTomlVal* v = toml_new(MYLANG_TOML_DATETIME);
   v->str_v = toml_strdup_n(s, strlen(s));
   return v;
 }
@@ -148,6 +160,109 @@ void mylang_toml_table_set(void* tblp, const char* key, void* valp) {
   t->tbl_len++;
 }
 
+int32_t mylang_toml_table_remove(void* tblp, const char* key) {
+  MylangTomlVal* t = (MylangTomlVal*)tblp;
+  if (!t || t->kind != MYLANG_TOML_TABLE || !key) return 0;
+  for (int32_t i = 0; i < t->tbl_len; ++i) {
+    if (strcmp(t->entries[i].key, key) == 0) {
+      mylang_free(t->entries[i].key);
+      mylang_toml_free(t->entries[i].val);
+      for (int32_t j = i + 1; j < t->tbl_len; ++j) {
+        t->entries[j - 1] = t->entries[j];
+      }
+      t->tbl_len--;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+int32_t mylang_toml_array_set(void* arrp, int32_t idx, void* valp) {
+  MylangTomlVal* a = (MylangTomlVal*)arrp;
+  MylangTomlVal* v = (MylangTomlVal*)valp;
+  if (!a || a->kind != MYLANG_TOML_ARRAY || !v) return 0;
+  if (idx < 0) idx += a->arr_len;
+  if (idx < 0 || idx >= a->arr_len) return 0;
+  if (a->items[idx] != v) {
+    mylang_toml_free(a->items[idx]);
+    a->items[idx] = v;
+  }
+  return 1;
+}
+
+int32_t mylang_toml_array_remove(void* arrp, int32_t idx) {
+  MylangTomlVal* a = (MylangTomlVal*)arrp;
+  if (!a || a->kind != MYLANG_TOML_ARRAY) return 0;
+  if (idx < 0) idx += a->arr_len;
+  if (idx < 0 || idx >= a->arr_len) return 0;
+  mylang_toml_free(a->items[idx]);
+  for (int32_t j = idx + 1; j < a->arr_len; ++j) {
+    a->items[j - 1] = a->items[j];
+  }
+  a->arr_len--;
+  return 1;
+}
+
+void mylang_toml_clear(void* vp) {
+  MylangTomlVal* v = (MylangTomlVal*)vp;
+  if (!v) return;
+  if (v->kind == MYLANG_TOML_ARRAY) {
+    for (int32_t i = 0; i < v->arr_len; ++i) mylang_toml_free(v->items[i]);
+    v->arr_len = 0;
+  } else if (v->kind == MYLANG_TOML_TABLE) {
+    for (int32_t i = 0; i < v->tbl_len; ++i) {
+      mylang_free(v->entries[i].key);
+      mylang_toml_free(v->entries[i].val);
+    }
+    v->tbl_len = 0;
+  }
+}
+
+void* mylang_toml_clone(void* vp) {
+  const MylangTomlVal* v = (const MylangTomlVal*)vp;
+  if (!v) return NULL;
+  switch (v->kind) {
+    case MYLANG_TOML_BOOL:
+      return mylang_toml_bool(v->bool_v);
+    case MYLANG_TOML_INT:
+      return mylang_toml_int(v->int_v);
+    case MYLANG_TOML_FLOAT:
+      return mylang_toml_float(v->float_v);
+    case MYLANG_TOML_STR:
+      return mylang_toml_str(v->str_v ? v->str_v : "");
+    case MYLANG_TOML_DATETIME:
+      return mylang_toml_datetime(v->str_v ? v->str_v : "");
+    case MYLANG_TOML_ARRAY: {
+      void* out = mylang_toml_array();
+      for (int32_t i = 0; i < v->arr_len; ++i) {
+        mylang_toml_array_push(out, mylang_toml_clone(v->items[i]));
+      }
+      return out;
+    }
+    case MYLANG_TOML_TABLE: {
+      void* out = mylang_toml_table();
+      for (int32_t i = 0; i < v->tbl_len; ++i) {
+        mylang_toml_table_set(out, v->entries[i].key,
+                              mylang_toml_clone(v->entries[i].val));
+      }
+      return out;
+    }
+    default:
+      return NULL;
+  }
+}
+
+void mylang_toml_table_merge(void* dstp, void* srcp) {
+  MylangTomlVal* dst = (MylangTomlVal*)dstp;
+  const MylangTomlVal* src = (const MylangTomlVal*)srcp;
+  if (!dst || !src || dst == src) return;
+  if (dst->kind != MYLANG_TOML_TABLE || src->kind != MYLANG_TOML_TABLE) return;
+  for (int32_t i = 0; i < src->tbl_len; ++i) {
+    mylang_toml_table_set(dst, src->entries[i].key,
+                          mylang_toml_clone(src->entries[i].val));
+  }
+}
+
 int32_t mylang_toml_kind(void* vp) {
   if (!vp) return MYLANG_TOML_NONE;
   return (int32_t)((MylangTomlVal*)vp)->kind;
@@ -181,7 +296,9 @@ double mylang_toml_as_float(void* vp) {
 
 const char* mylang_toml_as_str(void* vp) {
   MylangTomlVal* v = (MylangTomlVal*)vp;
-  if (!v || v->kind != MYLANG_TOML_STR || !v->str_v) return "";
+  if (!v || (v->kind != MYLANG_TOML_STR && v->kind != MYLANG_TOML_DATETIME) ||
+      !v->str_v)
+    return "";
   return v->str_v;
 }
 
@@ -195,8 +312,9 @@ int32_t mylang_toml_len(void* vp) {
 
 void* mylang_toml_at(void* vp, int32_t idx) {
   MylangTomlVal* v = (MylangTomlVal*)vp;
-  if (!v || v->kind != MYLANG_TOML_ARRAY || idx < 0 || idx >= v->arr_len)
-    return NULL;
+  if (!v || v->kind != MYLANG_TOML_ARRAY) return NULL;
+  if (idx < 0) idx += v->arr_len;
+  if (idx < 0 || idx >= v->arr_len) return NULL;
   return v->items[idx];
 }
 
@@ -215,9 +333,49 @@ int32_t mylang_toml_has(void* vp, const char* key) {
 
 const char* mylang_toml_key_at(void* vp, int32_t idx) {
   MylangTomlVal* v = (MylangTomlVal*)vp;
-  if (!v || v->kind != MYLANG_TOML_TABLE || idx < 0 || idx >= v->tbl_len)
-    return "";
+  if (!v || v->kind != MYLANG_TOML_TABLE) return "";
+  if (idx < 0) idx += v->tbl_len;
+  if (idx < 0 || idx >= v->tbl_len) return "";
   return v->entries[idx].key;
+}
+
+int32_t mylang_toml_equals(void* ap, void* bp) {
+  const MylangTomlVal* a = (const MylangTomlVal*)ap;
+  const MylangTomlVal* b = (const MylangTomlVal*)bp;
+  if (a == b) return 1;
+  if (!a || !b) return 0;
+  if (a->kind != b->kind) return 0;
+  switch (a->kind) {
+    case MYLANG_TOML_NONE:
+      return 1;
+    case MYLANG_TOML_BOOL:
+      return a->bool_v == b->bool_v ? 1 : 0;
+    case MYLANG_TOML_INT:
+      return a->int_v == b->int_v ? 1 : 0;
+    case MYLANG_TOML_FLOAT:
+      return a->float_v == b->float_v ? 1 : 0;
+    case MYLANG_TOML_STR:
+    case MYLANG_TOML_DATETIME: {
+      const char* sa = a->str_v ? a->str_v : "";
+      const char* sb = b->str_v ? b->str_v : "";
+      return strcmp(sa, sb) == 0 ? 1 : 0;
+    }
+    case MYLANG_TOML_ARRAY:
+      if (a->arr_len != b->arr_len) return 0;
+      for (int32_t i = 0; i < a->arr_len; ++i) {
+        if (!mylang_toml_equals(a->items[i], b->items[i])) return 0;
+      }
+      return 1;
+    case MYLANG_TOML_TABLE:
+      if (a->tbl_len != b->tbl_len) return 0;
+      for (int32_t i = 0; i < a->tbl_len; ++i) {
+        void* bv = mylang_toml_get((void*)b, a->entries[i].key);
+        if (!bv || !mylang_toml_equals(a->entries[i].val, bv)) return 0;
+      }
+      return 1;
+    default:
+      return 0;
+  }
 }
 
 void* mylang_toml_get_path(void* vp, const char* path) {
@@ -227,16 +385,28 @@ void* mylang_toml_get_path(void* vp, const char* path) {
   while (*p && cur) {
     const char* dot = strchr(p, '.');
     size_t klen = dot ? (size_t)(dot - p) : strlen(p);
-    if (cur->kind != MYLANG_TOML_TABLE) return NULL;
-    MylangTomlVal* next = NULL;
-    for (int32_t i = 0; i < cur->tbl_len; ++i) {
-      if (strlen(cur->entries[i].key) == klen &&
-          memcmp(cur->entries[i].key, p, klen) == 0) {
-        next = cur->entries[i].val;
-        break;
+    if (cur->kind == MYLANG_TOML_TABLE) {
+      MylangTomlVal* next = NULL;
+      for (int32_t i = 0; i < cur->tbl_len; ++i) {
+        if (strlen(cur->entries[i].key) == klen &&
+            memcmp(cur->entries[i].key, p, klen) == 0) {
+          next = cur->entries[i].val;
+          break;
+        }
       }
+      cur = next;
+    } else if (cur->kind == MYLANG_TOML_ARRAY) {
+      if (klen == 0 || klen > 16) return NULL;
+      char buf[20];
+      memcpy(buf, p, klen);
+      buf[klen] = '\0';
+      char* endp = NULL;
+      long idx = strtol(buf, &endp, 10);
+      if (!endp || *endp != '\0') return NULL;
+      cur = (MylangTomlVal*)mylang_toml_at(cur, (int32_t)idx);
+    } else {
+      return NULL;
     }
-    cur = next;
     if (!dot) break;
     p = dot + 1;
   }
@@ -251,6 +421,7 @@ typedef struct {
   size_t len;
   int line;
   int err;
+  int depth;
 } TomlParser;
 
 static char tp_peek(const TomlParser* p) {
@@ -534,11 +705,17 @@ static MylangTomlVal* tp_ensure_table_path(MylangTomlVal* cur, const KeyPath* kp
 
 static MylangTomlVal* tp_parse_array(TomlParser* p) {
   tp_adv(p);  // '['
+  if (++p->depth > 256) {
+    toml_set_err(p->line, "maximum nesting depth exceeded");
+    p->err = 1;
+    return NULL;
+  }
   MylangTomlVal* arr = (MylangTomlVal*)mylang_toml_array();
   for (;;) {
     tp_skip_ws_nl_comments(p);
     if (tp_peek(p) == ']') {
       tp_adv(p);
+      p->depth--;
       return arr;
     }
     MylangTomlVal* elem = tp_parse_value(p);
@@ -554,6 +731,7 @@ static MylangTomlVal* tp_parse_array(TomlParser* p) {
     }
     if (tp_peek(p) == ']') {
       tp_adv(p);
+      p->depth--;
       return arr;
     }
     mylang_toml_free(arr);
@@ -565,10 +743,16 @@ static MylangTomlVal* tp_parse_array(TomlParser* p) {
 
 static MylangTomlVal* tp_parse_inline_table(TomlParser* p) {
   tp_adv(p);  // '{'
+  if (++p->depth > 256) {
+    toml_set_err(p->line, "maximum nesting depth exceeded");
+    p->err = 1;
+    return NULL;
+  }
   MylangTomlVal* tbl = (MylangTomlVal*)mylang_toml_table();
   tp_skip_ws(p);
   if (tp_peek(p) == '}') {
     tp_adv(p);
+    p->depth--;
     return tbl;
   }
   for (;;) {
@@ -608,12 +792,14 @@ static MylangTomlVal* tp_parse_inline_table(TomlParser* p) {
       tp_skip_ws(p);
       if (tp_peek(p) == '}') {
         tp_adv(p);
+        p->depth--;
         return tbl;
       }
       continue;
     }
     if (tp_peek(p) == '}') {
       tp_adv(p);
+      p->depth--;
       return tbl;
     }
     mylang_toml_free(tbl);
@@ -621,6 +807,53 @@ static MylangTomlVal* tp_parse_inline_table(TomlParser* p) {
     p->err = 1;
     return NULL;
   }
+}
+
+static int tp_is_digits(const char* s, size_t n) {
+  for (size_t i = 0; i < n; ++i) {
+    if (s[i] < '0' || s[i] > '9') return 0;
+  }
+  return n > 0;
+}
+
+static int tp_is_iso_time(const char* s, size_t n, size_t* out_consumed) {
+  /* HH:MM:SS(.frac)? */
+  if (n < 8) return 0;
+  if (!tp_is_digits(s, 2) || s[2] != ':' || !tp_is_digits(s + 3, 2) ||
+      s[5] != ':' || !tp_is_digits(s + 6, 2))
+    return 0;
+  size_t pos = 8;
+  if (pos < n && s[pos] == '.') {
+    pos++;
+    size_t fstart = pos;
+    while (pos < n && s[pos] >= '0' && s[pos] <= '9') pos++;
+    if (pos == fstart) return 0;
+  }
+  if (out_consumed) *out_consumed = pos;
+  return 1;
+}
+
+static int tp_is_iso_datetime(const char* s, size_t n) {
+  /* Local time: HH:MM:SS(.frac)? */
+  size_t tpos = 0;
+  if (tp_is_iso_time(s, n, &tpos) && tpos == n) return 1;
+  /* Date: YYYY-MM-DD */
+  if (n < 10) return 0;
+  if (!tp_is_digits(s, 4) || s[4] != '-' || !tp_is_digits(s + 5, 2) ||
+      s[7] != '-' || !tp_is_digits(s + 8, 2))
+    return 0;
+  if (n == 10) return 1;
+  /* DateTime: YYYY-MM-DD[Tt ]HH:MM:SS(.frac)?([Zz]|[+-]HH:MM)? */
+  if (s[10] != 'T' && s[10] != 't' && s[10] != ' ') return 0;
+  if (!tp_is_iso_time(s + 11, n - 11, &tpos)) return 0;
+  size_t pos = 11 + tpos;
+  if (pos == n) return 1;
+  if (pos + 1 == n && (s[pos] == 'Z' || s[pos] == 'z')) return 1;
+  if (pos + 6 == n && (s[pos] == '+' || s[pos] == '-') &&
+      tp_is_digits(s + pos + 1, 2) && s[pos + 3] == ':' &&
+      tp_is_digits(s + pos + 4, 2))
+    return 1;
+  return 0;
 }
 
 static MylangTomlVal* tp_parse_scalar(TomlParser* p) {
@@ -650,6 +883,25 @@ static MylangTomlVal* tp_parse_scalar(TomlParser* p) {
       (n == 4 && (memcmp(tok, "+nan", 4) == 0 || memcmp(tok, "-nan", 4) == 0)))
     return (MylangTomlVal*)mylang_toml_float(NAN);
 
+  /* Handle TOML space-separated datetime (e.g., 2026-12-14 09:30:00Z) */
+  if (n == 10 && p->pos + 9 <= p->len && p->s[p->pos] == ' ' &&
+      tp_is_iso_datetime(tok, 10) &&
+      tp_is_digits(p->s + p->pos + 1, 2) && p->s[p->pos + 3] == ':') {
+    p->pos++;
+    while (p->pos < p->len) {
+      char c = p->s[p->pos];
+      if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '#' ||
+          c == ',' || c == ']' || c == '}')
+        break;
+      p->pos++;
+    }
+    n = p->pos - start;
+  }
+  if (tp_is_iso_datetime(tok, n)) {
+    MylangTomlVal* v = toml_new(MYLANG_TOML_DATETIME);
+    v->str_v = toml_strdup_n(tok, n);
+    return v;
+  }
   /* Strip underscores into clean buffer */
   char clean[128];
   size_t clen = 0;
@@ -715,7 +967,13 @@ static MylangTomlVal* tp_parse_value(TomlParser* p) {
 void* mylang_toml_parse(const char* text) {
   g_toml_err[0] = '\0';
   if (!text) text = "";
-  TomlParser p = {text, 0, strlen(text), 1, 0};
+  size_t tlen = strlen(text);
+  if (tlen >= 3 && (unsigned char)text[0] == 0xEF &&
+      (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF) {
+    text += 3;
+    tlen -= 3;
+  }
+  TomlParser p = {text, 0, tlen, 1, 0, 0};
   MylangTomlVal* root = (MylangTomlVal*)mylang_toml_table();
   MylangTomlVal* cur = root;
 
@@ -852,10 +1110,16 @@ static void toml_emit_str(TomlBuf* b, const char* s) {
     unsigned char ch = (unsigned char)*p;
     if (ch == '"') tb_append_cstr(b, "\\\"");
     else if (ch == '\\') tb_append_cstr(b, "\\\\");
+    else if (ch == '\b') tb_append_cstr(b, "\\b");
+    else if (ch == '\f') tb_append_cstr(b, "\\f");
     else if (ch == '\n') tb_append_cstr(b, "\\n");
     else if (ch == '\r') tb_append_cstr(b, "\\r");
     else if (ch == '\t') tb_append_cstr(b, "\\t");
-    else tb_push(b, (char)ch);
+    else if (ch < 0x20) {
+      char ubuf[8];
+      snprintf(ubuf, sizeof(ubuf), "\\u%04x", (unsigned)ch);
+      tb_append_cstr(b, ubuf);
+    } else tb_push(b, (char)ch);
   }
   tb_push(b, '"');
 }
@@ -881,13 +1145,22 @@ static void toml_emit_inline_val(TomlBuf* b, const MylangTomlVal* v) {
       tb_append_cstr(b, num);
       break;
     case MYLANG_TOML_FLOAT:
-      snprintf(num, sizeof(num), "%g", v->float_v);
-      tb_append_cstr(b, num);
-      if (!strchr(num, '.') && !strchr(num, 'e') && !strchr(num, 'E'))
-        tb_append_cstr(b, ".0");
+      if (isnan(v->float_v)) {
+        tb_append_cstr(b, "nan");
+      } else if (isinf(v->float_v)) {
+        tb_append_cstr(b, signbit(v->float_v) ? "-inf" : "inf");
+      } else {
+        snprintf(num, sizeof(num), "%.15g", v->float_v);
+        tb_append_cstr(b, num);
+        if (!strchr(num, '.') && !strchr(num, 'e') && !strchr(num, 'E'))
+          tb_append_cstr(b, ".0");
+      }
       break;
     case MYLANG_TOML_STR:
       toml_emit_str(b, v->str_v);
+      break;
+    case MYLANG_TOML_DATETIME:
+      tb_append_cstr(b, v->str_v ? v->str_v : "");
       break;
     case MYLANG_TOML_ARRAY:
       tb_push(b, '[');
@@ -987,4 +1260,30 @@ void* mylang_toml_parse_file(const char* path) {
   void* v = mylang_toml_parse(text);
   free(text);
   return v;
+}
+
+int32_t mylang_toml_save_file(const char* path, void* vp) {
+  g_toml_err[0] = '\0';
+  if (!path || !path[0]) {
+    snprintf(g_toml_err, sizeof(g_toml_err), "empty file path");
+    return 0;
+  }
+  char* text = mylang_toml_stringify(vp);
+  if (!text) return 0;
+  FILE* fp = fopen(path, "wb");
+  if (!fp) {
+    mylang_free(text);
+    snprintf(g_toml_err, sizeof(g_toml_err), "cannot open '%s' for writing",
+             path);
+    return 0;
+  }
+  size_t n = strlen(text);
+  size_t nw = n > 0 ? fwrite(text, 1, n, fp) : 0;
+  int ok = (nw == n) && (fclose(fp) == 0);
+  mylang_free(text);
+  if (!ok) {
+    snprintf(g_toml_err, sizeof(g_toml_err), "cannot write '%s'", path);
+    return 0;
+  }
+  return 1;
 }
