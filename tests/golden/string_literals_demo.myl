@@ -1,0 +1,47 @@
+import lib.str as s
+
+def main() -> int
+    # 1. Raw strings (single & double quotes, no escape decoding)
+    let rx = r"\d+\.\d+"
+    let win_path = r'C:\Users\demo\notes.txt'
+    print(rx)
+    print(win_path)
+
+    # 2. Triple-quoted multiline strings (CRLF normalized to LF, inner quotes allowed)
+    let html = """<div class="box">
+  <p>Hello 'world'</p>
+</div>"""
+    print(html.len())
+    print(s.contains(html, "\"box\""))
+    print(s.contains(html, "\r"))
+
+    # 3. Raw triple-quoted string
+    let raw_multi = r'''line1\nnot_newline
+line2\t"quoted"'''
+    print(s.contains(raw_multi, "\\n"))
+    print(s.contains(raw_multi, "\\t"))
+
+    # 4. Hex (\xNN) and Unicode (\uNNNN and \u{...}) escapes
+    let hex_s = "\x41\x42\x43"
+    print(hex_s)
+    let uni_bmp = "\u00E9"
+    let uni_braced = "\u{41}\u{1F600}"
+    print(uni_bmp.len())
+    print(uni_braced.len())
+
+    # 5. F-string with braces inside nested string literals + raw f-string + multiline f-string
+    let raw_braces = "{hello}"
+    let cleaned = f"clean={s.replace(raw_braces, "}", "!")}"
+    print(cleaned)
+    let rf_s = rf"path=C:\dir\{hex_s}"
+    print(rf_s)
+    let multi_f = f"""A={hex_s}
+B={rx}"""
+    print(s.contains(multi_f, "A=ABC\nB=\\d"))
+
+    # 6. Compile-time string literal concatenation folding
+    let folded = "foo" + "-" + "bar" + "-" + "baz"
+    print(folded)
+
+    return 0
+end

@@ -992,11 +992,20 @@ class Parser {
         op = "-";
       else
         break;
+      ExprPtr rhs = parse_multiplicative();
+      if (op == "+") {
+        if (auto* ls = dynamic_cast<StringLit*>(left.get())) {
+          if (auto* rs = dynamic_cast<StringLit*>(rhs.get())) {
+            ls->value += rs->value;
+            continue;
+          }
+        }
+      }
       auto b = std::make_unique<BinOp>();
       b->line = left->line;
       b->op = op;
       b->left = std::move(left);
-      b->right = parse_multiplicative();
+      b->right = std::move(rhs);
       left = std::move(b);
     }
     return left;

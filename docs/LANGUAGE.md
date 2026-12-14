@@ -57,8 +57,10 @@ Spaces and tabs separate tokens. Newlines are significant as statement separator
 |------|------|-------|
 | `42`, `0`, `1_000_000`, `0xFF`, `0b1010` | `int` | decimal, hex (`0x`/`0X`), binary (`0b`/`0B`), optional `_` digit separators |
 | `3.14`, `0.5`, `1_000.5` | `float` | requires digits on both sides of `.` today (`1.` / `.5` are **not** accepted) |
-| `"hello"`, `'x'` | `str` | escapes: `\n` `\r` `\t` `\0` `\\` and the quote character |
-| `f"x={x + 1}"` | `str` | interpolated f-string (`{{` / `}}` for literal braces; expressions converted via `str(...)`) |
+| `"hello"`, `'x'` | `str` | single-line; escapes: `\n` `\r` `\t` `\0` `\a` `\b` `\f` `\v` `\\` `\'` `\"` `\xNN` `\uNNNN` `\u{H...}`; unknown escapes are lex errors |
+| `r"C:\dir"`, `r'\d+'` | `str` | raw string (no backslash escape processing) |
+| `"""..."""`, `'''...'''`, `r"""..."""` | `str` | multiline string (normalizes `\r\n` to `\n`; allows unescaped inner quotes) |
+| `f"x={x + 1}"`, `rf"..."`, `f"""..."""` | `str` | interpolated f-string (`{{` / `}}` for literal braces; expressions converted via `str(...)`; nested quotes inside `{...}` supported) |
 | `true` / `false` | `bool` | |
 
 ### 2.6 Operators and punctuators
@@ -572,6 +574,10 @@ Not implemented (document when added):
 
 ### 0.77.0
 
+- **String literals (`src/lexer.cpp`, `src/parser.cpp`)**:
+  - Added raw strings (`r"..."`, `r'...'`), triple-quoted multiline strings (`"""..."""`, `'''...'''`, `r"""..."""`, `f"""..."""`, `rf"..."` / `fr"..."`) with automatic `\r\n` → `\n` normalization, and `\xNN` / `\uNNNN` / `\u{H...}` UTF-8 escapes.
+  - Turned unknown escape sequences and unescaped newlines in single-line strings into compile-time lex errors.
+  - Fixed f-string lexer quote tracking inside `{...}` so braces inside nested string literals (`f"{s.replace("}", "!")}"`) balance properly, and added compile-time constant folding for `"a" + "b"` string literal concatenation.
 - **`mylangc run` argument forwarding**: `mylangc run <file.myl> [-- args...]` forwards trailing arguments directly to the compiled program (`sys.args()`), with proper Windows/POSIX quoting and exit-code propagation.
 - **Postfix, parser & collection ergonomics**:
   - Multiline `.method()` chaining (`expr\n  .method()`).

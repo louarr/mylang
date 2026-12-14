@@ -271,93 +271,256 @@ std::vector<Token> lex(const std::string& source) {
       continue;
     }
 
-    if (c == 'f' && i + 1 < source.size() &&
-        (source[i + 1] == '"' || source[i + 1] == '\'')) {
-      char quote = source[i + 1];
-      advance(2);
-      std::string buf;
-      int brace_depth = 0;
-      while (i < source.size() && (source[i] != quote || brace_depth > 0)) {
-        if (source[i] == '{') {
-          if (brace_depth == 0 && i + 1 < source.size() &&
-              source[i + 1] == '{') {
-            buf.push_back('{');
-            buf.push_back('{');
-            advance(2);
-            continue;
-          }
-          ++brace_depth;
-          buf.push_back(source[i]);
-          advance();
-          continue;
-        }
-        if (source[i] == '}') {
-          if (brace_depth == 0 && i + 1 < source.size() &&
-              source[i + 1] == '}') {
-            buf.push_back('}');
-            buf.push_back('}');
-            advance(2);
-            continue;
-          }
-          if (brace_depth > 0) --brace_depth;
-          buf.push_back(source[i]);
-          advance();
-          continue;
-        }
-        if (brace_depth == 0 && source[i] == '\\' && i + 1 < source.size()) {
-          advance();
-          char e = source[i];
-          if (e == 'n')
-            buf.push_back('\n');
-          else if (e == 'r')
-            buf.push_back('\r');
-          else if (e == 't')
-            buf.push_back('\t');
-          else if (e == '0')
-            buf.push_back('\0');
-          else
-            buf.push_back(e);
-          advance();
-        } else {
-          buf.push_back(source[i]);
-          advance();
-        }
-      }
-      if (i >= source.size()) err("unterminated f-string");
-      advance();
-      tokens.push_back({TokKind::FString, buf, sl, sc});
-      continue;
+    auto is_quote_char = [](char ch) { return ch == '"' || ch == '\''; };
+    bool str_start = false;
+    bool is_raw = false;
+    bool is_fstr = false;
+    size_t prefix_len = 0;
+    if (is_quote_char(c)) {
+      str_start = true;
+    } else if ((c == 'f' || c == 'r') && i + 1 < source.size() &&
+               is_quote_char(source[i + 1])) {
+      str_start = true;
+      is_fstr = (c == 'f');
+      is_raw = (c == 'r');
+      prefix_len = 1;
+    } else if (((c == 'r' && i + 2 < source.size() && source[i + 1] == 'f') ||
+                (c == 'f' && i + 2 < source.size() && source[i + 1] == 'r')) &&
+               is_quote_char(source[i + 2])) {
+      str_start = true;
+      is_raw = true;
+      is_fstr = true;
+      prefix_len = 2;
     }
 
-    if (c == '"' || c == '\'') {
-      char quote = c;
-      advance();
-      std::string buf;
-      while (i < source.size() && source[i] != quote) {
-        if (source[i] == '\\' && i + 1 < source.size()) {
-          advance();
-          char e = source[i];
-          if (e == 'n')
-            buf.push_back('\n');
-          else if (e == 'r')
-            buf.push_back('\r');
-          else if (e == 't')
-            buf.push_back('\t');
-          else if (e == '0')
-            buf.push_back('\0');
-          else if (e == '\\' || e == quote)
-            buf.push_back(e);
-          else
-            buf.push_back(e);
-          advance();
-        } else {
-          buf.push_back(source[i]);
-          advance();
+    if (str_start) {
+      if (prefix_len > 0) advance(prefix_len);
+      char quote = source[i];
+      bool is_triple = (i + 2 < source.size() && source[i + 1] == quote &&
+                        source[i + 2] == quote);
+      advance(is_triple ? 3 : 1);
+
+      auto at_close = [&]() -> bool {
+        if (is_triple) {
+          return i + 2 < source.size() && source[i] == quote &&
+                 source[i + 1] == quote && source[i + 2] == quote;
         }
+        return i < source.size() && source[i] == quote;
+      };
+
+      auto hex_val = [](char ch) -> int {
+        if (ch >= '0' && ch <= '9') return ch - '0';
+        if (ch >= 'a' && ch <= 'f') return 10 + (ch - 'a');
+        if (ch >= 'A' && ch <= 'F') return 10 + (ch - 'A');
+        return -1;
+      };
+
+      auto append_utf8 = [&](std::string& out, uint32_t cp) {
+        if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
+          err("invalid Unicode code point in escape sequence");
+        if (cp <= 0x7F) {
+          out.push_back(static_cast<char>(cp));
+        } else if (cp <= 0x7FF) {
+          out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+          out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else if (cp <= 0xFFFF) {
+          out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+          out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+          out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else {
+          out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+          out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+          out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+          out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+      };
+
+      auto decode_escape = [&](std::string& out) {
+        advance();  // consume '\\'
+        if (i >= source.size()) err("unterminated escape sequence");
+        char e = source[i];
+        if (e == 'n') {
+          out.push_back('\n');
+          advance();
+        } else if (e == 'r') {
+          out.push_back('\r');
+          advance();
+        } else if (e == 't') {
+          out.push_back('\t');
+          advance();
+        } else if (e == '0') {
+          out.push_back('\0');
+          advance();
+        } else if (e == 'a') {
+          out.push_back('\a');
+          advance();
+        } else if (e == 'b') {
+          out.push_back('\b');
+          advance();
+        } else if (e == 'f') {
+          out.push_back('\f');
+          advance();
+        } else if (e == 'v') {
+          out.push_back('\v');
+          advance();
+        } else if (e == '\\' || e == '\'' || e == '"') {
+          out.push_back(e);
+          advance();
+        } else if (e == '\n') {
+          advance();  // line continuation
+        } else if (e == '\r' && i + 1 < source.size() &&
+                   source[i + 1] == '\n') {
+          advance(2);  // CRLF line continuation
+        } else if (e == 'x') {
+          advance();
+          if (i + 1 >= source.size())
+            err("expected two hex digits after '\\x'");
+          int h1 = hex_val(source[i]);
+          int h2 = hex_val(source[i + 1]);
+          if (h1 < 0 || h2 < 0) err("invalid hex digit in '\\x' escape");
+          out.push_back(static_cast<char>((h1 << 4) | h2));
+          advance(2);
+        } else if (e == 'u') {
+          advance();
+          if (i < source.size() && source[i] == '{') {
+            advance();
+            uint32_t cp = 0;
+            int digits = 0;
+            while (i < source.size() && source[i] != '}') {
+              int hv = hex_val(source[i]);
+              if (hv < 0) err("invalid hex digit in '\\u{...}' escape");
+              cp = (cp << 4) | static_cast<uint32_t>(hv);
+              ++digits;
+              if (digits > 6) err("too many hex digits in '\\u{...}' escape");
+              advance();
+            }
+            if (digits == 0 || i >= source.size() || source[i] != '}')
+              err("unterminated '\\u{...}' escape");
+            advance();  // consume '}'
+            append_utf8(out, cp);
+          } else {
+            if (i + 3 >= source.size())
+              err("expected four hex digits after '\\u'");
+            uint32_t cp = 0;
+            for (int d = 0; d < 4; ++d) {
+              int hv = hex_val(source[i + d]);
+              if (hv < 0) err("invalid hex digit in '\\u' escape");
+              cp = (cp << 4) | static_cast<uint32_t>(hv);
+            }
+            advance(4);
+            append_utf8(out, cp);
+          }
+        } else {
+          err("unknown escape sequence '\\" + std::string(1, e) + "'");
+        }
+      };
+
+      std::string buf;
+      if (is_fstr) {
+        int brace_depth = 0;
+        char in_quote = 0;
+        while (i < source.size() && (!at_close() || brace_depth > 0)) {
+          if (brace_depth > 0) {
+            if (in_quote != 0) {
+              if (source[i] == '\\' && i + 1 < source.size()) {
+                buf.push_back(source[i]);
+                buf.push_back(source[i + 1]);
+                advance(2);
+                continue;
+              }
+              if (source[i] == in_quote) in_quote = 0;
+              buf.push_back(source[i]);
+              advance();
+              continue;
+            }
+            if (source[i] == '"' || source[i] == '\'') {
+              in_quote = source[i];
+              buf.push_back(source[i]);
+              advance();
+              continue;
+            }
+            if (source[i] == '{') {
+              ++brace_depth;
+              buf.push_back('{');
+              advance();
+              continue;
+            }
+            if (source[i] == '}') {
+              --brace_depth;
+              buf.push_back('}');
+              advance();
+              continue;
+            }
+            buf.push_back(source[i]);
+            advance();
+            continue;
+          }
+          if (!is_triple && (source[i] == '\n' || source[i] == '\r'))
+            err("unterminated f-string");
+          if (is_triple && source[i] == '\r') {
+            if (i + 1 < source.size() && source[i + 1] == '\n')
+              advance(2);
+            else
+              advance();
+            buf.push_back('\n');
+            continue;
+          }
+          if (source[i] == '{') {
+            if (i + 1 < source.size() && source[i + 1] == '{') {
+              buf.push_back('{');
+              buf.push_back('{');
+              advance(2);
+              continue;
+            }
+            ++brace_depth;
+            buf.push_back('{');
+            advance();
+            continue;
+          }
+          if (source[i] == '}') {
+            if (i + 1 < source.size() && source[i + 1] == '}') {
+              buf.push_back('}');
+              buf.push_back('}');
+              advance(2);
+              continue;
+            }
+            buf.push_back('}');
+            advance();
+            continue;
+          }
+          if (!is_raw && source[i] == '\\') {
+            decode_escape(buf);
+          } else {
+            buf.push_back(source[i]);
+            advance();
+          }
+        }
+        if (i >= source.size()) err("unterminated f-string");
+        advance(is_triple ? 3 : 1);
+        tokens.push_back({TokKind::FString, buf, sl, sc});
+      } else {
+        while (i < source.size() && !at_close()) {
+          if (!is_triple && (source[i] == '\n' || source[i] == '\r'))
+            err("unterminated string");
+          if (is_triple && source[i] == '\r') {
+            if (i + 1 < source.size() && source[i + 1] == '\n')
+              advance(2);
+            else
+              advance();
+            buf.push_back('\n');
+            continue;
+          }
+          if (!is_raw && source[i] == '\\') {
+            decode_escape(buf);
+          } else {
+            buf.push_back(source[i]);
+            advance();
+          }
+        }
+        if (i >= source.size()) err("unterminated string");
+        advance(is_triple ? 3 : 1);
+        tokens.push_back({TokKind::String, buf, sl, sc});
       }
-      if (i >= source.size()) err("unterminated string");
-      advance();
-      tokens.push_back({TokKind::String, buf, sl, sc});
       continue;
     }
 

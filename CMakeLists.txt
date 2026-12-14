@@ -123,6 +123,7 @@ mylang_golden(soup_demo tests/golden/soup_demo.myl tests/golden/soup_demo.out)
 mylang_golden(zip_demo tests/golden/zip_demo.myl tests/golden/zip_demo.out)
 mylang_golden(ffi_v74_demo tests/golden/ffi_v74_demo.myl tests/golden/ffi_v74_demo.out)
 mylang_golden(v77_ergonomics_demo tests/golden/v77_ergonomics_demo.myl tests/golden/v77_ergonomics_demo.out)
+mylang_golden(string_literals_demo tests/golden/string_literals_demo.myl tests/golden/string_literals_demo.out)
 if(WIN32)
   mylang_golden(ffi_kernel32 tests/golden/ffi_kernel32.myl tests/golden/ffi_kernel32.out)
   mylang_golden(ffi_win32_window tests/golden/ffi_win32_window.myl tests/golden/ffi_win32_window.out)
@@ -270,6 +271,12 @@ add_test(
   COMMAND ${MYLANG_EXPECT_FAIL}
           $<TARGET_FILE:mylangc>
           ${CMAKE_SOURCE_DIR}/tests/fail/bad_selective_import.myl
+)
+add_test(
+  NAME compile_fail_string_escape
+  COMMAND ${MYLANG_EXPECT_FAIL}
+          $<TARGET_FILE:mylangc>
+          ${CMAKE_SOURCE_DIR}/tests/fail/bad_string_escape.myl
 )
 add_test(
   NAME run_with_args
