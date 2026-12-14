@@ -5,3 +5,4 @@ line2
 tsv=x:42
 rt=3 a, b | say "hi"
 err_ok=1
+csv72=sniff:1 all:1

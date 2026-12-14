@@ -558,6 +558,13 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.72.0
+
+- Upgraded **`lib.csv`** (`src/runtime/mylang_csv.c`, `lib/csv.myl`):
+  - **Excel UTF-8 BOM & Thread-Safe Errors**: Stripped leading UTF-8 BOM (`\xEF\xBB\xBF`) in `mylang_csv_parse` and `mylang_csv_sniff_delim`, and made `g_csv_err` thread-local (`_Thread_local` / `__declspec(thread)`)
+  - **Header Queries, Typed Getters & Column Extraction**: Added `doc.data_rows()`, `doc.is_empty()`, `doc.col_index(name)`, `doc.has_column(name)`, `doc.get_by(row, col_name)`, typed cell readers (`get_int`, `get_i64`, `get_float`, `get_bool`, `get_by_int`, `get_by_float`, `get_by_bool`), and `doc.column(col)` / `column_by(name)` / `column_floats(name)`
+  - **Mutation, Sorting, Filtering, Sniffing & Table Preview**: Added `doc.set(r, c, val)`, `doc.remove_row(r)`, `doc.add_row_map(m)`, `doc.find_rows(col, val)`, stable in-place `doc.sort_by(col, numeric, desc)`, `doc.filter_eq(col, val) -> CsvDoc`, `doc.stringify_with(delim)`, `doc.save_file(path)`, `csv.parse_tsv_file(path)`, `csv.sniff_delimiter(text)` / `parse_auto` / `parse_file_auto`, and `doc.to_table(max_rows)`
+
 ### 0.71.0
 
 - Upgraded **`lib.plot`** (`src/runtime/gui/gui_canvas.c`, `lib/plot.myl`):

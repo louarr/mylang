@@ -5,7 +5,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-static char g_csv_err[256] = {0};
+#if defined(_MSC_VER)
+static __declspec(thread) char g_csv_err[256] = {0};
+#else
+static _Thread_local char g_csv_err[256] = {0};
+#endif
 
 const char* mylang_csv_last_error(void) { return g_csv_err; }
 
@@ -108,6 +112,149 @@ const char* mylang_csv_cell(void* dp, int32_t row, int32_t col) {
   return d->rows[row].cells[col];
 }
 
+int32_t mylang_csv_set_cell(void* dp, int32_t row, int32_t col,
+                            const char* val) {
+  MylangCsvDoc* d = (MylangCsvDoc*)dp;
+  if (!d || row < 0 || row >= d->len || col < 0) return 0;
+  if (!val) val = "";
+  CsvRow* r = &d->rows[row];
+  while (r->len <= col) {
+    csv_row_push_owned(r, csv_strdup_n("", 0));
+  }
+  mylang_free(r->cells[col]);
+  r->cells[col] = csv_strdup_n(val, strlen(val));
+  return 1;
+}
+
+int32_t mylang_csv_remove_row(void* dp, int32_t row) {
+  MylangCsvDoc* d = (MylangCsvDoc*)dp;
+  if (!d || row < 0 || row >= d->len) return 0;
+  for (int32_t j = 0; j < d->rows[row].len; ++j) {
+    mylang_free(d->rows[row].cells[j]);
+  }
+  mylang_free(d->rows[row].cells);
+  if (row + 1 < d->len) {
+    memmove(&d->rows[row], &d->rows[row + 1],
+            (size_t)(d->len - row - 1) * sizeof(CsvRow));
+  }
+  d->len--;
+  return 1;
+}
+
+int32_t mylang_csv_col_index(void* dp, const char* name) {
+  MylangCsvDoc* d = (MylangCsvDoc*)dp;
+  if (!d || !name || d->len <= 0) return -1;
+  CsvRow* hdr = &d->rows[0];
+  for (int32_t c = 0; c < hdr->len; ++c) {
+    if (hdr->cells[c] && strcmp(hdr->cells[c], name) == 0) return c;
+  }
+  return -1;
+}
+
+int32_t mylang_csv_delim(void* dp) {
+  MylangCsvDoc* d = (MylangCsvDoc*)dp;
+  return d ? (int32_t)(unsigned char)d->delim : (int32_t)',';
+}
+
+static int csv_cmp_rows(const CsvRow* a, const CsvRow* b, int32_t col,
+                        int32_t numeric, int32_t desc) {
+  const char* sa = (col >= 0 && col < a->len && a->cells[col]) ? a->cells[col] : "";
+  const char* sb = (col >= 0 && col < b->len && b->cells[col]) ? b->cells[col] : "";
+  int cmp = 0;
+  if (numeric) {
+    char* ea = NULL;
+    char* eb = NULL;
+    double da = strtod(sa, &ea);
+    double db = strtod(sb, &eb);
+    int va = (ea && ea != sa);
+    int vb = (eb && eb != sb);
+    if (va && vb) {
+      if (da < db) cmp = -1;
+      else if (da > db) cmp = 1;
+      else cmp = 0;
+    } else if (va != vb) {
+      cmp = va ? -1 : 1;
+    } else {
+      cmp = strcmp(sa, sb);
+    }
+  } else {
+    cmp = strcmp(sa, sb);
+  }
+  return desc ? -cmp : cmp;
+}
+
+int32_t mylang_csv_sort_by_col(void* dp, int32_t col, int32_t numeric,
+                               int32_t desc) {
+  MylangCsvDoc* d = (MylangCsvDoc*)dp;
+  if (!d || col < 0) return 0;
+  if (d->len <= 2) return 1;
+  /* Stable bottom-up merge sort on data rows [1 .. d->len - 1]. */
+  int32_t n = d->len - 1;
+  CsvRow* data = &d->rows[1];
+  CsvRow* tmp = (CsvRow*)malloc((size_t)n * sizeof(CsvRow));
+  if (!tmp) return 0;
+  for (int32_t width = 1; width < n; width *= 2) {
+    for (int32_t i = 0; i < n; i += 2 * width) {
+      int32_t mid = i + width;
+      int32_t end = i + 2 * width;
+      if (mid > n) mid = n;
+      if (end > n) end = n;
+      int32_t l = i, r = mid, k = i;
+      while (l < mid && r < end) {
+        if (csv_cmp_rows(&data[l], &data[r], col, numeric, desc) <= 0) {
+          tmp[k++] = data[l++];
+        } else {
+          tmp[k++] = data[r++];
+        }
+      }
+      while (l < mid) tmp[k++] = data[l++];
+      while (r < end) tmp[k++] = data[r++];
+    }
+    memcpy(data, tmp, (size_t)n * sizeof(CsvRow));
+  }
+  free(tmp);
+  return 1;
+}
+
+int32_t mylang_csv_sniff_delim(const char* text) {
+  if (!text) return (int32_t)',';
+  size_t len = strlen(text);
+  size_t i = 0;
+  if (len >= 3 && (unsigned char)text[0] == 0xEF &&
+      (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF) {
+    i = 3;
+  }
+  static const char kCands[4] = {',', '\t', ';', '|'};
+  int32_t counts[4] = {0, 0, 0, 0};
+  int in_q = 0;
+  int lines = 0;
+  while (i < len && lines < 10) {
+    char c = text[i++];
+    if (c == '"') {
+      if (in_q && i < len && text[i] == '"') {
+        i++;
+      } else {
+        in_q = !in_q;
+      }
+      continue;
+    }
+    if (!in_q) {
+      if (c == '\n') {
+        lines++;
+        continue;
+      }
+      for (int k = 0; k < 4; ++k) {
+        if (c == kCands[k]) counts[k]++;
+      }
+    }
+  }
+  int best = 0;
+  for (int k = 1; k < 4; ++k) {
+    if (counts[k] > counts[best]) best = k;
+  }
+  return counts[best] > 0 ? (int32_t)(unsigned char)kCands[best] : (int32_t)',';
+}
+
 typedef struct {
   char* data;
   size_t len;
@@ -141,6 +288,10 @@ void* mylang_csv_parse(const char* text, int32_t delim_ch) {
 
   size_t len = strlen(text);
   size_t i = 0;
+  if (len >= 3 && (unsigned char)text[0] == 0xEF &&
+      (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF) {
+    i = 3;
+  }
   int32_t line = 1;
 
   while (i < len) {
@@ -223,20 +374,21 @@ void* mylang_csv_parse_file(const char* path, int32_t delim_ch) {
   return doc;
 }
 
-char* mylang_csv_stringify(void* dp) {
+char* mylang_csv_stringify_with(void* dp, int32_t delim_ch) {
   MylangCsvDoc* d = (MylangCsvDoc*)dp;
   CsvBuf out = {NULL, 0, 0};
   cb_append(&out, "", 0);
   out.len = 0;
   if (!d) return out.data;
 
+  char delim = (delim_ch > 0 && delim_ch <= 127) ? (char)delim_ch : d->delim;
   for (int32_t r = 0; r < d->len; ++r) {
     for (int32_t c = 0; c < d->rows[r].len; ++c) {
-      if (c > 0) cb_push(&out, d->delim);
+      if (c > 0) cb_push(&out, delim);
       const char* s = d->rows[r].cells[c];
       int need_q = 0;
       for (const char* p = s; *p; ++p) {
-        if (*p == d->delim || *p == '"' || *p == '\n' || *p == '\r') {
+        if (*p == delim || *p == '"' || *p == '\n' || *p == '\r') {
           need_q = 1;
           break;
         }
@@ -255,4 +407,26 @@ char* mylang_csv_stringify(void* dp) {
     cb_push(&out, '\n');
   }
   return out.data;
+}
+
+char* mylang_csv_stringify(void* dp) {
+  MylangCsvDoc* d = (MylangCsvDoc*)dp;
+  return mylang_csv_stringify_with(dp, d ? (int32_t)(unsigned char)d->delim : (int32_t)',');
+}
+
+int32_t mylang_csv_save_file(void* dp, const char* path) {
+  g_csv_err[0] = '\0';
+  if (!dp || !path || !path[0]) {
+    snprintf(g_csv_err, sizeof(g_csv_err), "invalid CSV document or file path");
+    return 0;
+  }
+  char* text = mylang_csv_stringify(dp);
+  int ok = mylang_fs_write_text(path, text);
+  mylang_free(text);
+  if (!ok) {
+    snprintf(g_csv_err, sizeof(g_csv_err), "cannot write '%s': %s", path,
+             mylang_fs_last_error());
+    return 0;
+  }
+  return 1;
 }

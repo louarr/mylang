@@ -2,6 +2,7 @@ import lib.csv
 import lib.fs
 import lib.os
 import lib.path
+import lib.str
 
 def main() -> int
   # 1. RFC 4180 CSV with quoted fields, escaped quotes, embedded commas & newlines
@@ -67,6 +68,50 @@ def main() -> int
     case csv.CsvResult.Err(e):
       print(f"err_ok={len(e) > 0}")
   end
+
+  # 5. v0.72.0 upgrades: BOM strip, sniff/parse_auto, typed/header getters, columns, mutation, sort_by, filter_eq, save_file, to_table
+  let semi = "name;score;active\nBob;10;false\nAlice;100;true\nCara;25.5;yes\n"
+  let sniff_ok = csv.sniff_delimiter(semi) == ";"
+  let bom_p = path.join(os.temp_dir(), f"mylang_csv72_bom_{os.pid()}.csv")
+  defer fs.remove(bom_p)
+  let bom_bytes: [u8] = [u8(239), u8(187), u8(191)]
+  defer bom_bytes.free()
+  assert(fs.write_bytes(bom_p, array_ptr(bom_bytes), len(bom_bytes)))
+  assert(fs.append_text(bom_p, semi))
+  let csv72_ok = false
+  match csv.parse_file_auto(bom_p)
+    case csv.CsvResult.Err(_):
+      assert(false)
+    case csv.CsvResult.Ok(d):
+      defer d.free()
+      let hdr_ok = d.has_column("name") and d.col_index("score") == 1 and d.data_rows() == 3
+      let get_ok = d.get_by(1, "name") == "Bob" and d.get_by_int(2, "score") == 100 and d.get_by_bool(3, "active") and d.get_by_float(3, "score") > 25.0
+      let cf = d.column_floats("score")
+      defer cf.free()
+      let col_ok = cf.len() == 3 and cf[0] == 10.0 and cf[1] == 100.0
+      assert(d.sort_by("score", numeric: true, desc: true))
+      let sort_ok = d.get_by(1, "name") == "Alice" and d.get_by(2, "name") == "Cara" and d.get_by(3, "name") == "Bob"
+      let filt = d.filter_eq("active", "true")
+      defer filt.free()
+      let filt_ok = filt.data_rows() == 1 and filt.get_by(1, "name") == "Alice"
+      assert(d.set(3, 1, "15"))
+      let set_ok = d.get_by_int(3, "score") == 15
+      let row_m: {str: str} = {"name": "Dan", "score": "50", "active": "true"}
+      d.add_row_map(row_m)
+      row_m.free()
+      let map_ok = d.data_rows() == 4 and d.get_by(4, "name") == "Dan"
+      assert(d.remove_row(4))
+      let rem_ok = d.data_rows() == 3
+      let tsv_str = d.stringify_with("\t")
+      let sw_ok = str.contains(tsv_str, "name\tscore\tactive")
+      let tbl = d.to_table()
+      let tbl_ok = str.contains(tbl, "-+-") and str.contains(tbl, "Alice")
+      let sp = path.join(os.temp_dir(), f"mylang_csv72_{os.pid()}.csv")
+      defer fs.remove(sp)
+      let save_ok = d.save_file(sp) and fs.exists(sp)
+      csv72_ok = hdr_ok and get_ok and col_ok and sort_ok and filt_ok and set_ok and map_ok and rem_ok and sw_ok and tbl_ok and save_ok
+  end
+  print(f"csv72=sniff:{sniff_ok} all:{csv72_ok}")
 
   return 0
 end

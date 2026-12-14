@@ -1,5 +1,5 @@
-# RFC 4180 CSV/TSV parser, header-mapped row reader, and serializer (backed by mylang_csv.c).
-# Import qualified: import lib.csv -> csv.parse(...), doc.row_map(...), doc.stringify(), etc.
+# RFC 4180 CSV/TSV parser, header-mapped queries, sorting/filtering, and serializer (backed by mylang_csv.c).
+# Import qualified: import lib.csv -> csv.parse(...), doc.row_map(...), doc.get_by(...), doc.stringify(), etc.
 
 extern def last_error as "mylang_csv_last_error"() -> str
 extern def raw_new as "mylang_csv_new"(delim: int) -> ptr
@@ -11,7 +11,26 @@ extern def raw_push_cell as "mylang_csv_push_cell"(doc: ptr, row: int, val: str)
 extern def raw_row_count as "mylang_csv_row_count"(doc: ptr) -> int
 extern def raw_col_count as "mylang_csv_col_count"(doc: ptr, row: int) -> int
 extern def raw_cell as "mylang_csv_cell"(doc: ptr, row: int, col: int) -> str
+extern def raw_set_cell as "mylang_csv_set_cell"(doc: ptr, row: int, col: int, val: str) -> bool
+extern def raw_remove_row as "mylang_csv_remove_row"(doc: ptr, row: int) -> bool
+extern def raw_col_index as "mylang_csv_col_index"(doc: ptr, name: str) -> int
+extern def raw_delim as "mylang_csv_delim"(doc: ptr) -> int
+extern def raw_sort_by_col as "mylang_csv_sort_by_col"(doc: ptr, col: int, numeric: int, desc: int) -> bool
+extern def raw_sniff_delim as "mylang_csv_sniff_delim"(text: str) -> int
 extern def raw_stringify as "mylang_csv_stringify"(doc: ptr) -> str
+extern def raw_stringify_with as "mylang_csv_stringify_with"(doc: ptr, delim: int) -> str
+extern def raw_save_file as "mylang_csv_save_file"(doc: ptr, path: str) -> bool
+
+extern def raw_parse_i64 as "mylang_str_parse_i64"(s: str, out: ptr) -> bool
+extern def raw_parse_float as "mylang_str_parse_float"(s: str, out: ptr) -> bool
+extern def raw_trim as "mylang_str_trim"(s: str) -> str
+extern def raw_eq_ci as "mylang_str_eq_ci"(a: str, b: str) -> bool
+extern def raw_sb_new as "mylang_sb_new"(cap: int) -> ptr
+extern def raw_sb_append as "mylang_sb_append"(bp: ptr, s: str) -> void
+extern def raw_sb_to_str as "mylang_sb_to_str"(bp: ptr) -> str
+extern def raw_sb_free as "mylang_sb_free"(bp: ptr) -> void
+extern def raw_fs_read_text as "mylang_fs_read_text"(path: str) -> ptr
+extern def raw_fs_last_error as "mylang_fs_last_error"() -> str
 
 struct CsvDoc
   handle: ptr
@@ -27,6 +46,21 @@ def delim_code(delim: str) -> int
     return 44
   end
   return int(delim[0])
+end
+
+def code_to_delim(code: int) -> str
+  if code == 9
+    return "\t"
+  elif code == 59
+    return ";"
+  elif code == 124
+    return "|"
+  end
+  return ","
+end
+
+def sniff_delimiter(text: str) -> str
+  return code_to_delim(raw_sniff_delim(text))
 end
 
 def parse_with(text: str, delim: str) -> CsvResult
@@ -45,6 +79,15 @@ def parse_tsv(text: str) -> CsvResult
   return parse_with(text, "\t")
 end
 
+def parse_auto(text: str) -> CsvResult
+  let dc = raw_sniff_delim(text)
+  let d = raw_parse(text, dc)
+  if is_null(d)
+    return CsvResult.Err(last_error())
+  end
+  return CsvResult.Ok(CsvDoc(d))
+end
+
 def parse_file_with(path: str, delim: str) -> CsvResult
   let d = raw_parse_file(path, delim_code(delim))
   if is_null(d)
@@ -55,6 +98,18 @@ end
 
 def parse_file(path: str) -> CsvResult
   return parse_file_with(path, ",")
+end
+
+def parse_tsv_file(path: str) -> CsvResult
+  return parse_file_with(path, "\t")
+end
+
+def parse_file_auto(path: str) -> CsvResult
+  let p = raw_fs_read_text(path)
+  if is_null(p)
+    return CsvResult.Err(raw_fs_last_error())
+  end
+  return parse_auto(ptr_to_str(p))
 end
 
 def new_doc_with(delim: str) -> CsvDoc
@@ -73,12 +128,102 @@ def CsvDoc.rows(self) -> int
   return raw_row_count(self.handle)
 end
 
+def CsvDoc.data_rows(self) -> int
+  let n = raw_row_count(self.handle)
+  if n <= 1
+    return 0
+  end
+  return n - 1
+end
+
+def CsvDoc.is_empty(self) -> bool
+  return raw_row_count(self.handle) == 0
+end
+
 def CsvDoc.cols(self, row: int) -> int
   return raw_col_count(self.handle, row)
 end
 
+def CsvDoc.col_index(self, name: str) -> int
+  return raw_col_index(self.handle, name)
+end
+
+def CsvDoc.has_column(self, name: str) -> bool
+  return raw_col_index(self.handle, name) >= 0
+end
+
 def CsvDoc.get(self, row: int, col: int) -> str
   return raw_cell(self.handle, row, col)
+end
+
+def CsvDoc.get_by(self, row: int, col_name: str) -> str
+  let ci = raw_col_index(self.handle, col_name)
+  if ci < 0
+    return ""
+  end
+  return raw_cell(self.handle, row, ci)
+end
+
+def CsvDoc.get_i64(self, row: int, col: int, fallback: i64 = i64(0)) -> i64
+  let s = raw_trim(raw_cell(self.handle, row, col))
+  let out: i64 = 0
+  if raw_parse_i64(s, addr_of(out))
+    return out
+  end
+  return fallback
+end
+
+def CsvDoc.get_int(self, row: int, col: int, fallback: int = 0) -> int
+  let s = raw_trim(raw_cell(self.handle, row, col))
+  let out: i64 = 0
+  if raw_parse_i64(s, addr_of(out))
+    return int(out)
+  end
+  return fallback
+end
+
+def CsvDoc.get_float(self, row: int, col: int, fallback: float = 0.0) -> float
+  let s = raw_trim(raw_cell(self.handle, row, col))
+  let out: float = 0.0
+  if raw_parse_float(s, addr_of(out))
+    return out
+  end
+  return fallback
+end
+
+def CsvDoc.get_bool(self, row: int, col: int, fallback: bool = false) -> bool
+  let s = raw_trim(raw_cell(self.handle, row, col))
+  if raw_eq_ci(s, "true") or s == "1" or raw_eq_ci(s, "yes") or raw_eq_ci(s, "on")
+    return true
+  end
+  if raw_eq_ci(s, "false") or s == "0" or raw_eq_ci(s, "no") or raw_eq_ci(s, "off")
+    return false
+  end
+  return fallback
+end
+
+def CsvDoc.get_by_int(self, row: int, col_name: str, fallback: int = 0) -> int
+  let ci = raw_col_index(self.handle, col_name)
+  if ci < 0
+    return fallback
+  end
+  return self.get_int(row, ci, fallback: fallback)
+end
+
+def CsvDoc.get_by_float(self, row: int, col_name: str, fallback: float = 0.0) -> float
+  let ci = raw_col_index(self.handle, col_name)
+  if ci < 0
+    return fallback
+  end
+  return self.get_float(row, ci, fallback: fallback)
+end
+
+def CsvDoc.get_by_bool(self, row: int, col_name: str, fallback: bool = false) -> bool
+  let ci = raw_col_index(self.handle, col_name)
+  if ci < 0
+    return fallback
+  end
+  return self.get_bool(row, ci, fallback: fallback)
 end
 
 def CsvDoc.row(self, r: int) -> [str]
@@ -92,6 +237,37 @@ end
 
 def CsvDoc.headers(self) -> [str]
   return self.row(0)
+end
+
+def CsvDoc.column(self, col: int) -> [str]
+  let out: [str] = []
+  let nr = raw_row_count(self.handle)
+  for r in 1..nr
+    out.push(raw_cell(self.handle, r, col))
+  end
+  return out
+end
+
+def CsvDoc.column_by(self, col_name: str) -> [str]
+  let ci = raw_col_index(self.handle, col_name)
+  if ci < 0
+    let empty: [str] = []
+    return empty
+  end
+  return self.column(ci)
+end
+
+def CsvDoc.column_floats(self, col_name: str) -> [float]
+  let out: [float] = []
+  let ci = raw_col_index(self.handle, col_name)
+  if ci < 0
+    return out
+  end
+  let nr = raw_row_count(self.handle)
+  for r in 1..nr
+    out.push(self.get_float(r, ci, fallback: 0.0))
+  end
+  return out
 end
 
 def CsvDoc.row_map(self, r: int) -> {str: str}
@@ -116,6 +292,154 @@ def CsvDoc.add_row(self, cells: [str]) -> void
   end
 end
 
+def CsvDoc.add_row_map(self, m: {str: str}) -> void
+  let nh = raw_col_count(self.handle, 0)
+  let r = raw_add_row(self.handle)
+  for c in 0..nh
+    let key = raw_cell(self.handle, 0, c)
+    if key in m
+      raw_push_cell(self.handle, r, m[key])
+    else
+      raw_push_cell(self.handle, r, "")
+    end
+  end
+end
+
+def CsvDoc.set(self, row: int, col: int, val: str) -> bool
+  return raw_set_cell(self.handle, row, col, val)
+end
+
+def CsvDoc.remove_row(self, row: int) -> bool
+  return raw_remove_row(self.handle, row)
+end
+
+def CsvDoc.find_rows(self, col_name: str, value: str) -> [int]
+  let out: [int] = []
+  let ci = raw_col_index(self.handle, col_name)
+  if ci < 0
+    return out
+  end
+  let nr = raw_row_count(self.handle)
+  for r in 1..nr
+    if raw_cell(self.handle, r, ci) == value
+      out.push(r)
+    end
+  end
+  return out
+end
+
+def CsvDoc.sort_by(self, col_name: str, numeric: bool = false, desc: bool = false) -> bool
+  let ci = raw_col_index(self.handle, col_name)
+  if ci < 0
+    return false
+  end
+  let num_i = 0
+  if numeric
+    num_i = 1
+  end
+  let desc_i = 0
+  if desc
+    desc_i = 1
+  end
+  return raw_sort_by_col(self.handle, ci, num_i, desc_i)
+end
+
+def CsvDoc.filter_eq(self, col_name: str, value: str) -> CsvDoc
+  let out = CsvDoc(raw_new(raw_delim(self.handle)))
+  let nr = raw_row_count(self.handle)
+  if nr == 0
+    return out
+  end
+  let hdr = self.row(0)
+  defer hdr.free()
+  out.add_row(hdr)
+  let ci = raw_col_index(self.handle, col_name)
+  if ci < 0
+    return out
+  end
+  for r in 1..nr
+    if raw_cell(self.handle, r, ci) == value
+      let row_vals = self.row(r)
+      out.add_row(row_vals)
+      row_vals.free()
+    end
+  end
+  return out
+end
+
 def CsvDoc.stringify(self) -> str
   return raw_stringify(self.handle)
+end
+
+def CsvDoc.stringify_with(self, delim: str) -> str
+  return raw_stringify_with(self.handle, delim_code(delim))
+end
+
+def CsvDoc.save_file(self, path: str) -> bool
+  return raw_save_file(self.handle, path)
+end
+
+def CsvDoc.to_table(self, max_rows: int = 20) -> str
+  let nr = raw_row_count(self.handle)
+  if nr == 0
+    return ""
+  end
+  let lim = nr
+  if max_rows > 0 and max_rows + 1 < lim
+    lim = max_rows + 1
+  end
+  let max_cols = 0
+  for r in 0..lim
+    let nc = raw_col_count(self.handle, r)
+    if nc > max_cols
+      max_cols = nc
+    end
+  end
+  if max_cols == 0
+    return ""
+  end
+  let widths: [int] = []
+  defer widths.free()
+  for c in 0..max_cols
+    let w = 0
+    for r in 0..lim
+      let clen = len(raw_cell(self.handle, r, c))
+      if clen > w
+        w = clen
+      end
+    end
+    widths.push(w)
+  end
+
+  let sb = raw_sb_new(512)
+  defer raw_sb_free(sb)
+  for r in 0..lim
+    for c in 0..max_cols
+      if c > 0
+        raw_sb_append(sb, " | ")
+      end
+      let cell = raw_cell(self.handle, r, c)
+      raw_sb_append(sb, cell)
+      let pad = widths[c] - len(cell)
+      for _ in 0..pad
+        raw_sb_append(sb, " ")
+      end
+    end
+    raw_sb_append(sb, "\n")
+    if r == 0 and lim > 1
+      for c in 0..max_cols
+        if c > 0
+          raw_sb_append(sb, "-+-")
+        end
+        for _ in 0..widths[c]
+          raw_sb_append(sb, "-")
+        end
+      end
+      raw_sb_append(sb, "\n")
+    end
+  end
+  if lim < nr
+    raw_sb_append(sb, f"... ({nr - lim} more rows)\n")
+  end
+  return raw_sb_to_str(sb)
 end
