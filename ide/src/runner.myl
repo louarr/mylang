@@ -1,0 +1,195 @@
+# Compiler runner (mylangc check / build / run) and file:line:col diagnostic parser.
+
+import lib.fs as fs
+import lib.os as os
+import lib.path as path
+import lib.process as process
+import lib.str as str
+
+struct Diagnostic
+  valid: bool
+  file: str
+  line: int
+  col: int
+  message: str
+  raw: str
+end
+
+struct RunResult
+  ok: bool
+  exit_code: int
+  command: str
+  output: str
+  diagnostics: [Diagnostic]
+end
+
+def find_compiler(preferred: str, project_root: str) -> str
+  if preferred.len() > 0 and fs.exists(preferred)
+    return preferred
+  end
+  if project_root.len() > 0
+    let p1 = path.join(project_root, "build-cpp/mylangc.exe")
+    if fs.exists(p1)
+      return p1
+    end
+    let p2 = path.join(project_root, "build-cpp/mylangc")
+    if fs.exists(p2)
+      return p2
+    end
+  end
+  if fs.exists("build-cpp/mylangc.exe")
+    return "build-cpp/mylangc.exe"
+  end
+  if fs.exists("build-cpp/mylangc")
+    return "build-cpp/mylangc"
+  end
+  let found = process.which("mylangc")
+  if found.len() > 0
+    return found
+  end
+  return "mylangc"
+end
+
+def parse_digits(s: str, start: int) -> int
+  let n = s.len()
+  let i = start
+  let val = 0
+  let count = 0
+  while i < n
+    let ch = int(s[i])
+    if ch >= 48 and ch <= 57
+      val = (val * 10) + (ch - 48)
+      count += 1
+      i += 1
+    else
+      break
+    end
+  end
+  if count == 0
+    return -1
+  end
+  return val
+end
+
+def count_digits(s: str, start: int) -> int
+  let n = s.len()
+  let i = start
+  while i < n
+    let ch = int(s[i])
+    if ch >= 48 and ch <= 57
+      i += 1
+    else
+      break
+    end
+  end
+  return i - start
+end
+
+# Parses diagnostics of the form:
+#   path/to/file.myl:12:5: error message
+#   C:\path\to\file.myl:12:5: error message
+def parse_diagnostic_line(line: str) -> Diagnostic
+  let trimmed = str.trim(line)
+  if trimmed.len() < 5
+    return Diagnostic(false, "", 0, 0, "", line)
+  end
+  # Skip optional Windows drive prefix like "C:"
+  let search_start = 0
+  if trimmed.len() >= 2 and int(trimmed[1]) == 58
+    search_start = 2
+  end
+  let n = trimmed.len()
+  let c1 = -1
+  let i = search_start
+  while i < n
+    if int(trimmed[i]) == 58
+      c1 = i
+      break
+    end
+    i += 1
+  end
+  if c1 <= 0 or c1 + 1 >= n
+    return Diagnostic(false, "", 0, 0, "", line)
+  end
+  let ln = parse_digits(trimmed, c1 + 1)
+  let ln_len = count_digits(trimmed, c1 + 1)
+  if ln <= 0 or ln_len <= 0
+    return Diagnostic(false, "", 0, 0, "", line)
+  end
+  let after_ln = c1 + 1 + ln_len
+  let col = 1
+  let msg_start = after_ln
+  if after_ln < n and int(trimmed[after_ln]) == 58
+    let parsed_col = parse_digits(trimmed, after_ln + 1)
+    let col_len = count_digits(trimmed, after_ln + 1)
+    if parsed_col > 0 and col_len > 0
+      col = parsed_col
+      msg_start = after_ln + 1 + col_len
+      if msg_start < n and int(trimmed[msg_start]) == 58
+        msg_start += 1
+      end
+    else
+      msg_start = after_ln + 1
+    end
+  else
+    return Diagnostic(false, "", 0, 0, "", line)
+  end
+  let file_part = trimmed[0..c1]
+  let msg_part = str.trim(trimmed[msg_start..n])
+  return Diagnostic(true, file_part, ln, col, msg_part, trimmed)
+end
+
+def parse_diagnostics(text: str) -> [Diagnostic]
+  let out: [Diagnostic] = []
+  let lines = str.split(text, "\n")
+  let i = 0
+  while i < lines.len()
+    let d = parse_diagnostic_line(lines[i])
+    if d.valid
+      out.push(d)
+    end
+    i += 1
+  end
+  return out
+end
+
+def run_compiler(compiler: str, args: [str], cwd: str, label: str) -> RunResult
+  let c = process.cmd(compiler)
+  c = c.args(args).no_window(true)
+  if cwd.len() > 0
+    c = c.cwd(cwd)
+  end
+    match c.output()
+      case process.OutputResult.Ok(o):
+        let combined = o.stdout
+        if o.stderr.len() > 0
+          if combined.len() > 0 and not str.ends_with(combined, "\n")
+            combined = combined + "\n"
+          end
+          combined = combined + o.stderr
+        end
+        let diags = parse_diagnostics(combined)
+        return RunResult(o.ok, o.exit_code, label, combined, diags)
+      case process.OutputResult.Err(err):
+        return RunResult(false, -1, label, f"Failed to run {compiler}: {err}", [])
+    end
+end
+
+def run_check(compiler: str, file_path: str, cwd: str) -> RunResult
+  return run_compiler(compiler, ["check", file_path], cwd, f"mylangc check {path.basename(file_path)}")
+end
+
+def run_file(compiler: str, file_path: str, cwd: str) -> RunResult
+  return run_compiler(compiler, ["run", file_path], cwd, f"mylangc run {path.basename(file_path)}")
+end
+
+def run_build(compiler: str, file_path: str, out_path: str, gui_app: bool, cwd: str) -> RunResult
+  let args: [str] = ["build"]
+  if gui_app
+    args.push("--gui")
+  end
+  args.push(file_path)
+  args.push("-o")
+  args.push(out_path)
+  return run_compiler(compiler, args, cwd, f"mylangc build {path.basename(file_path)} -> {path.basename(out_path)}")
+end

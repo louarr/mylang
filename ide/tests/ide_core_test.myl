@@ -1,0 +1,85 @@
+# Unit tests for Mylang IDE core modules (config, runner, workspace).
+# Run: build-cpp/mylangc run ide/tests/ide_core_test.myl
+
+import "../src/config.myl" as cfgmod
+import "../src/runner.myl" as runner
+import "../src/workspace.myl" as ws
+import lib.fs as fs
+import lib.os as os
+import lib.path as path
+
+def main() -> int
+  # 1. Config defaults & theme resolution
+  let c = cfgmod.default_config()
+  assert(c.theme_name == "Dark Slate")
+  assert(c.font_family == "Consolas")
+  assert(c.font_size == 15)
+  assert(c.use_spaces)
+  assert(c.tab_width == 2)
+  assert(c.auto_indent)
+  assert(c.auto_deindent_end)
+
+  let ec = cfgmod.to_editor_config(c)
+  assert(ec.tab_width == 2)
+  assert(ec.font_size == 15)
+  assert(cfgmod.resolve_theme("Light").name == "Light")
+  assert(cfgmod.resolve_theme("Monokai").name == "Monokai")
+  assert(cfgmod.resolve_theme("Unknown").name == "Dark Slate")
+
+  # 2. TOML save & reload round-trip
+  let tmp_path = path.join(os.temp_dir(), "mylang_ide_test_settings.toml")
+  c.theme_name = "Monokai"
+  c.font_family = "Cascadia Mono"
+  c.font_size = 18
+  c.font_bold = true
+  c.use_spaces = false
+  c.tab_width = 4
+  c.auto_deindent_end = false
+  c.last_folder = "examples"
+  assert(cfgmod.save_config(tmp_path, c))
+
+  let reloaded = cfgmod.load_config(tmp_path)
+  assert(reloaded.theme_name == "Monokai")
+  assert(reloaded.font_family == "Cascadia Mono")
+  assert(reloaded.font_size == 18)
+  assert(reloaded.font_bold)
+  assert(not reloaded.use_spaces)
+  assert(reloaded.tab_width == 4)
+  assert(not reloaded.auto_deindent_end)
+  assert(reloaded.last_folder == "examples")
+  fs.remove(tmp_path)
+
+  # 3. Diagnostic parser (POSIX and Windows drive-letter paths)
+  let d1 = runner.parse_diagnostic_line("examples/hello.myl:12:5: undefined variable 'x'")
+  assert(d1.valid)
+  assert(d1.file == "examples/hello.myl")
+  assert(d1.line == 12)
+  assert(d1.col == 5)
+  assert(d1.message == "undefined variable 'x'")
+
+  let d2 = runner.parse_diagnostic_line("C:\\Users\\dev\\app.myl:42:9: type mismatch")
+  assert(d2.valid)
+  assert(d2.file == "C:\\Users\\dev\\app.myl")
+  assert(d2.line == 42)
+  assert(d2.col == 9)
+  assert(d2.message == "type mismatch")
+
+  let d3 = runner.parse_diagnostic_line("  let x = 1")
+  assert(not d3.valid)
+
+  let diags = runner.parse_diagnostics("checking...\nfoo.myl:3:1: syntax error\nbar.myl:9:4: bad return\n")
+  assert(diags.len() == 2)
+  assert(diags[0].line == 3)
+  assert(diags[1].line == 9)
+
+  # 4. Workspace filter rules
+  assert(ws.is_ignored_dir(".git"))
+  assert(ws.is_ignored_dir("build-cpp"))
+  assert(not ws.is_ignored_dir("src"))
+  assert(ws.is_editable_file("main.myl"))
+  assert(ws.is_editable_file("ide_settings.toml"))
+  assert(not ws.is_editable_file("mylang_ide.exe"))
+
+  print("ide_core_test: ok")
+  return 0
+end

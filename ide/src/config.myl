@@ -1,0 +1,128 @@
+# Persistent IDE configuration backed by lib.toml (ide_settings.toml).
+
+import lib.fs as fs
+import lib.toml as toml
+import lib.mylang_syntax as syn
+
+struct IdeConfig
+  theme_name: str
+  font_family: str
+  font_size: int
+  font_bold: bool
+  use_spaces: bool
+  tab_width: int
+  auto_indent: bool
+  auto_deindent_end: bool
+  show_line_numbers: bool
+  show_markers: bool
+  highlight_current_line: bool
+  highlight_brackets: bool
+  compiler_path: str
+  last_folder: str
+  last_file: str
+end
+
+def default_config() -> IdeConfig
+  return IdeConfig(
+    "Dark Slate",
+    "Consolas",
+    15,
+    false,
+    true,
+    2,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    "",
+    "",
+    "",
+  )
+end
+
+def to_editor_config(c: IdeConfig) -> syn.EditorConfig
+  let tw = c.tab_width
+  if tw != 2 and tw != 4 and tw != 8
+    tw = 2
+  end
+  let fsz = c.font_size
+  if fsz < 10
+    fsz = 10
+  elif fsz > 32
+    fsz = 32
+  end
+  return syn.EditorConfig(
+    c.font_family,
+    fsz,
+    c.font_bold,
+    tw,
+    c.use_spaces,
+    c.auto_indent,
+    c.auto_deindent_end,
+    c.show_line_numbers,
+    c.show_markers,
+    c.highlight_current_line,
+    c.highlight_brackets,
+  )
+end
+
+def resolve_theme(name: str) -> syn.EditorTheme
+  if name == "Light"
+    return syn.theme_light()
+  elif name == "Monokai"
+    return syn.theme_monokai()
+  end
+  return syn.theme_dark()
+end
+
+def load_config(path: str) -> IdeConfig
+  let cfg = default_config()
+  if not fs.exists(path)
+    return cfg
+  end
+  let doc = toml.load_file(path)
+  if not doc.is_valid()
+    return cfg
+  end
+  cfg.theme_name = doc.get_str("theme_name", cfg.theme_name)
+  cfg.font_family = doc.get_str("font_family", cfg.font_family)
+  cfg.font_size = doc.get_int("font_size", cfg.font_size)
+  cfg.font_bold = doc.get_bool("font_bold", cfg.font_bold)
+  cfg.use_spaces = doc.get_bool("use_spaces", cfg.use_spaces)
+  cfg.tab_width = doc.get_int("tab_width", cfg.tab_width)
+  cfg.auto_indent = doc.get_bool("auto_indent", cfg.auto_indent)
+  cfg.auto_deindent_end = doc.get_bool("auto_deindent_end", cfg.auto_deindent_end)
+  cfg.show_line_numbers = doc.get_bool("show_line_numbers", cfg.show_line_numbers)
+  cfg.show_markers = doc.get_bool("show_markers", cfg.show_markers)
+  cfg.highlight_current_line = doc.get_bool("highlight_current_line", cfg.highlight_current_line)
+  cfg.highlight_brackets = doc.get_bool("highlight_brackets", cfg.highlight_brackets)
+  cfg.compiler_path = doc.get_str("compiler_path", cfg.compiler_path)
+  cfg.last_folder = doc.get_str("last_folder", cfg.last_folder)
+  cfg.last_file = doc.get_str("last_file", cfg.last_file)
+  doc.free()
+  return cfg
+end
+
+def save_config(path: str, cfg: IdeConfig) -> bool
+  let t = toml.new_table()
+  t.set_str("theme_name", cfg.theme_name)
+  t.set_str("font_family", cfg.font_family)
+  t.set_int("font_size", cfg.font_size)
+  t.set_bool("font_bold", cfg.font_bold)
+  t.set_bool("use_spaces", cfg.use_spaces)
+  t.set_int("tab_width", cfg.tab_width)
+  t.set_bool("auto_indent", cfg.auto_indent)
+  t.set_bool("auto_deindent_end", cfg.auto_deindent_end)
+  t.set_bool("show_line_numbers", cfg.show_line_numbers)
+  t.set_bool("show_markers", cfg.show_markers)
+  t.set_bool("highlight_current_line", cfg.highlight_current_line)
+  t.set_bool("highlight_brackets", cfg.highlight_brackets)
+  t.set_str("compiler_path", cfg.compiler_path)
+  t.set_str("last_folder", cfg.last_folder)
+  t.set_str("last_file", cfg.last_file)
+  let ok = t.save_file(path)
+  t.free()
+  return ok
+end

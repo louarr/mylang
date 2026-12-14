@@ -1,0 +1,1545 @@
+# Mylang IDE — Native Win32 IDE built in pure mylang.
+# Uses lib.gui (Splitter, TreeView, Menu, CustomControl) + lib.mylang_syntax.
+#
+# Build: ./build-cpp/mylangc.exe build --gui ide/src/main.myl -o ide/out/mylang_ide.exe
+# Run:   ./ide/out/mylang_ide.exe
+
+import lib.fs as fs
+import lib.gui as gui
+import lib.mylang_syntax as syn
+import lib.os as os
+import lib.path as path
+import lib.str as str
+import lib.time as time
+import "config.myl" as cfgmod
+import "runner.myl" as runner
+import "workspace.myl" as ws
+
+struct EditorMetrics
+  w: int
+  h: int
+  cw: int
+  lh: int
+  vis: int
+  max_sc: int
+  gutter_w: int
+  code_x: int
+  mark_w: int
+end
+
+struct ThumbGeom
+  y: int
+  h: int
+end
+
+struct SelRange
+  has_sel: bool
+  a: int
+  b: int
+end
+
+def default_welcome_code() -> str
+  return """# Welcome to Mylang IDE
+# - Click files in the Project Explorer on the left to open them.
+# - Press F7 to Check, F5 to Run, or F6 to Build an executable.
+# - Use View / Font / Indent / Options menus to customize (saved automatically).
+
+def fib(n: int) -> int
+  if n <= 1
+    return n
+  end
+  return fib(n - 1) + fib(n - 2)
+end
+
+def main() -> int
+  for i in 0..10
+    print(f"fib({i}) = {fib(i)}")
+  end
+  return 0
+end
+"""
+end
+
+def calc_thumb(h: int, total_lines: int, vis: int, max_sc: int, scroll_y: int) -> ThumbGeom
+  if total_lines <= 0 or h <= 0
+    return ThumbGeom(0, h)
+  end
+  let th = (vis * h) / total_lines
+  if th < 28
+    th = 28
+  end
+  if th > h
+    th = h
+  end
+  let ty = 0
+  if max_sc > 0 and h > th
+    ty = (scroll_y * (h - th)) / max_sc
+  end
+  return ThumbGeom(ty, th)
+end
+
+def calc_gutter_digits(total_lines: int) -> int
+  let d = 2
+  if total_lines >= 100
+    d = 3
+  end
+  if total_lines >= 1000
+    d = 4
+  end
+  if total_lines >= 10000
+    d = 5
+  end
+  if total_lines >= 100000
+    d = 6
+  end
+  return d
+end
+
+def format_line_num(n: int, width: int) -> str
+  let s = f"{n}"
+  while s.len() < width
+    s = " " + s
+  end
+  return s
+end
+
+def line_leading_ws(line: str) -> str
+  let n = line.len()
+  let i = 0
+  while i < n
+    let b = int(line[i])
+    if b == 32 or b == 9
+      i += 1
+    else
+      break
+    end
+  end
+  return line[0..i]
+end
+
+def line_trimmed(line: str) -> str
+  return str.trim(line)
+end
+
+def starts_block_kw(line: str) -> bool
+  let t = line_trimmed(line)
+  if t.len() == 0
+    return false
+  end
+  let words = ["def ", "fn(", "fn ", "if ", "elif ", "else", "while ", "for ", "struct ", "enum ", "impl ", "match ", "try", "catch", "finally", "class "]
+  let i = 0
+  while i < words.len()
+    let w = words[i]
+    if w == "else" or w == "try" or w == "finally"
+      if t == w
+        return true
+      end
+    elif str.starts_with(t, w)
+      return true
+    end
+    i += 1
+  end
+  return false
+end
+
+def find_matching_bracket(text: str, pos: int) -> int
+  let n = text.len()
+  if n == 0
+    return -1
+  end
+  let idx = pos
+  if idx >= n
+    idx = n - 1
+  end
+  if idx < 0
+    return -1
+  end
+  let ch = int(text[idx])
+  let is_br = ch == 40 or ch == 41 or ch == 91 or ch == 93 or ch == 123 or ch == 125
+  if not is_br and pos > 0
+    idx = pos - 1
+    ch = int(text[idx])
+    is_br = ch == 40 or ch == 41 or ch == 91 or ch == 93 or ch == 123 or ch == 125
+  end
+  if not is_br
+    return -1
+  end
+  let target = 0
+  let dir = 1
+  if ch == 40
+    target = 41
+    dir = 1
+  elif ch == 91
+    target = 93
+    dir = 1
+  elif ch == 123
+    target = 125
+    dir = 1
+  elif ch == 41
+    target = 40
+    dir = -1
+  elif ch == 93
+    target = 91
+    dir = -1
+  elif ch == 125
+    target = 123
+    dir = -1
+  end
+  let depth = 0
+  let i = idx
+  while i >= 0 and i < n
+    let c = int(text[i])
+    if c == ch
+      depth += 1
+    elif c == target
+      depth -= 1
+      if depth == 0
+        return i
+      end
+    end
+    i += dir
+  end
+  return -1
+end
+
+def main() -> int
+  let settings_path = "ide/ide_settings.toml"
+  let ide_cfg = cfgmod.load_config(settings_path)
+  let cfg = cfgmod.to_editor_config(ide_cfg)
+  let theme = cfgmod.resolve_theme(ide_cfg.theme_name)
+
+  let project_root = ide_cfg.last_folder
+  if project_root.len() == 0 or not fs.exists(project_root)
+    project_root = os.cwd()
+  end
+  let compiler_path = runner.find_compiler(ide_cfg.compiler_path, project_root)
+
+  assert(gui.register_class(
+    "MylangIdeEditor",
+    bg_color: "none",
+    cursor: "ibeam",
+    double_clicks: true,
+  ))
+
+  let win = gui.window(
+    title: "Mylang IDE",
+    width: 1220,
+    height: 780,
+    resizable: true,
+  )
+  win.set_padding(pad: 6, gap: 4)
+  win.set_min_size(820, 520)
+
+  # --- Toolbar ---
+  win.begin_row(gap: 6)
+  let btn_folder = win.button("Open Folder", width: 96, height: 26)
+  let btn_new = win.button("New", width: 52, height: 26)
+  let btn_save = win.button("Save", width: 58, height: 26)
+  let btn_check = win.button("Check (F7)", width: 84, height: 26)
+  let btn_run = win.button("Run (F5)", width: 76, height: 26)
+  let btn_build = win.button("Build (F6)", width: 82, height: 26)
+  let find_box = win.input(placeholder: "Find (Ctrl+F)...", width: 180, height: 26, stretch: true)
+  let btn_find = win.button("Next", width: 54, height: 26)
+  win.end_row()
+
+  # --- Main Split Pane: Project Explorer (Left) | Editor + Output (Right) ---
+  let split = win.splitter(
+    vertical: true,
+    pos: 240,
+    min_first: 160,
+    min_second: 420,
+    width: 1200,
+    height: 670,
+    stretch: true,
+    stretch_h: true,
+  )
+
+  win.begin_pane(split, 0)
+  let tree_hdr = win.label("Project Explorer", width: 230, height: 20, stretch: true, size: 10, bold: true)
+  let tree = win.treeview(width: 230, height: 640, stretch: true, stretch_h: true)
+  win.end_pane()
+
+  win.begin_pane(split, 1)
+  let file_hdr = win.label("(untitled)", width: 920, height: 20, stretch: true, size: 10, bold: true)
+  let ed = win.add_custom(
+    "MylangIdeEditor",
+    width: 920,
+    height: 490,
+    stretch: true,
+    stretch_h: true,
+  )
+  let out_hdr = win.label("Output & Diagnostics", width: 920, height: 18, stretch: true, size: 9, bold: true)
+  let out_box = win.textarea(
+    text: f"Compiler: {compiler_path}\nReady. Press F7 to check, F5 to run, or F6 to build.",
+    width: 920,
+    height: 130,
+    stretch: true,
+    readonly: true,
+    monospace: true,
+  )
+  win.end_pane()
+
+  let status = win.label("Ready", width: 1200, height: 22, stretch: true)
+
+  # --- Editor & Workspace State ---
+  let SCROLLBAR_W = 14
+  let gb = syn.gap_buffer_new(default_welcome_code())
+  let undo = syn.undo_stack_new()
+  let current_path = ""
+  let modified = false
+  let cur_pos = 0
+  let sel_anchor = -1
+  let scroll_y = 0
+  let scroll_x = 0
+  let has_focus = false
+  let dragging_sb = false
+  let dragging_sel = false
+  let drag_thumb_offset = 0
+  let breakpoints: {int: bool} = {}
+  let diag_line = -1
+  let node_paths: {int: str} = {}
+  let node_is_dir: {int: bool} = {}
+
+  ed.set_font(cfg.font_family, cfg.font_size, bold: cfg.font_bold)
+
+  let persist_settings = fn()
+    ide_cfg.theme_name = theme.name
+    ide_cfg.font_family = cfg.font_family
+    ide_cfg.font_size = cfg.font_size
+    ide_cfg.font_bold = cfg.font_bold
+    ide_cfg.use_spaces = cfg.use_spaces
+    ide_cfg.tab_width = cfg.tab_width
+    ide_cfg.auto_indent = cfg.auto_indent
+    ide_cfg.auto_deindent_end = cfg.auto_deindent_end
+    ide_cfg.show_line_numbers = cfg.show_line_numbers
+    ide_cfg.show_markers = cfg.show_markers
+    ide_cfg.highlight_current_line = cfg.highlight_current_line
+    ide_cfg.highlight_brackets = cfg.highlight_brackets
+    ide_cfg.compiler_path = compiler_path
+    ide_cfg.last_folder = project_root
+    ide_cfg.last_file = current_path
+    cfgmod.save_config(settings_path, ide_cfg)
+  end
+
+  let get_sel = fn() -> SelRange
+    if sel_anchor < 0 or sel_anchor == cur_pos
+      return SelRange(false, cur_pos, cur_pos)
+    end
+    if sel_anchor < cur_pos
+      return SelRange(true, sel_anchor, cur_pos)
+    end
+    return SelRange(true, cur_pos, sel_anchor)
+  end
+
+  let get_metrics = fn() -> EditorMetrics
+    let w = ed.width()
+    let h = ed.height()
+    if w <= 0
+      w = 900
+    end
+    if h <= 0
+      h = 480
+    end
+    let cw = ed.char_width()
+    let lh = ed.line_height()
+    if cw <= 0
+      cw = 9
+    end
+    if lh <= 0
+      lh = 18
+    end
+    let vis = h / lh
+    if vis < 1
+      vis = 1
+    end
+    let total_lines = gb.line_count()
+    let max_sc = total_lines - vis
+    if max_sc < 0
+      max_sc = 0
+    end
+    let mark_w = 0
+    if cfg.show_markers
+      mark_w = 18
+    end
+    let num_w = 0
+    if cfg.show_line_numbers
+      num_w = (calc_gutter_digits(total_lines) * cw) + 12
+    end
+    let gutter_w = mark_w + num_w
+    let code_x = gutter_w + 8
+    return EditorMetrics(w, h, cw, lh, vis, max_sc, gutter_w, code_x, mark_w)
+  end
+
+  let render = fn()
+    let t0 = time.monotonic_ns()
+    let m = get_metrics()
+    let total_lines = gb.line_count()
+    if scroll_y > m.max_sc
+      scroll_y = m.max_sc
+    end
+    if scroll_y < 0
+      scroll_y = 0
+    end
+    if scroll_x < 0
+      scroll_x = 0
+    end
+
+    let cur_line = gb.line_at_pos(cur_pos)
+    let cur_col = gb.col_at_pos(cur_pos)
+    let cur_line_str = gb.line_text(cur_line)
+    let cur_vcol = syn.visual_col(cur_line_str, cur_col, cfg.tab_width)
+    let sel = get_sel()
+    let sel_start_line = -1
+    let sel_end_line = -1
+    if sel.has_sel
+      sel_start_line = gb.line_at_pos(sel.a)
+      sel_end_line = gb.line_at_pos(sel.b)
+    end
+
+    let match_pos = -1
+    let match_line = -1
+    let match_vcol = -1
+    if cfg.highlight_brackets and not sel.has_sel
+      match_pos = find_matching_bracket(gb.to_str(), cur_pos)
+      if match_pos >= 0
+        match_line = gb.line_at_pos(match_pos)
+        match_vcol = syn.visual_col(gb.line_text(match_line), gb.col_at_pos(match_pos), cfg.tab_width)
+      end
+    end
+
+    let sb_x = m.w - SCROLLBAR_W
+    let content_right = sb_x
+    if content_right < m.gutter_w
+      content_right = m.gutter_w
+    end
+
+    ed.begin_frame()
+    ed.frame_fill_rect(0, 0, m.w, m.h, theme.bg)
+    if m.gutter_w > 0
+      ed.frame_fill_rect(0, 0, m.gutter_w, m.h, theme.gutter_bg)
+      ed.frame_draw_line(m.gutter_w - 1, 0, m.gutter_w - 1, m.h, theme.gutter_border, 1)
+    end
+
+    let digits = calc_gutter_digits(total_lines)
+    let end_line = scroll_y + m.vis + 1
+    if end_line > total_lines
+      end_line = total_lines
+    end
+
+    let li = scroll_y
+    while li < end_line
+      let y = (li - scroll_y) * m.lh
+      let line_str = gb.line_text(li)
+      let line_start_pos = gb.line_col_to_pos(li, 0)
+      let line_len = line_str.len()
+
+      if li == diag_line
+        ed.frame_fill_rect(m.gutter_w, y, content_right - m.gutter_w, m.lh, "#4C1D24")
+      elif cfg.highlight_current_line and li == cur_line and not sel.has_sel
+        ed.frame_fill_rect(m.gutter_w, y, content_right - m.gutter_w, m.lh, theme.active_line)
+      end
+
+      if m.gutter_w > 0
+        if cfg.show_markers
+          let is_bp = breakpoints.has(li) and breakpoints[li]
+          if is_bp
+            ed.frame_fill_circle(9, y + (m.lh / 2), 4, theme.bp_dot)
+          end
+          if li == diag_line
+            ed.frame_fill_circle(9, y + (m.lh / 2), 3, "#F87171")
+          end
+        end
+        if cfg.show_line_numbers
+          let lnum_col = theme.line_num
+          if li == cur_line
+            lnum_col = theme.line_num_active
+          end
+          ed.frame_text_at(format_line_num(li + 1, digits), m.mark_w + 4, y, lnum_col)
+        end
+      end
+
+      ed.frame_clip(m.gutter_w, y, content_right - m.gutter_w, m.lh)
+
+      if sel.has_sel and li >= sel_start_line and li <= sel_end_line
+        let sc0 = 0
+        if li == sel_start_line
+          sc0 = sel.a - line_start_pos
+        end
+        let sc1 = line_len
+        if li == sel_end_line
+          sc1 = sel.b - line_start_pos
+        end
+        let vc0 = syn.visual_col(line_str, sc0, cfg.tab_width)
+        let vc1 = vc0
+        if li < sel_end_line
+          vc1 = syn.visual_col(line_str, line_len, cfg.tab_width) + 1
+        else
+          vc1 = syn.visual_col(line_str, sc1, cfg.tab_width)
+        end
+        let sx0 = m.code_x + ((vc0 - scroll_x) * m.cw)
+        let sx1 = m.code_x + ((vc1 - scroll_x) * m.cw)
+        if sx1 > sx0
+          ed.frame_fill_rect(sx0, y, sx1 - sx0, m.lh, theme.selection)
+        end
+      end
+
+      if cfg.highlight_brackets and match_line == li and match_vcol >= 0
+        let bx = m.code_x + ((match_vcol - scroll_x) * m.cw)
+        ed.frame_fill_rect(bx, y, m.cw, m.lh, theme.bracket_box)
+      end
+
+      if line_str.len() > 0
+        let toks = syn.tokenize_line(line_str, gb.line_start_state(li))
+        let cur_vc = 0
+        for sp in toks.spans
+          let raw_seg = line_str[sp.start_col..sp.end_col]
+          let disp_seg = syn.expand_tabs_segment(raw_seg, cur_vc, cfg.tab_width)
+          let seg_vlen = disp_seg.len()
+          let tx = m.code_x + ((cur_vc - scroll_x) * m.cw)
+          if tx + (seg_vlen * m.cw) > m.gutter_w and tx < content_right
+            ed.frame_text_at(disp_seg, tx, y, theme.token_color(sp.kind))
+          end
+          cur_vc += seg_vlen
+        end
+      end
+
+      ed.frame_clear_clip()
+      li += 1
+    end
+
+    # Vertical scrollbar
+    ed.frame_fill_rect(sb_x, 0, SCROLLBAR_W, m.h, theme.sb_bg)
+    let tg = calc_thumb(m.h, total_lines, m.vis, m.max_sc, scroll_y)
+    let thumb_color = theme.sb_thumb
+    if dragging_sb
+      thumb_color = theme.sb_thumb_drag
+    end
+    ed.frame_fill_rect(sb_x + 2, tg.y + 1, SCROLLBAR_W - 4, tg.h - 2, thumb_color)
+    ed.end_frame()
+
+    if has_focus
+      let cy = (cur_line - scroll_y) * m.lh
+      let cx = m.code_x + ((cur_vcol - scroll_x) * m.cw)
+      if cy >= 0 and cy < m.h and cx >= m.gutter_w and cx < content_right
+        ed.set_caret_pos(cx, cy)
+        ed.show_caret(true)
+      else
+        ed.show_caret(false)
+      end
+    end
+
+    let dt_us = (time.monotonic_ns() - t0) / i64(1000)
+    let fname = "(untitled)"
+    if current_path.len() > 0
+      fname = current_path
+    end
+    let dirty_mark = ""
+    if modified
+      dirty_mark = "*"
+    end
+    let ind_mode = "Tabs"
+    if cfg.use_spaces
+      ind_mode = "Spaces"
+    end
+    file_hdr.set_text(f"{fname}{dirty_mark}")
+    status.set_text(f"{path.basename(fname)}{dirty_mark} | {theme.name} | {ind_mode}:{cfg.tab_width} | {cfg.font_size}pt | Ln {cur_line + 1}, Col {cur_col + 1} | {dt_us} us")
+  end
+
+  let apply_font = fn()
+    ed.set_font(cfg.font_family, cfg.font_size, bold: cfg.font_bold)
+    if has_focus
+      ed.create_caret(2, ed.line_height())
+    end
+    persist_settings()
+    render()
+  end
+
+  let ensure_cursor_visible = fn()
+    let m = get_metrics()
+    let cl = gb.line_at_pos(cur_pos)
+    let cc = syn.visual_col(gb.line_text(cl), gb.col_at_pos(cur_pos), cfg.tab_width)
+    if cl < scroll_y
+      scroll_y = cl
+    elif cl >= scroll_y + m.vis
+      scroll_y = cl - m.vis + 1
+    end
+    let vis_cols = (m.w - SCROLLBAR_W - m.code_x) / m.cw
+    if vis_cols < 4
+      vis_cols = 4
+    end
+    if cc < scroll_x
+      scroll_x = cc
+    elif cc >= scroll_x + vis_cols - 1
+      scroll_x = cc - vis_cols + 2
+    end
+  end
+
+  let replace_range = fn(a: int, b: int, ins: str)
+    let old_txt = ""
+    if b > a
+      old_txt = gb.slice_str(a, b)
+      gb.delete_range(a, b - a)
+    end
+    if ins.len() > 0
+      gb.insert(a, ins)
+    end
+    undo.record(a, old_txt, ins, cur_pos, a + ins.len())
+    cur_pos = a + ins.len()
+    sel_anchor = -1
+    modified = true
+    diag_line = -1
+  end
+
+  let deindent_selection_or_line = fn()
+    let sel = get_sel()
+    let l0 = gb.line_at_pos(cur_pos)
+    let l1 = l0
+    if sel.has_sel
+      l0 = gb.line_at_pos(sel.a)
+      l1 = gb.line_at_pos(sel.b)
+      if l1 > l0 and gb.col_at_pos(sel.b) == 0
+        l1 -= 1
+      end
+    end
+    let p0 = gb.line_col_to_pos(l0, 0)
+    let p1 = gb.line_col_to_pos(l1, gb.line_text(l1).len())
+    let sb = str.raw_sb_new((p1 - p0) + 16)
+    let changed = false
+    let li = l0
+    while li <= l1
+      let ls = gb.line_text(li)
+      let rm = 0
+      if ls.len() > 0 and int(ls[0]) == 9
+        rm = 1
+      else
+        while rm < ls.len() and rm < cfg.tab_width and int(ls[rm]) == 32
+          rm += 1
+        end
+      end
+      if rm > 0
+        changed = true
+      end
+      str.raw_sb_append(sb, ls[rm..ls.len()])
+      if li < l1
+        str.raw_sb_append_byte(sb, u8(10))
+      end
+      li += 1
+    end
+    let out = str.raw_sb_to_str(sb)
+    str.raw_sb_free(sb)
+    if changed
+      replace_range(p0, p1, out)
+      if sel.has_sel
+        sel_anchor = p0
+        cur_pos = p0 + out.len()
+      end
+    end
+  end
+
+  let indent_selection = fn()
+    let sel = get_sel()
+    let l0 = gb.line_at_pos(sel.a)
+    let l1 = gb.line_at_pos(sel.b)
+    if l1 > l0 and gb.col_at_pos(sel.b) == 0
+      l1 -= 1
+    end
+    let unit = cfg.indent_unit()
+    let p0 = gb.line_col_to_pos(l0, 0)
+    let p1 = gb.line_col_to_pos(l1, gb.line_text(l1).len())
+    let sb = str.raw_sb_new((p1 - p0) + ((l1 - l0 + 1) * unit.len()) + 16)
+    let li = l0
+    while li <= l1
+      let ls = gb.line_text(li)
+      if ls.len() > 0 or l0 == l1
+        str.raw_sb_append(sb, unit)
+      end
+      str.raw_sb_append(sb, ls)
+      if li < l1
+        str.raw_sb_append_byte(sb, u8(10))
+      end
+      li += 1
+    end
+    let out = str.raw_sb_to_str(sb)
+    str.raw_sb_free(sb)
+    replace_range(p0, p1, out)
+    sel_anchor = p0
+    cur_pos = p0 + out.len()
+  end
+
+  let maybe_auto_deindent_keyword = fn()
+    if not cfg.auto_deindent_end
+      return
+    end
+    let cl = gb.line_at_pos(cur_pos)
+    let ls = gb.line_text(cl)
+    let col = gb.col_at_pos(cur_pos)
+    if col != ls.len()
+      return
+    end
+    let tr = line_trimmed(ls)
+    if tr == "end" or tr == "else" or tr == "elif"
+      let rm = 0
+      if ls.len() > 0 and int(ls[0]) == 9
+        rm = 1
+      else
+        while rm < ls.len() and rm < cfg.tab_width and int(ls[rm]) == 32
+          rm += 1
+        end
+      end
+      if rm > 0
+        let p0 = gb.line_col_to_pos(cl, 0)
+        replace_range(p0, p0 + rm, "")
+        cur_pos = gb.line_col_to_pos(cl, ls.len() - rm)
+      end
+    end
+  end
+
+  let do_save_as = fn()
+    let path_out = gui.save_file("Save mylang file", "mylang files (*.myl)", "*.myl")
+    if path_out.len() > 0
+      fs.write_text(path_out, gb.to_str())
+      current_path = path_out
+      modified = false
+      persist_settings()
+      ed.focus()
+      render()
+    end
+  end
+
+  let do_save = fn()
+    if current_path.len() == 0
+      do_save_as()
+      return
+    end
+    fs.write_text(current_path, gb.to_str())
+    modified = false
+    persist_settings()
+    ed.focus()
+    render()
+  end
+
+  let confirm_discard_if_dirty = fn(action_desc: str) -> bool
+    if not modified
+      return true
+    end
+    let choice = win.confirm_save("Unsaved Changes", f"Do you want to save changes before {action_desc}?")
+    if choice == 1
+      do_save()
+      return not modified
+    end
+    if choice == 0
+      return true
+    end
+    return false
+  end
+
+  let open_file_path = fn(fpath: str)
+    if fpath.len() == 0 or not fs.exists(fpath)
+      return
+    end
+    if not confirm_discard_if_dirty("opening another file")
+      return
+    end
+    let content = fs.read_text_or(fpath, "")
+    gb.load(content)
+    undo.clear()
+    current_path = fpath
+    modified = false
+    cur_pos = 0
+    sel_anchor = -1
+    scroll_y = 0
+    scroll_x = 0
+    diag_line = -1
+    persist_settings()
+    ed.focus()
+    render()
+  end
+
+  let populate_tree = fn(root_dir: str)
+    tree.clear_items()
+    node_paths.clear()
+    node_is_dir.clear()
+    project_root = root_dir
+    compiler_path = runner.find_compiler(ide_cfg.compiler_path, project_root)
+    tree_hdr.set_text(f"Project: {path.basename(root_dir)}")
+
+    let entries = ws.list_entries(root_dir)
+    let i = 0
+    while i < entries.len()
+      let e = entries[i]
+      if e.is_dir
+        let dnode = tree.add_node(f"[{e.name}]", 0)
+        node_paths[dnode] = e.full_path
+        node_is_dir[dnode] = true
+        let sub = ws.list_entries(e.full_path)
+        let j = 0
+        while j < sub.len()
+          let se = sub[j]
+          let lbl = se.name
+          if se.is_dir
+            lbl = f"[{se.name}]"
+          end
+          let cnode = tree.add_node(lbl, dnode)
+          node_paths[cnode] = se.full_path
+          node_is_dir[cnode] = se.is_dir
+          j += 1
+        end
+      else
+        let fnode = tree.add_node(e.name, 0)
+        node_paths[fnode] = e.full_path
+        node_is_dir[fnode] = false
+      end
+      i += 1
+    end
+  end
+
+  let do_new_file = fn()
+    if not confirm_discard_if_dirty("creating a new file")
+      return
+    end
+    gb.load("")
+    undo.clear()
+    current_path = ""
+    modified = false
+    cur_pos = 0
+    sel_anchor = -1
+    scroll_y = 0
+    scroll_x = 0
+    diag_line = -1
+    ed.focus()
+    render()
+  end
+
+  let do_open_file = fn()
+    let fpath = gui.open_file("Open mylang file", "mylang files (*.myl)", "*.myl")
+    if fpath.len() > 0
+      open_file_path(fpath)
+    end
+  end
+
+  let do_open_folder = fn()
+    let dir = win.open_folder("Select Mylang Project Folder")
+    if dir.len() > 0
+      populate_tree(dir)
+      persist_settings()
+    end
+  end
+
+  let show_run_result = fn(res: runner.RunResult)
+    let header = f"$ {res.command}  [exit {res.exit_code}]\n"
+    let body = res.output
+    if body.len() == 0
+      if res.ok
+        body = "ok (no output)"
+      else
+        body = "(failed with no output)"
+      end
+    end
+    out_box.set_text(header + body)
+    if res.diagnostics.len() > 0
+      let d0 = res.diagnostics[0]
+      let target_ln = d0.line - 1
+      let target_col = d0.col - 1
+      if target_ln < 0
+        target_ln = 0
+      end
+      if target_col < 0
+        target_col = 0
+      end
+      if target_ln < gb.line_count()
+        diag_line = target_ln
+        cur_pos = gb.line_col_to_pos(target_ln, target_col)
+        sel_anchor = -1
+        ensure_cursor_visible()
+      end
+    else
+      diag_line = -1
+    end
+    render()
+  end
+
+  let ensure_saved_for_compiler = fn() -> bool
+    if current_path.len() == 0
+      do_save_as()
+      return current_path.len() > 0
+    end
+    if modified
+      do_save()
+    end
+    return true
+  end
+
+  let do_check = fn()
+    if not ensure_saved_for_compiler()
+      return
+    end
+    out_box.set_text(f"Checking {current_path}...")
+    let res = runner.run_check(compiler_path, current_path, project_root)
+    show_run_result(res)
+    ed.focus()
+  end
+
+  let do_run = fn()
+    if not ensure_saved_for_compiler()
+      return
+    end
+    out_box.set_text(f"Running {current_path}...")
+    let res = runner.run_file(compiler_path, current_path, project_root)
+    show_run_result(res)
+    ed.focus()
+  end
+
+  let do_build = fn()
+    if not ensure_saved_for_compiler()
+      return
+    end
+    let stem = path.stem(current_path)
+    let out_exe = path.join(project_root, f"out/{stem}.exe")
+    out_box.set_text(f"Building {current_path} -> {out_exe}...")
+    let res = runner.run_build(compiler_path, current_path, out_exe, false, project_root)
+    show_run_result(res)
+    ed.focus()
+  end
+
+  let do_find_next = fn()
+    let needle = find_box.text()
+    if needle.len() == 0
+      return
+    end
+    let start = cur_pos
+    let sel = get_sel()
+    if sel.has_sel
+      start = sel.b
+    end
+    let found = gb.find_from(needle, start)
+    if found < 0 and start > 0
+      found = gb.find_from(needle, 0)
+    end
+    if found >= 0
+      sel_anchor = found
+      cur_pos = found + needle.len()
+      ensure_cursor_visible()
+      ed.focus()
+      render()
+    else
+      status.set_text(f"Not found: \"{needle}\"")
+    end
+  end
+
+  let toggle_breakpoint = fn(li: int)
+    if li < 0 or li >= gb.line_count()
+      return
+    end
+    if breakpoints.has(li) and breakpoints[li]
+      breakpoints[li] = false
+    else
+      breakpoints[li] = true
+    end
+  end
+
+  let move_cursor = fn(new_pos: int, extend_sel: bool)
+    if extend_sel
+      if sel_anchor < 0
+        sel_anchor = cur_pos
+      end
+    else
+      sel_anchor = -1
+    end
+    cur_pos = new_pos
+  end
+
+  # --- Native Menu Bar ---
+  let m_file = win.add_menu("File")
+  let _mi_new = win.add_menu_item(m_file, "New", fn() do_new_file() end)
+  let _mi_open = win.add_menu_item(m_file, "Open File...", fn() do_open_file() end)
+  let _mi_folder = win.add_menu_item(m_file, "Open Folder...", fn() do_open_folder() end)
+  let _mi_save = win.add_menu_item(m_file, "Save (Ctrl+S)", fn() do_save() end)
+  let _mi_save_as = win.add_menu_item(m_file, "Save As...", fn() do_save_as() end)
+
+  let m_build = win.add_menu("Build")
+  let _mi_chk = win.add_menu_item(m_build, "Check Syntax & Types (F7)", fn() do_check() end)
+  let _mi_run = win.add_menu_item(m_build, "Run Current File (F5)", fn() do_run() end)
+  let _mi_bld = win.add_menu_item(m_build, "Build Executable (F6)", fn() do_build() end)
+
+  let m_view = win.add_menu("View")
+  let mi_dark = 0
+  let mi_light = 0
+  let mi_monokai = 0
+  let sync_theme_checks = fn()
+    win.set_menu_item_checked(mi_dark, theme.name == "Dark Slate")
+    win.set_menu_item_checked(mi_light, theme.name == "Light")
+    win.set_menu_item_checked(mi_monokai, theme.name == "Monokai")
+  end
+  mi_dark = win.add_menu_item(m_view, "Theme: Dark Slate", fn()
+    theme = syn.theme_dark()
+    sync_theme_checks()
+    persist_settings()
+    render()
+  end, checked: theme.name == "Dark Slate")
+  mi_light = win.add_menu_item(m_view, "Theme: Light", fn()
+    theme = syn.theme_light()
+    sync_theme_checks()
+    persist_settings()
+    render()
+  end, checked: theme.name == "Light")
+  mi_monokai = win.add_menu_item(m_view, "Theme: Monokai", fn()
+    theme = syn.theme_monokai()
+    sync_theme_checks()
+    persist_settings()
+    render()
+  end, checked: theme.name == "Monokai")
+  let mi_lnum = 0
+  mi_lnum = win.add_menu_item(m_view, "Show Line Numbers", fn()
+    cfg.show_line_numbers = not cfg.show_line_numbers
+    win.set_menu_item_checked(mi_lnum, cfg.show_line_numbers)
+    persist_settings()
+    render()
+  end, checked: cfg.show_line_numbers)
+  let mi_marks = 0
+  mi_marks = win.add_menu_item(m_view, "Show Gutter Markers", fn()
+    cfg.show_markers = not cfg.show_markers
+    win.set_menu_item_checked(mi_marks, cfg.show_markers)
+    persist_settings()
+    render()
+  end, checked: cfg.show_markers)
+  let mi_curline = 0
+  mi_curline = win.add_menu_item(m_view, "Highlight Active Line", fn()
+    cfg.highlight_current_line = not cfg.highlight_current_line
+    win.set_menu_item_checked(mi_curline, cfg.highlight_current_line)
+    persist_settings()
+    render()
+  end, checked: cfg.highlight_current_line)
+  let mi_brackets = 0
+  mi_brackets = win.add_menu_item(m_view, "Highlight Matching Brackets", fn()
+    cfg.highlight_brackets = not cfg.highlight_brackets
+    win.set_menu_item_checked(mi_brackets, cfg.highlight_brackets)
+    persist_settings()
+    render()
+  end, checked: cfg.highlight_brackets)
+
+  let m_font = win.add_menu("Font")
+  let mi_f_cons = 0
+  let mi_f_casc = 0
+  let mi_f_cour = 0
+  let sync_font_checks = fn()
+    win.set_menu_item_checked(mi_f_cons, cfg.font_family == "Consolas")
+    win.set_menu_item_checked(mi_f_casc, cfg.font_family == "Cascadia Mono")
+    win.set_menu_item_checked(mi_f_cour, cfg.font_family == "Courier New")
+  end
+  mi_f_cons = win.add_menu_item(m_font, "Consolas", fn()
+    cfg.font_family = "Consolas"
+    sync_font_checks()
+    apply_font()
+  end, checked: cfg.font_family == "Consolas")
+  mi_f_casc = win.add_menu_item(m_font, "Cascadia Mono", fn()
+    cfg.font_family = "Cascadia Mono"
+    sync_font_checks()
+    apply_font()
+  end, checked: cfg.font_family == "Cascadia Mono")
+  mi_f_cour = win.add_menu_item(m_font, "Courier New", fn()
+    cfg.font_family = "Courier New"
+    sync_font_checks()
+    apply_font()
+  end, checked: cfg.font_family == "Courier New")
+  let _mi_sz_up = win.add_menu_item(m_font, "Increase Size (Ctrl+=)", fn()
+    if cfg.font_size < 32
+      cfg.font_size += 2
+      apply_font()
+    end
+  end)
+  let _mi_sz_dn = win.add_menu_item(m_font, "Decrease Size (Ctrl+-)", fn()
+    if cfg.font_size > 10
+      cfg.font_size -= 2
+      apply_font()
+    end
+  end)
+  let mi_bold = 0
+  mi_bold = win.add_menu_item(m_font, "Bold Font", fn()
+    cfg.font_bold = not cfg.font_bold
+    win.set_menu_item_checked(mi_bold, cfg.font_bold)
+    apply_font()
+  end, checked: cfg.font_bold)
+
+  let m_indent = win.add_menu("Indent")
+  let mi_sp = 0
+  let mi_tb = 0
+  let mi_tw2 = 0
+  let mi_tw4 = 0
+  let mi_tw8 = 0
+  let sync_indent_checks = fn()
+    win.set_menu_item_checked(mi_sp, cfg.use_spaces)
+    win.set_menu_item_checked(mi_tb, not cfg.use_spaces)
+    win.set_menu_item_checked(mi_tw2, cfg.tab_width == 2)
+    win.set_menu_item_checked(mi_tw4, cfg.tab_width == 4)
+    win.set_menu_item_checked(mi_tw8, cfg.tab_width == 8)
+  end
+  mi_sp = win.add_menu_item(m_indent, "Use Spaces", fn()
+    cfg.use_spaces = true
+    sync_indent_checks()
+    persist_settings()
+    render()
+  end, checked: cfg.use_spaces)
+  mi_tb = win.add_menu_item(m_indent, "Use Hard Tabs", fn()
+    cfg.use_spaces = false
+    sync_indent_checks()
+    persist_settings()
+    render()
+  end, checked: not cfg.use_spaces)
+  mi_tw2 = win.add_menu_item(m_indent, "Tab Width: 2", fn()
+    cfg.tab_width = 2
+    sync_indent_checks()
+    persist_settings()
+    render()
+  end, checked: cfg.tab_width == 2)
+  mi_tw4 = win.add_menu_item(m_indent, "Tab Width: 4", fn()
+    cfg.tab_width = 4
+    sync_indent_checks()
+    persist_settings()
+    render()
+  end, checked: cfg.tab_width == 4)
+  mi_tw8 = win.add_menu_item(m_indent, "Tab Width: 8", fn()
+    cfg.tab_width = 8
+    sync_indent_checks()
+    persist_settings()
+    render()
+  end, checked: cfg.tab_width == 8)
+
+  let m_opts = win.add_menu("Options")
+  let mi_ai = 0
+  mi_ai = win.add_menu_item(m_opts, "Auto-Indent on Enter", fn()
+    cfg.auto_indent = not cfg.auto_indent
+    win.set_menu_item_checked(mi_ai, cfg.auto_indent)
+    persist_settings()
+    render()
+  end, checked: cfg.auto_indent)
+  let mi_ad = 0
+  mi_ad = win.add_menu_item(m_opts, "Auto-Deindent 'end' / 'else' / 'elif'", fn()
+    cfg.auto_deindent_end = not cfg.auto_deindent_end
+    win.set_menu_item_checked(mi_ad, cfg.auto_deindent_end)
+    persist_settings()
+    render()
+  end, checked: cfg.auto_deindent_end)
+
+  # --- Editor CustomControl Event Handlers ---
+  win.on_msg(ed, gui.WM_SETFOCUS, fn(wp: i64, lp: i64)
+    has_focus = true
+    let lh = ed.line_height()
+    if lh <= 0
+      lh = 18
+    end
+    ed.create_caret(2, lh)
+    render()
+  end)
+
+  win.on_msg(ed, gui.WM_KILLFOCUS, fn(wp: i64, lp: i64)
+    has_focus = false
+    ed.destroy_caret()
+  end)
+
+  win.on_msg(ed, gui.WM_SIZE, fn(wp: i64, lp: i64)
+    render()
+  end)
+
+  win.on_msg(ed, gui.WM_LBUTTONDOWN, fn(wp: i64, lp: i64)
+    ed.focus()
+    let mx = gui.lparam_x(lp)
+    let my = gui.lparam_y(lp)
+    let m = get_metrics()
+    let total_lines = gb.line_count()
+
+    if mx >= m.w - SCROLLBAR_W
+      if m.max_sc > 0
+        let tg = calc_thumb(m.h, total_lines, m.vis, m.max_sc, scroll_y)
+        if my >= tg.y and my <= tg.y + tg.h
+          drag_thumb_offset = my - tg.y
+        else
+          drag_thumb_offset = tg.h / 2
+          let track_avail = m.h - tg.h
+          if track_avail > 0
+            let new_ty = my - drag_thumb_offset
+            if new_ty < 0
+              new_ty = 0
+            elif new_ty > track_avail
+              new_ty = track_avail
+            end
+            scroll_y = (new_ty * m.max_sc) / track_avail
+          end
+        end
+        dragging_sb = true
+        ed.set_capture()
+        render()
+      end
+      return
+    end
+
+    let clicked_line = scroll_y + (my / m.lh)
+    if m.gutter_w > 0 and mx < m.gutter_w
+      toggle_breakpoint(clicked_line)
+      render()
+      return
+    end
+
+    let clicked_vcol = scroll_x + ((mx - m.code_x + (m.cw / 2)) / m.cw)
+    if clicked_vcol < 0
+      clicked_vcol = 0
+    end
+    let line_s = gb.line_text(clicked_line)
+    let clicked_col = syn.byte_col_from_visual(line_s, clicked_vcol, cfg.tab_width)
+    let next_pos = gb.line_col_to_pos(clicked_line, clicked_col)
+    move_cursor(next_pos, gui.is_shift_down())
+    if sel_anchor < 0
+      sel_anchor = cur_pos
+    end
+    dragging_sel = true
+    ed.set_capture()
+    render()
+  end)
+
+  win.on_msg(ed, gui.WM_LBUTTONDBLCLK, fn(wp: i64, lp: i64)
+    let mx = gui.lparam_x(lp)
+    let my = gui.lparam_y(lp)
+    let m = get_metrics()
+    if mx >= m.gutter_w and mx < m.w - SCROLLBAR_W
+      let clicked_line = scroll_y + (my / m.lh)
+      let clicked_vcol = scroll_x + ((mx - m.code_x) / m.cw)
+      if clicked_vcol < 0
+        clicked_vcol = 0
+      end
+      let clicked_col = syn.byte_col_from_visual(gb.line_text(clicked_line), clicked_vcol, cfg.tab_width)
+      let p = gb.line_col_to_pos(clicked_line, clicked_col)
+      sel_anchor = gb.word_start_at(p)
+      cur_pos = gb.word_end_at(p)
+      render()
+    end
+  end)
+
+  win.on_msg(ed, gui.WM_MOUSEMOVE, fn(wp: i64, lp: i64)
+    let mx = gui.lparam_x(lp)
+    let my = gui.lparam_y(lp)
+    let m = get_metrics()
+    if dragging_sb or mx >= m.w - SCROLLBAR_W or (m.gutter_w > 0 and mx < m.gutter_w)
+      ed.set_cursor("arrow")
+    else
+      ed.set_cursor("ibeam")
+    end
+    if dragging_sb
+      let total_lines = gb.line_count()
+      if m.max_sc > 0
+        let tg = calc_thumb(m.h, total_lines, m.vis, m.max_sc, scroll_y)
+        let track_avail = m.h - tg.h
+        if track_avail > 0
+          let new_ty = my - drag_thumb_offset
+          if new_ty < 0
+            new_ty = 0
+          elif new_ty > track_avail
+            new_ty = track_avail
+          end
+          let next_scroll = (new_ty * m.max_sc) / track_avail
+          if next_scroll != scroll_y
+            scroll_y = next_scroll
+            render()
+          end
+        end
+      end
+      return
+    end
+    if dragging_sel
+      let target_line = scroll_y + (my / m.lh)
+      let target_vcol = scroll_x + ((mx - m.code_x + (m.cw / 2)) / m.cw)
+      if target_vcol < 0
+        target_vcol = 0
+      end
+      let target_col = syn.byte_col_from_visual(gb.line_text(target_line), target_vcol, cfg.tab_width)
+      let next_pos = gb.line_col_to_pos(target_line, target_col)
+      if next_pos != cur_pos
+        cur_pos = next_pos
+        render()
+      end
+    end
+  end)
+
+  win.on_msg(ed, gui.WM_LBUTTONUP, fn(wp: i64, lp: i64)
+    if dragging_sb or dragging_sel
+      dragging_sb = false
+      dragging_sel = false
+      if sel_anchor == cur_pos
+        sel_anchor = -1
+      end
+      gui.release_capture()
+      render()
+    end
+  end)
+
+  win.on_msg(ed, gui.WM_MOUSEWHEEL, fn(wp: i64, lp: i64)
+    let delta = gui.wheel_delta(wp)
+    if gui.is_ctrl_down()
+      if delta > 0 and cfg.font_size < 32
+        cfg.font_size += 2
+        apply_font()
+      elif delta < 0 and cfg.font_size > 10
+        cfg.font_size -= 2
+        apply_font()
+      end
+      return
+    end
+    if delta > 0
+      scroll_y -= 4
+    elif delta < 0
+      scroll_y += 4
+    end
+    render()
+  end)
+
+  win.on_msg(ed, gui.WM_CHAR, fn(wp: i64, lp: i64)
+    if gui.is_ctrl_down()
+      return
+    end
+    let ch = int(wp)
+    if ch >= 32 and ch != 127
+      let sel = get_sel()
+      let sb = str.raw_sb_new(4)
+      str.raw_sb_append_byte(sb, u8(ch))
+      let ins = str.raw_sb_to_str(sb)
+      str.raw_sb_free(sb)
+      replace_range(sel.a, sel.b, ins)
+      if ch == 100 or ch == 101 or ch == 102
+        maybe_auto_deindent_keyword()
+      end
+      ensure_cursor_visible()
+      render()
+    end
+  end)
+
+  win.on_msg(ed, gui.WM_KEYDOWN, fn(wp: i64, lp: i64)
+    let vk = int(wp)
+    let ctrl = gui.is_ctrl_down()
+    let shift = gui.is_shift_down()
+    let m = get_metrics()
+
+    if vk == 114  # F3 -> Find Next
+      do_find_next()
+      return
+    elif vk == 116  # F5 -> Run
+      do_run()
+      return
+    elif vk == 117  # F6 -> Build
+      do_build()
+      return
+    elif vk == 118  # F7 -> Check
+      do_check()
+      return
+    end
+
+    if ctrl
+      if vk == 65  # Ctrl+A
+        sel_anchor = 0
+        cur_pos = gb.len()
+        render()
+        return
+      elif vk == 67  # Ctrl+C
+        let sel = get_sel()
+        if sel.has_sel
+          gui.clipboard_set(gb.slice_str(sel.a, sel.b))
+        end
+        return
+      elif vk == 88  # Ctrl+X
+        let sel = get_sel()
+        if sel.has_sel
+          gui.clipboard_set(gb.slice_str(sel.a, sel.b))
+          replace_range(sel.a, sel.b, "")
+          ensure_cursor_visible()
+          render()
+        end
+        return
+      elif vk == 86  # Ctrl+V
+        let clip = gui.clipboard_get()
+        if clip.len() > 0
+          let norm = str.replace(clip, "\r\n", "\n")
+          let sel = get_sel()
+          replace_range(sel.a, sel.b, norm)
+          ensure_cursor_visible()
+          render()
+        end
+        return
+      elif vk == 90  # Ctrl+Z
+        if undo.can_undo()
+          cur_pos = undo.undo(gb)
+          sel_anchor = -1
+          modified = true
+          ensure_cursor_visible()
+          render()
+        end
+        return
+      elif vk == 89  # Ctrl+Y
+        if undo.can_redo()
+          cur_pos = undo.redo(gb)
+          sel_anchor = -1
+          modified = true
+          ensure_cursor_visible()
+          render()
+        end
+        return
+      elif vk == 83  # Ctrl+S
+        do_save()
+        return
+      elif vk == 79  # Ctrl+O
+        do_open_file()
+        return
+      elif vk == 70  # Ctrl+F
+        find_box.focus()
+        return
+      elif vk == 187 or vk == 107  # Ctrl+=
+        if cfg.font_size < 32
+          cfg.font_size += 2
+          apply_font()
+        end
+        return
+      elif vk == 189 or vk == 109  # Ctrl+-
+        if cfg.font_size > 10
+          cfg.font_size -= 2
+          apply_font()
+        end
+        return
+      end
+    end
+
+    if vk == 37  # Left
+      let next_p = cur_pos
+      if ctrl
+        next_p = gb.word_left(cur_pos)
+      elif cur_pos > 0
+        next_p = cur_pos - 1
+      end
+      move_cursor(next_p, shift)
+    elif vk == 39  # Right
+      let next_p = cur_pos
+      if ctrl
+        next_p = gb.word_right(cur_pos)
+      elif cur_pos < gb.len()
+        next_p = cur_pos + 1
+      end
+      move_cursor(next_p, shift)
+    elif vk == 38  # Up
+      let cl = gb.line_at_pos(cur_pos)
+      let cc = gb.col_at_pos(cur_pos)
+      if cl > 0
+        move_cursor(gb.line_col_to_pos(cl - 1, cc), shift)
+      end
+    elif vk == 40  # Down
+      let cl = gb.line_at_pos(cur_pos)
+      let cc = gb.col_at_pos(cur_pos)
+      if cl + 1 < gb.line_count()
+        move_cursor(gb.line_col_to_pos(cl + 1, cc), shift)
+      end
+    elif vk == 36  # Home
+      if ctrl
+        move_cursor(0, shift)
+      else
+        let cl = gb.line_at_pos(cur_pos)
+        move_cursor(gb.line_col_to_pos(cl, 0), shift)
+      end
+    elif vk == 35  # End
+      if ctrl
+        move_cursor(gb.len(), shift)
+      else
+        let cl = gb.line_at_pos(cur_pos)
+        move_cursor(gb.line_col_to_pos(cl, gb.line_text(cl).len()), shift)
+      end
+    elif vk == 33  # PageUp
+      let cl = gb.line_at_pos(cur_pos)
+      let cc = gb.col_at_pos(cur_pos)
+      let nl = cl - m.vis
+      if nl < 0
+        nl = 0
+      end
+      move_cursor(gb.line_col_to_pos(nl, cc), shift)
+    elif vk == 34  # PageDown
+      let cl = gb.line_at_pos(cur_pos)
+      let cc = gb.col_at_pos(cur_pos)
+      let nl = cl + m.vis
+      if nl >= gb.line_count()
+        nl = gb.line_count() - 1
+      end
+      move_cursor(gb.line_col_to_pos(nl, cc), shift)
+    elif vk == 8  # Backspace
+      let sel = get_sel()
+      if sel.has_sel
+        replace_range(sel.a, sel.b, "")
+      elif cur_pos > 0
+        replace_range(cur_pos - 1, cur_pos, "")
+      end
+    elif vk == 46  # Delete
+      let sel = get_sel()
+      if sel.has_sel
+        replace_range(sel.a, sel.b, "")
+      elif cur_pos < gb.len()
+        replace_range(cur_pos, cur_pos + 1, "")
+      end
+    elif vk == 13  # Enter
+      let sel = get_sel()
+      let ins = "\n"
+      if cfg.auto_indent
+        let cl = gb.line_at_pos(sel.a)
+        let cur_line_s = gb.line_text(cl)
+        let lead = line_leading_ws(cur_line_s)
+        if starts_block_kw(cur_line_s)
+          lead = lead + cfg.indent_unit()
+        end
+        ins = "\n" + lead
+      end
+      replace_range(sel.a, sel.b, ins)
+    elif vk == 9  # Tab / Shift+Tab
+      if shift
+        deindent_selection_or_line()
+      else
+        let sel = get_sel()
+        if sel.has_sel and gb.line_at_pos(sel.a) != gb.line_at_pos(sel.b)
+          indent_selection()
+        else
+          replace_range(sel.a, sel.b, cfg.indent_unit())
+        end
+      end
+    else
+      return
+    end
+    ensure_cursor_visible()
+    render()
+  end)
+
+  # --- TreeView & Toolbar Event Handlers ---
+  win.on_double_click(tree.widget(), fn()
+    let nid = tree.selected()
+    if node_paths.has(nid) and not (node_is_dir.has(nid) and node_is_dir[nid])
+      open_file_path(node_paths[nid])
+    end
+  end)
+
+  win.on_click(btn_folder, fn() do_open_folder() end)
+  win.on_click(btn_new, fn() do_new_file() end)
+  win.on_click(btn_save, fn() do_save() end)
+  win.on_click(btn_check, fn() do_check() end)
+  win.on_click(btn_run, fn() do_run() end)
+  win.on_click(btn_build, fn() do_build() end)
+  win.on_click(btn_find, fn() do_find_next() end)
+  win.on_submit(find_box, fn() do_find_next() end)
+
+  win.on_close(fn() -> bool
+    if not confirm_discard_if_dirty("closing")
+      return false
+    end
+    persist_settings()
+    return true
+  end)
+
+  populate_tree(project_root)
+  if ide_cfg.last_file.len() > 0 and fs.exists(ide_cfg.last_file)
+    open_file_path(ide_cfg.last_file)
+  end
+
+  ed.focus()
+  render()
+  win.run()
+  win.free()
+  gui.unregister_class("MylangIdeEditor")
+  return 0
+end

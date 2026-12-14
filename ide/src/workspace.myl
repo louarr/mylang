@@ -1,0 +1,131 @@
+# Workspace folder enumeration and file filtering for Mylang IDE.
+
+import lib.os as os
+import lib.path as path
+import lib.process as process
+import lib.str as str
+
+struct FileEntry
+  name: str
+  full_path: str
+  is_dir: bool
+end
+
+def is_ignored_dir(name: str) -> bool
+  if name.len() == 0
+    return true
+  end
+  if name == ".git" or name == ".vs" or name == ".vscode" or name == ".cursor"
+    return true
+  end
+  if name == "build-cpp" or name == "build" or name == "out" or name == "node_modules" or name == "__pycache__"
+    return true
+  end
+  return false
+end
+
+def is_editable_file(name: str) -> bool
+  let lower = str.to_lower(name)
+  if str.ends_with(lower, ".myl") or str.ends_with(lower, ".toml") or str.ends_with(lower, ".md") or str.ends_with(lower, ".txt")
+    return true
+  end
+  if str.ends_with(lower, ".json") or str.ends_with(lower, ".yml") or str.ends_with(lower, ".yaml")
+    return true
+  end
+  if str.ends_with(lower, ".c") or str.ends_with(lower, ".h") or str.ends_with(lower, ".cpp") or str.ends_with(lower, ".hpp")
+    return true
+  end
+  if str.ends_with(lower, ".ps1") or str.ends_with(lower, ".sh") or str.ends_with(lower, ".html") or str.ends_with(lower, ".css")
+    return true
+  end
+  return false
+end
+
+def parse_lines(raw: str) -> [str]
+  let out: [str] = []
+  let lines = str.split(raw, "\n")
+  let i = 0
+  while i < lines.len()
+    let s = str.trim(lines[i])
+    if s.len() > 0
+      out.push(s)
+    end
+    i += 1
+  end
+  return out
+end
+
+def list_entries(dir_path: str) -> [FileEntry]
+  let entries: [FileEntry] = []
+  if dir_path.len() == 0
+    return entries
+  end
+
+  if os.is_windows()
+    # Directories first
+    let c_dirs = process.cmd("cmd.exe")
+    c_dirs = c_dirs.args(["/C", "dir", "/B", "/A:D", "/O:N", dir_path]).no_window(true)
+    match c_dirs.output()
+      case process.OutputResult.Ok(o):
+        if o.ok
+          let names = parse_lines(o.stdout)
+          let i = 0
+          while i < names.len()
+            let nm = names[i]
+            if not is_ignored_dir(nm)
+              entries.push(FileEntry(nm, path.join(dir_path, nm), true))
+            end
+            i += 1
+          end
+        end
+      case process.OutputResult.Err(_e):
+        let _ignored = 0
+    end
+
+    # Files next
+    let c_files = process.cmd("cmd.exe")
+    c_files = c_files.args(["/C", "dir", "/B", "/A:-D", "/O:N", dir_path]).no_window(true)
+    match c_files.output()
+      case process.OutputResult.Ok(o):
+        if o.ok
+          let names = parse_lines(o.stdout)
+          let i = 0
+          while i < names.len()
+            let nm = names[i]
+            if is_editable_file(nm)
+              entries.push(FileEntry(nm, path.join(dir_path, nm), false))
+            end
+            i += 1
+          end
+        end
+      case process.OutputResult.Err(_e):
+        let _ignored2 = 0
+    end
+  else
+    let c_ls = process.cmd("ls")
+    c_ls = c_ls.args(["-1", "-p", dir_path])
+    match c_ls.output()
+      case process.OutputResult.Ok(o):
+        if o.ok
+          let names = parse_lines(o.stdout)
+          let i = 0
+          while i < names.len()
+            let nm = names[i]
+            if str.ends_with(nm, "/")
+              let clean_nm = nm[0..nm.len() - 1]
+              if not is_ignored_dir(clean_nm)
+                entries.push(FileEntry(clean_nm, path.join(dir_path, clean_nm), true))
+              end
+            elif is_editable_file(nm)
+              entries.push(FileEntry(nm, path.join(dir_path, nm), false))
+            end
+            i += 1
+          end
+        end
+      case process.OutputResult.Err(_e):
+        let _ignored3 = 0
+    end
+  end
+
+  return entries
+end
