@@ -369,5 +369,64 @@ def main() -> int
   win.run()
   print(f"after_reset={lbl.text()} clicks={clicks[0]} en={en_before}->{en_after} dp={dp_init}->{dp_after}({dp_hits[0]}) pick={pc_headless == ""}/{pf_headless.ok} rec={rec_v0}->{rec_v1}({rec_sc_v0}->{rec_sc_v1}) cv={cv_before}->{cv_after}({cv_ev[0]},{cv_ev[1]},{cv_ev[2]}:{cv_md0}->{cv_md1},v:{cv_wx},{cv_z1}->{cv_z0}/{cv_vc[0]}) close_attempts={close_attempts[0]}")
 
+  # v0.60.0 features: input flags, font family/monospace, window state & chrome,
+  # one-shot timers, set_items/set_rows, HtmlView parity, and headless dialogs.
+  let w2 = gui.window(title: "v60", width: 400, height: 300, visible: false)
+  let pw = w2.input(text: "secret", password: true, readonly: true, monospace: true)
+  let pw_init = f"{pw.is_password()}/{pw.is_readonly()}/{pw.font_family()}"
+  pw.set_password(false)
+  pw.set_readonly(false)
+  pw.set_font(size: 11, family: "Segoe UI")
+  let pw_after = f"{pw.is_password()}/{pw.is_readonly()}/{pw.font_family()}/{pw.font_size()}"
+  let ta2 = w2.textarea(text: "code", readonly: true, monospace: true)
+  let lbl2 = w2.label("mono", monospace: true)
+  let sel2 = w2.select(["Old"])
+  sel2.set_items(["X", "Y", "Z"], selected: 1)
+  let g2 = w2.grid(["K", "V"])
+  g2.set_rows([["a", "1"], ["b", "2"]])
+  let hv2 = w2.html_view(html: "<p>Hi</p>")
+  hv2.focus()
+  hv2.set_tooltip("Preview", fg: "#111111", bg: "#EEEEEE")
+
+  # Window state & chrome
+  w2.center()
+  w2.maximize()
+  let st_max = w2.is_maximized()
+  w2.minimize()
+  let st_min = w2.is_minimized()
+  w2.restore()
+  let st_rest = f"{w2.is_maximized()}/{w2.is_minimized()}"
+  w2.set_topmost(true)
+  let st_top = w2.is_topmost()
+  w2.set_dark_mode(true)
+  let st_dark = w2.is_dark_mode()
+
+  # Headless dialogs must return safely without blocking
+  w2.alert("Info", "Headless")
+  let d_conf = w2.confirm("Confirm", "Headless")
+  let d_of = w2.open_file()
+  let d_sf = w2.save_file()
+  let d_dir = w2.open_folder()
+  let d_files = w2.open_files()
+  let d_pr = w2.prompt("Ask", "Name?", default: "abc", password: true)
+
+  # One-shot timer: double tick fires only once; cancelled timeout fires 0 times
+  let to_hits = [0, 0]
+  let to1 = w2.set_timeout(50, fn() -> void
+    to_hits[0] = to_hits[0] + 1
+  end)
+  let to2 = w2.set_timeout(50, fn() -> void
+    to_hits[1] = to_hits[1] + 1
+  end)
+  w2.clear_timeout(to2)
+  w2.tick(to1)
+  w2.tick(to1)
+  w2.tick(to2)
+  w2.run()
+
+  let dlg_ok = (not d_conf) and d_of == "" and d_sf == "" and d_dir == "" and d_files.len() == 0 and d_pr == ""
+  print(f"v60=pw:{pw_init}->{pw_after} ta:{ta2.is_readonly()}/{ta2.font_family()} lbl:{lbl2.font_family()} items:{sel2.item_count()}/{sel2.selected_text()} rows:{g2.row_count()}/{g2.cell(1, 0)} hv:{hv2.tooltip()}({hv2.tooltip_fg()}/{hv2.tooltip_bg()}) win:{st_max}/{st_min}/{st_rest}/{st_top}/{st_dark} to:{to_hits[0]},{to_hits[1]} dlg:{dlg_ok}")
+  w2.free()
+
   return 0
 end

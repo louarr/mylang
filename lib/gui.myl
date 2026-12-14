@@ -25,6 +25,16 @@ extern def raw_win_set_min_size as "mylang_gui_window_set_min_size"(win: ptr, mi
 extern def raw_win_set_title as "mylang_gui_window_set_title"(win: ptr, title: str) -> void
 extern def raw_win_get_title as "mylang_gui_window_get_title"(win: ptr) -> str
 extern def raw_win_widget_count as "mylang_gui_window_widget_count"(win: ptr) -> int
+extern def raw_win_center as "mylang_gui_window_center"(win: ptr) -> void
+extern def raw_win_maximize as "mylang_gui_window_maximize"(win: ptr) -> void
+extern def raw_win_minimize as "mylang_gui_window_minimize"(win: ptr) -> void
+extern def raw_win_restore as "mylang_gui_window_restore"(win: ptr) -> void
+extern def raw_win_is_maximized as "mylang_gui_window_is_maximized"(win: ptr) -> bool
+extern def raw_win_is_minimized as "mylang_gui_window_is_minimized"(win: ptr) -> bool
+extern def raw_win_set_topmost as "mylang_gui_window_set_topmost"(win: ptr, enabled: bool) -> void
+extern def raw_win_is_topmost as "mylang_gui_window_is_topmost"(win: ptr) -> bool
+extern def raw_win_set_dark_mode as "mylang_gui_window_set_dark_mode"(win: ptr, enabled: bool) -> void
+extern def raw_win_is_dark_mode as "mylang_gui_window_is_dark_mode"(win: ptr) -> bool
 extern def raw_poll_event as "mylang_gui_poll_event"(win: ptr) -> int
 extern def raw_last_event_kind as "mylang_gui_last_event_kind"(win: ptr) -> int
 extern def raw_set_padding as "mylang_gui_set_padding"(win: ptr, pad: int, gap: int) -> void
@@ -62,6 +72,7 @@ extern def raw_trigger_shortcut as "mylang_gui_trigger_shortcut"(win: ptr, combo
 extern def raw_set_status as "mylang_gui_set_status"(win: ptr, text: str) -> void
 extern def raw_get_status as "mylang_gui_get_status"(win: ptr) -> str
 extern def raw_set_interval as "mylang_gui_set_interval"(win: ptr, ms: int) -> int
+extern def raw_set_timeout as "mylang_gui_set_timeout"(win: ptr, ms: int) -> int
 extern def raw_clear_interval as "mylang_gui_clear_interval"(win: ptr, tid: int) -> void
 extern def raw_tick_timer as "mylang_gui_tick_timer"(win: ptr, tid: int) -> void
 
@@ -104,9 +115,15 @@ extern def raw_add_datepicker as "mylang_gui_add_datepicker"(win: ptr, date_str:
 extern def raw_set_stretch as "mylang_gui_widget_set_stretch"(win: ptr, id: int, stretch: bool) -> void
 extern def raw_set_stretch_h as "mylang_gui_widget_set_stretch_h"(win: ptr, id: int, stretch_h: bool) -> void
 extern def raw_set_font as "mylang_gui_widget_set_font"(win: ptr, id: int, size: int, bold: bool, italic: bool) -> void
+extern def raw_set_font_ex as "mylang_gui_widget_set_font_ex"(win: ptr, id: int, family: str, size: int, bold: bool, italic: bool) -> void
 extern def raw_set_color as "mylang_gui_widget_set_color"(win: ptr, id: int, color: str) -> void
 extern def raw_font_size as "mylang_gui_widget_font_size"(win: ptr, id: int) -> int
+extern def raw_font_family as "mylang_gui_widget_font_family"(win: ptr, id: int) -> str
 extern def raw_color as "mylang_gui_widget_color"(win: ptr, id: int) -> str
+extern def raw_set_readonly as "mylang_gui_widget_set_readonly"(win: ptr, id: int, ro: bool) -> void
+extern def raw_is_readonly as "mylang_gui_widget_is_readonly"(win: ptr, id: int) -> bool
+extern def raw_set_password as "mylang_gui_widget_set_password"(win: ptr, id: int, pw: bool) -> void
+extern def raw_is_password as "mylang_gui_widget_is_password"(win: ptr, id: int) -> bool
 extern def raw_set_tooltip as "mylang_gui_widget_set_tooltip"(win: ptr, id: int, text: str) -> void
 extern def raw_get_tooltip as "mylang_gui_widget_get_tooltip"(win: ptr, id: int) -> str
 extern def raw_set_tooltip_colors as "mylang_gui_widget_set_tooltip_colors"(win: ptr, id: int, fg: str, bg: str) -> void
@@ -142,6 +159,13 @@ extern def raw_win_alert as "mylang_gui_window_alert"(win: ptr, title: str, mess
 extern def raw_win_confirm as "mylang_gui_window_confirm"(win: ptr, title: str, message: str) -> bool
 extern def raw_win_open_file as "mylang_gui_window_open_file"(win: ptr, title: str, filter_desc: str, filter_pat: str) -> str
 extern def raw_win_save_file as "mylang_gui_window_save_file"(win: ptr, title: str, filter_desc: str, filter_pat: str) -> str
+extern def raw_open_files as "mylang_gui_open_files"(title: str, filter_desc: str, filter_pat: str) -> int
+extern def raw_win_open_files as "mylang_gui_window_open_files"(win: ptr, title: str, filter_desc: str, filter_pat: str) -> int
+extern def raw_open_files_get as "mylang_gui_open_files_get"(idx: int) -> str
+extern def raw_open_folder as "mylang_gui_open_folder"(title: str) -> str
+extern def raw_win_open_folder as "mylang_gui_window_open_folder"(win: ptr, title: str) -> str
+extern def raw_prompt as "mylang_gui_prompt"(title: str, message: str, initial: str, password: bool) -> str
+extern def raw_win_prompt as "mylang_gui_window_prompt"(win: ptr, title: str, message: str, initial: str, password: bool) -> str
 extern def raw_pick_color as "mylang_gui_pick_color"(initial: str) -> str
 extern def raw_win_pick_color as "mylang_gui_window_pick_color"(win: ptr, initial: str) -> str
 extern def raw_pick_font as "mylang_gui_pick_font"(size: int, bold: bool, italic: bool) -> bool
@@ -305,6 +329,25 @@ def save_file(title: str = "Save File", filter_desc: str = "All Files", filter_p
   return raw_save_file(title, filter_desc, filter_pat)
 end
 
+def open_files(title: str = "Open Files", filter_desc: str = "All Files", filter_pat: str = "*.*") -> [str]
+  let n = raw_open_files(title, filter_desc, filter_pat)
+  let out: [str] = []
+  let i = 0
+  while i < n
+    out.push(raw_open_files_get(i))
+    i = i + 1
+  end
+  return out
+end
+
+def open_folder(title: str = "Select Folder") -> str
+  return raw_open_folder(title)
+end
+
+def prompt(title: str = "Input", message: str = "", default: str = "", password: bool = false) -> str
+  return raw_prompt(title, message, default, password)
+end
+
 def pick_color(initial: str = "#0067C0") -> str
   return raw_pick_color(initial)
 end
@@ -332,6 +375,46 @@ end
 
 def Window.set_min_size(self, width: int, height: int) -> void
   raw_win_set_min_size(self.handle, width, height)
+end
+
+def Window.center(self) -> void
+  raw_win_center(self.handle)
+end
+
+def Window.maximize(self) -> void
+  raw_win_maximize(self.handle)
+end
+
+def Window.minimize(self) -> void
+  raw_win_minimize(self.handle)
+end
+
+def Window.restore(self) -> void
+  raw_win_restore(self.handle)
+end
+
+def Window.is_maximized(self) -> bool
+  return raw_win_is_maximized(self.handle)
+end
+
+def Window.is_minimized(self) -> bool
+  return raw_win_is_minimized(self.handle)
+end
+
+def Window.set_topmost(self, enabled: bool = true) -> void
+  raw_win_set_topmost(self.handle, enabled)
+end
+
+def Window.is_topmost(self) -> bool
+  return raw_win_is_topmost(self.handle)
+end
+
+def Window.set_dark_mode(self, enabled: bool = true) -> void
+  raw_win_set_dark_mode(self.handle, enabled)
+end
+
+def Window.is_dark_mode(self) -> bool
+  return raw_win_is_dark_mode(self.handle)
 end
 
 def Window.set_padding(self, pad: int = 16, gap: int = 10) -> void
@@ -549,6 +632,18 @@ def Window.clear_interval(self, tid: int) -> void
   raw_clear_interval(self.handle, tid)
 end
 
+def Window.set_timeout(self, ms: int, cb: fn() -> void) -> int
+  let tid = raw_set_timeout(self.handle, ms)
+  if tid > 0
+    self.timer_handlers[tid] = cb
+  end
+  return tid
+end
+
+def Window.clear_timeout(self, tid: int) -> void
+  raw_clear_interval(self.handle, tid)
+end
+
 def Window.tick(self, tid: int) -> void
   raw_tick_timer(self.handle, tid)
 end
@@ -565,13 +660,19 @@ def Window.label(
   bold: bool = false,
   italic: bool = false,
   color: str = "",
+  family: str = "",
+  monospace: bool = false,
 ) -> Widget
   let id = raw_add_label(self.handle, text, x, y, width, height)
   if stretch
     raw_set_stretch(self.handle, id, true)
   end
-  if size > 0 or bold or italic
-    raw_set_font(self.handle, id, size, bold, italic)
+  let fam = family
+  if fam == "" and monospace
+    fam = "monospace"
+  end
+  if fam != "" or size > 0 or bold or italic
+    raw_set_font_ex(self.handle, id, fam, size, bold, italic)
   end
   if color != ""
     raw_set_color(self.handle, id, color)
@@ -593,10 +694,27 @@ def Window.input(
   width: int = 240,
   height: int = 26,
   stretch: bool = false,
+  password: bool = false,
+  readonly: bool = false,
+  family: str = "",
+  monospace: bool = false,
 ) -> Widget
   let id = raw_add_input(self.handle, text, placeholder, x, y, width, height)
   if stretch
     raw_set_stretch(self.handle, id, true)
+  end
+  if password
+    raw_set_password(self.handle, id, true)
+  end
+  if readonly
+    raw_set_readonly(self.handle, id, true)
+  end
+  let fam = family
+  if fam == "" and monospace
+    fam = "monospace"
+  end
+  if fam != ""
+    raw_set_font_ex(self.handle, id, fam, 0, false, false)
   end
   return Widget(self.handle, id)
 end
@@ -610,6 +728,9 @@ def Window.textarea(
   height: int = 96,
   stretch: bool = false,
   stretch_h: bool = false,
+  readonly: bool = false,
+  family: str = "",
+  monospace: bool = false,
 ) -> Widget
   let id = raw_add_textarea(self.handle, text, x, y, width, height)
   if stretch
@@ -617,6 +738,16 @@ def Window.textarea(
   end
   if stretch_h
     raw_set_stretch_h(self.handle, id, true)
+  end
+  if readonly
+    raw_set_readonly(self.handle, id, true)
+  end
+  let fam = family
+  if fam == "" and monospace
+    fam = "monospace"
+  end
+  if fam != ""
+    raw_set_font_ex(self.handle, id, fam, 0, false, false)
   end
   return Widget(self.handle, id)
 end
@@ -1003,6 +1134,25 @@ def Window.save_file(self, title: str = "Save File", filter_desc: str = "All Fil
   return raw_win_save_file(self.handle, title, filter_desc, filter_pat)
 end
 
+def Window.open_files(self, title: str = "Open Files", filter_desc: str = "All Files", filter_pat: str = "*.*") -> [str]
+  let n = raw_win_open_files(self.handle, title, filter_desc, filter_pat)
+  let out: [str] = []
+  let i = 0
+  while i < n
+    out.push(raw_open_files_get(i))
+    i = i + 1
+  end
+  return out
+end
+
+def Window.open_folder(self, title: str = "Select Folder") -> str
+  return raw_win_open_folder(self.handle, title)
+end
+
+def Window.prompt(self, title: str = "Input", message: str = "", default: str = "", password: bool = false) -> str
+  return raw_win_prompt(self.handle, title, message, default, password)
+end
+
 def Window.pick_color(self, initial: str = "#0067C0") -> str
   return raw_win_pick_color(self.handle, initial)
 end
@@ -1162,6 +1312,16 @@ def Widget.clear_items(self) -> void
   raw_clear_items(self.win, self.id)
 end
 
+def Widget.set_items(self, items: [str], selected: int = -1) -> void
+  raw_clear_items(self.win, self.id)
+  for item in items
+    raw_add_item(self.win, self.id, item)
+  end
+  if selected >= 0 and selected < items.len()
+    raw_set_selected(self.win, self.id, selected, false)
+  end
+end
+
 def Widget.item_count(self) -> int
   return raw_item_count(self.win, self.id)
 end
@@ -1218,8 +1378,16 @@ def Widget.double_click(self) -> void
   raw_double_click(self.win, self.id)
 end
 
-def Widget.set_font(self, size: int = 0, bold: bool = false, italic: bool = false) -> void
-  raw_set_font(self.win, self.id, size, bold, italic)
+def Widget.set_font(self, size: int = 0, bold: bool = false, italic: bool = false, family: str = "", monospace: bool = false) -> void
+  let fam = family
+  if fam == "" and monospace
+    fam = "monospace"
+  end
+  if fam != ""
+    raw_set_font_ex(self.win, self.id, fam, size, bold, italic)
+  else
+    raw_set_font(self.win, self.id, size, bold, italic)
+  end
 end
 
 def Widget.set_color(self, color: str) -> void
@@ -1230,8 +1398,28 @@ def Widget.font_size(self) -> int
   return raw_font_size(self.win, self.id)
 end
 
+def Widget.font_family(self) -> str
+  return raw_font_family(self.win, self.id)
+end
+
 def Widget.color(self) -> str
   return raw_color(self.win, self.id)
+end
+
+def Widget.set_readonly(self, v: bool) -> void
+  raw_set_readonly(self.win, self.id, v)
+end
+
+def Widget.is_readonly(self) -> bool
+  return raw_is_readonly(self.win, self.id)
+end
+
+def Widget.set_password(self, v: bool) -> void
+  raw_set_password(self.win, self.id, v)
+end
+
+def Widget.is_password(self) -> bool
+  return raw_is_password(self.win, self.id)
 end
 
 def Widget.set_tooltip(self, text: str, fg: str = "", bg: str = "") -> void
@@ -1478,6 +1666,13 @@ end
 
 def DataGrid.remove_row(self, row: int) -> void
   raw_grid_remove_row(self.win, self.id, row)
+end
+
+def DataGrid.set_rows(self, rows: [[str]]) -> void
+  raw_clear_items(self.win, self.id)
+  for cells in rows
+    let _r = self.add_row(cells)
+  end
 end
 
 def DataGrid.row_count(self) -> int
@@ -1897,6 +2092,33 @@ end
 
 def HtmlView.set_stretch_h(self, v: bool) -> void
   raw_set_stretch_h(self.win, self.id, v)
+end
+
+def HtmlView.focus(self) -> void
+  raw_focus(self.win, self.id)
+end
+
+def HtmlView.set_tooltip(self, text: str, fg: str = "", bg: str = "") -> void
+  raw_set_tooltip(self.win, self.id, text)
+  if fg != "" or bg != ""
+    raw_set_tooltip_colors(self.win, self.id, fg, bg)
+  end
+end
+
+def HtmlView.set_tooltip_colors(self, fg: str = "", bg: str = "") -> void
+  raw_set_tooltip_colors(self.win, self.id, fg, bg)
+end
+
+def HtmlView.tooltip(self) -> str
+  return raw_get_tooltip(self.win, self.id)
+end
+
+def HtmlView.tooltip_fg(self) -> str
+  return raw_get_tooltip_fg(self.win, self.id)
+end
+
+def HtmlView.tooltip_bg(self) -> str
+  return raw_get_tooltip_bg(self.win, self.id)
 end
 
 def HtmlView.set_html(self, html: str) -> void

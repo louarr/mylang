@@ -804,6 +804,7 @@ void mylang_gui_window_free(void* wp) {
     }
 #endif
     mylang_free(gw->text);
+    mylang_free(gw->font_family);
     if (gw->canvas_state) {
       gui_canvas_free(gw->canvas_state);
       gw->canvas_state = NULL;

@@ -1075,17 +1075,20 @@ void mylang_gui_widget_set_stretch_h(void* wp, int32_t id, int32_t stretch_h) {
 #endif
 }
 
-void mylang_gui_widget_set_font(void* wp, int32_t id, int32_t size,
-                                int32_t bold, int32_t italic) {
+void mylang_gui_widget_set_font_ex(void* wp, int32_t id, const char* family,
+                                   int32_t size, int32_t bold, int32_t italic) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   GuiWidget* w = gui_find_widget(win, id);
   if (!w) return;
   w->font_size = size > 0 ? size : 0;
   w->font_bold = bold ? 1 : 0;
   w->font_italic = italic ? 1 : 0;
+  mylang_free(w->font_family);
+  w->font_family = (family && family[0]) ? gui_strdup(family) : NULL;
+  int has_fam = (w->font_family && w->font_family[0]) ? 1 : 0;
 #ifdef _WIN32
   if (w->hwnd) {
-    if (w->font_size == 0 && !w->font_bold && !w->font_italic) {
+    if (w->font_size == 0 && !w->font_bold && !w->font_italic && !has_fam) {
       if (w->custom_font) {
         DeleteObject(w->custom_font);
         w->custom_font = NULL;
@@ -1101,6 +1104,16 @@ void mylang_gui_widget_set_font(void* wp, int32_t id, int32_t size,
         lf.lfWeight = FW_NORMAL;
         wcsncpy(lf.lfFaceName, L"Segoe UI", LF_FACESIZE - 1);
       }
+      if (has_fam) {
+        const char* fsrc = w->font_family;
+        if (strcmp(fsrc, "monospace") == 0 || strcmp(fsrc, "Monospace") == 0) {
+          fsrc = "Consolas";
+        }
+        wchar_t* wfam = gui_utf8_to_wide(fsrc);
+        wcsncpy(lf.lfFaceName, wfam, LF_FACESIZE - 1);
+        lf.lfFaceName[LF_FACESIZE - 1] = L'\0';
+        mylang_free(wfam);
+      }
       if (w->font_size > 0) {
         lf.lfHeight = -MulDiv(w->font_size, (int)win->dpi, 72);
       }
@@ -1115,7 +1128,56 @@ void mylang_gui_widget_set_font(void* wp, int32_t id, int32_t size,
     }
     InvalidateRect(w->hwnd, NULL, TRUE);
   }
+#else
+  (void)has_fam;
 #endif
+}
+
+void mylang_gui_widget_set_font(void* wp, int32_t id, int32_t size,
+                                int32_t bold, int32_t italic) {
+  mylang_gui_widget_set_font_ex(wp, id, "", size, bold, italic);
+}
+
+char* mylang_gui_widget_font_family(void* wp, int32_t id) {
+  GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
+  return gui_strdup((w && w->font_family) ? w->font_family : "");
+}
+
+void mylang_gui_widget_set_readonly(void* wp, int32_t id, int32_t ro) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* w = gui_find_widget(win, id);
+  if (!w) return;
+  w->readonly = ro ? 1 : 0;
+#ifdef _WIN32
+  if (w->hwnd && (w->kind == GUI_W_INPUT || w->kind == GUI_W_TEXTAREA)) {
+    SendMessageW(w->hwnd, EM_SETREADONLY, (WPARAM)(w->readonly ? TRUE : FALSE),
+                 0);
+  }
+#endif
+}
+
+int32_t mylang_gui_widget_is_readonly(void* wp, int32_t id) {
+  GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
+  return w ? w->readonly : 0;
+}
+
+void mylang_gui_widget_set_password(void* wp, int32_t id, int32_t pw) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* w = gui_find_widget(win, id);
+  if (!w) return;
+  w->password = pw ? 1 : 0;
+#ifdef _WIN32
+  if (w->hwnd && w->kind == GUI_W_INPUT) {
+    SendMessageW(w->hwnd, EM_SETPASSWORDCHAR, (WPARAM)(w->password ? 0x25CF : 0),
+                 0);
+    InvalidateRect(w->hwnd, NULL, TRUE);
+  }
+#endif
+}
+
+int32_t mylang_gui_widget_is_password(void* wp, int32_t id) {
+  GuiWidget* w = gui_find_widget((MylangGuiWindow*)wp, id);
+  return w ? w->password : 0;
 }
 
 void mylang_gui_widget_set_color(void* wp, int32_t id, const char* color) {

@@ -558,6 +558,21 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.60.0
+
+- Upgraded **`lib.gui`** (`src/runtime/gui/`, `lib/gui.myl`):
+  - **Input & Typography Essentials**: Added `password: bool = false`, `readonly: bool = false`, `family: str = ""`, and `monospace: bool = false` options on `Window.input`, `Window.textarea`, `Window.label`, and `Widget.set_font(...)` (mapping `"monospace"` to `"Consolas"` on Win32 with DPI-rescaling preservation), plus `Widget.font_family()`, `set_readonly`/`is_readonly`, and `set_password`/`is_password`
+  - **Native Dialogs & Headless Safety**: Added `open_folder(title)` / `Window.open_folder`, multi-file `open_files(title, filter_desc, filter_pat) -> [str]` / `Window.open_files`, and native modal `prompt(title, message, default, password) -> str` / `Window.prompt`; added headless `if (win && !win->visible)` guards across `window_alert`, `window_confirm`, `window_open_file`, and `window_save_file`
+  - **Window State & Win11 Chrome**: Added `Window.center()`, `maximize()`, `minimize()`, `restore()`, `is_maximized()`, `is_minimized()`, `set_topmost(enabled)`, `is_topmost()`, `set_dark_mode(enabled)` (dynamic `dwmapi.dll` `DwmSetWindowAttribute` 20/19, zero new link flags), and `is_dark_mode()`
+  - **One-Shot Timers, Bulk Mutators & `HtmlView` Parity**: Added `Window.set_timeout(ms, cb)` / `clear_timeout(tid)`, `Widget.set_items(items, selected)`, `DataGrid.set_rows(rows)`, and `HtmlView` `focus()`, `set_tooltip`, `set_tooltip_colors`, `tooltip`, `tooltip_fg`, `tooltip_bg`
+  - **Compiler Cleanliness**: Fixed `-Wsign-compare` in `src/runtime/gui/gui_html.c` so `src/runtime/mylang_rt.c` builds with 0 warnings under `clang -Wall -Wextra -Werror`
+
+### 0.59.0
+
+- Upgraded **`lib.http`** (`src/runtime/mylang_http.c`, `lib/http.myl`):
+  - **Native HTTPS & Gzip**: Added dynamic `winhttp.dll` HTTPS client with automatic gzip/deflate decompression and zero new link flags
+  - **Redirects, Chunking & Binary Safety**: Added automatic 301/302/303/307/308 redirect following, $O(N)$ incremental chunked transfer decoding, multi-value response headers, reusable value-type `Request`, and binary-safe `body_len`, `save_body`, and `download`
+
 ### 0.58.0
 
 - Hardened & expanded **`lib.soup`** (`src/runtime/mylang_soup.c`, `lib/soup.myl`):

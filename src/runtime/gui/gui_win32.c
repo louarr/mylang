@@ -182,6 +182,10 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
     int32_t tid = (int32_t)wp;
     GuiTimer* tm = gui_find_timer(win, tid);
     if (tm && tm->active) {
+      if (tm->oneshot) {
+        tm->active = 0;
+        KillTimer(hwnd, (UINT_PTR)tid);
+      }
       gui_ev_push_ex(win, tid, GUI_EVK_TIMER);
     }
     return 0;
@@ -226,13 +230,24 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
       for (int32_t i = 0; i < win->w_len; ++i) {
         GuiWidget* gw = &win->widgets[i];
         if (!gw->hwnd) continue;
-        if (gw->font_size > 0 || gw->font_bold || gw->font_italic) {
+        int has_fam = (gw->font_family && gw->font_family[0]) ? 1 : 0;
+        if (gw->font_size > 0 || gw->font_bold || gw->font_italic || has_fam) {
           LOGFONTW lf;
           memset(&lf, 0, sizeof(lf));
           if (!win->font || GetObjectW(win->font, sizeof(lf), &lf) == 0) {
             lf.lfHeight = -MulDiv(9, (int)win->dpi, 72);
             lf.lfWeight = FW_NORMAL;
             wcsncpy(lf.lfFaceName, L"Segoe UI", LF_FACESIZE - 1);
+          }
+          if (has_fam) {
+            const char* fsrc = gw->font_family;
+            if (strcmp(fsrc, "monospace") == 0 || strcmp(fsrc, "Monospace") == 0) {
+              fsrc = "Consolas";
+            }
+            wchar_t* wfam = gui_utf8_to_wide(fsrc);
+            wcsncpy(lf.lfFaceName, wfam, LF_FACESIZE - 1);
+            lf.lfFaceName[LF_FACESIZE - 1] = L'\0';
+            mylang_free(wfam);
           }
           if (gw->font_size > 0) {
             lf.lfHeight = -MulDiv(gw->font_size, (int)win->dpi, 72);

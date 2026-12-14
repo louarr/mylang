@@ -83,6 +83,7 @@ typedef struct {
   int32_t id;
   int32_t interval_ms;
   int32_t active;
+  int32_t oneshot;
 } GuiTimer;
 
 typedef struct {
@@ -181,6 +182,9 @@ typedef struct {
   int32_t font_size;
   int32_t font_bold;
   int32_t font_italic;
+  char* font_family;
+  int32_t readonly;
+  int32_t password;
   int32_t has_text_color;
   uint32_t text_color_rgb;
   char* tooltip;
@@ -215,6 +219,9 @@ typedef struct {
   int32_t shown;
   int32_t closed;
   int32_t force_close;
+  int32_t dark_mode;
+  int32_t topmost;
+  int32_t win_state; /* 0 = normal, 1 = minimized, 2 = maximized */
   int32_t has_close_handler;
   int32_t has_resize_handler;
   int32_t has_drop_handler;

@@ -2933,8 +2933,9 @@ static void gui_html_render(MylangGuiWindow* win, GuiWidget* gw,
   (void)gw;
   int32_t view_w = gui_unscale(win, px_w);
   int32_t view_h = gui_unscale(win, px_h);
-  if (hs->dirty_layout || hs->layout_w != view_w || hs->layout_dpi != win->dpi) {
-    hs->layout_dpi = win->dpi;
+  if (hs->dirty_layout || hs->layout_w != view_w ||
+      hs->layout_dpi != (int32_t)win->dpi) {
+    hs->layout_dpi = (int32_t)win->dpi;
     gui_html_layout(hs, hdc, win, view_w);
     gui_html_update_scrollbar(win, gw, hs);
   }

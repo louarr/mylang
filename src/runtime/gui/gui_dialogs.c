@@ -3,8 +3,9 @@
 void mylang_gui_window_alert(void* wp, const char* title, const char* message) {
   if (!title) title = "mylang";
   if (!message) message = "";
-#ifdef _WIN32
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (win && !win->visible) return;
+#ifdef _WIN32
   HWND owner = (win && win->hwnd) ? win->hwnd : NULL;
   wchar_t* wt = gui_utf8_to_wide(title);
   wchar_t* wm = gui_utf8_to_wide(message);
@@ -12,7 +13,7 @@ void mylang_gui_window_alert(void* wp, const char* title, const char* message) {
   mylang_free(wt);
   mylang_free(wm);
 #else
-  (void)wp;
+  (void)win;
   fprintf(stderr, "[%s] %s\n", title, message);
 #endif
 }
@@ -25,8 +26,9 @@ int32_t mylang_gui_window_confirm(void* wp, const char* title,
                                   const char* message) {
   if (!title) title = "mylang";
   if (!message) message = "";
-#ifdef _WIN32
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (win && !win->visible) return 0;
+#ifdef _WIN32
   HWND owner = (win && win->hwnd) ? win->hwnd : NULL;
   wchar_t* wt = gui_utf8_to_wide(title);
   wchar_t* wm = gui_utf8_to_wide(message);
@@ -36,7 +38,7 @@ int32_t mylang_gui_window_confirm(void* wp, const char* title,
   mylang_free(wm);
   return res;
 #else
-  (void)wp;
+  (void)win;
   fprintf(stderr, "[confirm:%s] %s\n", title, message);
   return 0;
 #endif
@@ -89,12 +91,12 @@ static char* gui_file_dialog(HWND owner, int is_save, const char* title,
 char* mylang_gui_window_open_file(void* wp, const char* title,
                                   const char* filter_desc,
                                   const char* filter_pat) {
-#ifdef _WIN32
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (win && !win->visible) return gui_strdup("");
+#ifdef _WIN32
   HWND owner = (win && win->hwnd) ? win->hwnd : NULL;
   return gui_file_dialog(owner, 0, title, filter_desc, filter_pat);
 #else
-  (void)wp;
   (void)title;
   (void)filter_desc;
   (void)filter_pat;
@@ -105,17 +107,371 @@ char* mylang_gui_window_open_file(void* wp, const char* title,
 char* mylang_gui_window_save_file(void* wp, const char* title,
                                   const char* filter_desc,
                                   const char* filter_pat) {
-#ifdef _WIN32
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (win && !win->visible) return gui_strdup("");
+#ifdef _WIN32
   HWND owner = (win && win->hwnd) ? win->hwnd : NULL;
   return gui_file_dialog(owner, 1, title, filter_desc, filter_pat);
 #else
-  (void)wp;
   (void)title;
   (void)filter_desc;
   (void)filter_pat;
   return gui_strdup("");
 #endif
+}
+
+/* Multi-file picker + Folder picker + Modal Text Prompt */
+static char** g_gui_open_files = NULL;
+static int32_t g_gui_open_files_len = 0;
+
+static void gui_clear_open_files(void) {
+  for (int32_t i = 0; i < g_gui_open_files_len; ++i) {
+    mylang_free(g_gui_open_files[i]);
+  }
+  mylang_free(g_gui_open_files);
+  g_gui_open_files = NULL;
+  g_gui_open_files_len = 0;
+}
+
+static void gui_push_open_file(const char* path) {
+  char** nf = (char**)mylang_realloc(
+      g_gui_open_files, (size_t)(g_gui_open_files_len + 1) * sizeof(char*));
+  if (!nf) exit(1);
+  g_gui_open_files = nf;
+  g_gui_open_files[g_gui_open_files_len++] = gui_strdup(path ? path : "");
+}
+
+int32_t mylang_gui_window_open_files(void* wp, const char* title,
+                                     const char* filter_desc,
+                                     const char* filter_pat) {
+  gui_clear_open_files();
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (win && !win->visible) return 0;
+#ifdef _WIN32
+  HWND owner = (win && win->hwnd) ? win->hwnd : NULL;
+  const size_t kBufChars = 32768;
+  wchar_t* buf = (wchar_t*)mylang_calloc(kBufChars, sizeof(wchar_t));
+  if (!buf) exit(1);
+  wchar_t filt[512];
+  memset(filt, 0, sizeof(filt));
+  const char* fd = (filter_desc && filter_desc[0]) ? filter_desc : "All Files";
+  const char* fp = (filter_pat && filter_pat[0]) ? filter_pat : "*.*";
+  wchar_t* wfd = gui_utf8_to_wide(fd);
+  wchar_t* wfp = gui_utf8_to_wide(fp);
+  size_t n1 = wcslen(wfd);
+  size_t n2 = wcslen(wfp);
+  if (n1 + n2 + 3 < sizeof(filt) / sizeof(wchar_t)) {
+    memcpy(filt, wfd, n1 * sizeof(wchar_t));
+    filt[n1] = L'\0';
+    memcpy(filt + n1 + 1, wfp, n2 * sizeof(wchar_t));
+    filt[n1 + 1 + n2] = L'\0';
+    filt[n1 + 1 + n2 + 1] = L'\0';
+  }
+  mylang_free(wfd);
+  mylang_free(wfp);
+  wchar_t* wtitle = (title && title[0]) ? gui_utf8_to_wide(title) : NULL;
+  OPENFILENAMEW ofn;
+  memset(&ofn, 0, sizeof(ofn));
+  ofn.lStructSize = sizeof(ofn);
+  ofn.hwndOwner = owner;
+  ofn.lpstrFilter = filt;
+  ofn.lpstrFile = buf;
+  ofn.nMaxFile = (DWORD)kBufChars;
+  ofn.lpstrTitle = wtitle;
+  ofn.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_FILEMUSTEXIST |
+              OFN_ALLOWMULTISELECT;
+  if (GetOpenFileNameW(&ofn)) {
+    const wchar_t* p = buf;
+    size_t dlen = wcslen(p);
+    if (dlen > 0) {
+      const wchar_t* next = p + dlen + 1;
+      if (*next == L'\0') {
+        char* single = gui_wide_to_utf8(p);
+        gui_push_open_file(single);
+        mylang_free(single);
+      } else {
+        char* dir = gui_wide_to_utf8(p);
+        size_t dir_len = strlen(dir);
+        while (*next != L'\0') {
+          char* fname = gui_wide_to_utf8(next);
+          size_t flen = strlen(fname);
+          int has_sep = (dir_len > 0 && (dir[dir_len - 1] == '\\' ||
+                                         dir[dir_len - 1] == '/'));
+          char* full =
+              (char*)mylang_alloc(dir_len + (has_sep ? 0 : 1) + flen + 1);
+          if (!full) exit(1);
+          memcpy(full, dir, dir_len);
+          size_t pos = dir_len;
+          if (!has_sep) full[pos++] = '\\';
+          memcpy(full + pos, fname, flen);
+          full[pos + flen] = '\0';
+          gui_push_open_file(full);
+          mylang_free(full);
+          mylang_free(fname);
+          next += wcslen(next) + 1;
+        }
+        mylang_free(dir);
+      }
+    }
+  }
+  if (wtitle) mylang_free(wtitle);
+  mylang_free(buf);
+  return g_gui_open_files_len;
+#else
+  (void)title;
+  (void)filter_desc;
+  (void)filter_pat;
+  return 0;
+#endif
+}
+
+int32_t mylang_gui_open_files(const char* title, const char* filter_desc,
+                              const char* filter_pat) {
+  return mylang_gui_window_open_files(NULL, title, filter_desc, filter_pat);
+}
+
+char* mylang_gui_open_files_get(int32_t idx) {
+  if (idx < 0 || idx >= g_gui_open_files_len) return gui_strdup("");
+  return gui_strdup(g_gui_open_files[idx]);
+}
+
+char* mylang_gui_window_open_folder(void* wp, const char* title) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (win && !win->visible) return gui_strdup("");
+#ifdef _WIN32
+  typedef struct {
+    HWND hwndOwner;
+    void* pidlRoot;
+    wchar_t* pszDisplayName;
+    const wchar_t* lpszTitle;
+    UINT ulFlags;
+    void* lpfn;
+    LPARAM lParam;
+    int iImage;
+  } MylangBrowseInfoW;
+  typedef void*(WINAPI * PfnSHBrowseForFolderW)(MylangBrowseInfoW*);
+  typedef BOOL(WINAPI * PfnSHGetPathFromIDListW)(void*, wchar_t*);
+  typedef void(WINAPI * PfnCoTaskMemFree)(void*);
+  static int loaded = 0;
+  static PfnSHBrowseForFolderW pBrowse = NULL;
+  static PfnSHGetPathFromIDListW pGetPath = NULL;
+  static PfnCoTaskMemFree pCoFree = NULL;
+  if (!loaded) {
+    loaded = 1;
+    HMODULE sh = LoadLibraryA("shell32.dll");
+    HMODULE ole = LoadLibraryA("ole32.dll");
+    if (sh) {
+      FARPROC f1 = GetProcAddress(sh, "SHBrowseForFolderW");
+      FARPROC f2 = GetProcAddress(sh, "SHGetPathFromIDListW");
+      if (f1) memcpy(&pBrowse, &f1, sizeof(f1));
+      if (f2) memcpy(&pGetPath, &f2, sizeof(f2));
+    }
+    if (ole) {
+      FARPROC f3 = GetProcAddress(ole, "CoTaskMemFree");
+      if (f3) memcpy(&pCoFree, &f3, sizeof(f3));
+    }
+  }
+  if (!pBrowse || !pGetPath) return gui_strdup("");
+  HWND owner = (win && win->hwnd) ? win->hwnd : NULL;
+  wchar_t disp[MAX_PATH];
+  disp[0] = L'\0';
+  wchar_t* wtitle =
+      gui_utf8_to_wide((title && title[0]) ? title : "Select Folder");
+  MylangBrowseInfoW bi;
+  memset(&bi, 0, sizeof(bi));
+  bi.hwndOwner = owner;
+  bi.pszDisplayName = disp;
+  bi.lpszTitle = wtitle;
+  bi.ulFlags = 0x00000001u | 0x00000040u; /* BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE */
+  void* pidl = pBrowse(&bi);
+  mylang_free(wtitle);
+  if (!pidl) return gui_strdup("");
+  wchar_t path_w[4096];
+  path_w[0] = L'\0';
+  char* out = gui_strdup("");
+  if (pGetPath(pidl, path_w)) {
+    mylang_free(out);
+    out = gui_wide_to_utf8(path_w);
+  }
+  if (pCoFree) pCoFree(pidl);
+  return out;
+#else
+  (void)title;
+  return gui_strdup("");
+#endif
+}
+
+char* mylang_gui_open_folder(const char* title) {
+  return mylang_gui_window_open_folder(NULL, title);
+}
+
+#ifdef _WIN32
+typedef struct {
+  int done;
+  int accepted;
+  HWND edit_hwnd;
+  char* result;
+} GuiPromptState;
+
+static LRESULT CALLBACK mylang_gui_prompt_wndproc(HWND hwnd, UINT msg,
+                                                  WPARAM wp, LPARAM lp) {
+  GuiPromptState* st =
+      (GuiPromptState*)(intptr_t)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+  if (msg == WM_COMMAND && st) {
+    int id = LOWORD(wp);
+    if (id == IDOK) {
+      int len = GetWindowTextLengthW(st->edit_hwnd);
+      wchar_t* wbuf = (wchar_t*)mylang_alloc((size_t)(len + 1) * sizeof(wchar_t));
+      if (!wbuf) exit(1);
+      GetWindowTextW(st->edit_hwnd, wbuf, len + 1);
+      mylang_free(st->result);
+      st->result = gui_wide_to_utf8(wbuf);
+      mylang_free(wbuf);
+      st->accepted = 1;
+      st->done = 1;
+      return 0;
+    }
+    if (id == IDCANCEL) {
+      st->accepted = 0;
+      st->done = 1;
+      return 0;
+    }
+  }
+  if (msg == WM_CLOSE && st) {
+    st->accepted = 0;
+    st->done = 1;
+    return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wp, lp);
+}
+#endif
+
+char* mylang_gui_window_prompt(void* wp, const char* title, const char* message,
+                               const char* initial, int32_t password) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (win && !win->visible) return gui_strdup("");
+#ifdef _WIN32
+  static int prompt_cls_reg = 0;
+  HINSTANCE hinst = GetModuleHandleW(NULL);
+  if (!prompt_cls_reg) {
+    WNDCLASSW wc;
+    memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc = mylang_gui_prompt_wndproc;
+    wc.hInstance = hinst;
+    wc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
+    wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    wc.lpszClassName = L"MylangGuiPromptClass";
+    RegisterClassW(&wc);
+    prompt_cls_reg = 1;
+  }
+  HWND owner = (win && win->hwnd) ? win->hwnd : NULL;
+  UINT dpi = (win && win->dpi >= 48) ? win->dpi : gui_system_dpi();
+  int sc_w = MulDiv(360, (int)dpi, 96);
+  int sc_h = MulDiv(134, (int)dpi, 96);
+  DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_POPUP;
+  DWORD ex_style = WS_EX_DLGMODALFRAME;
+  RECT wr = {0, 0, sc_w, sc_h};
+  AdjustWindowRectEx(&wr, style, FALSE, ex_style);
+  int fw = wr.right - wr.left;
+  int fh = wr.bottom - wr.top;
+  int px = (GetSystemMetrics(SM_CXSCREEN) - fw) / 2;
+  int py = (GetSystemMetrics(SM_CYSCREEN) - fh) / 2;
+  if (owner) {
+    RECT orc;
+    if (GetWindowRect(owner, &orc)) {
+      px = orc.left + ((orc.right - orc.left) - fw) / 2;
+      py = orc.top + ((orc.bottom - orc.top) - fh) / 2;
+    }
+  }
+  wchar_t* wt = gui_utf8_to_wide((title && title[0]) ? title : "Input");
+  HWND dlg = CreateWindowExW(ex_style, L"MylangGuiPromptClass", wt, style, px,
+                             py, fw, fh, owner, NULL, hinst, NULL);
+  mylang_free(wt);
+  if (!dlg) return gui_strdup("");
+
+  int owned_font = 0;
+  HFONT hf = gui_create_font_for_dpi(dpi, &owned_font);
+  int pad = MulDiv(14, (int)dpi, 96);
+  wchar_t* wm = gui_utf8_to_wide(message ? message : "");
+  HWND hlbl = CreateWindowExW(0, L"STATIC", wm, WS_CHILD | WS_VISIBLE, pad, pad,
+                              sc_w - pad * 2, MulDiv(22, (int)dpi, 96), dlg,
+                              NULL, hinst, NULL);
+  mylang_free(wm);
+  wchar_t* wi = gui_utf8_to_wide(initial ? initial : "");
+  DWORD ed_style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL;
+  if (password) ed_style |= ES_PASSWORD;
+  HWND hedit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wi, ed_style, pad,
+                               pad + MulDiv(26, (int)dpi, 96), sc_w - pad * 2,
+                               MulDiv(26, (int)dpi, 96), dlg, NULL, hinst,
+                               NULL);
+  mylang_free(wi);
+  int bw = MulDiv(84, (int)dpi, 96);
+  int bh = MulDiv(28, (int)dpi, 96);
+  int by = sc_h - pad - bh;
+  HWND hok = CreateWindowExW(0, L"BUTTON", L"OK",
+                             WS_CHILD | WS_VISIBLE | WS_TABSTOP |
+                                 BS_DEFPUSHBUTTON,
+                             sc_w - pad - bw * 2 - MulDiv(8, (int)dpi, 96), by,
+                             bw, bh, dlg, (HMENU)(intptr_t)IDOK, hinst, NULL);
+  HWND hcan = CreateWindowExW(0, L"BUTTON", L"Cancel",
+                              WS_CHILD | WS_VISIBLE | WS_TABSTOP |
+                                  BS_PUSHBUTTON,
+                              sc_w - pad - bw, by, bw, bh, dlg,
+                              (HMENU)(intptr_t)IDCANCEL, hinst, NULL);
+  if (hf) {
+    SendMessageW(hlbl, WM_SETFONT, (WPARAM)hf, FALSE);
+    SendMessageW(hedit, WM_SETFONT, (WPARAM)hf, FALSE);
+    SendMessageW(hok, WM_SETFONT, (WPARAM)hf, FALSE);
+    SendMessageW(hcan, WM_SETFONT, (WPARAM)hf, FALSE);
+  }
+
+  GuiPromptState st;
+  memset(&st, 0, sizeof(st));
+  st.edit_hwnd = hedit;
+  st.result = gui_strdup("");
+  SetWindowLongPtrW(dlg, GWLP_USERDATA, (LONG_PTR)&st);
+
+  if (owner) EnableWindow(owner, FALSE);
+  ShowWindow(dlg, SW_SHOW);
+  SetFocus(hedit);
+  SendMessageW(hedit, EM_SETSEL, 0, -1);
+
+  MSG m;
+  while (!st.done && GetMessageW(&m, NULL, 0, 0) > 0) {
+    if (m.message == WM_KEYDOWN && m.wParam == VK_RETURN) {
+      SendMessageW(dlg, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+      continue;
+    }
+    if (m.message == WM_KEYDOWN && m.wParam == VK_ESCAPE) {
+      SendMessageW(dlg, WM_COMMAND, MAKEWPARAM(IDCANCEL, BN_CLICKED), 0);
+      continue;
+    }
+    if (!IsDialogMessageW(dlg, &m)) {
+      TranslateMessage(&m);
+      DispatchMessageW(&m);
+    }
+  }
+  if (owner) {
+    EnableWindow(owner, TRUE);
+    SetForegroundWindow(owner);
+  }
+  DestroyWindow(dlg);
+  if (hf && owned_font) DeleteObject(hf);
+  char* out = st.accepted ? st.result : gui_strdup("");
+  if (!st.accepted) mylang_free(st.result);
+  return out;
+#else
+  (void)title;
+  (void)message;
+  (void)initial;
+  (void)password;
+  return gui_strdup("");
+#endif
+}
+
+char* mylang_gui_prompt(const char* title, const char* message,
+                        const char* initial, int32_t password) {
+  return mylang_gui_window_prompt(NULL, title, message, initial, password);
 }
 
 char* mylang_gui_open_file(const char* title, const char* filter_desc,

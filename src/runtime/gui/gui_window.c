@@ -240,6 +240,127 @@ void mylang_gui_window_set_min_size(void* wp, int32_t min_w, int32_t min_h) {
   }
 }
 
+void mylang_gui_window_center(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+#ifdef _WIN32
+  if (win->hwnd) {
+    HMONITOR mon = MonitorFromWindow(win->hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.cbSize = sizeof(mi);
+    RECT wa = {0, 0, GetSystemMetrics(SM_CXSCREEN),
+               GetSystemMetrics(SM_CYSCREEN)};
+    if (mon && GetMonitorInfoW(mon, &mi)) wa = mi.rcWork;
+    RECT wr;
+    if (GetWindowRect(win->hwnd, &wr)) {
+      int w = wr.right - wr.left;
+      int h = wr.bottom - wr.top;
+      int x = wa.left + ((wa.right - wa.left) - w) / 2;
+      int y = wa.top + ((wa.bottom - wa.top) - h) / 2;
+      SetWindowPos(win->hwnd, NULL, x, y, 0, 0,
+                   SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+  }
+#endif
+}
+
+void mylang_gui_window_maximize(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+  win->win_state = 2;
+#ifdef _WIN32
+  if (win->hwnd) ShowWindow(win->hwnd, SW_MAXIMIZE);
+#endif
+}
+
+void mylang_gui_window_minimize(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+  win->win_state = 1;
+#ifdef _WIN32
+  if (win->hwnd) ShowWindow(win->hwnd, SW_MINIMIZE);
+#endif
+}
+
+void mylang_gui_window_restore(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+  win->win_state = 0;
+#ifdef _WIN32
+  if (win->hwnd) ShowWindow(win->hwnd, SW_RESTORE);
+#endif
+}
+
+int32_t mylang_gui_window_is_maximized(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return 0;
+#ifdef _WIN32
+  if (win->hwnd) return IsZoomed(win->hwnd) ? 1 : 0;
+#endif
+  return win->win_state == 2 ? 1 : 0;
+}
+
+int32_t mylang_gui_window_is_minimized(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return 0;
+#ifdef _WIN32
+  if (win->hwnd) return IsIconic(win->hwnd) ? 1 : 0;
+#endif
+  return win->win_state == 1 ? 1 : 0;
+}
+
+void mylang_gui_window_set_topmost(void* wp, int32_t enabled) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+  win->topmost = enabled ? 1 : 0;
+#ifdef _WIN32
+  if (win->hwnd) {
+    SetWindowPos(win->hwnd, win->topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0,
+                 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  }
+#endif
+}
+
+int32_t mylang_gui_window_is_topmost(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  return win ? win->topmost : 0;
+}
+
+void mylang_gui_window_set_dark_mode(void* wp, int32_t enabled) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+  win->dark_mode = enabled ? 1 : 0;
+#ifdef _WIN32
+  if (win->hwnd) {
+    typedef HRESULT(WINAPI * PfnDwmSetWindowAttribute)(HWND, DWORD, const void*,
+                                                       DWORD);
+    static int loaded = 0;
+    static PfnDwmSetWindowAttribute pfn = NULL;
+    if (!loaded) {
+      loaded = 1;
+      HMODULE mod = LoadLibraryA("dwmapi.dll");
+      if (mod) {
+        FARPROC fp = GetProcAddress(mod, "DwmSetWindowAttribute");
+        if (fp) memcpy(&pfn, &fp, sizeof(fp));
+      }
+    }
+    if (pfn) {
+      BOOL val = win->dark_mode ? TRUE : FALSE;
+      /* DWMWA_USE_IMMERSIVE_DARK_MODE = 20 (Win11/Win10 20H1+), fallback 19 */
+      if (pfn(win->hwnd, 20, &val, sizeof(val)) != S_OK) {
+        (void)pfn(win->hwnd, 19, &val, sizeof(val));
+      }
+    }
+  }
+#endif
+}
+
+int32_t mylang_gui_window_is_dark_mode(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  return win ? win->dark_mode : 0;
+}
+
 void mylang_gui_set_padding(void* wp, int32_t pad, int32_t gap) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   if (!win) return;
@@ -738,7 +859,7 @@ char* mylang_gui_get_status(void* wp) {
 }
 
 /* Timers */
-int32_t mylang_gui_set_interval(void* wp, int32_t ms) {
+static int32_t gui_add_timer_ex(void* wp, int32_t ms, int32_t oneshot) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   if (!win) return 0;
   if (ms < 1) ms = 1;
@@ -756,12 +877,21 @@ int32_t mylang_gui_set_interval(void* wp, int32_t ms) {
   tm->id = tid;
   tm->interval_ms = ms;
   tm->active = 1;
+  tm->oneshot = oneshot ? 1 : 0;
 #ifdef _WIN32
   if (win->hwnd) {
     SetTimer(win->hwnd, (UINT_PTR)tid, (UINT)ms, NULL);
   }
 #endif
   return tid;
+}
+
+int32_t mylang_gui_set_interval(void* wp, int32_t ms) {
+  return gui_add_timer_ex(wp, ms, 0);
+}
+
+int32_t mylang_gui_set_timeout(void* wp, int32_t ms) {
+  return gui_add_timer_ex(wp, ms, 1);
 }
 
 void mylang_gui_clear_interval(void* wp, int32_t tid) {
@@ -780,6 +910,12 @@ void mylang_gui_tick_timer(void* wp, int32_t tid) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   GuiTimer* tm = gui_find_timer(win, tid);
   if (!tm || !tm->active) return;
+  if (tm->oneshot) {
+    tm->active = 0;
+#ifdef _WIN32
+    if (win->hwnd) KillTimer(win->hwnd, (UINT_PTR)tid);
+#endif
+  }
   gui_ev_push_ex(win, tid, GUI_EVK_TIMER);
 }
 
