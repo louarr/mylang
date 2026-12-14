@@ -1,4 +1,7 @@
 import lib.gui
+import lib.fs
+import lib.os
+import lib.str
 
 def main() -> int
   let win = gui.window(title: "HTML Lite Test", width: 520, height: 380, visible: false)
@@ -22,8 +25,14 @@ def main() -> int
   let anc_ok = hv.scroll_to_id("card-sec")
   let anc_no = hv.scroll_to_id("no-such-id")
   let fm = hv.find("card")
+  let fm_cnt = hv.find_match_count()
   let fnxt = hv.find_next()
+  let fidx1 = hv.find_active_index()
+  let fprv = hv.find_prev()
+  let fidx0 = hv.find_active_index()
   hv.clear_find()
+  let doc_title = hv.title()
+  let ptxt = hv.plain_text()
 
   let sim_ok = hv.sim_link(0)
   win.run()
@@ -31,8 +40,27 @@ def main() -> int
 
   hv.sim_select(10, 10, 400, 45)
   let sel = hv.selected_text()
+  hv.select_all()
+  let sel_all = hv.selected_text()
+  hv.clear_selection()
+  let sel_clr = hv.selected_text()
 
+  # Zoom scales content height & preserves raw HTML
+  hv.set_zoom(150)
+  let z150 = hv.zoom()
+  let hz150 = hv.content_height()
+  hv.set_zoom(100)
+
+  # Scroll getters + scroll_to_x + scroll_to_bottom
   hv.scroll_to(40)
+  hv.scroll_to_x(25)
+  let sy1 = hv.scroll_y()
+  let sx1 = hv.scroll_x()
+  hv.scroll_to_bottom()
+  let sy_bot = hv.scroll_y()
+
+  # User theme CSS + append_html + set_file
+  hv.set_css("body { color: #E2E8F0; background-color: #1E293B; }")
   hv.set_html("<p>Short <a href=\"#home\">Home</a></p>")
   let b2 = hv.block_count()
   let t2 = hv.table_count()
@@ -40,6 +68,23 @@ def main() -> int
   let h2 = hv.content_height()
   let w2 = hv.content_width()
 
-  print(f"b1={b1 >= 6} t1={t1 == 1} l1={l1 == 1} c1={c1 == 11} h1={h1 > 120} w1={w1 > 460} anc={anc_ok and not anc_no} find={fm >= 2 and fnxt} sim={sim_ok} link={link1} sel={len(sel) > 0} b2={b2 == 1} t2={t2 == 0} c2={c2 == 0} h2={h2 < h1} w2={w2 <= 460}")
+  hv.append_html("<p>Appended line</p>")
+  let b_app = hv.block_count()
+  let p_app = hv.plain_text()
+
+  let tmp_p = f"{os.temp_dir()}/mylang_html_v75_test.html"
+  let _wf = fs.write_text(tmp_p, "<head><title>File &amp; Loaded</title></head><body><h1>From File</h1></body>")
+  let sf_ok = hv.set_file(tmp_p)
+  let sf_title = hv.title()
+  let _rf = fs.remove(tmp_p)
+
+  print(f"b1={b1 >= 6} t1={t1 == 1} l1={l1 == 1} c1={c1 == 11} h1={h1 > 120} w1={w1 > 460} anc={anc_ok and not anc_no} find={fm >= 2 and fnxt} sim={sim_ok} link={link1} sel={len(sel) > 0} b2={b2 == 1} t2={t2 == 0} c2={c2 == 1} h2={h2 < h1} w2={w2 <= 460}")
+  let v75_title = doc_title == "Ignored Title" and sf_ok and sf_title == "File & Loaded"
+  let v75_find = fm_cnt == fm and fidx1 == 1 and fprv and fidx0 == 0
+  let v75_sel = len(sel_all) >= len(sel) and len(sel_clr) == 0
+  let v75_zoom = z150 == 150 and hz150 > h1
+  let v75_scroll = sy1 == 40 and sx1 == 25 and sy_bot >= 0
+  let v75_text = str.contains(ptxt, "Nested Card") and b_app == 2 and str.contains(p_app, "Appended line")
+  print(f"v75_title={v75_title} v75_find={v75_find} v75_sel={v75_sel} v75_zoom={v75_zoom} v75_scroll={v75_scroll} v75_text={v75_text}")
   return 0
 end

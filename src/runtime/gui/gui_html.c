@@ -139,6 +139,10 @@ typedef struct {
 typedef struct {
   char* raw_html;
   char* last_link;
+  char* doc_title;
+  char* base_dir;
+  char* user_css;
+  int32_t zoom_pct;
   uint32_t default_bg_rgb;
   uint32_t bg_rgb;
   HtmlBlock* blocks;
@@ -763,6 +767,9 @@ void gui_html_free(void* p) {
   mylang_free(hs->blocks);
   mylang_free(hs->raw_html);
   mylang_free(hs->last_link);
+  mylang_free(hs->doc_title);
+  mylang_free(hs->base_dir);
+  mylang_free(hs->user_css);
   mylang_free(hs);
 }
 
@@ -1195,6 +1202,8 @@ static void html_css_apply(const HtmlStyleSheet* ss, HtmlStyle* st,
 
 static void html_parse_doc(GuiHtmlState* hs, const char* html) {
   html_free_blocks(hs);
+  mylang_free(hs->doc_title);
+  hs->doc_title = NULL;
   hs->bg_rgb = hs->default_bg_rgb;
   hs->dirty_layout = 1;
   if (!html || !html[0]) return;
@@ -1218,6 +1227,17 @@ static void html_parse_doc(GuiHtmlState* hs, const char* html) {
   list_ol[0] = 0;
   list_idx[0] = 0;
   box_open[0] = 0;
+
+  if (hs->user_css && hs->user_css[0]) {
+    html_css_parse_sheet(&sheet, hs->user_css, strlen(hs->user_css));
+    hs->css_rule_count = sheet.len;
+    html_css_apply(&sheet, &stack[0], "body", classes[0], ids[0], tags, classes,
+                   ids, 0);
+    if (stack[0].has_bg) {
+      hs->bg_rgb = stack[0].bg_rgb;
+      stack[0].has_bg = 0;
+    }
+  }
 
   HtmlBlock* cur_blk = NULL;
   HtmlBlock* cur_tbl = NULL;
@@ -1294,8 +1314,32 @@ static void html_parse_doc(GuiHtmlState* hs, const char* html) {
         continue;
       }
 
-      if (!is_close &&
-          (strcmp(tag, "script") == 0 || strcmp(tag, "title") == 0)) {
+      if (!is_close && strcmp(tag, "title") == 0) {
+        const char* t_start = gt + 1;
+        const char* q = t_start;
+        const char* t_end = NULL;
+        while (*q) {
+          if (*q == '<' && q[1] == '/' &&
+              html_stricmp_n(q + 2, "title", 5) == 0) {
+            t_end = q;
+            const char* cgt = strchr(q, '>');
+            p = cgt ? cgt + 1 : q + strlen(q);
+            break;
+          }
+          q++;
+        }
+        if (!t_end) {
+          t_end = q;
+          p = q;
+        }
+        if (!hs->doc_title) {
+          size_t tlen = (size_t)(t_end - t_start);
+          hs->doc_title = html_decode_text(t_start, tlen, 0);
+        }
+        continue;
+      }
+
+      if (!is_close && strcmp(tag, "script") == 0) {
         const char* q = gt + 1;
         while (*q) {
           if (*q == '<' && q[1] == '/' &&
@@ -1823,6 +1867,29 @@ static void html_parse_doc(GuiHtmlState* hs, const char* html) {
     html_style_free(&stack[d]);
   }
   html_css_free(&sheet);
+
+  if (hs->zoom_pct > 0 && hs->zoom_pct != 100) {
+    int32_t z = hs->zoom_pct;
+    for (int32_t i = 0; i < hs->block_len; i++) {
+      HtmlBlock* b = &hs->blocks[i];
+      int32_t bfs = (b->style.font_size * z + 50) / 100;
+      b->style.font_size = bfs < 8 ? 8 : bfs;
+      for (int32_t j = 0; j < b->span_len; j++) {
+        int32_t sfs = (b->spans[j].style.font_size * z + 50) / 100;
+        b->spans[j].style.font_size = sfs < 8 ? 8 : sfs;
+      }
+      for (int32_t r = 0; r < b->row_len; r++) {
+        HtmlTableRow* row = &b->rows[r];
+        for (int32_t c = 0; c < row->cell_len; c++) {
+          HtmlTableCell* cell = &row->cells[c];
+          for (int32_t j = 0; j < cell->span_len; j++) {
+            int32_t cfs = (cell->spans[j].style.font_size * z + 50) / 100;
+            cell->spans[j].style.font_size = cfs < 8 ? 8 : cfs;
+          }
+        }
+      }
+    }
+  }
 }
 
 typedef struct {
@@ -2396,7 +2463,23 @@ static void gui_html_layout(GuiHtmlState* hs, void* hdc, MylangGuiWindow* win,
 #ifdef _WIN32
       if (b->img_src && b->img_src[0] && gui_gdip_ensure() &&
           g_gdip.load_image && g_gdip.get_width && g_gdip.get_height) {
-        wchar_t* wpath = gui_utf8_to_wide(b->img_src);
+        const char* load_src = b->img_src;
+        char* resolved_img = NULL;
+        int is_abs = (load_src[0] == '/' || load_src[0] == '\\' ||
+                      (load_src[0] && load_src[1] == ':'));
+        if (!is_abs && hs->base_dir && hs->base_dir[0]) {
+          size_t bl = strlen(hs->base_dir);
+          size_t sl = strlen(load_src);
+          resolved_img = (char*)mylang_alloc(bl + sl + 2);
+          memcpy(resolved_img, hs->base_dir, bl);
+          if (bl > 0 && resolved_img[bl - 1] != '/' &&
+              resolved_img[bl - 1] != '\\') {
+            resolved_img[bl++] = '/';
+          }
+          memcpy(resolved_img + bl, load_src, sl + 1);
+          load_src = resolved_img;
+        }
+        wchar_t* wpath = gui_utf8_to_wide(load_src);
         if (wpath && g_gdip.load_image(wpath, &gp_img) == 0 && gp_img) {
           g_gdip.get_width(gp_img, &nat_w);
           g_gdip.get_height(gp_img, &nat_h);
@@ -2404,6 +2487,7 @@ static void gui_html_layout(GuiHtmlState* hs, void* hdc, MylangGuiWindow* win,
           gp_img = NULL;
         }
         mylang_free(wpath);
+        mylang_free(resolved_img);
       }
 #endif
       if (iw <= 0 && ih <= 0) {
@@ -3285,6 +3369,19 @@ static LRESULT CALLBACK mylang_gui_html_wndproc(HWND hwnd, UINT msg, WPARAM wp,
 
   if (msg == WM_MOUSEWHEEL && win && gw && hs) {
     int16_t delta = (int16_t)HIWORD(wp);
+    if (GetKeyState(VK_CONTROL) & 0x8000) {
+      int32_t cur_z = (hs->zoom_pct >= 50 && hs->zoom_pct <= 300) ? hs->zoom_pct : 100;
+      int32_t nz = cur_z + (delta > 0 ? 10 : -10);
+      if (nz < 50) nz = 50;
+      if (nz > 300) nz = 300;
+      if (nz != cur_z) {
+        hs->zoom_pct = nz;
+        html_parse_doc(hs, hs->raw_html);
+        hs->dirty_layout = 1;
+        InvalidateRect(hwnd, NULL, FALSE);
+      }
+      return 0;
+    }
     int32_t step = -(int32_t)delta * 42 / 120;
     RECT rc;
     GetClientRect(hwnd, &rc);
@@ -3328,6 +3425,27 @@ static LRESULT CALLBACK mylang_gui_html_wndproc(HWND hwnd, UINT msg, WPARAM wp,
   }
 
   if (msg == WM_KEYDOWN && win && gw && hs) {
+    if ((GetKeyState(VK_CONTROL) & 0x8000) &&
+        (wp == VK_OEM_PLUS || wp == VK_ADD || wp == VK_OEM_MINUS ||
+         wp == VK_SUBTRACT || wp == '0' || wp == VK_NUMPAD0)) {
+      int32_t cur_z = (hs->zoom_pct >= 50 && hs->zoom_pct <= 300) ? hs->zoom_pct : 100;
+      int32_t nz = cur_z;
+      if (wp == '0' || wp == VK_NUMPAD0)
+        nz = 100;
+      else if (wp == VK_OEM_PLUS || wp == VK_ADD)
+        nz = cur_z + 10;
+      else
+        nz = cur_z - 10;
+      if (nz < 50) nz = 50;
+      if (nz > 300) nz = 300;
+      if (nz != cur_z) {
+        hs->zoom_pct = nz;
+        html_parse_doc(hs, hs->raw_html);
+        hs->dirty_layout = 1;
+        InvalidateRect(hwnd, NULL, FALSE);
+      }
+      return 0;
+    }
     if (wp == 'A' && (GetKeyState(VK_CONTROL) & 0x8000)) {
       hs->sel_active = 1;
       hs->sel_x1 = 0;
@@ -3553,6 +3671,7 @@ int32_t mylang_gui_add_html(void* wp, const char* html, const char* bg,
   hs->default_bg_rgb = 0xFFFFFFu;
   if (bg && bg[0]) html_parse_color(bg, &hs->default_bg_rgb);
   hs->bg_rgb = hs->default_bg_rgb;
+  hs->zoom_pct = 100;
   hs->raw_html = gui_strdup(html ? html : "");
   hs->last_link = gui_strdup("");
   hs->dirty_layout = 1;
@@ -3639,6 +3758,8 @@ int32_t mylang_gui_html_stats(void* wp, int32_t id, int32_t which) {
   if (which == 2) return hs->doc_link_count;
   if (which == 3) return hs->link_len;
   if (which == 4) return hs->css_rule_count;
+  if (which == 5) return hs->find_match_count;
+  if (which == 6) return hs->find_active_idx;
   return 0;
 }
 
@@ -3774,6 +3895,239 @@ void mylang_gui_html_sim_select(void* wp, int32_t id, int32_t x1, int32_t y1,
   hs->sel_y1 = y1;
   hs->sel_x2 = x2;
   hs->sel_y2 = y2;
+#ifdef _WIN32
+  if (gw && gw->hwnd) InvalidateRect(gw->hwnd, NULL, FALSE);
+#endif
+}
+
+void mylang_gui_html_set_base_dir(void* wp, int32_t id, const char* dir) {
+  GuiHtmlState* hs = gui_html_state((MylangGuiWindow*)wp, id, NULL);
+  if (!hs) return;
+  mylang_free(hs->base_dir);
+  hs->base_dir = (dir && dir[0]) ? gui_strdup(dir) : NULL;
+}
+
+int32_t mylang_gui_html_set_file(void* wp, int32_t id, const char* path) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = NULL;
+  GuiHtmlState* hs = gui_html_state(win, id, &gw);
+  if (!hs || !path || !path[0]) return 0;
+  char* txt = mylang_fs_read_text(path);
+  if (!txt) return 0;
+  const char* last_sep = NULL;
+  for (const char* q = path; *q; q++) {
+    if (*q == '/' || *q == '\\') last_sep = q;
+  }
+  mylang_free(hs->base_dir);
+  if (last_sep && last_sep > path) {
+    size_t dlen = (size_t)(last_sep - path);
+    char* bd = (char*)mylang_alloc(dlen + 1);
+    memcpy(bd, path, dlen);
+    bd[dlen] = 0;
+    hs->base_dir = bd;
+  } else {
+    hs->base_dir = NULL;
+  }
+  mylang_gui_html_set(wp, id, txt);
+  return 1;
+}
+
+void mylang_gui_html_set_css(void* wp, int32_t id, const char* css) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = NULL;
+  GuiHtmlState* hs = gui_html_state(win, id, &gw);
+  if (!hs) return;
+  mylang_free(hs->user_css);
+  hs->user_css = (css && css[0]) ? gui_strdup(css) : NULL;
+  html_parse_doc(hs, hs->raw_html);
+  gui_html_layout(hs, NULL, NULL, gw->w > 0 ? gw->w : 420);
+#ifdef _WIN32
+  if (gw && gw->hwnd) {
+    hs->dirty_layout = 1;
+    gui_html_update_scrollbar(win, gw, hs);
+    InvalidateRect(gw->hwnd, NULL, FALSE);
+  }
+#endif
+}
+
+void mylang_gui_html_append(void* wp, int32_t id, const char* fragment) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = NULL;
+  GuiHtmlState* hs = gui_html_state(win, id, &gw);
+  if (!hs || !fragment || !fragment[0]) return;
+  size_t old_len = hs->raw_html ? strlen(hs->raw_html) : 0;
+  size_t add_len = strlen(fragment);
+  char* merged = (char*)mylang_alloc(old_len + add_len + 1);
+  if (old_len > 0) memcpy(merged, hs->raw_html, old_len);
+  memcpy(merged + old_len, fragment, add_len + 1);
+  mylang_free(hs->raw_html);
+  hs->raw_html = merged;
+  html_parse_doc(hs, hs->raw_html);
+  gui_html_layout(hs, NULL, NULL, gw->w > 0 ? gw->w : 420);
+#ifdef _WIN32
+  if (gw && gw->hwnd) {
+    hs->dirty_layout = 1;
+    gui_html_update_scrollbar(win, gw, hs);
+    InvalidateRect(gw->hwnd, NULL, FALSE);
+  }
+#endif
+}
+
+const char* mylang_gui_html_title(void* wp, int32_t id) {
+  GuiHtmlState* hs = gui_html_state((MylangGuiWindow*)wp, id, NULL);
+  return gui_strdup((hs && hs->doc_title) ? hs->doc_title : "");
+}
+
+const char* mylang_gui_html_hovered_link(void* wp, int32_t id) {
+  GuiHtmlState* hs = gui_html_state((MylangGuiWindow*)wp, id, NULL);
+  return gui_strdup((hs && hs->hovered_href) ? hs->hovered_href : "");
+}
+
+const char* mylang_gui_html_plain_text(void* wp, int32_t id) {
+  GuiHtmlState* hs = gui_html_state((MylangGuiWindow*)wp, id, NULL);
+  if (!hs || hs->text_len <= 0) return gui_strdup("");
+  size_t total = 1;
+  for (int32_t i = 0; i < hs->text_len; i++) {
+    if (hs->texts[i].text) total += strlen(hs->texts[i].text) + 2;
+  }
+  char* out = (char*)mylang_alloc(total);
+  size_t pos = 0;
+  int32_t prev_y = -100000;
+  for (int32_t i = 0; i < hs->text_len; i++) {
+    const char* t = hs->texts[i].text;
+    if (!t || !t[0]) continue;
+    if (pos > 0) {
+      int32_t dy = hs->texts[i].y - prev_y;
+      if (dy < 0) dy = -dy;
+      if (dy > 4) {
+        if (out[pos - 1] != '\n') out[pos++] = '\n';
+      } else if (out[pos - 1] != ' ' && out[pos - 1] != '\n' && t[0] != ' ') {
+        out[pos++] = ' ';
+      }
+    }
+    size_t tl = strlen(t);
+    memcpy(out + pos, t, tl);
+    pos += tl;
+    prev_y = hs->texts[i].y;
+  }
+  out[pos] = 0;
+  return out;
+}
+
+int32_t mylang_gui_html_scroll_y(void* wp, int32_t id) {
+  GuiHtmlState* hs = gui_html_state((MylangGuiWindow*)wp, id, NULL);
+  return hs ? hs->scroll_y : 0;
+}
+
+int32_t mylang_gui_html_scroll_x(void* wp, int32_t id) {
+  GuiHtmlState* hs = gui_html_state((MylangGuiWindow*)wp, id, NULL);
+  return hs ? hs->scroll_x : 0;
+}
+
+void mylang_gui_html_scroll_to_x(void* wp, int32_t id, int32_t x) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = NULL;
+  GuiHtmlState* hs = gui_html_state(win, id, &gw);
+  if (!hs) return;
+  if (x < 0) x = 0;
+  hs->scroll_x = x;
+#ifdef _WIN32
+  if (gw && gw->hwnd) {
+    gui_html_update_scrollbar(win, gw, hs);
+    InvalidateRect(gw->hwnd, NULL, FALSE);
+  }
+#endif
+}
+
+void mylang_gui_html_scroll_to_bottom(void* wp, int32_t id) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = NULL;
+  GuiHtmlState* hs = gui_html_state(win, id, &gw);
+  if (!hs) return;
+  int32_t view_h = (gw && gw->h > 0) ? gw->h : 300;
+  int32_t ny = hs->content_h - view_h;
+  if (ny < 0) ny = 0;
+  hs->scroll_y = ny;
+#ifdef _WIN32
+  if (gw && gw->hwnd) {
+    gui_html_update_scrollbar(win, gw, hs);
+    InvalidateRect(gw->hwnd, NULL, FALSE);
+  }
+#endif
+}
+
+int32_t mylang_gui_html_find_prev(void* wp, int32_t id) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = NULL;
+  GuiHtmlState* hs = gui_html_state(win, id, &gw);
+  if (!hs || !hs->find_query || hs->find_match_count <= 0) return 0;
+  hs->find_active_idx =
+      (hs->find_active_idx - 1 + hs->find_match_count) % hs->find_match_count;
+  int32_t seen = 0;
+  for (int32_t i = 0; i < hs->text_len; i++) {
+    if (html_strcasestr(hs->texts[i].text, hs->find_query)) {
+      if (seen == hs->find_active_idx) {
+        hs->scroll_y = hs->texts[i].y > 24 ? hs->texts[i].y - 24 : 0;
+        break;
+      }
+      seen++;
+    }
+  }
+#ifdef _WIN32
+  if (gw && gw->hwnd) {
+    gui_html_update_scrollbar(win, gw, hs);
+    InvalidateRect(gw->hwnd, NULL, FALSE);
+  }
+#endif
+  return 1;
+}
+
+void mylang_gui_html_set_zoom(void* wp, int32_t id, int32_t pct) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = NULL;
+  GuiHtmlState* hs = gui_html_state(win, id, &gw);
+  if (!hs) return;
+  if (pct < 50) pct = 50;
+  if (pct > 300) pct = 300;
+  hs->zoom_pct = pct;
+  html_parse_doc(hs, hs->raw_html);
+  gui_html_layout(hs, NULL, NULL, gw->w > 0 ? gw->w : 420);
+#ifdef _WIN32
+  if (gw && gw->hwnd) {
+    hs->dirty_layout = 1;
+    gui_html_update_scrollbar(win, gw, hs);
+    InvalidateRect(gw->hwnd, NULL, FALSE);
+  }
+#endif
+}
+
+int32_t mylang_gui_html_zoom(void* wp, int32_t id) {
+  GuiHtmlState* hs = gui_html_state((MylangGuiWindow*)wp, id, NULL);
+  if (!hs) return 100;
+  return (hs->zoom_pct >= 50 && hs->zoom_pct <= 300) ? hs->zoom_pct : 100;
+}
+
+void mylang_gui_html_select_all(void* wp, int32_t id) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = NULL;
+  GuiHtmlState* hs = gui_html_state(win, id, &gw);
+  if (!hs) return;
+  hs->sel_active = 1;
+  hs->sel_x1 = 0;
+  hs->sel_y1 = 0;
+  hs->sel_x2 = hs->content_w > 0 ? hs->content_w : 10000;
+  hs->sel_y2 = hs->content_h > 0 ? hs->content_h : 10000;
+#ifdef _WIN32
+  if (gw && gw->hwnd) InvalidateRect(gw->hwnd, NULL, FALSE);
+#endif
+}
+
+void mylang_gui_html_clear_selection(void* wp, int32_t id) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* gw = NULL;
+  GuiHtmlState* hs = gui_html_state(win, id, &gw);
+  if (!hs) return;
+  hs->sel_active = 0;
 #ifdef _WIN32
   if (gw && gw->hwnd) InvalidateRect(gw->hwnd, NULL, FALSE);
 #endif

@@ -236,7 +236,23 @@ extern def raw_html_sim_select as "mylang_gui_html_sim_select"(win: ptr, id: int
 extern def raw_html_scroll_to_id as "mylang_gui_html_scroll_to_id"(win: ptr, id: int, anchor_id: str) -> bool
 extern def raw_html_find as "mylang_gui_html_find"(win: ptr, id: int, query: str) -> int
 extern def raw_html_find_next as "mylang_gui_html_find_next"(win: ptr, id: int) -> bool
+extern def raw_html_find_prev as "mylang_gui_html_find_prev"(win: ptr, id: int) -> bool
 extern def raw_html_clear_find as "mylang_gui_html_clear_find"(win: ptr, id: int) -> void
+extern def raw_html_set_file as "mylang_gui_html_set_file"(win: ptr, id: int, path: str) -> bool
+extern def raw_html_set_base_dir as "mylang_gui_html_set_base_dir"(win: ptr, id: int, dir: str) -> void
+extern def raw_html_set_css as "mylang_gui_html_set_css"(win: ptr, id: int, css: str) -> void
+extern def raw_html_append as "mylang_gui_html_append"(win: ptr, id: int, fragment: str) -> void
+extern def raw_html_title as "mylang_gui_html_title"(win: ptr, id: int) -> str
+extern def raw_html_hovered_link as "mylang_gui_html_hovered_link"(win: ptr, id: int) -> str
+extern def raw_html_plain_text as "mylang_gui_html_plain_text"(win: ptr, id: int) -> str
+extern def raw_html_scroll_y as "mylang_gui_html_scroll_y"(win: ptr, id: int) -> int
+extern def raw_html_scroll_x as "mylang_gui_html_scroll_x"(win: ptr, id: int) -> int
+extern def raw_html_scroll_to_x as "mylang_gui_html_scroll_to_x"(win: ptr, id: int, x: int) -> void
+extern def raw_html_scroll_to_bottom as "mylang_gui_html_scroll_to_bottom"(win: ptr, id: int) -> void
+extern def raw_html_set_zoom as "mylang_gui_html_set_zoom"(win: ptr, id: int, pct: int) -> void
+extern def raw_html_zoom as "mylang_gui_html_zoom"(win: ptr, id: int) -> int
+extern def raw_html_select_all as "mylang_gui_html_select_all"(win: ptr, id: int) -> void
+extern def raw_html_clear_selection as "mylang_gui_html_clear_selection"(win: ptr, id: int) -> void
 
 struct FontChoice
   family: str
@@ -2185,6 +2201,78 @@ def HtmlView.find_next(self) -> bool
   return raw_html_find_next(self.win, self.id)
 end
 
+def HtmlView.find_prev(self) -> bool
+  return raw_html_find_prev(self.win, self.id)
+end
+
+def HtmlView.find_match_count(self) -> int
+  return raw_html_stats(self.win, self.id, 5)
+end
+
+def HtmlView.find_active_index(self) -> int
+  return raw_html_stats(self.win, self.id, 6)
+end
+
 def HtmlView.clear_find(self) -> void
   raw_html_clear_find(self.win, self.id)
+end
+
+def HtmlView.set_file(self, path: str) -> bool
+  return raw_html_set_file(self.win, self.id, path)
+end
+
+def HtmlView.set_base_dir(self, dir: str) -> void
+  raw_html_set_base_dir(self.win, self.id, dir)
+end
+
+def HtmlView.set_css(self, css: str) -> void
+  raw_html_set_css(self.win, self.id, css)
+end
+
+def HtmlView.append_html(self, fragment: str) -> void
+  raw_html_append(self.win, self.id, fragment)
+end
+
+def HtmlView.title(self) -> str
+  return raw_html_title(self.win, self.id)
+end
+
+def HtmlView.hovered_link(self) -> str
+  return raw_html_hovered_link(self.win, self.id)
+end
+
+def HtmlView.plain_text(self) -> str
+  return raw_html_plain_text(self.win, self.id)
+end
+
+def HtmlView.scroll_y(self) -> int
+  return raw_html_scroll_y(self.win, self.id)
+end
+
+def HtmlView.scroll_x(self) -> int
+  return raw_html_scroll_x(self.win, self.id)
+end
+
+def HtmlView.scroll_to_x(self, x: int) -> void
+  raw_html_scroll_to_x(self.win, self.id, x)
+end
+
+def HtmlView.scroll_to_bottom(self) -> void
+  raw_html_scroll_to_bottom(self.win, self.id)
+end
+
+def HtmlView.set_zoom(self, pct: int) -> void
+  raw_html_set_zoom(self.win, self.id, pct)
+end
+
+def HtmlView.zoom(self) -> int
+  return raw_html_zoom(self.win, self.id)
+end
+
+def HtmlView.select_all(self) -> void
+  raw_html_select_all(self.win, self.id)
+end
+
+def HtmlView.clear_selection(self) -> void
+  raw_html_clear_selection(self.win, self.id)
 end

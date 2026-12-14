@@ -94,7 +94,7 @@ def main() -> int
 
     # 7. v0.68.0 lib.sys upgrades: version_info, platform_triple, script_args, program_name, mem_stats, term_size, write_bytes, uptime_ms, ensure, atexit
     let vi = sys.version_info()
-    let vi_ok = vi.major == 0 and vi.minor == 74 and vi.patch == 0
+    let vi_ok = vi.major == 0 and vi.minor == 75 and vi.patch == 0
     let triple_ok = sys.platform_triple() == sys.arch() + "-" + sys.os()
     let sargs = sys.script_args()
     defer sargs.free()

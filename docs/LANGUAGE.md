@@ -566,6 +566,15 @@ Not implemented (document when added):
 
 ## 13. Changelog
 
+### 0.75.0
+
+- Upgraded **HTML Lite Control** (`HtmlView` in `src/runtime/gui/gui_html.c`, `lib/gui.myl`):
+  - **Local File Loading & Base Dir**: Added `hv.set_file(path) -> bool` (UTF-16 Win32 safe, auto-sets `base_dir` to the file's parent directory for relative `<img src="...">` resolution) and `hv.set_base_dir(dir)`.
+  - **Theme CSS & Streaming**: Added persistent user/theme stylesheet `hv.set_css(css)` (applied before document `<style>` / inline styles) and `hv.append_html(fragment)` (preserves scroll position).
+  - **Zoom & Interactive Shortcuts**: Added `hv.set_zoom(pct)` (`50..300`), `hv.zoom()`, plus `Ctrl+Wheel`, `Ctrl+Plus`/`Ctrl+Minus`, and `Ctrl+0` zoom shortcuts.
+  - **Complete Find, Scroll & Selection APIs**: Added `hv.find_prev()`, `hv.find_match_count()`, `hv.find_active_index()`, `hv.scroll_y()`, `hv.scroll_x()`, `hv.scroll_to_x(x)`, `hv.scroll_to_bottom()`, `hv.select_all()`, and `hv.clear_selection()`.
+  - **Metadata & Plain Text**: Captures `<title>...</title>` via `hv.title()`, exposes `hv.hovered_link()`, and adds `hv.plain_text()`.
+
 ### 0.74.0
 
 - Upgraded **Mylang FFI** (`src/parser.cpp`, `src/types.cpp`, `src/codegen.cpp`, `src/runtime/mylang_rt.c`, `lib/c_rt.myl`, `lib/ffi.myl`):
