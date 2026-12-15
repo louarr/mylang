@@ -1,0 +1,338 @@
+# Language Server Protocol (LSP) client for Mylang IDE (pure mylang).
+# Communicates with `mylangc lsp` over stdio JSON-RPC using lib.process + lib.json.
+
+import lib.json as json
+import lib.path as path
+import lib.process as process
+import lib.str as str
+
+struct LspDiag
+  line: int          # 0-based
+  start_col: int     # 0-based
+  end_col: int       # 0-based (exclusive)
+  severity: int      # 1=error, 2=warning, 3=info, 4=hint
+  message: str
+end
+
+struct LspDiagBatch
+  uri: str
+  path: str
+  diags: [LspDiag]
+end
+
+struct LspClient
+  running: bool
+  initialized: bool
+  child: process.Child
+  next_id: int
+  recv_buf: str
+  doc_versions: {str: int}
+end
+
+def empty_client() -> LspClient
+  let dv: {str: int} = {}
+  return LspClient(false, false, process.Child(int_to_ptr(0)), 1, "", dv)
+end
+
+def is_mylang_file(fpath: str) -> bool
+  if fpath.len() == 0
+    return false
+  end
+  return str.ends_with_ignore_case(fpath, ".myl")
+end
+
+def path_to_uri(fpath: str) -> str
+  if fpath.len() == 0
+    return ""
+  end
+  let norm = str.replace(fpath, "\\", "/")
+  let enc = str.replace(norm, "%", "%25")
+  enc = str.replace(enc, " ", "%20")
+  if str.starts_with(enc, "/")
+    return "file://" + enc
+  end
+  return "file:///" + enc
+end
+
+def uri_to_path(uri: str) -> str
+  let s = uri
+  if str.starts_with(s, "file:///")
+    s = s[7..s.len()]
+    # "/C:/foo" -> "C:/foo"
+    if s.len() >= 3 and int(s[0]) == 47 and int(s[2]) == 58
+      s = s[1..s.len()]
+    end
+  elif str.starts_with(s, "file://")
+    s = s[7..s.len()]
+  end
+  s = str.replace(s, "%3A", ":")
+  s = str.replace(s, "%3a", ":")
+  s = str.replace(s, "%20", " ")
+  s = str.replace(s, "%25", "%")
+  if path.sep() == "\\"
+    s = str.replace(s, "/", "\\")
+  end
+  return s
+end
+
+def frame_message(payload: str) -> str
+  return f"Content-Length: {payload.len()}\r\n\r\n{payload}"
+end
+
+def send_raw(mut c: LspClient, payload: str) -> bool
+  if not c.running or is_null(c.child.handle)
+    return false
+  end
+  let ok = c.child.write_stdin(frame_message(payload))
+  if not ok
+    c.running = false
+  end
+  return ok
+end
+
+def start(compiler_path: str, root_dir: str) -> LspClient
+  let c = empty_client()
+  if compiler_path.len() == 0
+    return c
+  end
+  let cmd = process.cmd(compiler_path).arg("lsp").no_window(true)
+  if root_dir.len() > 0
+    cmd = cmd.cwd(root_dir)
+  end
+  let res = cmd.spawn()
+  match res
+    case process.SpawnResult.Ok(ch):
+      c.running = true
+      c.child = ch
+      c.next_id = 1
+      let req = json.object()
+      json.set(req, "jsonrpc", json.str_val("2.0"))
+      json.set(req, "id", json.int_val(c.next_id))
+      c.next_id += 1
+      json.set(req, "method", json.str_val("initialize"))
+      let params = json.object()
+      json.set(params, "processId", json.null_val())
+      if root_dir.len() > 0
+        json.set(params, "rootUri", json.str_val(path_to_uri(root_dir)))
+      else
+        json.set(params, "rootUri", json.null_val())
+      end
+      json.set(params, "capabilities", json.object())
+      json.set(req, "params", params)
+      let payload = json.stringify(req)
+      json.free(req)
+      send_raw(c, payload)
+      return c
+    case process.SpawnResult.Err(_e):
+      return c
+  end
+end
+
+def stop(mut c: LspClient) -> void
+  if not c.running
+    return
+  end
+  let req = json.object()
+  json.set(req, "jsonrpc", json.str_val("2.0"))
+  json.set(req, "id", json.int_val(c.next_id))
+  c.next_id += 1
+  json.set(req, "method", json.str_val("shutdown"))
+  json.set(req, "params", json.null_val())
+  let p1 = json.stringify(req)
+  json.free(req)
+  send_raw(c, p1)
+
+  let ex = json.object()
+  json.set(ex, "jsonrpc", json.str_val("2.0"))
+  json.set(ex, "method", json.str_val("exit"))
+  json.set(ex, "params", json.null_val())
+  let p2 = json.stringify(ex)
+  json.free(ex)
+  send_raw(c, p2)
+
+  if not is_null(c.child.handle)
+    c.child.close_stdin()
+    let _w = c.child.wait_timeout(300)
+    if c.child.is_running()
+      let _k = c.child.kill()
+    end
+    c.child.free()
+    c.child = process.Child(int_to_ptr(0))
+  end
+  c.running = false
+  c.initialized = false
+  c.recv_buf = ""
+  c.doc_versions.clear()
+end
+
+def did_open(mut c: LspClient, file_path: str, text: str) -> void
+  if not c.running or not is_mylang_file(file_path)
+    return
+  end
+  let uri = path_to_uri(file_path)
+  c.doc_versions[uri] = 1
+  let notif = json.object()
+  json.set(notif, "jsonrpc", json.str_val("2.0"))
+  json.set(notif, "method", json.str_val("textDocument/didOpen"))
+  let td = json.object()
+  json.set(td, "uri", json.str_val(uri))
+  json.set(td, "languageId", json.str_val("mylang"))
+  json.set(td, "version", json.int_val(1))
+  json.set(td, "text", json.str_val(text))
+  let params = json.object()
+  json.set(params, "textDocument", td)
+  json.set(notif, "params", params)
+  let payload = json.stringify(notif)
+  json.free(notif)
+  send_raw(c, payload)
+end
+
+def did_change(mut c: LspClient, file_path: str, text: str) -> void
+  if not c.running or not is_mylang_file(file_path)
+    return
+  end
+  let uri = path_to_uri(file_path)
+  if not c.doc_versions.has(uri) or c.doc_versions[uri] <= 0
+    did_open(c, file_path, text)
+    return
+  end
+  let ver = c.doc_versions[uri] + 1
+  c.doc_versions[uri] = ver
+  let notif = json.object()
+  json.set(notif, "jsonrpc", json.str_val("2.0"))
+  json.set(notif, "method", json.str_val("textDocument/didChange"))
+  let td = json.object()
+  json.set(td, "uri", json.str_val(uri))
+  json.set(td, "version", json.int_val(ver))
+  let chg = json.object()
+  json.set(chg, "text", json.str_val(text))
+  let changes = json.array()
+  json.push(changes, chg)
+  let params = json.object()
+  json.set(params, "textDocument", td)
+  json.set(params, "contentChanges", changes)
+  json.set(notif, "params", params)
+  let payload = json.stringify(notif)
+  json.free(notif)
+  send_raw(c, payload)
+end
+
+def did_close(mut c: LspClient, file_path: str) -> void
+  if not c.running or not is_mylang_file(file_path)
+    return
+  end
+  let uri = path_to_uri(file_path)
+  if not c.doc_versions.has(uri) or c.doc_versions[uri] <= 0
+    return
+  end
+  c.doc_versions[uri] = 0
+  let notif = json.object()
+  json.set(notif, "jsonrpc", json.str_val("2.0"))
+  json.set(notif, "method", json.str_val("textDocument/didClose"))
+  let td = json.object()
+  json.set(td, "uri", json.str_val(uri))
+  let params = json.object()
+  json.set(params, "textDocument", td)
+  json.set(notif, "params", params)
+  let payload = json.stringify(notif)
+  json.free(notif)
+  send_raw(c, payload)
+end
+
+def parse_content_length(header_block: str) -> int
+  let lines = str.split(header_block, "\n")
+  let i = 0
+  while i < lines.len()
+    let ln = str.trim(lines[i])
+    if str.starts_with_ignore_case(ln, "Content-Length:")
+      let rest = str.trim(ln[15..ln.len()])
+      return str.parse_int_or(rest, -1)
+    end
+    i += 1
+  end
+  return -1
+end
+
+def poll(mut c: LspClient) -> [LspDiagBatch]
+  let batches: [LspDiagBatch] = []
+  if not c.running or is_null(c.child.handle)
+    return batches
+  end
+
+  let reads = 0
+  while reads < 16
+    let chunk = c.child.try_read_stdout()
+    if chunk.len() == 0
+      break
+    end
+    c.recv_buf = c.recv_buf + chunk
+    reads += 1
+  end
+
+  while true
+    let sep_idx = str.find(c.recv_buf, "\r\n\r\n")
+    let sep_len = 4
+    if sep_idx < 0
+      sep_idx = str.find(c.recv_buf, "\n\n")
+      sep_len = 2
+    end
+    if sep_idx < 0
+      break
+    end
+    let header_block = c.recv_buf[0..sep_idx]
+    let clen = parse_content_length(header_block)
+    let body_start = sep_idx + sep_len
+    if clen < 0
+      c.recv_buf = c.recv_buf[body_start..c.recv_buf.len()]
+      continue
+    end
+    if c.recv_buf.len() < body_start + clen
+      break
+    end
+    let body = c.recv_buf[body_start..body_start + clen]
+    c.recv_buf = c.recv_buf[body_start + clen..c.recv_buf.len()]
+
+    let doc = json.loads(body)
+    if doc.is_valid() and doc.is_object()
+      if doc.has("id") and doc.get_int("id", 0) == 1 and not c.initialized
+        c.initialized = true
+        let init_n = json.object()
+        json.set(init_n, "jsonrpc", json.str_val("2.0"))
+        json.set(init_n, "method", json.str_val("initialized"))
+        json.set(init_n, "params", json.object())
+        let ip = json.stringify(init_n)
+        json.free(init_n)
+        send_raw(c, ip)
+      elif doc.get_str("method", "") == "textDocument/publishDiagnostics"
+        let params = doc.get("params")
+        let uri = "" + params.get_str("uri", "")
+        let arr = params.get("diagnostics")
+        let diags: [LspDiag] = []
+        if arr.is_array()
+          let n = arr.len()
+          let i = 0
+          while i < n
+            let d = arr.at(i)
+            let rng = d.get("range")
+            let st = rng.get("start")
+            let en = rng.get("end")
+            let ln = st.get_int("line", 0)
+            let sc = st.get_int("character", 0)
+            let ec = en.get_int("character", sc + 1)
+            let sev = d.get_int("severity", 1)
+            let msg = "" + d.get_str("message", "")
+            diags.push(LspDiag(ln, sc, ec, sev, msg))
+            i += 1
+          end
+        end
+        batches.push(LspDiagBatch(uri, uri_to_path(uri), diags))
+      end
+      doc.free()
+    end
+  end
+
+  if not c.child.is_running() and c.recv_buf.len() == 0
+    c.running = false
+  end
+  return batches
+end

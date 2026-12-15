@@ -42,9 +42,11 @@ class Error : public std::runtime_error {
  public:
   Error(int line, int col, const std::string& msg)
       : std::runtime_error(format(line, col, msg)), line_(line), col_(col),
-        message_(msg) {}
+        message_(msg), file_(g_file) {}
   [[nodiscard]] int line() const { return line_; }
   [[nodiscard]] int col() const { return col_; }
+  [[nodiscard]] const std::string& message() const { return message_; }
+  [[nodiscard]] const std::filesystem::path& file() const { return file_; }
 
   static std::string format(int line, int col, const std::string& msg) {
     std::string out;
@@ -68,6 +70,7 @@ class Error : public std::runtime_error {
   int line_;
   int col_;
   std::string message_;
+  std::filesystem::path file_;
 };
 
 [[noreturn]] inline void fail(int line, int col, const std::string& msg) {

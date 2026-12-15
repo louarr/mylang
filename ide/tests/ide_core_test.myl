@@ -5,17 +5,22 @@ import "../src/config.myl" as cfgmod
 import "../src/debugger.myl" as dbg
 import "../src/dock.myl" as dock
 import "../src/formatter.myl" as fmt
+import "../src/lsp.myl" as lsp
 import "../src/runner.myl" as runner
 import "../src/symbols.myl" as sym
 import "../src/tabs.myl" as tabs
 import "../src/templates.myl" as tmpl
+import "../src/version.myl" as ver
 import "../src/workspace.myl" as ws
 import lib.fs as fs
 import lib.os as os
 import lib.path as path
 
 def main() -> int
-  # 1. Config defaults & theme resolution
+  # 1. Config defaults, version & theme resolution
+  assert(ver.IDE_VERSION.len() > 0)
+  assert(ver.window_title() == f"{ver.IDE_NAME} v{ver.IDE_VERSION}")
+  assert(ver.window_title("mylang") == f"{ver.IDE_NAME} v{ver.IDE_VERSION} - mylang")
   let c = cfgmod.default_config()
   assert(c.theme_name == "Dark Slate")
   assert(c.font_family == "Consolas")
@@ -232,6 +237,60 @@ def main() -> int
   # 10. Workspace folder listing with forward-slash nested paths on Windows
   let sub_entries = ws.list_entries("ide/src")
   assert(sub_entries.len() > 0)
+
+  # 11. LSP URI helpers, framing & live mylangc lsp round-trip
+  let u1 = lsp.path_to_uri("C:\\Users\\dev\\my app\\main.myl")
+  assert(u1 == "file:///C:/Users/dev/my%20app/main.myl")
+  let p1 = lsp.uri_to_path(u1)
+  assert(p1 == "C:\\Users\\dev\\my app\\main.myl" or p1 == "C:/Users/dev/my app/main.myl")
+  assert(lsp.frame_message("{}") == "Content-Length: 2\r\n\r\n{}")
+  assert(lsp.is_mylang_file("foo.myl"))
+  assert(not lsp.is_mylang_file("foo.txt"))
+
+  let comp = runner.find_compiler("", os.cwd())
+  if comp.len() > 0
+    let lc = lsp.start(comp, os.cwd())
+    assert(lc.running)
+    let test_file = path.join(os.cwd(), "ide/src/version.myl")
+    lsp.did_open(lc, test_file, "def bad_fn() -> int\n  return nope_var\nend\n")
+    let got_err = false
+    let tries = 0
+    while tries < 40 and not got_err
+      let bs = lsp.poll(lc)
+      for b in bs
+        if b.diags.len() > 0
+          got_err = true
+          assert(b.diags[0].line == 1)
+          assert(b.diags[0].severity == 1)
+          assert(str.contains(b.diags[0].message, "nope_var"))
+        end
+      end
+      if not got_err
+        os.sleep_ms(25)
+      end
+      tries += 1
+    end
+    assert(got_err)
+
+    lsp.did_change(lc, test_file, "def good_fn() -> int\n  return 1\nend\n")
+    let got_clear = false
+    tries = 0
+    while tries < 40 and not got_clear
+      let bs = lsp.poll(lc)
+      for b in bs
+        if b.diags.len() == 0
+          got_clear = true
+        end
+      end
+      if not got_clear
+        os.sleep_ms(25)
+      end
+      tries += 1
+    end
+    assert(got_clear)
+    lsp.stop(lc)
+    assert(not lc.running)
+  end
 
   print("ide_core_test: ok")
   return 0

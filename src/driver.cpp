@@ -5,7 +5,9 @@
 #include "monomorph.hpp"
 #include "parser.hpp"
 #include "types.hpp"
+#include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -14,6 +16,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #ifdef _WIN32
@@ -42,7 +45,39 @@ static fs::path runtime_c_file() {
   diag::fail(0, 0, "mylang runtime source not found; rebuild mylangc with CMake");
 }
 
+static std::unordered_map<std::string, std::string> g_source_overlays;
+
+static std::string overlay_key(const fs::path& p) {
+  std::error_code ec;
+  fs::path canon = fs::weakly_canonical(p, ec);
+  std::string s = (ec ? p : canon).lexically_normal().string();
+#ifdef _WIN32
+  std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) {
+    return static_cast<char>(std::tolower(c));
+  });
+#endif
+  return s;
+}
+
+static bool has_source_overlay(const fs::path& p) {
+  return g_source_overlays.find(overlay_key(p)) != g_source_overlays.end();
+}
+
+void set_source_overlay(const fs::path& path, const std::string& text) {
+  g_source_overlays[overlay_key(path)] = text;
+}
+
+void clear_source_overlay(const fs::path& path) {
+  g_source_overlays.erase(overlay_key(path));
+}
+
+void clear_all_source_overlays() {
+  g_source_overlays.clear();
+}
+
 static std::string read_file(const fs::path& p) {
+  auto it = g_source_overlays.find(overlay_key(p));
+  if (it != g_source_overlays.end()) return it->second;
   std::ifstream in(p, std::ios::binary);
   if (!in) diag::fail(0, 0, "cannot open " + p.string());
   std::ostringstream ss;
@@ -183,7 +218,7 @@ static fs::path resolve_import(const fs::path& base_dir,
   if (p.extension() != ".myl") p = fs::path(rel + ".myl");
   if (p.is_relative()) p = base_dir / p;
   p = fs::weakly_canonical(p);
-  if (fs::exists(p)) return p;
+  if (has_source_overlay(p) || fs::exists(p)) return p;
 
   if (!imp.path_literal) {
     std::string sub;
@@ -624,6 +659,12 @@ void check_program(const fs::path& entry) {
   Program p = load_program(entry);
   monomorphize(p);
   (void)typecheck(p);
+}
+
+void check_program_lsp(const fs::path& entry) {
+  Program p = load_program(entry);
+  monomorphize(p);
+  (void)typecheck(p, false);
 }
 
 std::string compile_to_llir_file(const fs::path& entry) {

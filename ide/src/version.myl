@@ -1,0 +1,12 @@
+# Mylang IDE version metadata (SemVer).
+# Bump IDE_VERSION here for new IDE builds/releases.
+
+const IDE_NAME = "Mylang IDE"
+const IDE_VERSION = "0.1.0"
+
+def window_title(folder_name: str = "") -> str
+  if folder_name.len() > 0
+    return f"{IDE_NAME} v{IDE_VERSION} - {folder_name}"
+  end
+  return f"{IDE_NAME} v{IDE_VERSION}"
+end

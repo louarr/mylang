@@ -2291,7 +2291,7 @@ std::string type_str(const TypePtr& t) {
   return "?";
 }
 
-TypedProgram typecheck(Program& program) {
+TypedProgram typecheck(Program& program, bool require_main) {
   Infer infer;
   TypedProgram out;
   std::unordered_map<std::string, TypePtr> globals;
@@ -2622,13 +2622,15 @@ TypedProgram typecheck(Program& program) {
     out.enum_types[ed.name] = et;
   }
 
-  if (!globals.count("main"))
+  if (globals.count("main")) {
+    auto main_t = infer.resolve(globals["main"]);
+    if (main_t->kind != TypeKind::Func || main_t->ret->kind != TypeKind::Int)
+      type_error(0, "main must return int");
+    if (!main_t->params.empty())
+      type_error(0, "main must take no parameters");
+  } else if (require_main) {
     type_error(0, "program must define def main()");
-  auto main_t = infer.resolve(globals["main"]);
-  if (main_t->kind != TypeKind::Func || main_t->ret->kind != TypeKind::Int)
-    type_error(0, "main must return int");
-  if (!main_t->params.empty())
-    type_error(0, "main must take no parameters");
+  }
 
   for (auto& [lam_ptr, info] : infer.lambdas) {
     for (auto& p : info.type->params) {

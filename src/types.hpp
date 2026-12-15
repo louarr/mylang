@@ -92,4 +92,4 @@ struct TypedProgram {
 };
 
 std::string type_str(const TypePtr& t);
-TypedProgram typecheck(Program& program);
+TypedProgram typecheck(Program& program, bool require_main = true);

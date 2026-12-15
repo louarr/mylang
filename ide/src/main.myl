@@ -16,10 +16,12 @@ import "config.myl" as cfgmod
 import "debugger.myl" as dbg
 import "dock.myl" as dock
 import "formatter.myl" as fmt
+import "lsp.myl" as lsp
 import "runner.myl" as runner
 import "symbols.myl" as sym
 import "tabs.myl" as tabs
 import "templates.myl" as tmpl
+import "version.myl" as ver
 import "workspace.myl" as ws
 
 struct EditorMetrics
@@ -404,7 +406,7 @@ def main() -> int
   ))
 
   let win = gui.window(
-    title: "Mylang IDE",
+    title: ver.window_title(),
     width: 1220,
     height: 780,
     resizable: true,
@@ -525,6 +527,29 @@ def main() -> int
   let dbg_bar_hover = -1
   let dbg_bar_dragging = false
   let dbg_bar_drag_off = 0
+
+  let lsp_client = lsp.empty_client()
+  let lsp_timer_id = 0
+  let lsp_dirty = false
+  let lsp_dirty_ticks = 0
+  let lsp_active_diags: [lsp.LspDiag] = []
+
+  let lsp_doc_path = fn() -> str
+    if current_path.len() > 0
+      if path.is_abs(current_path)
+        return current_path
+      end
+      if project_root.len() > 0
+        return path.join(project_root, current_path)
+      end
+      return path.join(os.cwd(), current_path)
+    end
+    let base = project_root
+    if base.len() == 0
+      base = os.cwd()
+    end
+    return path.join(base, f"__untitled_{active_tab}.myl")
+  end
 
   toolbar.set_font("Segoe UI", 12, bold: false)
   find_next_bar.set_font("Segoe UI", 12, bold: false)
@@ -1101,6 +1126,13 @@ def main() -> int
     scroll_x = t.scroll_x
     diag_line = t.diag_line
     breakpoints = t.breakpoints
+    lsp_active_diags = []
+    lsp_dirty = false
+    lsp_dirty_ticks = 0
+    let ldp = lsp_doc_path()
+    if lsp_client.running and lsp.is_mylang_file(ldp)
+      lsp.did_change(lsp_client, ldp, gb.to_str())
+    end
     refresh_symbols()
   end
 
@@ -1461,6 +1493,70 @@ def main() -> int
         end
       end
 
+      # Inline wavy squiggles for live LSP diagnostics on this line
+      if lsp_active_diags.len() > 0
+        let di = 0
+        while di < lsp_active_diags.len()
+          let ld = lsp_active_diags[di]
+          if ld.line == li
+            let sc = ld.start_col
+            if sc < 0
+              sc = 0
+            elif sc > line_len
+              sc = line_len
+            end
+            let ec = ld.end_col
+            if ec < sc
+              ec = sc
+            elif ec > line_len
+              ec = line_len
+            end
+            let qvc0 = syn.visual_col(line_str, sc, cfg.tab_width)
+            let qvc1 = syn.visual_col(line_str, ec, cfg.tab_width)
+            let qx0 = m.code_x + ((qvc0 - scroll_x) * m.cw)
+            let qx1 = m.code_x + ((qvc1 - scroll_x) * m.cw)
+            if qx1 < qx0 + m.cw
+              qx1 = qx0 + m.cw
+            end
+            if qx0 < m.gutter_w
+              qx0 = m.gutter_w
+            end
+            if qx1 > content_right
+              qx1 = content_right
+            end
+            if qx1 > qx0
+              let sq_col = "#F87171"
+              if ld.severity == 2
+                sq_col = "#FBBF24"
+                if is_light_ed
+                  sq_col = "#D97706"
+                end
+              elif is_light_ed
+                sq_col = "#DC2626"
+              end
+              let qy = y + m.lh - 2
+              let wx = qx0
+              let up = 0
+              while wx < qx1
+                let nx = wx + 3
+                if nx > qx1
+                  nx = qx1
+                end
+                if up == 0
+                  ed.frame_draw_line(wx, qy, nx, qy - 2, sq_col, 1)
+                  up = 1
+                else
+                  ed.frame_draw_line(wx, qy - 2, nx, qy, sq_col, 1)
+                  up = 0
+                end
+                wx = nx
+              end
+            end
+          end
+          di += 1
+        end
+      end
+
       ed.frame_clear_clip()
       li += 1
     end
@@ -1729,6 +1825,10 @@ def main() -> int
     sel_anchor = -1
     modified = true
     diag_line = -1
+    if lsp.is_mylang_file(lsp_doc_path())
+      lsp_dirty = true
+      lsp_dirty_ticks = 0
+    end
   end
 
   let deindent_selection_or_line = fn()
@@ -1884,6 +1984,10 @@ def main() -> int
       modified = false
       ide_cfg.recent_files = cfgmod.push_recent(ide_cfg.recent_files, path_out, 10)
       rebuild_recent_menus()
+      let ldp = lsp_doc_path()
+      if lsp_client.running and lsp.is_mylang_file(ldp)
+        lsp.did_change(lsp_client, ldp, gb.to_str())
+      end
       refresh_symbols()
       persist_settings()
       ed.focus()
@@ -1982,6 +2086,10 @@ def main() -> int
         return false
       end
     end
+    let closed_path = open_tabs[idx].path
+    if lsp_client.running and lsp.is_mylang_file(closed_path)
+      lsp.did_close(lsp_client, closed_path)
+    end
     open_tabs = tabs.remove_tab(open_tabs, idx)
     if open_tabs.len() == 0
       open_tabs.push(tabs.make_untitled_tab(next_untitled, "", false))
@@ -2046,7 +2154,18 @@ def main() -> int
     ide_cfg.recent_folders = cfgmod.push_recent(ide_cfg.recent_folders, root_dir, 10)
     rebuild_recent_menus()
     compiler_path = runner.find_compiler(ide_cfg.compiler_path, project_root)
-    win.set_title(f"Mylang IDE - {path.basename(root_dir)}")
+    lsp.stop(lsp_client)
+    lsp_active_diags = []
+    lsp_dirty = false
+    lsp_dirty_ticks = 0
+    if compiler_path.len() > 0
+      lsp_client = lsp.start(compiler_path, project_root)
+      let ldp = lsp_doc_path()
+      if lsp_client.running and lsp.is_mylang_file(ldp)
+        lsp.did_change(lsp_client, ldp, gb.to_str())
+      end
+    end
+    win.set_title(ver.window_title(path.basename(root_dir)))
 
     let entries = ws.list_entries(root_dir)
     let i = 0
@@ -3273,6 +3392,10 @@ def main() -> int
           cur_pos = undo.undo(gb)
           sel_anchor = -1
           modified = true
+          if lsp.is_mylang_file(lsp_doc_path())
+            lsp_dirty = true
+            lsp_dirty_ticks = 0
+          end
           ensure_cursor_visible()
           refresh_symbols()
           render()
@@ -3283,6 +3406,10 @@ def main() -> int
           cur_pos = undo.redo(gb)
           sel_anchor = -1
           modified = true
+          if lsp.is_mylang_file(lsp_doc_path())
+            lsp_dirty = true
+            lsp_dirty_ticks = 0
+          end
           ensure_cursor_visible()
           refresh_symbols()
           render()
@@ -3979,6 +4106,11 @@ def main() -> int
 
   win.on_close(fn() -> bool
     stop_debugging(true)
+    if lsp_timer_id > 0
+      win.clear_interval(lsp_timer_id)
+      lsp_timer_id = 0
+    end
+    lsp.stop(lsp_client)
     save_active_to_tab()
     let i = 0
     while i < open_tabs.len()
@@ -4012,6 +4144,53 @@ def main() -> int
 
   apply_ide_theme()
   apply_dock_layout()
+  lsp_timer_id = win.set_interval(50, fn()
+    if not lsp_client.running
+      return
+    end
+    let ldp = lsp_doc_path()
+    if lsp_dirty
+      lsp_dirty_ticks += 1
+      if lsp_dirty_ticks >= 6
+        lsp_dirty = false
+        lsp_dirty_ticks = 0
+        if lsp.is_mylang_file(ldp)
+          lsp.did_change(lsp_client, ldp, gb.to_str())
+        end
+      end
+    end
+    let batches = lsp.poll(lsp_client)
+    if batches.len() > 0
+      let cur_uri_low = str.to_lower(lsp.path_to_uri(ldp))
+      let bi = 0
+      while bi < batches.len()
+        let b = batches[bi]
+        if cur_uri_low.len() > 0 and str.to_lower(b.uri) == cur_uri_low
+          lsp_active_diags = b.diags
+          let probs: [runner.Diagnostic] = []
+          let di = 0
+          while di < b.diags.len()
+            let ld = b.diags[di]
+            let disp_file = current_path
+            if disp_file.len() == 0
+              disp_file = open_tabs[active_tab].title
+            end
+            probs.push(runner.Diagnostic(true, disp_file, ld.line + 1, ld.start_col + 1, ld.message, ld.message))
+            di += 1
+          end
+          current_problems = probs
+          refresh_problems()
+          if b.diags.len() > 0
+            diag_line = b.diags[0].line
+          else
+            diag_line = -1
+          end
+          render()
+        end
+        bi += 1
+      end
+    end
+  end)
   ed.focus()
   render()
   win.run()

@@ -1,5 +1,6 @@
 #include "driver.hpp"
 #include "diag.hpp"
+#include "lsp.hpp"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -14,7 +15,8 @@ static void usage() {
       << "  mylangc build <input.myl> -o <out.exe> [--emit-ir <out.ll>] [--gui] [--debug]\n"
       << "  mylangc ir <input.myl> [-o <out.ll>]\n"
       << "  mylangc run <input.myl> [-- args...]\n"
-      << "  mylangc check <input.myl>\n";
+      << "  mylangc check <input.myl>\n"
+      << "  mylangc lsp\n";
 }
 
 int main(int argc, char** argv) {
@@ -32,6 +34,9 @@ int main(int argc, char** argv) {
       return args[i];
     };
 
+    if (args[0] == "lsp") {
+      return run_lsp_server();
+    }
     if (args[0] == "check") {
       if (args.size() != 2) {
         usage();
