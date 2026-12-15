@@ -23,25 +23,63 @@ struct RunResult
   diagnostics: [Diagnostic]
 end
 
+def find_compiler_in_ancestors(start_dir: str) -> str
+  if start_dir.len() == 0
+    return ""
+  end
+  let dir = start_dir
+  let depth = 0
+  while depth < 6 and dir.len() > 0
+    let c1 = path.join(dir, "mylangc.exe")
+    if fs.exists(c1)
+      return c1
+    end
+    let c2 = path.join(dir, "mylangc")
+    if fs.exists(c2)
+      return c2
+    end
+    let c3 = path.join(dir, "build-cpp/mylangc.exe")
+    if fs.exists(c3)
+      return c3
+    end
+    let c4 = path.join(dir, "build-cpp/mylangc")
+    if fs.exists(c4)
+      return c4
+    end
+    let parent = path.dirname(dir)
+    if parent.len() == 0 or parent == dir
+      break
+    end
+    dir = parent
+    depth += 1
+  end
+  return ""
+end
+
 def find_compiler(preferred: str, project_root: str) -> str
   if preferred.len() > 0 and fs.exists(preferred)
     return preferred
   end
-  if project_root.len() > 0
-    let p1 = path.join(project_root, "build-cpp/mylangc.exe")
-    if fs.exists(p1)
-      return p1
-    end
-    let p2 = path.join(project_root, "build-cpp/mylangc")
-    if fs.exists(p2)
-      return p2
-    end
+  let f1 = find_compiler_in_ancestors(project_root)
+  if f1.len() > 0
+    return f1
   end
-  if fs.exists("build-cpp/mylangc.exe")
-    return "build-cpp/mylangc.exe"
+  let cwd = os.cwd()
+  let f2 = find_compiler_in_ancestors(cwd)
+  if f2.len() > 0
+    return f2
   end
-  if fs.exists("build-cpp/mylangc")
-    return "build-cpp/mylangc"
+  let argv = os.args()
+  if argv.len() > 0 and argv[0].len() > 0
+    let exe_p = argv[0]
+    let exe_dir = path.dirname(exe_p)
+    if exe_dir.len() > 0 and not path.is_abs(exe_dir) and cwd.len() > 0
+      exe_dir = path.join(cwd, exe_dir)
+    end
+    let f3 = find_compiler_in_ancestors(exe_dir)
+    if f3.len() > 0
+      return f3
+    end
   end
   let found = process.which("mylangc")
   if found.len() > 0
@@ -151,6 +189,44 @@ def parse_diagnostics(text: str) -> [Diagnostic]
     i += 1
   end
   return out
+end
+
+def severity_tag(d: Diagnostic) -> str
+  let low = str.to_lower(str.trim(d.message))
+  if str.starts_with(low, "warning")
+    return "[W]"
+  end
+  return "[E]"
+end
+
+def format_problem_row(d: Diagnostic) -> str
+  let fname = path.basename(d.file)
+  if fname.len() == 0
+    fname = d.file
+  end
+  return f"{severity_tag(d)} {fname}:{d.line}:{d.col}  {d.message}"
+end
+
+def resolve_diag_path(diag_file: str, project_root: str, current_file: str) -> str
+  if diag_file.len() == 0
+    return ""
+  end
+  if fs.exists(diag_file)
+    return diag_file
+  end
+  if project_root.len() > 0
+    let p1 = path.join(project_root, diag_file)
+    if fs.exists(p1)
+      return p1
+    end
+  end
+  if current_file.len() > 0
+    let p2 = path.join(path.dirname(current_file), diag_file)
+    if fs.exists(p2)
+      return p2
+    end
+  end
+  return ""
 end
 
 def run_compiler(compiler: str, args: [str], cwd: str, label: str) -> RunResult

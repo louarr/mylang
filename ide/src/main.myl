@@ -308,6 +308,13 @@ def main() -> int
     readonly: true,
     monospace: true,
   )
+  let prob_list = win.listbox(
+    ["(no problems)"],
+    x: 252,
+    y: 606,
+    width: 920,
+    height: 130,
+  )
   let status = win.label("Ready", x: 6, y: 754, width: 1200, height: 20)
 
   let dock_lay = dock.compute_layout(dock_st, 6, 38, 1208, 712)
@@ -349,6 +356,7 @@ def main() -> int
   let node_paths: {int: str} = {}
   let node_is_dir: {int: bool} = {}
   let sym_node_lines: {int: int} = {}
+  let current_problems: [runner.Diagnostic] = []
 
   tabbar.set_font("Segoe UI", 13, bold: false)
   dock_tab_left.set_font("Segoe UI", 12, bold: true)
@@ -373,7 +381,7 @@ def main() -> int
     if cw <= 0
       cw = 7
     end
-    let rects = dock.compute_zone_tabs(panels, cw)
+    let rects = dock.compute_zone_tabs(panels, cw, current_problems.len())
     let act = dock.zone_active_idx(dock_st, zone)
 
     bar.begin_frame()
@@ -399,7 +407,7 @@ def main() -> int
       if is_act
         fg = theme.line_num_active
       end
-      bar.frame_text_at(dock.panel_title(panels[i]), r.x + 10, 5, fg)
+      bar.frame_text_at(dock.panel_title(panels[i], current_problems.len()), r.x + 10, 5, fg)
       i += 1
     end
     bar.end_frame()
@@ -522,6 +530,21 @@ def main() -> int
       sym_tree.widget().set_visible(true)
     else
       sym_tree.widget().set_visible(false)
+    end
+
+    let prob_z = dock.find_panel_zone(dock_st, dock.PANEL_PROBLEMS)
+    let prob_active = prob_z >= 0 and dock.zone_active_panel(dock_st, prob_z) == dock.PANEL_PROBLEMS
+    if prob_active
+      let r = dock_lay.bottom_body
+      if prob_z == dock.ZONE_LEFT
+        r = dock_lay.left_body
+      elif prob_z == dock.ZONE_RIGHT
+        r = dock_lay.right_body
+      end
+      prob_list.set_bounds(r.x, r.y, r.w, r.h)
+      prob_list.set_visible(true)
+    else
+      prob_list.set_visible(false)
     end
     win.end_layout_batch()
 
@@ -1290,6 +1313,50 @@ def main() -> int
     end
   end
 
+  let refresh_problems = fn()
+    prob_list.clear_items()
+    if current_problems.len() == 0
+      prob_list.add_item("(no problems)")
+      return
+    end
+    let i = 0
+    while i < current_problems.len()
+      prob_list.add_item(runner.format_problem_row(current_problems[i]))
+      i += 1
+    end
+  end
+
+  let jump_to_problem = fn(idx: int, focus_editor: bool)
+    if idx < 0 or idx >= current_problems.len()
+      return
+    end
+    let d = current_problems[idx]
+    let resolved = runner.resolve_diag_path(d.file, project_root, current_path)
+    if resolved.len() > 0 and str.to_lower(resolved) != str.to_lower(current_path)
+      open_file_path(resolved)
+    end
+    let target_ln = d.line - 1
+    let target_col = d.col - 1
+    if target_ln < 0
+      target_ln = 0
+    end
+    if target_col < 0
+      target_col = 0
+    end
+    let lc = gb.line_count()
+    if target_ln >= lc
+      target_ln = lc - 1
+    end
+    diag_line = target_ln
+    cur_pos = gb.line_col_to_pos(target_ln, target_col)
+    sel_anchor = -1
+    ensure_cursor_visible()
+    if focus_editor
+      ed.focus()
+    end
+    render()
+  end
+
   let show_run_result = fn(res: runner.RunResult)
     let header = f"$ {res.command}  [exit {res.exit_code}]\n"
     let body = res.output
@@ -1301,26 +1368,17 @@ def main() -> int
       end
     end
     out_box.set_text(to_crlf(header + body))
+    current_problems = res.diagnostics
+    refresh_problems()
     if res.diagnostics.len() > 0
-      let d0 = res.diagnostics[0]
-      let target_ln = d0.line - 1
-      let target_col = d0.col - 1
-      if target_ln < 0
-        target_ln = 0
-      end
-      if target_col < 0
-        target_col = 0
-      end
-      if target_ln < gb.line_count()
-        diag_line = target_ln
-        cur_pos = gb.line_col_to_pos(target_ln, target_col)
-        sel_anchor = -1
-        ensure_cursor_visible()
-      end
+      dock_st.activate_panel(dock.PANEL_PROBLEMS)
+      apply_dock_layout()
+      jump_to_problem(0, false)
     else
       diag_line = -1
+      render_dock_tabs()
+      render()
     end
-    render()
   end
 
   let ensure_saved_for_compiler = fn() -> bool
@@ -2142,7 +2200,7 @@ def main() -> int
     if cw <= 0
       cw = 7
     end
-    let rects = dock.compute_zone_tabs(panels, cw)
+    let rects = dock.compute_zone_tabs(panels, cw, current_problems.len())
     let ti = dock.hit_test_zone_tab(rects, mx)
     if ti >= 0 and ti < panels.len()
       dock_st.set_zone_active_idx(zone, ti)
@@ -2188,7 +2246,7 @@ def main() -> int
     if cw <= 0
       cw = 7
     end
-    let rects = dock.compute_zone_tabs(panels, cw)
+    let rects = dock.compute_zone_tabs(panels, cw, current_problems.len())
     let ti = dock.hit_test_zone_tab(rects, mx)
     if ti >= 0
       bar.set_cursor("hand")
@@ -2225,7 +2283,7 @@ def main() -> int
         if cw <= 0
           cw = 7
         end
-        let rects = dock.compute_zone_tabs(panels, cw)
+        let rects = dock.compute_zone_tabs(panels, cw, current_problems.len())
         let to_idx = dock.hit_test_zone_tab(rects, mx)
         let from_idx = dock.zone_active_idx(dock_st, src_zone)
         if to_idx >= 0 and to_idx != from_idx
@@ -2255,7 +2313,7 @@ def main() -> int
     if cw <= 0
       cw = 7
     end
-    let rects = dock.compute_zone_tabs(panels, cw)
+    let rects = dock.compute_zone_tabs(panels, cw, current_problems.len())
     let ti = dock.hit_test_zone_tab(rects, mx)
     let pid = dock.zone_active_panel(dock_st, zone)
     if ti >= 0 and ti < panels.len()
@@ -2476,6 +2534,20 @@ def main() -> int
 
   win.on_double_click(sym_tree.widget(), fn()
     jump_to_selected_symbol(true)
+  end)
+
+  win.on_change(prob_list, fn()
+    let idx = prob_list.selected()
+    if idx >= 0 and idx < current_problems.len()
+      jump_to_problem(idx, false)
+    end
+  end)
+
+  win.on_double_click(prob_list, fn()
+    let idx = prob_list.selected()
+    if idx >= 0 and idx < current_problems.len()
+      jump_to_problem(idx, true)
+    end
   end)
 
   win.on_double_click(tree.widget(), fn()

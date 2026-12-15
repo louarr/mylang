@@ -106,6 +106,7 @@ def main() -> int
   assert(dock.find_panel_zone(dst, dock.PANEL_EXPLORER) == dock.ZONE_LEFT)
   assert(dock.find_panel_zone(dst, dock.PANEL_SYMBOLS) == dock.ZONE_RIGHT)
   assert(dock.find_panel_zone(dst, dock.PANEL_OUTPUT) == dock.ZONE_BOTTOM)
+  assert(dock.find_panel_zone(dst, dock.PANEL_PROBLEMS) == dock.ZONE_BOTTOM)
   let dlay = dock.compute_layout(dst, 6, 38, 1200, 700)
   assert(dlay.left_visible and dlay.right_visible and dlay.bottom_visible)
   # Left & Right are full height; Bottom sits between them aligned with Editor width.
@@ -115,19 +116,20 @@ def main() -> int
   assert(dlay.bottom_tab.w == dlay.editor_tab.w)
   assert(dlay.editor_body.y + dlay.editor_body.h + dock.SASH_SIZE == dlay.bottom_tab.y)
 
-  # Move Explorer into Bottom -> Left collapses, Bottom becomes a 2-tab group!
+  # Move Explorer into Bottom -> Left collapses, Bottom becomes a 3-tab group!
   assert(dst.move_panel(dock.PANEL_EXPLORER, dock.ZONE_BOTTOM))
   assert(dst.left_panels.len() == 0)
-  assert(dst.bottom_panels.len() == 2)
+  assert(dst.bottom_panels.len() == 3)
   assert(dock.zone_active_panel(dst, dock.ZONE_BOTTOM) == dock.PANEL_EXPLORER)
   let dlay2 = dock.compute_layout(dst, 6, 38, 1200, 700)
   assert(not dlay2.left_visible and dlay2.right_visible and dlay2.bottom_visible)
   assert(dlay2.editor_tab.x == 6)
 
   # Reorder tabs inside Bottom group
-  assert(dst.reorder_panel(dock.ZONE_BOTTOM, 1, 0))
+  assert(dst.reorder_panel(dock.ZONE_BOTTOM, 2, 0))
   assert(dst.bottom_panels[0] == dock.PANEL_EXPLORER)
   assert(dst.bottom_panels[1] == dock.PANEL_OUTPUT)
+  assert(dst.bottom_panels[2] == dock.PANEL_PROBLEMS)
 
   # Move Output to Right -> Right becomes a 2-tab group (Symbols + Output) at full height
   assert(dst.move_panel(dock.PANEL_OUTPUT, dock.ZONE_RIGHT))
@@ -139,12 +141,14 @@ def main() -> int
   assert(dock.hit_test_dock_target(dlay3, guides, guides.left_box.x + 10, guides.left_box.y + 10) == dock.ZONE_LEFT)
   assert(dock.hit_test_dock_target(dlay3, guides, guides.right_box.x + 10, guides.right_box.y + 10) == dock.ZONE_RIGHT)
   assert(dock.hit_test_dock_target(dlay3, guides, guides.bottom_box.x + 10, guides.bottom_box.y + 10) == dock.ZONE_BOTTOM)
-  let ser = dock.serialize_panels([dock.PANEL_EXPLORER, dock.PANEL_SYMBOLS, dock.PANEL_OUTPUT])
-  assert(ser == "explorer,symbols,output")
+  let ser = dock.serialize_panels([dock.PANEL_EXPLORER, dock.PANEL_SYMBOLS, dock.PANEL_OUTPUT, dock.PANEL_PROBLEMS])
+  assert(ser == "explorer,symbols,output,problems")
   let parsed = dock.parse_panels(ser)
-  assert(parsed.len() == 3 and parsed[0] == dock.PANEL_EXPLORER and parsed[1] == dock.PANEL_SYMBOLS and parsed[2] == dock.PANEL_OUTPUT)
+  assert(parsed.len() == 4 and parsed[3] == dock.PANEL_PROBLEMS)
+  assert(dock.panel_title(dock.PANEL_PROBLEMS, 0) == "Problems")
+  assert(dock.panel_title(dock.PANEL_PROBLEMS, 3) == "Problems (3)")
 
-  # 7. Symbol extractor (struct, enum, impl + nested methods, fn, const)
+  # 7. Symbol extractor & Problems formatting
   let sample_src = "const VERSION = 1\nstruct Point\n  x: int\nend\nimpl Point\n  def norm(self) -> int\n    return self.x\n  end\nend\npub def main() -> int\n  return 0\nend\n"
   let syms = sym.extract_symbols(sample_src)
   assert(syms.len() == 5)
@@ -153,6 +157,11 @@ def main() -> int
   assert(syms[2].kind == "impl" and syms[2].name == "Point" and syms[2].line == 4)
   assert(syms[3].kind == "method" and syms[3].name == "norm" and syms[3].parent_idx == 2 and syms[3].line == 5)
   assert(syms[4].kind == "fn" and syms[4].name == "main" and syms[4].parent_idx == -1 and syms[4].line == 9)
+
+  let diags = runner.parse_diagnostics("src/app.myl:12:5: undefined variable 'foo'\nsrc/util.myl:3:1: warning: unused import\n")
+  assert(diags.len() == 2)
+  assert(runner.format_problem_row(diags[0]) == "[E] app.myl:12:5  undefined variable 'foo'")
+  assert(runner.format_problem_row(diags[1]) == "[W] util.myl:3:1  warning: unused import")
 
   print("ide_core_test: ok")
   return 0

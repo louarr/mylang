@@ -12,6 +12,7 @@ const ZONE_BOTTOM = 2
 const PANEL_EXPLORER = 0
 const PANEL_OUTPUT = 1
 const PANEL_SYMBOLS = 2
+const PANEL_PROBLEMS = 3
 
 const DOCK_TAB_H = 26
 const EDITOR_TAB_H = 30
@@ -75,6 +76,9 @@ impl DockState
     end
     if not list_contains(self.left_panels, PANEL_SYMBOLS) and not list_contains(self.right_panels, PANEL_SYMBOLS) and not list_contains(self.bottom_panels, PANEL_SYMBOLS)
       self.right_panels.push(PANEL_SYMBOLS)
+    end
+    if not list_contains(self.left_panels, PANEL_PROBLEMS) and not list_contains(self.right_panels, PANEL_PROBLEMS) and not list_contains(self.bottom_panels, PANEL_PROBLEMS)
+      self.bottom_panels.push(PANEL_PROBLEMS)
     end
 
     if self.left_size < 140
@@ -220,13 +224,18 @@ def point_in_rect(r: DockRect, px: int, py: int) -> bool
   return r.w > 0 and r.h > 0 and px >= r.x and px < r.x + r.w and py >= r.y and py < r.y + r.h
 end
 
-def panel_title(panel_id: int) -> str
+def panel_title(panel_id: int, problems_count: int = 0) -> str
   if panel_id == PANEL_EXPLORER
     return "Explorer"
   elif panel_id == PANEL_OUTPUT
     return "Output"
   elif panel_id == PANEL_SYMBOLS
     return "Symbols"
+  elif panel_id == PANEL_PROBLEMS
+    if problems_count > 0
+      return f"Problems ({problems_count})"
+    end
+    return "Problems"
   end
   return "Panel"
 end
@@ -238,6 +247,8 @@ def panel_key(panel_id: int) -> str
     return "output"
   elif panel_id == PANEL_SYMBOLS
     return "symbols"
+  elif panel_id == PANEL_PROBLEMS
+    return "problems"
   end
   return ""
 end
@@ -250,6 +261,8 @@ def panel_from_key(k: str) -> int
     return PANEL_OUTPUT
   elif t == "symbols"
     return PANEL_SYMBOLS
+  elif t == "problems"
+    return PANEL_PROBLEMS
   end
   return -1
 end
@@ -257,7 +270,7 @@ end
 def default_dock_state() -> DockState
   let lp: [int] = [PANEL_EXPLORER]
   let rp: [int] = [PANEL_SYMBOLS]
-  let bp: [int] = [PANEL_OUTPUT]
+  let bp: [int] = [PANEL_OUTPUT, PANEL_PROBLEMS]
   return DockState(lp, 0, 240, rp, 0, 240, bp, 0, 155)
 end
 
@@ -502,7 +515,7 @@ def compute_layout(st: DockState, wx: int, wy: int, ww: int, wh: int) -> DockLay
   )
 end
 
-def compute_zone_tabs(panels: [int], char_w: int) -> [DockTabRect]
+def compute_zone_tabs(panels: [int], char_w: int, problems_count: int = 0) -> [DockTabRect]
   let out: [DockTabRect] = []
   let cw = char_w
   if cw <= 0
@@ -512,7 +525,7 @@ def compute_zone_tabs(panels: [int], char_w: int) -> [DockTabRect]
   let i = 0
   while i < panels.len()
     let pid = panels[i]
-    let lbl = panel_title(pid)
+    let lbl = panel_title(pid, problems_count)
     let w = (lbl.len() * cw) + 22
     if w < 64
       w = 64
