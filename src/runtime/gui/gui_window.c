@@ -612,6 +612,62 @@ int32_t mylang_gui_add_menu(void* wp, const char* title) {
   return mid;
 }
 
+int32_t mylang_gui_add_submenu(void* wp, int32_t parent_menu_id,
+                               const char* title) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || parent_menu_id <= 0 || parent_menu_id > win->m_len) return 0;
+  if (win->m_len >= win->m_cap) {
+    int32_t ncap = win->m_cap == 0 ? 4 : (win->m_cap * 1618 + 999) / 1000;
+    if (ncap <= win->m_cap) ncap = win->m_cap + 2;
+    GuiMenu* nm =
+        (GuiMenu*)mylang_realloc(win->menus, (size_t)ncap * sizeof(GuiMenu));
+    if (!nm) exit(1);
+    win->menus = nm;
+    win->m_cap = ncap;
+  }
+  int32_t mid = win->m_len + 1;
+  GuiMenu* m = &win->menus[win->m_len++];
+  memset(m, 0, sizeof(*m));
+  m->id = mid;
+  m->title = gui_strdup(title ? title : "Submenu");
+#ifdef _WIN32
+  GuiMenu* parent = &win->menus[parent_menu_id - 1];
+  if (win->hwnd && parent->hpopup) {
+    m->hpopup = CreatePopupMenu();
+    wchar_t* wt = gui_utf8_to_wide(m->title);
+    AppendMenuW(parent->hpopup, MF_POPUP, (UINT_PTR)m->hpopup, wt);
+    mylang_free(wt);
+    DrawMenuBar(win->hwnd);
+  }
+#endif
+  return mid;
+}
+
+void mylang_gui_clear_menu(void* wp, int32_t menu_id) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || menu_id <= 0 || menu_id > win->m_len) return;
+  /* Remove tracked menu_items belonging to this menu_id */
+  int32_t out_i = 0;
+  for (int32_t i = 0; i < win->mi_len; ++i) {
+    if (win->menu_items[i].owner_menu_id == menu_id) {
+      if (win->menu_items[i].label) mylang_free(win->menu_items[i].label);
+      continue;
+    }
+    if (out_i != i) win->menu_items[out_i] = win->menu_items[i];
+    out_i++;
+  }
+  win->mi_len = out_i;
+#ifdef _WIN32
+  GuiMenu* m = &win->menus[menu_id - 1];
+  if (win->hwnd && m->hpopup) {
+    while (GetMenuItemCount(m->hpopup) > 0) {
+      DeleteMenu(m->hpopup, 0, MF_BYPOSITION);
+    }
+    DrawMenuBar(win->hwnd);
+  }
+#endif
+}
+
 int32_t mylang_gui_add_menu_item(void* wp, int32_t menu_id, const char* label) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   if (!win || menu_id <= 0 || menu_id > win->m_len) return 0;

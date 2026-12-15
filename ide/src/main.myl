@@ -214,8 +214,33 @@ def find_matching_bracket(text: str, pos: int) -> int
   return -1
 end
 
+def resolve_settings_path() -> str
+  let cwd = os.cwd()
+  if fs.exists(path.join(cwd, "ide"))
+    return path.to_native(path.clean(path.join(cwd, "ide/ide_settings.toml")))
+  end
+  let argv = os.args()
+  if argv.len() > 0 and argv[0].len() > 0
+    let exe_p = argv[0]
+    if not path.is_abs(exe_p)
+      exe_p = path.join(cwd, exe_p)
+    end
+    let exe_dir = path.dirname(path.clean(exe_p))
+    if str.to_lower(path.basename(exe_dir)) == "out"
+      let parent = path.dirname(exe_dir)
+      if parent.len() > 0 and fs.exists(parent)
+        return path.to_native(path.clean(path.join(parent, "ide_settings.toml")))
+      end
+    end
+    if exe_dir.len() > 0 and fs.exists(exe_dir)
+      return path.to_native(path.clean(path.join(exe_dir, "ide_settings.toml")))
+    end
+  end
+  return path.to_native(path.clean(path.join(cwd, "ide_settings.toml")))
+end
+
 def main() -> int
-  let settings_path = "ide/ide_settings.toml"
+  let settings_path = resolve_settings_path()
   let ide_cfg = cfgmod.load_config(settings_path)
   let cfg = cfgmod.to_editor_config(ide_cfg)
   let theme = cfgmod.resolve_theme(ide_cfg.theme_name)
@@ -362,6 +387,7 @@ def main() -> int
   let diag_line = open_tabs[0].diag_line
   let node_paths: {int: str} = {}
   let node_is_dir: {int: bool} = {}
+  let node_loaded: {int: bool} = {}
   let sym_node_lines: {int: int} = {}
   let current_problems: [runner.Diagnostic] = []
   let debug_active = false
@@ -762,6 +788,10 @@ def main() -> int
     tabbar.frame_text_at("+", px + 8, 6, theme.line_num_active)
     tabbar.end_frame()
   end
+
+  let m_recent_files = 0
+  let m_recent_folders = 0
+  let rebuild_recent_menus: fn() -> void = fn() end
 
   let persist_settings = fn()
     ide_cfg.theme_name = theme.name
@@ -1217,6 +1247,8 @@ def main() -> int
       end
       fs.write_text(path_out, gb.to_str())
       modified = false
+      ide_cfg.recent_files = cfgmod.push_recent(ide_cfg.recent_files, path_out, 10)
+      rebuild_recent_menus()
       refresh_symbols()
       persist_settings()
       ed.focus()
@@ -1274,6 +1306,8 @@ def main() -> int
     let existing = tabs.find_tab_by_path(open_tabs, fpath)
     if existing >= 0
       load_tab_to_active(existing)
+      ide_cfg.recent_files = cfgmod.push_recent(ide_cfg.recent_files, fpath, 10)
+      rebuild_recent_menus()
       persist_settings()
       ed.focus()
       render()
@@ -1288,6 +1322,8 @@ def main() -> int
       open_tabs.push(new_doc)
       load_tab_to_active(open_tabs.len() - 1)
     end
+    ide_cfg.recent_files = cfgmod.push_recent(ide_cfg.recent_files, fpath, 10)
+    rebuild_recent_menus()
     persist_settings()
     ed.focus()
     render()
@@ -1333,11 +1369,35 @@ def main() -> int
     return true
   end
 
+  let load_dir_children = fn(parent_nid: int, dir_path: str)
+    if node_loaded.has(parent_nid) and node_loaded[parent_nid]
+      return
+    end
+    node_loaded[parent_nid] = true
+    let sub = ws.list_entries(dir_path)
+    let j = 0
+    while j < sub.len()
+      let se = sub[j]
+      let lbl = se.name
+      if se.is_dir
+        lbl = f"[{se.name}]"
+      end
+      let cnode = tree.add_node(lbl, parent_nid)
+      node_paths[cnode] = se.full_path
+      node_is_dir[cnode] = se.is_dir
+      node_loaded[cnode] = not se.is_dir
+      j += 1
+    end
+  end
+
   let populate_tree = fn(root_dir: str)
     tree.clear_items()
     node_paths.clear()
     node_is_dir.clear()
+    node_loaded.clear()
     project_root = root_dir
+    ide_cfg.recent_folders = cfgmod.push_recent(ide_cfg.recent_folders, root_dir, 10)
+    rebuild_recent_menus()
     compiler_path = runner.find_compiler(ide_cfg.compiler_path, project_root)
     win.set_title(f"Mylang IDE - {path.basename(root_dir)}")
 
@@ -1349,25 +1409,77 @@ def main() -> int
         let dnode = tree.add_node(f"[{e.name}]", 0)
         node_paths[dnode] = e.full_path
         node_is_dir[dnode] = true
-        let sub = ws.list_entries(e.full_path)
-        let j = 0
-        while j < sub.len()
-          let se = sub[j]
-          let lbl = se.name
-          if se.is_dir
-            lbl = f"[{se.name}]"
-          end
-          let cnode = tree.add_node(lbl, dnode)
-          node_paths[cnode] = se.full_path
-          node_is_dir[cnode] = se.is_dir
-          j += 1
-        end
+        node_loaded[dnode] = false
+        load_dir_children(dnode, e.full_path)
       else
         let fnode = tree.add_node(e.name, 0)
         node_paths[fnode] = e.full_path
         node_is_dir[fnode] = false
+        node_loaded[fnode] = true
       end
       i += 1
+    end
+  end
+
+  rebuild_recent_menus = fn()
+    let open_recent_file = fn(fpath: str)
+      if not fs.exists(fpath)
+        status.set_text(f"Recent file not found: {fpath}")
+        return
+      end
+      open_file_path(fpath)
+    end
+    let open_recent_folder = fn(dir: str)
+      if not fs.exists(dir)
+        status.set_text(f"Recent folder not found: {dir}")
+        return
+      end
+      populate_tree(dir)
+      persist_settings()
+    end
+
+    if m_recent_files > 0
+      win.clear_menu(m_recent_files)
+      if ide_cfg.recent_files.len() == 0
+        let _empty_rf = win.add_menu_item(m_recent_files, "(No recent files)", fn() end, enabled: false)
+      else
+        let ri = 0
+        while ri < ide_cfg.recent_files.len()
+          let fp = ide_cfg.recent_files[ri]
+          let lbl = f"{path.basename(fp)}  -  {fp}"
+          let _mi_rf = win.add_menu_item(m_recent_files, lbl, fn() open_recent_file(fp) end)
+          ri += 1
+        end
+        win.add_menu_separator(m_recent_files)
+        let _mi_clr_rf = win.add_menu_item(m_recent_files, "Clear Recent Files", fn()
+          let empty_rf: [str] = []
+          ide_cfg.recent_files = empty_rf
+          persist_settings()
+          rebuild_recent_menus()
+        end)
+      end
+    end
+
+    if m_recent_folders > 0
+      win.clear_menu(m_recent_folders)
+      if ide_cfg.recent_folders.len() == 0
+        let _empty_rd = win.add_menu_item(m_recent_folders, "(No recent folders)", fn() end, enabled: false)
+      else
+        let di = 0
+        while di < ide_cfg.recent_folders.len()
+          let dp = ide_cfg.recent_folders[di]
+          let lbl = f"{path.basename(dp)}  -  {dp}"
+          let _mi_rd = win.add_menu_item(m_recent_folders, lbl, fn() open_recent_folder(dp) end)
+          di += 1
+        end
+        win.add_menu_separator(m_recent_folders)
+        let _mi_clr_rd = win.add_menu_item(m_recent_folders, "Clear Recent Folders", fn()
+          let empty_rd: [str] = []
+          ide_cfg.recent_folders = empty_rd
+          persist_settings()
+          rebuild_recent_menus()
+        end)
+      end
     end
   end
 
@@ -1865,6 +1977,10 @@ def main() -> int
   let _mi_new = win.add_menu_item(m_file, "New Tab (Ctrl+N)", fn() do_new_file() end)
   let _mi_open = win.add_menu_item(m_file, "Open File... (Ctrl+O)", fn() do_open_file() end)
   let _mi_folder = win.add_menu_item(m_file, "Open Folder...", fn() do_open_folder() end)
+  win.add_menu_separator(m_file)
+  m_recent_files = win.add_submenu(m_file, "Recent Files")
+  m_recent_folders = win.add_submenu(m_file, "Recent Folders")
+  win.add_menu_separator(m_file)
   let _mi_save = win.add_menu_item(m_file, "Save (Ctrl+S)", fn() do_save() end)
   let _mi_save_as = win.add_menu_item(m_file, "Save As...", fn() do_save_as() end)
   let _mi_fmt = win.add_menu_item(m_file, "Format Document (Ctrl+Shift+F)", fn() do_format_document(false) end)
@@ -3013,7 +3129,15 @@ def main() -> int
 
   win.on_double_click(tree.widget(), fn()
     let nid = tree.selected()
-    if node_paths.has(nid) and not (node_is_dir.has(nid) and node_is_dir[nid])
+    if not node_paths.has(nid)
+      return
+    end
+    if node_is_dir.has(nid) and node_is_dir[nid]
+      if not (node_loaded.has(nid) and node_loaded[nid])
+        load_dir_children(nid, node_paths[nid])
+        tree.expand(nid, true)
+      end
+    else
       open_file_path(node_paths[nid])
     end
   end)
@@ -3059,6 +3183,7 @@ def main() -> int
   else
     refresh_symbols()
   end
+  rebuild_recent_menus()
 
   apply_dock_layout()
   ed.focus()

@@ -1,6 +1,7 @@
 # Persistent IDE configuration backed by lib.toml (ide_settings.toml).
 
 import lib.fs as fs
+import lib.str as str
 import lib.toml as toml
 import lib.mylang_syntax as syn
 
@@ -28,9 +29,81 @@ struct IdeConfig
   dock_right_size: int
   dock_bottom_size: int
   format_on_save: bool
+  recent_files: [str]
+  recent_folders: [str]
+end
+
+def push_recent(items: [str], entry: str, max_items: int = 10) -> [str]
+  let trimmed = str.trim(entry)
+  let out: [str] = []
+  if trimmed.len() == 0
+    let i = 0
+    while i < items.len() and out.len() < max_items
+      out.push(items[i])
+      i += 1
+    end
+    return out
+  end
+  out.push(trimmed)
+  let low = str.to_lower(trimmed)
+  let i = 0
+  while i < items.len() and out.len() < max_items
+    let cur = str.trim(items[i])
+    if cur.len() > 0 and str.to_lower(cur) != low
+      out.push(cur)
+    end
+    i += 1
+  end
+  return out
+end
+
+def serialize_recent(items: [str]) -> str
+  let out = ""
+  let i = 0
+  while i < items.len()
+    if items[i].len() > 0
+      if out.len() > 0
+        out = out + "|"
+      end
+      out = out + items[i]
+    end
+    i += 1
+  end
+  return out
+end
+
+def parse_recent(raw: str, max_items: int = 10) -> [str]
+  let out: [str] = []
+  if raw.len() == 0
+    return out
+  end
+  let parts = str.split(raw, "|")
+  let i = 0
+  while i < parts.len() and out.len() < max_items
+    let p = str.trim(parts[i])
+    if p.len() > 0
+      let dup = false
+      let low = str.to_lower(p)
+      let j = 0
+      while j < out.len()
+        if str.to_lower(out[j]) == low
+          dup = true
+          break
+        end
+        j += 1
+      end
+      if not dup
+        out.push(p)
+      end
+    end
+    i += 1
+  end
+  return out
 end
 
 def default_config() -> IdeConfig
+  let rf: [str] = []
+  let rd: [str] = []
   return IdeConfig(
     "Dark Slate",
     "Consolas",
@@ -55,6 +128,8 @@ def default_config() -> IdeConfig
     240,
     155,
     false,
+    rf,
+    rd,
   )
 end
 
@@ -126,6 +201,8 @@ def load_config(path: str) -> IdeConfig
   cfg.dock_right_size = doc.get_int("dock_right_size", cfg.dock_right_size)
   cfg.dock_bottom_size = doc.get_int("dock_bottom_size", cfg.dock_bottom_size)
   cfg.format_on_save = doc.get_bool("format_on_save", cfg.format_on_save)
+  cfg.recent_files = parse_recent(doc.get_str("recent_files", ""), 10)
+  cfg.recent_folders = parse_recent(doc.get_str("recent_folders", ""), 10)
   doc.free()
   return cfg
 end
@@ -155,6 +232,8 @@ def save_config(path: str, cfg: IdeConfig) -> bool
   t.set_int("dock_right_size", cfg.dock_right_size)
   t.set_int("dock_bottom_size", cfg.dock_bottom_size)
   t.set_bool("format_on_save", cfg.format_on_save)
+  t.set_str("recent_files", serialize_recent(cfg.recent_files))
+  t.set_str("recent_folders", serialize_recent(cfg.recent_folders))
   let ok = t.save_file(path)
   t.free()
   return ok

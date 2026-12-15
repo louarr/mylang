@@ -43,6 +43,11 @@ def main() -> int
   c.auto_deindent_end = false
   c.last_folder = "examples"
   c.format_on_save = true
+  c.recent_files = cfgmod.push_recent(c.recent_files, "src/a.myl", 10)
+  c.recent_files = cfgmod.push_recent(c.recent_files, "src/b.myl", 10)
+  c.recent_files = cfgmod.push_recent(c.recent_files, "SRC/A.MYL", 10)
+  assert(c.recent_files.len() == 2 and c.recent_files[0] == "SRC/A.MYL" and c.recent_files[1] == "src/b.myl")
+  c.recent_folders = cfgmod.push_recent(c.recent_folders, "C:\\proj\\alpha", 10)
   assert(cfgmod.save_config(tmp_path, c))
 
   let reloaded = cfgmod.load_config(tmp_path)
@@ -55,6 +60,8 @@ def main() -> int
   assert(not reloaded.auto_deindent_end)
   assert(reloaded.last_folder == "examples")
   assert(reloaded.format_on_save)
+  assert(reloaded.recent_files.len() == 2 and reloaded.recent_files[1] == "src/b.myl")
+  assert(reloaded.recent_folders.len() == 1 and reloaded.recent_folders[0] == "C:\\proj\\alpha")
   fs.remove(tmp_path)
 
   # 3. Diagnostic parser (POSIX and Windows drive-letter paths)
@@ -218,6 +225,10 @@ def main() -> int
     fs.remove(p_console.created_files[fi])
     fi += 1
   end
+
+  # 10. Workspace folder listing with forward-slash nested paths on Windows
+  let sub_entries = ws.list_entries("ide/src")
+  assert(sub_entries.len() > 0)
 
   print("ide_core_test: ok")
   return 0

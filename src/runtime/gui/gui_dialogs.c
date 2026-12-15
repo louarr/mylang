@@ -291,6 +291,130 @@ char* mylang_gui_window_open_folder(void* wp, const char* title) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   if (win && !win->visible) return gui_strdup("");
 #ifdef _WIN32
+  HWND owner = (win && win->hwnd) ? win->hwnd : NULL;
+  wchar_t* wtitle =
+      gui_utf8_to_wide((title && title[0]) ? title : "Select Folder");
+
+  /* Modern Windows Vista+ Explorer-style folder picker via IFileOpenDialog (FOS_PICKFOLDERS). */
+  typedef struct {
+    unsigned long Data1;
+    unsigned short Data2;
+    unsigned short Data3;
+    unsigned char Data4[8];
+  } MylangGuid;
+
+  typedef struct MylangIShellItem MylangIShellItem;
+  typedef struct {
+    HRESULT(STDMETHODCALLTYPE* QueryInterface)(MylangIShellItem*, const MylangGuid*, void**);
+    ULONG(STDMETHODCALLTYPE* AddRef)(MylangIShellItem*);
+    ULONG(STDMETHODCALLTYPE* Release)(MylangIShellItem*);
+    HRESULT(STDMETHODCALLTYPE* BindToHandler)(MylangIShellItem*, void*, const MylangGuid*, const MylangGuid*, void**);
+    HRESULT(STDMETHODCALLTYPE* GetParent)(MylangIShellItem*, MylangIShellItem**);
+    HRESULT(STDMETHODCALLTYPE* GetDisplayName)(MylangIShellItem*, DWORD, LPWSTR*);
+  } MylangIShellItemVtbl;
+  struct MylangIShellItem {
+    const MylangIShellItemVtbl* lpVtbl;
+  };
+
+  typedef struct MylangIFileOpenDialog MylangIFileOpenDialog;
+  typedef struct {
+    HRESULT(STDMETHODCALLTYPE* QueryInterface)(MylangIFileOpenDialog*, const MylangGuid*, void**);
+    ULONG(STDMETHODCALLTYPE* AddRef)(MylangIFileOpenDialog*);
+    ULONG(STDMETHODCALLTYPE* Release)(MylangIFileOpenDialog*);
+    HRESULT(STDMETHODCALLTYPE* Show)(MylangIFileOpenDialog*, HWND);
+    void* SetFileTypes;
+    void* SetFileTypeIndex;
+    void* GetFileTypeIndex;
+    void* Advise;
+    void* Unadvise;
+    HRESULT(STDMETHODCALLTYPE* SetOptions)(MylangIFileOpenDialog*, DWORD);
+    HRESULT(STDMETHODCALLTYPE* GetOptions)(MylangIFileOpenDialog*, DWORD*);
+    void* SetDefaultFolder;
+    void* SetFolder;
+    void* GetFolder;
+    void* GetCurrentSelection;
+    void* SetFileName;
+    void* GetFileName;
+    HRESULT(STDMETHODCALLTYPE* SetTitle)(MylangIFileOpenDialog*, LPCWSTR);
+    void* SetOkButtonLabel;
+    void* SetFileNameLabel;
+    HRESULT(STDMETHODCALLTYPE* GetResult)(MylangIFileOpenDialog*, MylangIShellItem**);
+  } MylangIFileOpenDialogVtbl;
+  struct MylangIFileOpenDialog {
+    const MylangIFileOpenDialogVtbl* lpVtbl;
+  };
+
+  typedef HRESULT(WINAPI * PfnCoInitializeEx)(void*, DWORD);
+  typedef void(WINAPI * PfnCoUninitialize)(void);
+  typedef HRESULT(WINAPI * PfnCoCreateInstance)(const MylangGuid*, void*, DWORD, const MylangGuid*, void**);
+  typedef void(WINAPI * PfnCoTaskMemFree)(void*);
+
+  static int com_loaded = 0;
+  static PfnCoInitializeEx pCoInit = NULL;
+  static PfnCoUninitialize pCoUninit = NULL;
+  static PfnCoCreateInstance pCoCreate = NULL;
+  static PfnCoTaskMemFree pCoFree = NULL;
+  if (!com_loaded) {
+    com_loaded = 1;
+    HMODULE ole = LoadLibraryA("ole32.dll");
+    if (ole) {
+      FARPROC f1 = GetProcAddress(ole, "CoInitializeEx");
+      FARPROC f2 = GetProcAddress(ole, "CoUninitialize");
+      FARPROC f3 = GetProcAddress(ole, "CoCreateInstance");
+      FARPROC f4 = GetProcAddress(ole, "CoTaskMemFree");
+      if (f1) memcpy(&pCoInit, &f1, sizeof(f1));
+      if (f2) memcpy(&pCoUninit, &f2, sizeof(f2));
+      if (f3) memcpy(&pCoCreate, &f3, sizeof(f3));
+      if (f4) memcpy(&pCoFree, &f4, sizeof(f4));
+    }
+  }
+
+  if (pCoInit && pCoCreate && pCoFree) {
+    /* CLSID_FileOpenDialog = {DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7} */
+    static const MylangGuid kClsidFileOpenDialog = {
+        0xDC1C5A9Cu, 0xE88Au, 0x4DDEu, {0xA5, 0xA1, 0x60, 0xF8, 0x2A, 0x20, 0xAE, 0xF7}};
+    /* IID_IFileOpenDialog = {D57C7288-D4AD-4768-BE02-9D969532D960} */
+    static const MylangGuid kIidFileOpenDialog = {
+        0xD57C7288u, 0xD4ADu, 0x4768u, {0xBE, 0x02, 0x9D, 0x96, 0x95, 0x32, 0xD9, 0x60}};
+
+    HRESULT hr_init = pCoInit(NULL, 0x2u | 0x4u); /* COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE */
+    int did_init = (hr_init == S_OK || hr_init == S_FALSE);
+    if (did_init || hr_init == (HRESULT)0x80010106L /* RPC_E_CHANGED_MODE */) {
+      MylangIFileOpenDialog* pfd = NULL;
+      HRESULT hr = pCoCreate(&kClsidFileOpenDialog, NULL, 0x1u /* CLSCTX_INPROC_SERVER */,
+                             &kIidFileOpenDialog, (void**)&pfd);
+      if (SUCCEEDED(hr) && pfd) {
+        DWORD opts = 0;
+        if (SUCCEEDED(pfd->lpVtbl->GetOptions(pfd, &opts))) {
+          /* FOS_NOCHANGEDIR | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST */
+          pfd->lpVtbl->SetOptions(pfd, opts | 0x00000008u | 0x00000020u | 0x00000040u | 0x00000800u);
+        }
+        pfd->lpVtbl->SetTitle(pfd, wtitle);
+        char* out = gui_strdup("");
+        HRESULT hr_show = pfd->lpVtbl->Show(pfd, owner);
+        if (SUCCEEDED(hr_show)) {
+          MylangIShellItem* psi = NULL;
+          if (SUCCEEDED(pfd->lpVtbl->GetResult(pfd, &psi)) && psi) {
+            LPWSTR wpath = NULL;
+            if (SUCCEEDED(psi->lpVtbl->GetDisplayName(psi, 0x80058000u /* SIGDN_FILESYSPATH */, &wpath)) &&
+                wpath) {
+              mylang_free(out);
+              out = gui_wide_to_utf8(wpath);
+              pCoFree(wpath);
+            }
+            psi->lpVtbl->Release(psi);
+          }
+        }
+        pfd->lpVtbl->Release(pfd);
+        if (did_init && pCoUninit) pCoUninit();
+        mylang_free(wtitle);
+        return out;
+      }
+      if (did_init && pCoUninit) pCoUninit();
+    }
+  }
+
+  /* Fallback to legacy SHBrowseForFolderW if COM dialog is unavailable. */
   typedef struct {
     HWND hwndOwner;
     void* pidlRoot;
@@ -303,38 +427,31 @@ char* mylang_gui_window_open_folder(void* wp, const char* title) {
   } MylangBrowseInfoW;
   typedef void*(WINAPI * PfnSHBrowseForFolderW)(MylangBrowseInfoW*);
   typedef BOOL(WINAPI * PfnSHGetPathFromIDListW)(void*, wchar_t*);
-  typedef void(WINAPI * PfnCoTaskMemFree)(void*);
-  static int loaded = 0;
+  static int sh_loaded = 0;
   static PfnSHBrowseForFolderW pBrowse = NULL;
   static PfnSHGetPathFromIDListW pGetPath = NULL;
-  static PfnCoTaskMemFree pCoFree = NULL;
-  if (!loaded) {
-    loaded = 1;
+  if (!sh_loaded) {
+    sh_loaded = 1;
     HMODULE sh = LoadLibraryA("shell32.dll");
-    HMODULE ole = LoadLibraryA("ole32.dll");
     if (sh) {
       FARPROC f1 = GetProcAddress(sh, "SHBrowseForFolderW");
       FARPROC f2 = GetProcAddress(sh, "SHGetPathFromIDListW");
       if (f1) memcpy(&pBrowse, &f1, sizeof(f1));
       if (f2) memcpy(&pGetPath, &f2, sizeof(f2));
     }
-    if (ole) {
-      FARPROC f3 = GetProcAddress(ole, "CoTaskMemFree");
-      if (f3) memcpy(&pCoFree, &f3, sizeof(f3));
-    }
   }
-  if (!pBrowse || !pGetPath) return gui_strdup("");
-  HWND owner = (win && win->hwnd) ? win->hwnd : NULL;
+  if (!pBrowse || !pGetPath) {
+    mylang_free(wtitle);
+    return gui_strdup("");
+  }
   wchar_t disp[MAX_PATH];
   disp[0] = L'\0';
-  wchar_t* wtitle =
-      gui_utf8_to_wide((title && title[0]) ? title : "Select Folder");
   MylangBrowseInfoW bi;
   memset(&bi, 0, sizeof(bi));
   bi.hwndOwner = owner;
   bi.pszDisplayName = disp;
   bi.lpszTitle = wtitle;
-  bi.ulFlags = 0x00000001u | 0x00000040u; /* BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE */
+  bi.ulFlags = 0x00000001u | 0x00000040u;
   void* pidl = pBrowse(&bi);
   mylang_free(wtitle);
   if (!pidl) return gui_strdup("");

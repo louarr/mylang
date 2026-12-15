@@ -62,9 +62,10 @@ def list_entries(dir_path: str) -> [FileEntry]
   end
 
   if os.is_windows()
+    let win_dir = str.replace(dir_path, "/", "\\")
     # Directories first
     let c_dirs = process.cmd("cmd.exe")
-    c_dirs = c_dirs.args(["/C", "dir", "/B", "/A:D", "/O:N", dir_path]).no_window(true)
+    c_dirs = c_dirs.args(["/C", "dir", "/B", "/A:D", "/O:N", win_dir]).no_window(true)
     match c_dirs.output()
       case process.OutputResult.Ok(o):
         if o.ok
@@ -73,7 +74,7 @@ def list_entries(dir_path: str) -> [FileEntry]
           while i < names.len()
             let nm = names[i]
             if not is_ignored_dir(nm)
-              entries.push(FileEntry(nm, path.join(dir_path, nm), true))
+              entries.push(FileEntry(nm, path.to_native(path.join(win_dir, nm)), true))
             end
             i += 1
           end
@@ -84,7 +85,7 @@ def list_entries(dir_path: str) -> [FileEntry]
 
     # Files next
     let c_files = process.cmd("cmd.exe")
-    c_files = c_files.args(["/C", "dir", "/B", "/A:-D", "/O:N", dir_path]).no_window(true)
+    c_files = c_files.args(["/C", "dir", "/B", "/A:-D", "/O:N", win_dir]).no_window(true)
     match c_files.output()
       case process.OutputResult.Ok(o):
         if o.ok
@@ -93,7 +94,7 @@ def list_entries(dir_path: str) -> [FileEntry]
           while i < names.len()
             let nm = names[i]
             if is_editable_file(nm)
-              entries.push(FileEntry(nm, path.join(dir_path, nm), false))
+              entries.push(FileEntry(nm, path.to_native(path.join(win_dir, nm)), false))
             end
             i += 1
           end

@@ -56,6 +56,8 @@ extern def raw_set_scroll_y as "mylang_gui_widget_set_scroll_y"(win: ptr, id: in
 extern def raw_scroll_content_height as "mylang_gui_widget_scroll_content_height"(win: ptr, id: int) -> int
 
 extern def raw_add_menu as "mylang_gui_add_menu"(win: ptr, title: str) -> int
+extern def raw_add_submenu as "mylang_gui_add_submenu"(win: ptr, parent_menu_id: int, title: str) -> int
+extern def raw_clear_menu as "mylang_gui_clear_menu"(win: ptr, menu_id: int) -> void
 extern def raw_add_menu_item as "mylang_gui_add_menu_item"(win: ptr, menu_id: int, label: str) -> int
 extern def raw_add_menu_separator as "mylang_gui_add_menu_separator"(win: ptr, menu_id: int) -> void
 extern def raw_trigger_menu as "mylang_gui_trigger_menu"(win: ptr, item_id: int) -> void
@@ -1060,6 +1062,14 @@ end
 
 def Window.add_menu(self, title: str) -> int
   return raw_add_menu(self.handle, title)
+end
+
+def Window.add_submenu(self, parent_menu_id: int, title: str) -> int
+  return raw_add_submenu(self.handle, parent_menu_id, title)
+end
+
+def Window.clear_menu(self, menu_id: int) -> void
+  raw_clear_menu(self.handle, menu_id)
 end
 
 def Window.add_menu_item(
