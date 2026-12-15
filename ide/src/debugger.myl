@@ -96,6 +96,44 @@ def format_var_row(v: DebugVar) -> str
   return f"{v.name}: {v.vtype} = {v.value}"
 end
 
+def parent_var_name(name: str) -> str
+  let i = name.len() - 1
+  while i >= 0
+    if int(name[i]) == 46
+      return name[0..i]
+    end
+    i -= 1
+  end
+  return ""
+end
+
+def leaf_var_name(name: str) -> str
+  let i = name.len() - 1
+  while i >= 0
+    if int(name[i]) == 46
+      return name[i + 1..name.len()]
+    end
+    i -= 1
+  end
+  return name
+end
+
+def format_leaf_var_row(v: DebugVar) -> str
+  return f"{leaf_var_name(v.name)}: {v.vtype} = {v.value}"
+end
+
+def count_top_level_vars(vars: [DebugVar]) -> int
+  let c = 0
+  let i = 0
+  while i < vars.len()
+    if parent_var_name(vars[i].name).len() == 0
+      c += 1
+    end
+    i += 1
+  end
+  return c
+end
+
 impl DebugStreamState
   def feed_stderr(mut self, chunk: str) -> void
     self.has_pause = false

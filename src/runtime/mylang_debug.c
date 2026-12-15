@@ -24,14 +24,15 @@
 #include <string.h>
 
 #define DBG_MAX_FRAMES 128
-#define DBG_MAX_VARS 64
+#define DBG_MAX_VARS 256
 #define DBG_MAX_BPS 128
 
 enum {
   DBG_V_INT = 1,
   DBG_V_FLOAT = 2,
   DBG_V_BOOL = 3,
-  DBG_V_STR = 4
+  DBG_V_STR = 4,
+  DBG_V_CUSTOM = 5
 };
 
 enum {
@@ -43,7 +44,8 @@ enum {
 };
 
 typedef struct {
-  char name[64];
+  char name[96];
+  char vtype[64];
   int kind;
   int64_t ival;
   double fval;
@@ -185,6 +187,9 @@ static void dbg_emit_state(const char* file, int32_t line) {
                 v->ival ? "true" : "false");
       } else if (v->kind == DBG_V_STR) {
         fprintf(stderr, "@DBG VAR %s|str|\"%s\"\n", v->name, v->sval);
+      } else if (v->kind == DBG_V_CUSTOM) {
+        fprintf(stderr, "@DBG VAR %s|%s|%s\n", v->name,
+                v->vtype[0] ? v->vtype : "val", v->sval);
       }
     }
   }
@@ -326,4 +331,81 @@ void mylang_dbg_var_str(const char* name, const char* val) {
   if (!v) return;
   v->kind = DBG_V_STR;
   dbg_sanitize_str(val, v->sval, sizeof(v->sval));
+}
+
+void mylang_dbg_var_custom(const char* name, const char* type_name,
+                           const char* val_str) {
+  if (!dbg_is_enabled()) return;
+  DbgVar* v = dbg_find_or_add_var(name);
+  if (!v) return;
+  v->kind = DBG_V_CUSTOM;
+  dbg_sanitize_str(type_name ? type_name : "val", v->vtype, sizeof(v->vtype));
+  dbg_sanitize_str(val_str ? val_str : "", v->sval, sizeof(v->sval));
+}
+
+void mylang_dbg_var_ptr(const char* name, const char* type_name,
+                        const void* ptr_val) {
+  if (!dbg_is_enabled()) return;
+  DbgVar* v = dbg_find_or_add_var(name);
+  if (!v) return;
+  v->kind = DBG_V_CUSTOM;
+  dbg_sanitize_str(type_name ? type_name : "ptr", v->vtype, sizeof(v->vtype));
+  if (!ptr_val) {
+    snprintf(v->sval, sizeof(v->sval), "null");
+  } else {
+    snprintf(v->sval, sizeof(v->sval), "0x%llx",
+             (unsigned long long)(uintptr_t)ptr_val);
+  }
+}
+
+void mylang_dbg_var_len(const char* name, const char* type_name, int64_t count,
+                        int32_t is_map) {
+  if (!dbg_is_enabled()) return;
+  DbgVar* v = dbg_find_or_add_var(name);
+  if (!v) return;
+  v->kind = DBG_V_CUSTOM;
+  dbg_sanitize_str(type_name ? type_name : (is_map ? "map" : "array"),
+                   v->vtype, sizeof(v->vtype));
+  if (is_map) {
+    snprintf(v->sval, sizeof(v->sval), "{len=%lld}", (long long)count);
+  } else {
+    snprintf(v->sval, sizeof(v->sval), "[len=%lld]", (long long)count);
+  }
+}
+
+void mylang_dbg_var_enum(const char* name, const char* enum_name, int32_t tag,
+                         const char* variants_csv) {
+  if (!dbg_is_enabled()) return;
+  DbgVar* v = dbg_find_or_add_var(name);
+  if (!v) return;
+  v->kind = DBG_V_CUSTOM;
+  const char* ename = enum_name ? enum_name : "enum";
+  dbg_sanitize_str(ename, v->vtype, sizeof(v->vtype));
+  const char* found = NULL;
+  size_t found_len = 0;
+  if (variants_csv && tag >= 0) {
+    int cur = 0;
+    const char* p = variants_csv;
+    while (*p) {
+      const char* comma = strchr(p, ',');
+      size_t seg_len = comma ? (size_t)(comma - p) : strlen(p);
+      if (cur == tag) {
+        found = p;
+        found_len = seg_len;
+        break;
+      }
+      if (!comma) break;
+      p = comma + 1;
+      cur++;
+    }
+  }
+  if (found && found_len > 0) {
+    char vbuf[64];
+    size_t cp = found_len < sizeof(vbuf) - 1 ? found_len : sizeof(vbuf) - 1;
+    memcpy(vbuf, found, cp);
+    vbuf[cp] = '\0';
+    snprintf(v->sval, sizeof(v->sval), "%s.%s", v->vtype, vbuf);
+  } else {
+    snprintf(v->sval, sizeof(v->sval), "%s(tag=%d)", v->vtype, (int)tag);
+  }
 }

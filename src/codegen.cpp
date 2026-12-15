@@ -219,6 +219,10 @@ class ModuleGen {
       out << "declare void @mylang_dbg_var_float(ptr, double)\n";
       out << "declare void @mylang_dbg_var_bool(ptr, i32)\n";
       out << "declare void @mylang_dbg_var_str(ptr, ptr)\n";
+      out << "declare void @mylang_dbg_var_custom(ptr, ptr, ptr)\n";
+      out << "declare void @mylang_dbg_var_ptr(ptr, ptr, ptr)\n";
+      out << "declare void @mylang_dbg_var_len(ptr, ptr, i64, i32)\n";
+      out << "declare void @mylang_dbg_var_enum(ptr, ptr, i32, ptr)\n";
     }
     out << "declare ptr @mylang_str_slice(ptr, i32, i32, i32, i32)\n";
     out << "declare ptr @mylang_str_splice(ptr, i32, i32, ptr)\n";
@@ -688,9 +692,52 @@ class ModuleGen {
     return p;
   }
 
+  static std::string dbg_short_type(const std::string& raw) {
+    if (raw.rfind("lib.", 0) == 0) return raw.substr(4);
+    return raw;
+  }
+
+  TypePtr resolve_dbg_sem_type(const std::string& ty, const TypePtr& sem_ty) {
+    if (sem_ty) return sem_ty;
+    if (ty.size() > 1 && ty[0] == '%' && ty != "%Array" && ty != "%Closure") {
+      std::string nm = ty.substr(1);
+      if (nm.size() >= 2 && nm.front() == '"' && nm.back() == '"') {
+        nm = nm.substr(1, nm.size() - 2);
+      }
+      auto sit = typed_.struct_types.find(nm);
+      if (sit != typed_.struct_types.end()) return sit->second;
+      auto eit = typed_.enum_types.find(nm);
+      if (eit != typed_.enum_types.end()) return eit->second;
+    }
+    return nullptr;
+  }
+
   void emit_dbg_var(FnGen& cg, const std::string& name, const std::string& ty,
-                    const std::string& val, const TypePtr& sem_ty = nullptr) {
+                    const std::string& val, const TypePtr& sem_ty_in = nullptr,
+                    int depth = 0) {
     if (!cg.dbg_enabled || name.empty()) return;
+    TypePtr sem_ty = resolve_dbg_sem_type(ty, sem_ty_in);
+
+    if (sem_ty && sem_ty->kind == TypeKind::Enum) {
+      std::string np = emit_cstr_ptr(cg, name);
+      std::string en = emit_cstr_ptr(cg, dbg_short_type(sem_ty->enum_name));
+      std::string csv;
+      for (size_t i = 0; i < sem_ty->variant_names.size(); ++i) {
+        if (i > 0) csv += ",";
+        csv += sem_ty->variant_names[i];
+      }
+      std::string vp = emit_cstr_ptr(cg, csv);
+      std::string tag = val;
+      if (ty != "i32") {
+        tag = cg.fresh();
+        cg.lines.push_back("  " + tag + " = extractvalue " + ty + " " + val +
+                           ", 0");
+      }
+      cg.lines.push_back("  call void @mylang_dbg_var_enum(ptr " + np +
+                         ", ptr " + en + ", i32 " + tag + ", ptr " + vp + ")");
+      return;
+    }
+
     if (ty == "i32") {
       std::string np = emit_cstr_ptr(cg, name);
       std::string ext = cg.fresh();
@@ -721,6 +768,59 @@ class ModuleGen {
       std::string np = emit_cstr_ptr(cg, name);
       cg.lines.push_back("  call void @mylang_dbg_var_str(ptr " + np +
                          ", ptr " + val + ")");
+    } else if (ty == "ptr" && sem_ty && sem_ty->kind == TypeKind::Map) {
+      std::string np = emit_cstr_ptr(cg, name);
+      std::string tn = emit_cstr_ptr(cg, dbg_short_type(type_str(sem_ty)));
+      std::string ml = cg.fresh();
+      std::string ext = cg.fresh();
+      cg.lines.push_back("  " + ml + " = call i32 @mylang_map_len(ptr " + val +
+                         ")");
+      cg.lines.push_back("  " + ext + " = sext i32 " + ml + " to i64");
+      cg.lines.push_back("  call void @mylang_dbg_var_len(ptr " + np +
+                         ", ptr " + tn + ", i64 " + ext + ", i32 1)");
+    } else if (ty == "ptr") {
+      std::string np = emit_cstr_ptr(cg, name);
+      std::string tn = emit_cstr_ptr(cg, "ptr");
+      cg.lines.push_back("  call void @mylang_dbg_var_ptr(ptr " + np +
+                         ", ptr " + tn + ", ptr " + val + ")");
+    } else if (ty == "%Array") {
+      std::string np = emit_cstr_ptr(cg, name);
+      std::string tlabel =
+          sem_ty ? dbg_short_type(type_str(sem_ty)) : std::string("array");
+      std::string tn = emit_cstr_ptr(cg, tlabel);
+      std::string al = cg.fresh();
+      std::string ext = cg.fresh();
+      cg.lines.push_back("  " + al + " = extractvalue %Array " + val + ", 0");
+      cg.lines.push_back("  " + ext + " = sext i32 " + al + " to i64");
+      cg.lines.push_back("  call void @mylang_dbg_var_len(ptr " + np +
+                         ", ptr " + tn + ", i64 " + ext + ", i32 0)");
+    } else if (ty == "%Closure") {
+      std::string np = emit_cstr_ptr(cg, name);
+      std::string tn = emit_cstr_ptr(cg, "fn");
+      std::string vs = emit_cstr_ptr(cg, "<fn>");
+      cg.lines.push_back("  call void @mylang_dbg_var_custom(ptr " + np +
+                         ", ptr " + tn + ", ptr " + vs + ")");
+    } else if (sem_ty && sem_ty->kind == TypeKind::Struct) {
+      std::string np = emit_cstr_ptr(cg, name);
+      std::string sn = emit_cstr_ptr(cg, dbg_short_type(sem_ty->struct_name));
+      size_t nfields = sem_ty->field_names.size();
+      std::string summary = "{" + std::to_string(nfields) +
+                            (nfields == 1 ? " field}" : " fields}");
+      std::string vs = emit_cstr_ptr(cg, summary);
+      cg.lines.push_back("  call void @mylang_dbg_var_custom(ptr " + np +
+                         ", ptr " + sn + ", ptr " + vs + ")");
+      if (depth < 2) {
+        size_t lim = nfields < 16 ? nfields : 16;
+        for (size_t fi = 0; fi < lim; ++fi) {
+          if (fi >= sem_ty->fields.size()) break;
+          std::string fty = llvm_type(sem_ty->fields[fi]);
+          std::string fval = cg.fresh();
+          cg.lines.push_back("  " + fval + " = extractvalue " + ty + " " + val +
+                             ", " + std::to_string(fi));
+          emit_dbg_var(cg, name + "." + sem_ty->field_names[fi], fty, fval,
+                       sem_ty->fields[fi], depth + 1);
+        }
+      }
     }
   }
 

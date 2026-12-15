@@ -1601,13 +1601,24 @@ def main() -> int
       let _idle = debug_tree.add_node("(not debugging — press F9)", 0)
       return
     end
-    let vroot = debug_tree.add_node(f"Variables ({p.vars.len()})", 0)
+    let top_var_count = dbg.count_top_level_vars(p.vars)
+    let vroot = debug_tree.add_node(f"Variables ({top_var_count})", 0)
     if p.vars.len() == 0
       let _nv = debug_tree.add_node("(no local variables)", vroot)
     else
+      let var_nodes: {str: int} = {}
       let i = 0
       while i < p.vars.len()
-        let _vn = debug_tree.add_node(dbg.format_var_row(p.vars[i]), vroot)
+        let v = p.vars[i]
+        let pkey = dbg.parent_var_name(v.name)
+        let parent_id = vroot
+        let label = dbg.format_var_row(v)
+        if pkey.len() > 0 and var_nodes.has(pkey)
+          parent_id = var_nodes[pkey]
+          label = dbg.format_leaf_var_row(v)
+        end
+        let vn = debug_tree.add_node(label, parent_id)
+        var_nodes[v.name] = vn
         i += 1
       end
     end

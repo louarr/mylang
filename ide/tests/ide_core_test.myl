@@ -176,6 +176,12 @@ def main() -> int
   assert(ds.last_pause.stack.len() == 2 and ds.last_pause.stack[0].func == "fact" and ds.last_pause.stack[1].func == "main")
   assert(ds.last_pause.vars.len() == 1 and dbg.format_var_row(ds.last_pause.vars[0]) == "n: int = 6")
   assert(dbg.build_bp_cmd("factorial.myl", 3) == "bp factorial.myl|4\n")
+  # Nested struct field tree helpers
+  let ds2 = dbg.new_stream_state()
+  ds2.feed_stderr("@DBG PAUSED app.myl|5|main|1\n@DBG VAR pt|Point|{2 fields}\n@DBG VAR pt.x|int|10\n@DBG VAR pt.y|int|20\n@DBG VAR arr|[int]|[len=3]\n@DBG END\n")
+  assert(ds2.has_pause and dbg.count_top_level_vars(ds2.last_pause.vars) == 2)
+  assert(dbg.parent_var_name("pt.x") == "pt" and dbg.leaf_var_name("pt.x") == "x")
+  assert(dbg.format_leaf_var_row(ds2.last_pause.vars[1]) == "x: int = 10")
 
   # 9. Source Formatter & Project Templates (M5)
   let messy = "\n\n  def demo(x: int) -> str   \n\n\nmatch x\ncase 0:\nreturn \"zero\"  \ncase _:\nif x > 10\nreturn \"big\"\nelse\nreturn \"small\"\nend\nend\nend\n\n\n"
