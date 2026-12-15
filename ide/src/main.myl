@@ -18,6 +18,7 @@ import "dock.myl" as dock
 import "formatter.myl" as fmt
 import "lsp.myl" as lsp
 import "manifest.myl" as manif
+import "palette.myl" as pal
 import "runner.myl" as runner
 import "search.myl" as srch
 import "symbols.myl" as sym
@@ -3885,6 +3886,205 @@ def main() -> int
     render_search_bar()
   end
 
+  let execute_palette_command = fn(cmd_id: str)
+    if cmd_id == "file.open_folder"
+      do_open_folder()
+    elif cmd_id == "file.open"
+      do_open_file()
+    elif cmd_id == "file.new_tab"
+      do_new_file()
+    elif cmd_id == "file.new_project"
+      do_new_project_wizard()
+    elif cmd_id == "file.save"
+      do_save()
+    elif cmd_id == "file.save_as"
+      do_save_as()
+    elif cmd_id == "file.close_tab"
+      close_tab_at(active_tab)
+    elif cmd_id == "code.format"
+      do_format_document(false)
+    elif cmd_id == "code.definition"
+      trigger_lsp_definition()
+    elif cmd_id == "code.references"
+      trigger_lsp_references()
+    elif cmd_id == "code.rename"
+      trigger_lsp_rename()
+    elif cmd_id == "code.quick_fix"
+      trigger_lsp_code_action()
+    elif cmd_id == "code.autocomplete"
+      trigger_lsp_completion()
+    elif cmd_id == "code.comment"
+      do_toggle_comment()
+    elif cmd_id == "code.goto_line"
+      do_goto_line()
+    elif cmd_id == "code.search_workspace"
+      open_workspace_search()
+    elif cmd_id == "build.check"
+      do_check()
+    elif cmd_id == "build.run"
+      do_run()
+    elif cmd_id == "build.build"
+      do_build()
+    elif cmd_id == "build.run_project"
+      do_run_project()
+    elif cmd_id == "build.build_project"
+      do_build_project()
+    elif cmd_id == "debug.start"
+      do_debug_start_or_continue()
+    elif cmd_id == "debug.stop"
+      stop_debugging(false)
+    elif cmd_id == "debug.breakpoint"
+      toggle_breakpoint(gb.line_at_pos(cur_pos))
+      render()
+    elif cmd_id == "view.theme_dark"
+      theme = syn.theme_dark()
+      sync_theme_checks()
+      apply_ide_theme()
+      persist_settings()
+      render()
+    elif cmd_id == "view.theme_light"
+      theme = syn.theme_light()
+      sync_theme_checks()
+      apply_ide_theme()
+      persist_settings()
+      render()
+    elif cmd_id == "view.theme_monokai"
+      theme = syn.theme_monokai()
+      sync_theme_checks()
+      apply_ide_theme()
+      persist_settings()
+      render()
+    elif cmd_id == "view.panel_explorer"
+      dock_st.activate_panel(dock.PANEL_EXPLORER)
+      apply_dock_layout()
+    elif cmd_id == "view.panel_search"
+      open_workspace_search()
+    elif cmd_id == "view.panel_symbols"
+      dock_st.activate_panel(dock.PANEL_SYMBOLS)
+      apply_dock_layout()
+    elif cmd_id == "view.panel_problems"
+      dock_st.activate_panel(dock.PANEL_PROBLEMS)
+      apply_dock_layout()
+    elif cmd_id == "view.panel_output"
+      dock_st.activate_panel(dock.PANEL_OUTPUT)
+      apply_dock_layout()
+    elif cmd_id == "view.panel_debug"
+      dock_st.activate_panel(dock.PANEL_DEBUG)
+      apply_dock_layout()
+    end
+  end
+
+  let open_quick_palette = fn(initial_prefix: str)
+    let title = "Quick Open (Files — type '>' for commands, '@' for symbols)"
+    if initial_prefix == ">"
+      title = "Command Palette"
+    elif initial_prefix == "@"
+      title = "Go to Symbol in Editor"
+    end
+    let dlg = gui.window(title: title, width: 580, height: 400, resizable: false)
+    dlg.set_padding(12, 8)
+    if theme.name == "Light"
+      dlg.set_dark_mode(false)
+      dlg.set_theme_colors("#F1F5F9", "#FFFFFF", "#1E293B", "#CBD5E1")
+    elif theme.name == "Monokai"
+      dlg.set_dark_mode(true)
+      dlg.set_theme_colors("#1E1F1C", "#272822", "#F8F8F2", "#3E3D32")
+    else
+      dlg.set_dark_mode(true)
+      dlg.set_theme_colors("#131822", "#19202C", "#D8E1EC", "#283244")
+    end
+    dlg.set_flat_borders(true)
+    dlg.center()
+
+    let inp = dlg.input(initial_prefix, placeholder: "Type file name, >command, or @symbol...", width: 556, height: 26)
+    let lst = dlg.listbox(["(loading...)"], width: 556, height: 292)
+    dlg.begin_row(8)
+    let btn_go = dlg.button("Open / Run (Enter)", width: 140, height: 28)
+    let btn_close = dlg.button("Cancel", width: 90, height: 28)
+    dlg.end_row()
+
+    let all_files = pal.build_file_items(project_root)
+    let all_cmds = pal.default_commands()
+    let all_syms = pal.build_symbol_items(gb.to_str(), current_path)
+    let shown: [pal.PaletteItem] = []
+
+    let picked_ok = false
+    let picked_item = pal.PaletteItem("", "", "", pal.KIND_FILE, "", 0)
+
+    let refresh_palette = fn()
+      let raw = inp.text()
+      if str.starts_with(raw, ">")
+        shown = pal.filter_items(all_cmds, raw[1..raw.len()], 60)
+      elif str.starts_with(raw, "@")
+        shown = pal.filter_items(all_syms, raw[1..raw.len()], 60)
+      else
+        shown = pal.filter_items(all_files, raw, 60)
+      end
+      let rows: [str] = []
+      let i = 0
+      while i < shown.len()
+        rows.push(pal.format_palette_row(shown[i]))
+        i += 1
+      end
+      if rows.len() == 0
+        lst.set_items(["(no matches)"], -1)
+      else
+        lst.set_items(rows, 0)
+      end
+    end
+
+    let accept_selection = fn()
+      let idx = lst.selected()
+      if idx < 0 and shown.len() > 0
+        idx = 0
+      end
+      if idx >= 0 and idx < shown.len()
+        picked_ok = true
+        picked_item = shown[idx]
+        dlg.close()
+      end
+    end
+
+    dlg.on_change(inp, fn() refresh_palette() end)
+    dlg.on_submit(inp, fn() accept_selection() end)
+    dlg.on_double_click(lst, fn() accept_selection() end)
+    dlg.on_click(btn_go, fn() accept_selection() end)
+    dlg.on_click(btn_close, fn() dlg.close() end)
+
+    refresh_palette()
+    inp.focus()
+    dlg.run()
+    dlg.free()
+
+    if picked_ok
+      if picked_item.kind == pal.KIND_FILE
+        open_file_path(picked_item.file_path)
+        ed.focus()
+      elif picked_item.kind == pal.KIND_SYMBOL
+        let ln = picked_item.line - 1
+        let lc = gb.line_count()
+        if ln < 0
+          ln = 0
+        elif ln >= lc
+          ln = lc - 1
+        end
+        cur_pos = gb.line_col_to_pos(ln, 0)
+        sel_anchor = -1
+        ensure_cursor_visible()
+        ed.focus()
+        render()
+      elif picked_item.kind == pal.KIND_COMMAND
+        execute_palette_command(picked_item.id)
+      end
+    else
+      ed.focus()
+    end
+  end
+
+  let _mi_qopen = win.add_menu_item(m_code, "Quick Open File... (Ctrl+P)", fn() open_quick_palette("") end)
+  let _mi_cpal = win.add_menu_item(m_code, "Command Palette... (Ctrl+Shift+P)", fn() open_quick_palette(">") end)
+  let _mi_gsym = win.add_menu_item(m_code, "Go to Symbol... (Ctrl+Shift+O)", fn() open_quick_palette("@") end)
+
   mi_dark = win.add_menu_item(m_view, "Theme: Dark Slate", fn()
     theme = syn.theme_dark()
     sync_theme_checks()
@@ -4675,8 +4875,19 @@ def main() -> int
       elif vk == 83  # Ctrl+S
         do_save()
         return
-      elif vk == 79  # Ctrl+O
-        do_open_file()
+      elif vk == 79  # Ctrl+O -> Open File / Ctrl+Shift+O -> Go to Symbol
+        if shift
+          open_quick_palette("@")
+        else
+          do_open_file()
+        end
+        return
+      elif vk == 80  # Ctrl+P -> Quick Open / Ctrl+Shift+P -> Command Palette
+        if shift
+          open_quick_palette(">")
+        else
+          open_quick_palette("")
+        end
         return
       elif vk == 70  # Ctrl+F -> Find / Ctrl+Shift+F -> Format Document
         if shift

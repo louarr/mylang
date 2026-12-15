@@ -1,0 +1,217 @@
+# Quick Open (Ctrl+P), Command Palette (Ctrl+Shift+P), and Go to Symbol (Ctrl+Shift+O).
+
+import path
+import str
+import "search.myl" as srch
+import "symbols.myl" as sym
+
+const KIND_FILE: int = 0
+const KIND_COMMAND: int = 1
+const KIND_SYMBOL: int = 2
+
+struct PaletteItem
+  id: str
+  label: str
+  detail: str
+  kind: int
+  file_path: str
+  line: int
+end
+
+def is_boundary_byte(b: u8) -> bool
+  return b == u8(47) or b == u8(92) or b == u8(95) or b == u8(45) or b == u8(32) or b == u8(46)
+end
+
+def fuzzy_score(text: str, query: str) -> int
+  let q = str.trim(query)
+  if q.len() == 0
+    return 1
+  end
+  if text.len() == 0 or q.len() > text.len()
+    return -1
+  end
+  let lt = str.to_lower(text)
+  let lq = str.to_lower(q)
+  if lt == lq
+    return 1000
+  end
+  if str.starts_with(lt, lq)
+    let bonus = 700 - (lt.len() - lq.len())
+    if bonus < 520
+      bonus = 520
+    end
+    return bonus
+  end
+  let sub = str.find(lt, lq)
+  if sub >= 0
+    if sub == 0 or is_boundary_byte(lt[sub - 1])
+      return 500 - sub
+    end
+    let sc = 350 - sub
+    if sc < 220
+      sc = 220
+    end
+    return sc
+  end
+
+  # Ordered fuzzy subsequence match
+  let qi = 0
+  let ti = 0
+  let score = 100
+  let prev_hit = -2
+  while qi < lq.len() and ti < lt.len()
+    if lt[ti] == lq[qi]
+      if ti == prev_hit + 1
+        score += 18
+      elif ti == 0 or is_boundary_byte(lt[ti - 1])
+        score += 14
+      else
+        score += 4
+      end
+      prev_hit = ti
+      qi += 1
+    end
+    ti += 1
+  end
+  if qi < lq.len()
+    return -1
+  end
+  return score
+end
+
+def score_item(it: PaletteItem, query: str) -> int
+  let s1 = fuzzy_score(it.label, query)
+  let s2 = fuzzy_score(it.detail, query)
+  if s2 > 0
+    s2 = s2 - 120
+    if s2 < 1
+      s2 = 1
+    end
+  end
+  if s1 >= s2
+    return s1
+  end
+  return s2
+end
+
+def filter_items(items: [PaletteItem], query: str, max_results: int = 60) -> [PaletteItem]
+  let out: [PaletteItem] = []
+  let scores: [int] = []
+  let q = str.trim(query)
+  if q.len() == 0
+    let i = 0
+    while i < items.len() and out.len() < max_results
+      out.push(items[i])
+      i += 1
+    end
+    return out
+  end
+
+  let i = 0
+  while i < items.len()
+    let sc = score_item(items[i], q)
+    if sc >= 0
+      # Insert into descending-sorted top-K list
+      let pos = scores.len()
+      let k = 0
+      while k < scores.len()
+        if sc > scores[k]
+          pos = k
+          break
+        end
+        k += 1
+      end
+      if pos < max_results
+        out.push(items[i])
+        scores.push(sc)
+        let j = out.len() - 1
+        while j > pos
+          out[j] = out[j - 1]
+          scores[j] = scores[j - 1]
+          j -= 1
+        end
+        out[pos] = items[i]
+        scores[pos] = sc
+        if out.len() > max_results
+          let _p1 = out.pop()
+          let _p2 = scores.pop()
+        end
+      end
+    end
+    i += 1
+  end
+  return out
+end
+
+def build_file_items(root_dir: str) -> [PaletteItem]
+  let files = srch.collect_workspace_files(root_dir, "")
+  let out: [PaletteItem] = []
+  let i = 0
+  while i < files.len()
+    let fp = files[i]
+    let rel = srch.make_rel_path(root_dir, fp)
+    let base = path.basename(fp)
+    out.push(PaletteItem(fp, base, rel, KIND_FILE, fp, 1))
+    i += 1
+  end
+  return out
+end
+
+def build_symbol_items(source: str, file_path: str) -> [PaletteItem]
+  let syms = sym.extract_symbols(source)
+  let out: [PaletteItem] = []
+  let i = 0
+  while i < syms.len()
+    let s = syms[i]
+    let ln1 = s.line + 1
+    let det = f"{s.kind} (line {ln1})"
+    out.push(PaletteItem(s.name, s.name, det, KIND_SYMBOL, file_path, ln1))
+    i += 1
+  end
+  return out
+end
+
+def default_commands() -> [PaletteItem]
+  let cmds: [PaletteItem] = []
+  cmds.push(PaletteItem("file.open_folder", "File: Open Folder...", "", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("file.open", "File: Open File...", "Ctrl+O", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("file.new_tab", "File: New Tab", "Ctrl+N", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("file.new_project", "File: New Mylang Project...", "", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("file.save", "File: Save", "Ctrl+S", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("file.save_as", "File: Save As...", "", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("file.close_tab", "File: Close Active Tab", "Ctrl+W", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("code.format", "Code: Format Document", "Ctrl+Shift+F", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("code.definition", "Code: Go to Definition", "F12", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("code.references", "Code: Find References", "Shift+F12", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("code.rename", "Code: Rename Symbol", "F2", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("code.quick_fix", "Code: Quick Fix", "Ctrl+.", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("code.autocomplete", "Code: Trigger Autocomplete", "Ctrl+Space", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("code.comment", "Code: Toggle Line Comment", "Ctrl+/", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("code.goto_line", "Code: Go to Line...", "Ctrl+G", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("code.search_workspace", "Search: Find & Replace in Files", "Ctrl+Shift+H", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("build.check", "Build: Check Syntax & Types", "F7", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("build.run", "Build: Run Current File", "F5", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("build.build", "Build: Build Executable", "F6", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("build.run_project", "Build: Run Project (mylang.toml)", "", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("build.build_project", "Build: Build Project (mylang.toml)", "", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("debug.start", "Debug: Start / Continue", "F9", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("debug.stop", "Debug: Stop Debugging", "Shift+F5", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("debug.breakpoint", "Debug: Toggle Breakpoint", "Ctrl+B", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("view.theme_dark", "View: Theme — Dark Slate", "", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("view.theme_light", "View: Theme — Light", "", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("view.theme_monokai", "View: Theme — Monokai", "", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("view.panel_explorer", "View: Show Explorer Panel", "", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("view.panel_search", "View: Show Search Panel", "", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("view.panel_symbols", "View: Show Symbols Panel", "", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("view.panel_problems", "View: Show Problems Panel", "", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("view.panel_output", "View: Show Output Panel", "", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("view.panel_debug", "View: Show Debug Panel", "", KIND_COMMAND, "", 0))
+  return cmds
+end
+
+def format_palette_row(it: PaletteItem) -> str
+  if it.detail.len() > 0
+    return f"{it.label}   —   {it.detail}"
+  end
+  return it.label
+end
