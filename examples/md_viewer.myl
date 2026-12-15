@@ -1,0 +1,180 @@
+# Native Markdown Viewer powered by lib/md + lib/gui + lib/webview (Edge WebView2).
+# Usage:
+#   mylangc run examples/md_viewer.myl
+#   mylangc run examples/md_viewer.myl -- README.md
+#   mylangc build examples/md_viewer.myl --dynamic-crt -o md_viewer.exe
+
+import lib.gui as gui
+import lib.webview as wv
+import lib.md as md
+import lib.fs as fs
+import lib.path as path
+import lib.os as os
+import lib.str as str
+
+def welcome_markdown() -> str
+  return """---
+title: "Mylang Markdown Viewer"
+---
+# Mylang Markdown Viewer
+
+A lightweight, native Markdown viewer built with `lib/md`, `lib/gui`, and embedded **WebView2**.
+
+## Features
+
+- **Open any `.md` file** via the **Open...** button, path bar, or CLI argument (`md_viewer.exe path/to/doc.md`)
+- **Live reload** automatically refreshes when the opened file changes on disk
+- **TOC toggle** injects a clickable Table of Contents from headings
+- **Light / Dark theme** switches cleanly in one click
+- **Export HTML** writes a self-contained `.html` file
+
+## Supported GFM Syntax
+
+| Feature | Example | Status |
+| :--- | :---: | ---: |
+| Headings & slugs | `## Section` | Ready |
+| Nested lists | Indented `-` / `1.` | Ready |
+| Task lists | `- [x] Done` | Ready |
+| Pipe tables | `` `a | b` `` safe | Ready |
+| Frontmatter | `--- title: ... ---` | Ready |
+| Reference links | `[docs][ref]` | Ready |
+
+```mylang
+import md
+
+def main() -> int
+  let html = md.to_document("# Hello **Mylang**", dark: true, toc: true)
+  print(html)
+  return 0
+end
+```
+
+> Tip: Click **Open...** above to preview `README.md` or any Markdown file on your machine.
+"""
+end
+
+def main() -> int
+  if not wv.WebView.is_available()
+    print("WebView2 runtime not available on this platform.")
+    return 1
+  end
+
+  let current_path = ""
+  let current_src = welcome_markdown()
+  let dark_mode = true
+  let show_toc = true
+
+  # Load CLI argument if provided, otherwise default to README.md if present in cwd
+  let argv = os.args()
+  if argv.len() >= 2 and argv[1].len() > 0 and path.exists(argv[1])
+    current_path = argv[1]
+    current_src = fs.read_text_or(current_path, current_src)
+  elif path.exists("README.md")
+    current_path = "README.md"
+    current_src = fs.read_text_or(current_path, current_src)
+  end
+
+  let win = gui.window(title: "Mylang Markdown Viewer", width: 1080, height: 740)
+
+  win.begin_row(gap: 6)
+  let open_btn = win.button("Open...", width: 76)
+  let path_input = win.input(text: current_path, width: 420, stretch: true)
+  let reload_btn = win.button("Reload", width: 72)
+  let toc_btn = win.button("TOC: On", width: 78)
+  let theme_btn = win.button("Theme: Dark", width: 102)
+  let export_btn = win.button("Export HTML", width: 102)
+  win.end_row()
+
+  let panel = win.add_webview(width: 1040, height: 650, stretch: true, stretch_h: true)
+  let view = wv.WebView.from_handle(panel.handle())
+
+  let render_current = fn() -> void
+    let extra_css = "html{scroll-behavior:smooth;}body{padding-bottom:3rem;}"
+    let html = md.to_document(current_src, "", dark_mode, show_toc, extra_css)
+    view.set_html(html)
+    if current_path.len() > 0
+      win.set_title("Markdown Viewer - " + path.basename(current_path))
+    else
+      win.set_title("Mylang Markdown Viewer")
+    end
+  end
+
+  let load_file = fn(p: str) -> void
+    let clean = str.trim(p)
+    if clean.len() == 0
+      return
+    end
+    if path.exists(clean)
+      current_path = clean
+      current_src = fs.read_text_or(clean, "")
+      path_input.set_text(clean)
+      render_current()
+    end
+  end
+
+  render_current()
+
+  win.on_click(open_btn, fn()
+    let picked = gui.open_file("Open Markdown File", "Markdown Files", "*.md;*.markdown;*.txt")
+    if picked.len() > 0
+      load_file(picked)
+    end
+  end)
+
+  win.on_click(reload_btn, fn()
+    let typed = str.trim(path_input.text())
+    if typed.len() > 0
+      load_file(typed)
+    else
+      render_current()
+    end
+  end)
+
+  win.on_click(toc_btn, fn()
+    show_toc = not show_toc
+    if show_toc
+      toc_btn.set_text("TOC: On")
+    else
+      toc_btn.set_text("TOC: Off")
+    end
+    render_current()
+  end)
+
+  win.on_click(theme_btn, fn()
+    dark_mode = not dark_mode
+    if dark_mode
+      theme_btn.set_text("Theme: Dark")
+    else
+      theme_btn.set_text("Theme: Light")
+    end
+    render_current()
+  end)
+
+  win.on_click(export_btn, fn()
+    let out_path = gui.save_file("Export Standalone HTML", "HTML Files", "*.html")
+    if out_path.len() > 0
+      let html = md.to_document(current_src, "", dark_mode, show_toc)
+      fs.write_text(out_path, html)
+    end
+  end)
+
+  # Pump WebView2 events and live-reload if the open file changes on disk
+  let tick = 0
+  win.set_interval(25, fn()
+    view.pump()
+    tick += 1
+    if tick >= 40
+      tick = 0
+      if current_path.len() > 0 and path.exists(current_path)
+        let latest = fs.read_text_or(current_path, current_src)
+        if latest != current_src
+          current_src = latest
+          render_current()
+        end
+      end
+    end
+  end)
+
+  win.run()
+  return 0
+end

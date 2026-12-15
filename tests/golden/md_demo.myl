@@ -1,0 +1,124 @@
+import md
+import str
+import sys
+
+def assert_true(cond: bool, msg: str) -> void
+  if not cond
+    print("FAIL: " + msg)
+    sys.exit(1)
+  end
+end
+
+def main() -> int
+  let doc = """---
+title: "Mylang Guide"
+author: Lou
+---
+# Hello **Mylang**
+
+A paragraph with **bold**, *italic*, ***both***, ~~strike~~, `code <x>`, and snake_case_ident.
+Here is a [link](https://example.com "Example Site"), a [Wiki](https://en.wikipedia.org/wiki/Rust_(programming_language)), an ![icon](logo.png "Logo"), a [Ref Link][docs], and <https://mylang.dev>.
+
+Line one\\
+Line two
+
+## Notes
+
+- [x] Done task
+- [ ] Todo task
+- Parent item
+  - Child A
+  - Child B
+    1. Grandchild 1
+    2. Grandchild 2
+- Regular item with \\*escaped\\* stars
+
+3. Third
+4. Fourth
+
+> Quoted line
+> > Nested quote
+
+| Name | Expr | Score |
+| :--- | :---: | ---: |
+| Alice | `a | b` | 98 |
+| Bob | x \\| y | 85 |
+
+## Notes
+
+````md
+```mylang
+# not a heading
+let x = 1 < 2
+```
+````
+
+---
+
+[docs]: https://mylang.dev/docs "Mylang Docs"
+"""
+
+  let fm = md.parse_frontmatter(doc)
+  assert_true(fm.has_frontmatter, "frontmatter detected")
+  assert_true(fm.meta["title"] == "Mylang Guide", "frontmatter title")
+  assert_true(fm.meta["author"] == "Lou", "frontmatter author")
+
+  let html = md.to_html(doc)
+
+  assert_true(not str.contains(html, "author: Lou"), "frontmatter stripped from html")
+  assert_true(str.contains(html, "<h1 id=\"hello-mylang\">Hello <strong>Mylang</strong></h1>"), "h1 with formatted text and slug")
+  assert_true(str.contains(html, "<strong>bold</strong>"), "bold")
+  assert_true(str.contains(html, "<em>italic</em>"), "italic")
+  assert_true(str.contains(html, "<strong><em>both</em></strong>"), "bold+italic")
+  assert_true(str.contains(html, "<del>strike</del>"), "strikethrough")
+  assert_true(str.contains(html, "<code>code &lt;x&gt;</code>"), "inline code escaping")
+  assert_true(str.contains(html, "snake_case_ident"), "snake_case not italicized")
+  assert_true(str.contains(html, "<a href=\"https://example.com\" title=\"Example Site\">link</a>"), "link with title")
+  assert_true(str.contains(html, "<a href=\"https://en.wikipedia.org/wiki/Rust_(programming_language)\">Wiki</a>"), "balanced paren URL")
+  assert_true(str.contains(html, "<img src=\"logo.png\" alt=\"icon\" title=\"Logo\">"), "image with title")
+  assert_true(str.contains(html, "<a href=\"https://mylang.dev/docs\" title=\"Mylang Docs\">Ref Link</a>"), "reference link")
+  assert_true(str.contains(html, "<a href=\"https://mylang.dev\">https://mylang.dev</a>"), "autolink")
+  assert_true(str.contains(html, "Line one<br>\nLine two"), "hard line break")
+  assert_true(str.contains(html, "<input type=\"checkbox\" checked disabled> Done task"), "checked task")
+  assert_true(str.contains(html, "<input type=\"checkbox\" disabled> Todo task"), "unchecked task")
+  assert_true(str.contains(html, "<li>Parent item\n<ul>\n<li>Child A</li>\n<li>Child B\n<ol>\n<li>Grandchild 1</li>\n<li>Grandchild 2</li>\n</ol>\n</li>\n</ul>\n</li>"), "nested ul and ol")
+  assert_true(str.contains(html, "Regular item with *escaped* stars"), "backslash escape")
+  assert_true(str.contains(html, "<ol start=\"3\">\n<li>Third</li>\n<li>Fourth</li>\n</ol>"), "ordered list start=3")
+  assert_true(str.contains(html, "<blockquote>\n<p>Quoted line</p>\n<blockquote>\n<p>Nested quote</p>\n</blockquote>\n</blockquote>"), "nested blockquote")
+  assert_true(str.contains(html, "<td style=\"text-align:center\"><code>a | b</code></td>"), "table pipe in code")
+  assert_true(str.contains(html, "<td style=\"text-align:center\">x | y</td>"), "table escaped pipe")
+  assert_true(str.contains(html, "<th style=\"text-align:right\">Score</th>"), "table right align")
+  assert_true(str.contains(html, "<h2 id=\"notes\">Notes</h2>"), "first duplicate heading slug")
+  assert_true(str.contains(html, "<h2 id=\"notes-1\">Notes</h2>"), "second duplicate heading slug")
+  assert_true(str.contains(html, "<pre><code class=\"language-md\">```mylang\n# not a heading\nlet x = 1 &lt; 2\n```</code></pre>"), "4-backtick fence wraps 3-backtick fence")
+  assert_true(str.contains(html, "<hr>"), "horizontal rule")
+
+  # XSS checks
+  assert_true(not str.contains(md.render_inline("[x](javascript:alert(1))"), "<a href="), "javascript url blocked")
+  assert_true(not str.contains(md.render_inline("[x](java\tscript:alert(1))"), "<a href="), "tab-obfuscated javascript url blocked")
+  assert_true(not str.contains(md.render_inline("[x](data:image/svg+xml,<svg/>)"), "<a href="), "svg data url blocked")
+  assert_true(str.contains(md.render_inline("![px](data:image/png;base64,AA==)"), "<img src=\"data:image/png;base64,AA==\""), "png data url allowed")
+
+  # Heading extraction: ignores fenced code blocks, strips inline syntax, deduplicates slugs
+  let hs = md.extract_headings(doc)
+  assert_true(hs.len() == 3, "expected 3 headings")
+  assert_true(hs[0].level == 1 and hs[0].text == "Hello Mylang" and hs[0].slug == "hello-mylang", "heading 0 stripped")
+  assert_true(hs[1].level == 2 and hs[1].slug == "notes", "heading 1 slug")
+  assert_true(hs[2].level == 2 and hs[2].slug == "notes-1", "heading 2 dedup slug")
+
+  # TOC + Document (frontmatter title + TOC + dark theme)
+  let toc = md.toc_html(doc)
+  assert_true(str.contains(toc, "<a href=\"#notes-1\">Notes</a>"), "toc dedup link")
+
+  let full = md.to_document(doc, "", true, true)
+  assert_true(str.contains(full, "<title>Mylang Guide</title>"), "title from frontmatter")
+  assert_true(str.contains(full, "<nav class=\"md-toc\">"), "toc injected in document")
+  assert_true(str.contains(full, "#0f172a"), "dark theme background")
+
+  # Plain text + unescape order check (literal &lt; must NOT double-unescape to <)
+  let plain = md.to_plain_text("# Title\n\nHello **world** & &lt;!")
+  assert_true(str.contains(plain, "Title") and str.contains(plain, "Hello world & &lt;!"), "plain text unescape order")
+
+  print("md_demo: ok")
+  return 0
+end

@@ -1,0 +1,1364 @@
+# Pure-Mylang GitHub-Flavored Markdown -> HTML renderer, frontmatter parser, TOC extractor, and plain-text converter.
+# Import qualified: import md -> md.to_html(src), md.to_document(src, title, dark, toc), md.extract_headings(src).
+
+import str
+import fs
+
+struct Heading
+  level: int
+  text: str
+  slug: str
+end
+
+struct Frontmatter
+  has_frontmatter: bool
+  meta: {str: str}
+  body: str
+end
+
+private struct LinkDest
+  ok: bool
+  url: str
+  title: str
+  end_pos: int
+end
+
+private struct LinkRef
+  url: str
+  title: str
+end
+
+def escape_html(s: str) -> str
+  let n = s.len()
+  let sb = str.raw_sb_new(n + 16)
+  defer str.raw_sb_free(sb)
+  let i = 0
+  while i < n
+    let b = s[i]
+    if b == u8(38)       # '&'
+      str.raw_sb_append(sb, "&amp;")
+    elif b == u8(60)     # '<'
+      str.raw_sb_append(sb, "&lt;")
+    elif b == u8(62)     # '>'
+      str.raw_sb_append(sb, "&gt;")
+    elif b == u8(34)     # '"'
+      str.raw_sb_append(sb, "&quot;")
+    elif b == u8(39)     # '\''
+      str.raw_sb_append(sb, "&#39;")
+    else
+      str.raw_sb_append_byte(sb, b)
+    end
+    i += 1
+  end
+  return str.raw_sb_to_str(sb)
+end
+
+private def unescape_html(s: str) -> str
+  let out = str.replace(s, "&lt;", "<")
+  out = str.replace(out, "&gt;", ">")
+  out = str.replace(out, "&quot;", "\"")
+  out = str.replace(out, "&#39;", "'")
+  out = str.replace(out, "&amp;", "&")
+  return out
+end
+
+private def strip_html_tags(html: str) -> str
+  let n = html.len()
+  let sb = str.raw_sb_new(n)
+  defer str.raw_sb_free(sb)
+  let in_tag = false
+  let i = 0
+  while i < n
+    let b = html[i]
+    if b == u8(60)
+      in_tag = true
+    elif b == u8(62)
+      in_tag = false
+    elif not in_tag
+      str.raw_sb_append_byte(sb, b)
+    end
+    i += 1
+  end
+  return unescape_html(str.raw_sb_to_str(sb))
+end
+
+private def is_alnum_byte(b: u8) -> bool
+  let v = int(b)
+  return (v >= 48 and v <= 57) or (v >= 65 and v <= 90) or (v >= 97 and v <= 122)
+end
+
+private def is_digit_byte(b: u8) -> bool
+  let v = int(b)
+  return v >= 48 and v <= 57
+end
+
+private def count_indent(line: str) -> int
+  let n = line.len()
+  let col = 0
+  let i = 0
+  while i < n
+    let b = line[i]
+    if b == u8(32)
+      col += 1
+    elif b == u8(9)
+      col += 4
+    else
+      break
+    end
+    i += 1
+  end
+  return col
+end
+
+def slugify(text: str) -> str
+  let low = str.to_lower(str.trim(text))
+  let n = low.len()
+  let sb = str.raw_sb_new(n + 4)
+  defer str.raw_sb_free(sb)
+  let prev_dash = true
+  let i = 0
+  while i < n
+    let b = low[i]
+    if is_alnum_byte(b)
+      str.raw_sb_append_byte(sb, b)
+      prev_dash = false
+    elif b == u8(32) or b == u8(45) or b == u8(95)
+      if not prev_dash
+        str.raw_sb_append_byte(sb, u8(45))
+        prev_dash = true
+      end
+    end
+    i += 1
+  end
+  let out = str.raw_sb_to_str(sb)
+  while out.len() > 0 and str.ends_with(out, "-")
+    out = out[0..out.len() - 1]
+  end
+  return out
+end
+
+private def unique_slug(base: str, counts: {str: int}) -> str
+  if base.len() == 0
+    return ""
+  end
+  if not counts.has(base)
+    counts[base] = 0
+    return base
+  end
+  let n = counts[base] + 1
+  let cand = f"{base}-{n}"
+  while counts.has(cand)
+    n += 1
+    cand = f"{base}-{n}"
+  end
+  counts[base] = n
+  counts[cand] = 0
+  return cand
+end
+
+private def is_safe_url(url: str) -> bool
+  # Strip whitespace and ASCII control chars so obfuscated "java\tscript:" cannot bypass.
+  let n = url.len()
+  let sb = str.raw_sb_new(n)
+  defer str.raw_sb_free(sb)
+  let i = 0
+  while i < n
+    let b = url[i]
+    if int(b) > 32
+      str.raw_sb_append_byte(sb, b)
+    end
+    i += 1
+  end
+  let low = str.to_lower(str.raw_sb_to_str(sb))
+  if str.starts_with(low, "javascript:") or str.starts_with(low, "vbscript:")
+    return false
+  end
+  if str.starts_with(low, "data:")
+    if str.starts_with(low, "data:image/png;") or str.starts_with(low, "data:image/jpeg;") or str.starts_with(low, "data:image/gif;") or str.starts_with(low, "data:image/webp;")
+      return true
+    end
+    return false
+  end
+  return true
+end
+
+def parse_frontmatter(src: str) -> Frontmatter
+  let meta: {str: str} = {}
+  let norm = str.replace(src, "\r\n", "\n")
+  let lines = str.split(norm, "\n")
+  if lines.len() < 3 or str.trim(lines[0]) != "---"
+    return Frontmatter(false, meta, src)
+  end
+  let end_idx = -1
+  let i = 1
+  while i < lines.len()
+    let t = str.trim(lines[i])
+    if t == "---" or t == "..."
+      end_idx = i
+      break
+    end
+    i += 1
+  end
+  if end_idx < 0
+    return Frontmatter(false, meta, src)
+  end
+  let j = 1
+  while j < end_idx
+    let line = str.trim(lines[j])
+    if line.len() > 0 and not str.starts_with(line, "#")
+      let colon = str.find(line, ":")
+      if colon > 0
+        let k = str.trim(line[0..colon])
+        let v = str.trim(line[colon + 1..])
+        if v.len() >= 2
+          if (str.starts_with(v, "\"") and str.ends_with(v, "\"")) or (str.starts_with(v, "'") and str.ends_with(v, "'"))
+            v = v[1..v.len() - 1]
+          end
+        end
+        meta[k] = v
+      end
+    end
+    j += 1
+  end
+  let body_sb = str.raw_sb_new(norm.len())
+  defer str.raw_sb_free(body_sb)
+  let m = end_idx + 1
+  let first = true
+  while m < lines.len()
+    if not first
+      str.raw_sb_append(body_sb, "\n")
+    end
+    str.raw_sb_append(body_sb, lines[m])
+    first = false
+    m += 1
+  end
+  return Frontmatter(true, meta, str.raw_sb_to_str(body_sb))
+end
+
+private def find_closing_str(s: str, needle: str, start: int) -> int
+  let n = s.len()
+  let m = needle.len()
+  if m == 0 or start + m > n
+    return -1
+  end
+  let i = start
+  while i + m <= n
+    if s[i] == u8(92) and i + 1 < n  # backslash escape
+      i += 2
+      continue
+    end
+    if s[i..i + m] == needle
+      return i
+    end
+    i += 1
+  end
+  return -1
+end
+
+private def find_matching_bracket(s: str, start: int) -> int
+  let n = s.len()
+  let depth = 0
+  let i = start
+  while i < n
+    let b = s[i]
+    if b == u8(92) and i + 1 < n
+      i += 2
+      continue
+    elif b == u8(91)  # '['
+      depth += 1
+    elif b == u8(93)  # ']'
+      if depth == 0
+        return i
+      end
+      depth -= 1
+    end
+    i += 1
+  end
+  return -1
+end
+
+# Parse "(url)" or "(url \"title\")" or "(url 'title')" with balanced parens in url.
+# start points to the first char after '('.
+private def parse_link_dest(s: str, start: int) -> LinkDest
+  let n = s.len()
+  let i = start
+  while i < n and (s[i] == u8(32) or s[i] == u8(9))
+    i += 1
+  end
+  let url_start = i
+  let depth = 0
+  let url_end = -1
+  while i < n
+    let b = s[i]
+    if b == u8(92) and i + 1 < n
+      i += 2
+      continue
+    elif b == u8(40)  # '('
+      depth += 1
+    elif b == u8(41)  # ')'
+      if depth == 0
+        url_end = i
+        return LinkDest(true, str.trim(s[url_start..url_end]), "", i)
+      end
+      depth -= 1
+    elif (b == u8(32) or b == u8(9)) and depth == 0
+      url_end = i
+      break
+    end
+    i += 1
+  end
+  if url_end < 0
+    return LinkDest(false, "", "", -1)
+  end
+  let url = str.trim(s[url_start..url_end])
+  while i < n and (s[i] == u8(32) or s[i] == u8(9))
+    i += 1
+  end
+  if i < n and s[i] == u8(41)
+    return LinkDest(true, url, "", i)
+  end
+  let title = ""
+  if i < n and (s[i] == u8(34) or s[i] == u8(39))
+    let q = s[i]
+    i += 1
+    let t_start = i
+    let t_end = -1
+    while i < n
+      if s[i] == u8(92) and i + 1 < n
+        i += 2
+        continue
+      elif s[i] == q
+        t_end = i
+        i += 1
+        break
+      end
+      i += 1
+    end
+    if t_end < 0
+      return LinkDest(false, "", "", -1)
+    end
+    title = s[t_start..t_end]
+    while i < n and (s[i] == u8(32) or s[i] == u8(9))
+      i += 1
+    end
+    if i < n and s[i] == u8(41)
+      return LinkDest(true, url, title, i)
+    end
+  end
+  return LinkDest(false, "", "", -1)
+end
+
+private def render_inline_with_refs(src: str, refs: {str: LinkRef}) -> str
+  let n = src.len()
+  let sb = str.raw_sb_new(n + 32)
+  defer str.raw_sb_free(sb)
+  let i = 0
+  while i < n
+    let b = src[i]
+
+    # Hard line break placeholder emitted by paragraph collector (0x01)
+    if b == u8(1)
+      str.raw_sb_append(sb, "<br>\n")
+      i += 1
+      continue
+    end
+
+    # Backslash escape
+    if b == u8(92) and i + 1 < n
+      let nb = src[i + 1]
+      if nb == u8(92) or nb == u8(96) or nb == u8(42) or nb == u8(95) or nb == u8(123) or nb == u8(125) or nb == u8(91) or nb == u8(93) or nb == u8(40) or nb == u8(41) or nb == u8(35) or nb == u8(43) or nb == u8(45) or nb == u8(46) or nb == u8(33) or nb == u8(126) or nb == u8(124)
+        str.raw_sb_append(sb, escape_html(src[i + 1..i + 2]))
+        i += 2
+        continue
+      end
+    end
+
+    # Inline code span: `...` or ``...``
+    if b == u8(96)
+      let ticks = 0
+      while i + ticks < n and src[i + ticks] == u8(96)
+        ticks += 1
+      end
+      let delim = src[i..i + ticks]
+      let close = str.find_from(src, delim, i + ticks)
+      if close >= 0
+        let inner = src[i + ticks..close]
+        if inner.len() >= 2 and str.starts_with(inner, " ") and str.ends_with(inner, " ")
+          inner = inner[1..inner.len() - 1]
+        end
+        str.raw_sb_append(sb, "<code>")
+        str.raw_sb_append(sb, escape_html(inner))
+        str.raw_sb_append(sb, "</code>")
+        i = close + ticks
+        continue
+      end
+    end
+
+    # Image: ![alt](url "title")
+    if b == u8(33) and i + 1 < n and src[i + 1] == u8(91)
+      let rb = find_matching_bracket(src, i + 2)
+      if rb >= 0 and rb + 1 < n and src[rb + 1] == u8(40)
+        let dest = parse_link_dest(src, rb + 2)
+        if dest.ok and is_safe_url(dest.url)
+          let alt = src[i + 2..rb]
+          str.raw_sb_append(sb, "<img src=\"")
+          str.raw_sb_append(sb, escape_html(dest.url))
+          str.raw_sb_append(sb, "\" alt=\"")
+          str.raw_sb_append(sb, escape_html(alt))
+          if dest.title.len() > 0
+            str.raw_sb_append(sb, "\" title=\"")
+            str.raw_sb_append(sb, escape_html(dest.title))
+          end
+          str.raw_sb_append(sb, "\">")
+          i = dest.end_pos + 1
+          continue
+        end
+      end
+    end
+
+    # Link: [label](url "title") or reference [label][id] / [label][] / [label]
+    if b == u8(91)
+      let rb = find_matching_bracket(src, i + 1)
+      if rb >= 0
+        let label = src[i + 1..rb]
+        if rb + 1 < n and src[rb + 1] == u8(40)
+          let dest = parse_link_dest(src, rb + 2)
+          if dest.ok and is_safe_url(dest.url)
+            str.raw_sb_append(sb, "<a href=\"")
+            str.raw_sb_append(sb, escape_html(dest.url))
+            if dest.title.len() > 0
+              str.raw_sb_append(sb, "\" title=\"")
+              str.raw_sb_append(sb, escape_html(dest.title))
+            end
+            str.raw_sb_append(sb, "\">")
+            str.raw_sb_append(sb, render_inline_with_refs(label, refs))
+            str.raw_sb_append(sb, "</a>")
+            i = dest.end_pos + 1
+            continue
+          end
+        elif rb + 1 < n and src[rb + 1] == u8(91)
+          let rb2 = find_matching_bracket(src, rb + 2)
+          if rb2 >= 0
+            let ref_id = str.to_lower(str.trim(src[rb + 2..rb2]))
+            if ref_id.len() == 0
+              ref_id = str.to_lower(str.trim(label))
+            end
+            if refs.has(ref_id)
+              let lr = refs[ref_id]
+              if is_safe_url(lr.url)
+                str.raw_sb_append(sb, "<a href=\"")
+                str.raw_sb_append(sb, escape_html(lr.url))
+                if lr.title.len() > 0
+                  str.raw_sb_append(sb, "\" title=\"")
+                  str.raw_sb_append(sb, escape_html(lr.title))
+                end
+                str.raw_sb_append(sb, "\">")
+                str.raw_sb_append(sb, render_inline_with_refs(label, refs))
+                str.raw_sb_append(sb, "</a>")
+                i = rb2 + 1
+                continue
+              end
+            end
+          end
+        else
+          let ref_id = str.to_lower(str.trim(label))
+          if refs.has(ref_id)
+            let lr = refs[ref_id]
+            if is_safe_url(lr.url)
+              str.raw_sb_append(sb, "<a href=\"")
+              str.raw_sb_append(sb, escape_html(lr.url))
+              if lr.title.len() > 0
+                str.raw_sb_append(sb, "\" title=\"")
+                str.raw_sb_append(sb, escape_html(lr.title))
+              end
+              str.raw_sb_append(sb, "\">")
+              str.raw_sb_append(sb, render_inline_with_refs(label, refs))
+              str.raw_sb_append(sb, "</a>")
+              i = rb + 1
+              continue
+            end
+          end
+        end
+      end
+    end
+
+    # Autolink: <https://...> or <http://...>
+    if b == u8(60)
+      let gt = str.find_from(src, ">", i + 1)
+      if gt > i + 1
+        let inner = src[i + 1..gt]
+        if (str.starts_with(inner, "http://") or str.starts_with(inner, "https://")) and str.find(inner, " ") < 0
+          str.raw_sb_append(sb, "<a href=\"")
+          str.raw_sb_append(sb, escape_html(inner))
+          str.raw_sb_append(sb, "\">")
+          str.raw_sb_append(sb, escape_html(inner))
+          str.raw_sb_append(sb, "</a>")
+          i = gt + 1
+          continue
+        end
+      end
+    end
+
+    # Bold + italic: ***...***
+    if i + 2 < n and src[i..i + 3] == "***"
+      let close = find_closing_str(src, "***", i + 3)
+      if close > i + 3
+        str.raw_sb_append(sb, "<strong><em>")
+        str.raw_sb_append(sb, render_inline_with_refs(src[i + 3..close], refs))
+        str.raw_sb_append(sb, "</em></strong>")
+        i = close + 3
+        continue
+      end
+    end
+
+    # Bold: **...** or __...__
+    if i + 1 < n and (src[i..i + 2] == "**" or src[i..i + 2] == "__")
+      let mark = src[i..i + 2]
+      let close = find_closing_str(src, mark, i + 2)
+      if close > i + 2
+        str.raw_sb_append(sb, "<strong>")
+        str.raw_sb_append(sb, render_inline_with_refs(src[i + 2..close], refs))
+        str.raw_sb_append(sb, "</strong>")
+        i = close + 2
+        continue
+      end
+    end
+
+    # Strikethrough: ~~...~~
+    if i + 1 < n and src[i..i + 2] == "~~"
+      let close = find_closing_str(src, "~~", i + 2)
+      if close > i + 2
+        str.raw_sb_append(sb, "<del>")
+        str.raw_sb_append(sb, render_inline_with_refs(src[i + 2..close], refs))
+        str.raw_sb_append(sb, "</del>")
+        i = close + 2
+        continue
+      end
+    end
+
+    # Italic: *...*
+    if b == u8(42) and i + 1 < n and src[i + 1] != u8(32)
+      let close = find_closing_str(src, "*", i + 1)
+      if close > i + 1 and src[close - 1] != u8(32)
+        str.raw_sb_append(sb, "<em>")
+        str.raw_sb_append(sb, render_inline_with_refs(src[i + 1..close], refs))
+        str.raw_sb_append(sb, "</em>")
+        i = close + 1
+        continue
+      end
+    end
+
+    # Italic: _..._ (avoid mid-word snake_case)
+    if b == u8(95) and i + 1 < n and src[i + 1] != u8(32)
+      let prev_ok = (i == 0) or (not is_alnum_byte(src[i - 1]))
+      if prev_ok
+        let close = find_closing_str(src, "_", i + 1)
+        if close > i + 1 and src[close - 1] != u8(32)
+          let next_ok = (close + 1 >= n) or (not is_alnum_byte(src[close + 1]))
+          if next_ok
+            str.raw_sb_append(sb, "<em>")
+            str.raw_sb_append(sb, render_inline_with_refs(src[i + 1..close], refs))
+            str.raw_sb_append(sb, "</em>")
+            i = close + 1
+            continue
+          end
+        end
+      end
+    end
+
+    # Regular escaped character
+    if b == u8(38)
+      str.raw_sb_append(sb, "&amp;")
+    elif b == u8(60)
+      str.raw_sb_append(sb, "&lt;")
+    elif b == u8(62)
+      str.raw_sb_append(sb, "&gt;")
+    elif b == u8(34)
+      str.raw_sb_append(sb, "&quot;")
+    else
+      str.raw_sb_append_byte(sb, b)
+    end
+    i += 1
+  end
+  return str.raw_sb_to_str(sb)
+end
+
+def render_inline(src: str) -> str
+  let empty_refs: {str: LinkRef} = {}
+  return render_inline_with_refs(src, empty_refs)
+end
+
+private def fence_run_len(trimmed: str) -> int
+  let n = trimmed.len()
+  if n < 3
+    return 0
+  end
+  let ch = trimmed[0]
+  if ch != u8(96) and ch != u8(126)  # '`' or '~'
+    return 0
+  end
+  let k = 0
+  while k < n and trimmed[k] == ch
+    k += 1
+  end
+  if k >= 3
+    return k
+  end
+  return 0
+end
+
+private def is_closing_fence(trimmed: str, ch: u8, min_len: int) -> bool
+  let n = trimmed.len()
+  if n < min_len or trimmed[0] != ch
+    return false
+  end
+  let k = 0
+  while k < n and trimmed[k] == ch
+    k += 1
+  end
+  if k < min_len
+    return false
+  end
+  while k < n
+    if trimmed[k] != u8(32) and trimmed[k] != u8(9)
+      return false
+    end
+    k += 1
+  end
+  return true
+end
+
+private def is_hr_line(trimmed: str) -> bool
+  let n = trimmed.len()
+  if n < 3
+    return false
+  end
+  let ch = trimmed[0]
+  if ch != u8(45) and ch != u8(42) and ch != u8(95)
+    return false
+  end
+  let cnt = 0
+  let i = 0
+  while i < n
+    let b = trimmed[i]
+    if b == ch
+      cnt += 1
+    elif b != u8(32) and b != u8(9)
+      return false
+    end
+    i += 1
+  end
+  return cnt >= 3
+end
+
+private def parse_atx_heading_level(trimmed: str) -> int
+  let n = trimmed.len()
+  let lvl = 0
+  while lvl < n and lvl < 6 and trimmed[lvl] == u8(35)
+    lvl += 1
+  end
+  if lvl == 0
+    return 0
+  end
+  if lvl == n or trimmed[lvl] == u8(32) or trimmed[lvl] == u8(9)
+    return lvl
+  end
+  return 0
+end
+
+private def atx_heading_text(trimmed: str, lvl: int) -> str
+  if lvl >= trimmed.len()
+    return ""
+  end
+  let t = str.trim(trimmed[lvl..])
+  while t.len() > 0 and str.ends_with(t, "#")
+    t = t[0..t.len() - 1]
+  end
+  return str.trim(t)
+end
+
+private def is_ul_item(trimmed: str) -> bool
+  if trimmed.len() < 2
+    return false
+  end
+  let b0 = trimmed[0]
+  let b1 = trimmed[1]
+  return (b0 == u8(45) or b0 == u8(42) or b0 == u8(43)) and (b1 == u8(32) or b1 == u8(9))
+end
+
+private def ol_item_prefix_len(trimmed: str) -> int
+  let n = trimmed.len()
+  let i = 0
+  while i < n and is_digit_byte(trimmed[i])
+    i += 1
+  end
+  if i == 0 or i + 1 >= n
+    return 0
+  end
+  if (trimmed[i] == u8(46) or trimmed[i] == u8(41)) and (trimmed[i + 1] == u8(32) or trimmed[i + 1] == u8(9))
+    return i + 2
+  end
+  return 0
+end
+
+private def ol_item_start_num(trimmed: str) -> int
+  let n = trimmed.len()
+  let val = 0
+  let i = 0
+  while i < n and is_digit_byte(trimmed[i])
+    val = val * 10 + (int(trimmed[i]) - 48)
+    i += 1
+  end
+  return val
+end
+
+# Split GFM table row respecting inline `code` spans and escaped \| pipes.
+private def split_table_cells(line: str) -> [str]
+  let t = str.trim(line)
+  if str.starts_with(t, "|")
+    t = t[1..]
+  end
+  if str.ends_with(t, "|") and not str.ends_with(t, "\\|")
+    t = t[0..t.len() - 1]
+  end
+  let out: [str] = []
+  let n = t.len()
+  let sb = str.raw_sb_new(n + 8)
+  defer str.raw_sb_free(sb)
+  let in_code = false
+  let i = 0
+  while i < n
+    let b = t[i]
+    if b == u8(92) and i + 1 < n and t[i + 1] == u8(124)  # \|
+      str.raw_sb_append_byte(sb, u8(124))
+      i += 2
+      continue
+    elif b == u8(96)
+      in_code = not in_code
+      str.raw_sb_append_byte(sb, b)
+    elif b == u8(124) and not in_code
+      out.push(str.trim(str.raw_sb_to_str(sb)))
+      str.raw_sb_free(sb)
+      sb = str.raw_sb_new(n + 8)
+    else
+      str.raw_sb_append_byte(sb, b)
+    end
+    i += 1
+  end
+  out.push(str.trim(str.raw_sb_to_str(sb)))
+  return out
+end
+
+private def parse_table_aligns(line: str) -> [str]
+  let empty: [str] = []
+  if str.find(line, "|") < 0 and str.find(line, "-") < 0
+    return empty
+  end
+  let cells = split_table_cells(line)
+  if cells.len() == 0
+    return empty
+  end
+  let aligns: [str] = []
+  let i = 0
+  while i < cells.len()
+    let c = cells[i]
+    if c.len() == 0
+      return empty
+    end
+    let left_c = str.starts_with(c, ":")
+    let right_c = str.ends_with(c, ":")
+    let core = c
+    if left_c
+      core = core[1..]
+    end
+    if right_c and core.len() > 0
+      core = core[0..core.len() - 1]
+    end
+    if core.len() < 1
+      return empty
+    end
+    let k = 0
+    while k < core.len()
+      if core[k] != u8(45)
+        return empty
+      end
+      k += 1
+    end
+    if left_c and right_c
+      aligns.push("center")
+    elif right_c
+      aligns.push("right")
+    elif left_c
+      aligns.push("left")
+    else
+      aligns.push("")
+    end
+    i += 1
+  end
+  return aligns
+end
+
+private def is_ref_def_line(trimmed: str) -> bool
+  if not str.starts_with(trimmed, "[")
+    return false
+  end
+  let rb = find_matching_bracket(trimmed, 1)
+  if rb <= 1 or rb + 1 >= trimmed.len() or trimmed[rb + 1] != u8(58)
+    return false
+  end
+  let rest = str.trim(trimmed[rb + 2..])
+  return rest.len() > 0
+end
+
+private def collect_ref_defs(lines: [str]) -> {str: LinkRef}
+  let refs: {str: LinkRef} = {}
+  let in_fence = false
+  let fence_ch = u8(0)
+  let fence_len = 0
+  let i = 0
+  while i < lines.len()
+    let trimmed = str.trim(lines[i])
+    if in_fence
+      if is_closing_fence(trimmed, fence_ch, fence_len)
+        in_fence = false
+      end
+    else
+      let fl = fence_run_len(trimmed)
+      if fl > 0
+        in_fence = true
+        fence_ch = trimmed[0]
+        fence_len = fl
+      elif is_ref_def_line(trimmed)
+        let rb = find_matching_bracket(trimmed, 1)
+        let id = str.to_lower(str.trim(trimmed[1..rb]))
+        let rest = str.trim(trimmed[rb + 2..])
+        # Parse url and optional "title" or 'title'
+        let sp = str.find(rest, " ")
+        let url = rest
+        let title = ""
+        if sp > 0
+          url = str.trim(rest[0..sp])
+          let t = str.trim(rest[sp + 1..])
+          if t.len() >= 2 and ((str.starts_with(t, "\"") and str.ends_with(t, "\"")) or (str.starts_with(t, "'") and str.ends_with(t, "'")))
+            title = t[1..t.len() - 1]
+          end
+        end
+        if str.starts_with(url, "<") and str.ends_with(url, ">") and url.len() >= 2
+          url = url[1..url.len() - 1]
+        end
+        if id.len() > 0 and url.len() > 0 and not refs.has(id)
+          refs[id] = LinkRef(url, title)
+        end
+      end
+    end
+    i += 1
+  end
+  return refs
+end
+
+private def is_block_start(lines: [str], idx: int) -> bool
+  let trimmed = str.trim(lines[idx])
+  if trimmed.len() == 0
+    return true
+  end
+  if fence_run_len(trimmed) > 0
+    return true
+  end
+  if parse_atx_heading_level(trimmed) > 0
+    return true
+  end
+  if is_hr_line(trimmed)
+    return true
+  end
+  if str.starts_with(trimmed, ">")
+    return true
+  end
+  if is_ul_item(trimmed) or ol_item_prefix_len(trimmed) > 0
+    return true
+  end
+  if is_ref_def_line(trimmed)
+    return true
+  end
+  if str.find(trimmed, "|") >= 0 and idx + 1 < lines.len()
+    let al = parse_table_aligns(lines[idx + 1])
+    if al.len() > 0
+      return true
+    end
+  end
+  return false
+end
+
+# Recursively render a <ul> or <ol> list starting at start_idx with base_indent.
+# Returns the next line index after the list.
+private def render_list(lines: [str], start_idx: int, base_indent: int, ordered: bool, sb: ptr, refs: {str: LinkRef}) -> int
+  let n = lines.len()
+  let i = start_idx
+  if ordered
+    let start_num = ol_item_start_num(str.trim(lines[i]))
+    if start_num != 1 and start_num > 0
+      str.raw_sb_append(sb, f"<ol start=\"{start_num}\">\n")
+    else
+      str.raw_sb_append(sb, "<ol>\n")
+    end
+  else
+    str.raw_sb_append(sb, "<ul>\n")
+  end
+
+  while i < n
+    let trimmed = str.trim(lines[i])
+    if trimmed.len() == 0
+      break
+    end
+    let ind = count_indent(lines[i])
+    if ind < base_indent
+      break
+    end
+    if ind > base_indent
+      break
+    end
+
+    let item_txt = ""
+    let is_task_unchecked = false
+    let is_task_checked = false
+    if ordered
+      let pref = ol_item_prefix_len(trimmed)
+      if pref == 0
+        break
+      end
+      item_txt = str.trim(trimmed[pref..])
+    else
+      if not is_ul_item(trimmed)
+        break
+      end
+      item_txt = str.trim(trimmed[2..])
+      if str.starts_with(item_txt, "[ ] ")
+        is_task_unchecked = true
+        item_txt = item_txt[4..]
+      elif str.starts_with(item_txt, "[x] ") or str.starts_with(item_txt, "[X] ")
+        is_task_checked = true
+        item_txt = item_txt[4..]
+      end
+    end
+
+    i += 1
+    # Collect indented continuation lines before any nested sub-list
+    while i < n
+      let nt = str.trim(lines[i])
+      if nt.len() == 0
+        break
+      end
+      let nind = count_indent(lines[i])
+      if nind <= base_indent
+        break
+      end
+      if is_ul_item(nt) or ol_item_prefix_len(nt) > 0
+        break
+      end
+      item_txt = item_txt + " " + nt
+      i += 1
+    end
+
+    if is_task_unchecked
+      str.raw_sb_append(sb, "<li class=\"task-item\"><input type=\"checkbox\" disabled> ")
+    elif is_task_checked
+      str.raw_sb_append(sb, "<li class=\"task-item\"><input type=\"checkbox\" checked disabled> ")
+    else
+      str.raw_sb_append(sb, "<li>")
+    end
+    str.raw_sb_append(sb, render_inline_with_refs(item_txt, refs))
+
+    # Render any nested sub-lists with deeper indentation
+    let had_sub = false
+    while i < n
+      let nt = str.trim(lines[i])
+      if nt.len() == 0
+        break
+      end
+      let nind = count_indent(lines[i])
+      if nind <= base_indent
+        break
+      end
+      if is_ul_item(nt)
+        if not had_sub
+          str.raw_sb_append(sb, "\n")
+          had_sub = true
+        end
+        i = render_list(lines, i, nind, false, sb, refs)
+      elif ol_item_prefix_len(nt) > 0
+        if not had_sub
+          str.raw_sb_append(sb, "\n")
+          had_sub = true
+        end
+        i = render_list(lines, i, nind, true, sb, refs)
+      else
+        break
+      end
+    end
+    str.raw_sb_append(sb, "</li>\n")
+  end
+
+  if ordered
+    str.raw_sb_append(sb, "</ol>\n")
+  else
+    str.raw_sb_append(sb, "</ul>\n")
+  end
+  return i
+end
+
+private def render_blocks(src: str, refs: {str: LinkRef}, slug_counts: {str: int}) -> str
+  let norm = str.replace(src, "\r\n", "\n")
+  let lines = str.split(norm, "\n")
+  let n = lines.len()
+  let sb = str.raw_sb_new(src.len() + 128)
+  defer str.raw_sb_free(sb)
+
+  let i = 0
+  while i < n
+    let line = lines[i]
+    let trimmed = str.trim(line)
+
+    if trimmed.len() == 0
+      i += 1
+      continue
+    end
+
+    # Skip reference link definitions (already collected)
+    if is_ref_def_line(trimmed)
+      i += 1
+      continue
+    end
+
+    # Fenced code block: ```lang or ~~~~lang (variable fence length >= 3)
+    let flen = fence_run_len(trimmed)
+    if flen > 0
+      let fch = trimmed[0]
+      let lang = str.trim(trimmed[flen..])
+      i += 1
+      str.raw_sb_append(sb, "<pre><code")
+      if lang.len() > 0
+        str.raw_sb_append(sb, " class=\"language-")
+        str.raw_sb_append(sb, escape_html(lang))
+        str.raw_sb_append(sb, "\"")
+      end
+      str.raw_sb_append(sb, ">")
+      let first_code = true
+      while i < n
+        let cl = lines[i]
+        if is_closing_fence(str.trim(cl), fch, flen)
+          i += 1
+          break
+        end
+        if not first_code
+          str.raw_sb_append(sb, "\n")
+        end
+        str.raw_sb_append(sb, escape_html(cl))
+        first_code = false
+        i += 1
+      end
+      str.raw_sb_append(sb, "</code></pre>\n")
+      continue
+    end
+
+    # ATX Heading
+    let h_lvl = parse_atx_heading_level(trimmed)
+    if h_lvl > 0
+      let htxt = atx_heading_text(trimmed, h_lvl)
+      let plain_h = strip_html_tags(render_inline_with_refs(htxt, refs))
+      let slug = unique_slug(slugify(plain_h), slug_counts)
+      str.raw_sb_append(sb, f"<h{h_lvl}")
+      if slug.len() > 0
+        str.raw_sb_append(sb, " id=\"")
+        str.raw_sb_append(sb, slug)
+        str.raw_sb_append(sb, "\"")
+      end
+      str.raw_sb_append(sb, ">")
+      str.raw_sb_append(sb, render_inline_with_refs(htxt, refs))
+      str.raw_sb_append(sb, f"</h{h_lvl}>\n")
+      i += 1
+      continue
+    end
+
+    # Horizontal rule
+    if is_hr_line(trimmed)
+      str.raw_sb_append(sb, "<hr>\n")
+      i += 1
+      continue
+    end
+
+    # Blockquote
+    if str.starts_with(trimmed, ">")
+      let bq_sb = str.raw_sb_new(128)
+      let first_bq = true
+      while i < n
+        let bt = str.trim(lines[i])
+        if not str.starts_with(bt, ">")
+          break
+        end
+        let inner = bt[1..]
+        if str.starts_with(inner, " ")
+          inner = inner[1..]
+        end
+        if not first_bq
+          str.raw_sb_append(bq_sb, "\n")
+        end
+        str.raw_sb_append(bq_sb, inner)
+        first_bq = false
+        i += 1
+      end
+      let bq_inner = str.raw_sb_to_str(bq_sb)
+      str.raw_sb_free(bq_sb)
+      str.raw_sb_append(sb, "<blockquote>\n")
+      str.raw_sb_append(sb, render_blocks(bq_inner, refs, slug_counts))
+      str.raw_sb_append(sb, "</blockquote>\n")
+      continue
+    end
+
+    # GFM Pipe Table
+    if str.find(trimmed, "|") >= 0 and i + 1 < n
+      let aligns = parse_table_aligns(lines[i + 1])
+      if aligns.len() > 0
+        let headers = split_table_cells(trimmed)
+        str.raw_sb_append(sb, "<table>\n<thead><tr>")
+        let ci = 0
+        while ci < headers.len()
+          let al = ""
+          if ci < aligns.len()
+            al = aligns[ci]
+          end
+          if al.len() > 0
+            str.raw_sb_append(sb, f"<th style=\"text-align:{al}\">")
+          else
+            str.raw_sb_append(sb, "<th>")
+          end
+          str.raw_sb_append(sb, render_inline_with_refs(headers[ci], refs))
+          str.raw_sb_append(sb, "</th>")
+          ci += 1
+        end
+        str.raw_sb_append(sb, "</tr></thead>\n<tbody>\n")
+        i += 2
+        while i < n
+          let rt = str.trim(lines[i])
+          if rt.len() == 0 or str.find(rt, "|") < 0
+            break
+          end
+          let cells = split_table_cells(rt)
+          str.raw_sb_append(sb, "<tr>")
+          let j = 0
+          while j < headers.len()
+            let al = ""
+            if j < aligns.len()
+              al = aligns[j]
+            end
+            if al.len() > 0
+              str.raw_sb_append(sb, f"<td style=\"text-align:{al}\">")
+            else
+              str.raw_sb_append(sb, "<td>")
+            end
+            if j < cells.len()
+              str.raw_sb_append(sb, render_inline_with_refs(cells[j], refs))
+            end
+            str.raw_sb_append(sb, "</td>")
+            j += 1
+          end
+          str.raw_sb_append(sb, "</tr>\n")
+          i += 1
+        end
+        str.raw_sb_append(sb, "</tbody>\n</table>\n")
+        continue
+      end
+    end
+
+    # Unordered list (with nested lists + GFM task items)
+    if is_ul_item(trimmed)
+      i = render_list(lines, i, count_indent(line), false, sb, refs)
+      continue
+    end
+
+    # Ordered list (with nested lists + start attribute)
+    if ol_item_prefix_len(trimmed) > 0
+      i = render_list(lines, i, count_indent(line), true, sb, refs)
+      continue
+    end
+
+    # Paragraph (collect consecutive text lines, honoring hard line breaks)
+    let p_sb = str.raw_sb_new(128)
+    let first_p = true
+    let prev_hard_break = false
+    while i < n
+      if not first_p and is_block_start(lines, i)
+        break
+      end
+      let raw_line = lines[i]
+      let pt = str.trim(raw_line)
+      if pt.len() == 0
+        break
+      end
+      if not first_p
+        if prev_hard_break
+          str.raw_sb_append_byte(p_sb, u8(1))
+        else
+          str.raw_sb_append(p_sb, " ")
+        end
+      end
+      let hard = false
+      if str.ends_with(raw_line, "  ")
+        hard = true
+      elif str.ends_with(pt, "\\") and not str.ends_with(pt, "\\\\")
+        hard = true
+        pt = pt[0..pt.len() - 1]
+      end
+      str.raw_sb_append(p_sb, pt)
+      prev_hard_break = hard
+      first_p = false
+      i += 1
+    end
+    let p_txt = str.raw_sb_to_str(p_sb)
+    str.raw_sb_free(p_sb)
+    str.raw_sb_append(sb, "<p>")
+    str.raw_sb_append(sb, render_inline_with_refs(p_txt, refs))
+    str.raw_sb_append(sb, "</p>\n")
+  end
+
+  return str.raw_sb_to_str(sb)
+end
+
+def to_html(src: str) -> str
+  let fm = parse_frontmatter(src)
+  let norm = str.replace(fm.body, "\r\n", "\n")
+  let lines = str.split(norm, "\n")
+  let refs = collect_ref_defs(lines)
+  let slug_counts: {str: int} = {}
+  return render_blocks(fm.body, refs, slug_counts)
+end
+
+def extract_headings(src: str) -> [Heading]
+  let fm = parse_frontmatter(src)
+  let norm = str.replace(fm.body, "\r\n", "\n")
+  let lines = str.split(norm, "\n")
+  let refs = collect_ref_defs(lines)
+  let slug_counts: {str: int} = {}
+  let out: [Heading] = []
+  let in_fence = false
+  let fence_ch = u8(0)
+  let fence_len = 0
+  let i = 0
+  while i < lines.len()
+    let trimmed = str.trim(lines[i])
+    if in_fence
+      if is_closing_fence(trimmed, fence_ch, fence_len)
+        in_fence = false
+      end
+    else
+      let fl = fence_run_len(trimmed)
+      if fl > 0
+        in_fence = true
+        fence_ch = trimmed[0]
+        fence_len = fl
+      else
+        let lvl = parse_atx_heading_level(trimmed)
+        if lvl > 0
+          let raw_txt = atx_heading_text(trimmed, lvl)
+          let plain_txt = strip_html_tags(render_inline_with_refs(raw_txt, refs))
+          let slug = unique_slug(slugify(plain_txt), slug_counts)
+          out.push(Heading(lvl, plain_txt, slug))
+        end
+      end
+    end
+    i += 1
+  end
+  return out
+end
+
+def toc_html(src: str) -> str
+  let hs = extract_headings(src)
+  if hs.len() == 0
+    return ""
+  end
+  let sb = str.raw_sb_new(256)
+  defer str.raw_sb_free(sb)
+  str.raw_sb_append(sb, "<nav class=\"md-toc\"><ul>\n")
+  let i = 0
+  while i < hs.len()
+    let h = hs[i]
+    str.raw_sb_append(sb, f"<li class=\"toc-h{h.level}\"><a href=\"#{h.slug}\">")
+    str.raw_sb_append(sb, escape_html(h.text))
+    str.raw_sb_append(sb, "</a></li>\n")
+    i += 1
+  end
+  str.raw_sb_append(sb, "</ul></nav>\n")
+  return str.raw_sb_to_str(sb)
+end
+
+def to_plain_text(src: str) -> str
+  let html = to_html(src)
+  return str.trim(strip_html_tags(html))
+end
+
+def to_document(src: str, title: str = "", dark: bool = false, toc: bool = false, extra_css: str = "") -> str
+  let fm = parse_frontmatter(src)
+  let body = to_html(src)
+  let doc_title = title
+  if doc_title.len() == 0 and fm.has_frontmatter and fm.meta.has("title")
+    doc_title = fm.meta["title"]
+  end
+  if doc_title.len() == 0
+    let hs = extract_headings(src)
+    if hs.len() > 0
+      doc_title = hs[0].text
+    else
+      doc_title = "Document"
+    end
+  end
+  let bg = "#ffffff"
+  let fg = "#1e293b"
+  let muted = "#64748b"
+  let code_bg = "#f1f5f9"
+  let border = "#cbd5e1"
+  let link_col = "#2563eb"
+  let toc_bg = "#f8fafc"
+  if dark
+    bg = "#0f172a"
+    fg = "#e2e8f0"
+    muted = "#94a3b8"
+    code_bg = "#1e293b"
+    border = "#334155"
+    link_col = "#38bdf8"
+    toc_bg = "#1e293b"
+  end
+  let sb = str.raw_sb_new(body.len() + 1536)
+  defer str.raw_sb_free(sb)
+  str.raw_sb_append(sb, "<!doctype html><html><head><meta charset=\"utf-8\"><title>")
+  str.raw_sb_append(sb, escape_html(doc_title))
+  str.raw_sb_append(sb, "</title><style>")
+  str.raw_sb_append(sb, f"body{{font-family:system-ui,-apple-system,Segoe UI,sans-serif;max-width:820px;margin:2rem auto;padding:0 1.25rem;line-height:1.65;background:{bg};color:{fg};}}")
+  str.raw_sb_append(sb, f"a{{color:{link_col};text-decoration:none;}}a:hover{{text-decoration:underline;}}h1,h2,h3{{line-height:1.25;}}h1,h2{{border-bottom:1px solid {border};padding-bottom:.25em;}}")
+  str.raw_sb_append(sb, f"code{{background:{code_bg};padding:.15em .35em;border-radius:4px;font-family:Consolas,monospace;font-size:.92em;}}")
+  str.raw_sb_append(sb, f"pre{{background:{code_bg};padding:1rem;border-radius:6px;overflow-x:auto;}}pre code{{background:none;padding:0;}}")
+  str.raw_sb_append(sb, f"blockquote{{border-left:3px solid {border};margin:1rem 0;padding:.25rem 1rem;color:{muted};}}")
+  str.raw_sb_append(sb, f"table{{border-collapse:collapse;width:100%;margin:1rem 0;}}th,td{{border:1px solid {border};padding:.45rem .7rem;}}")
+  str.raw_sb_append(sb, f"hr{{border:none;border-top:1px solid {border};margin:1.5rem 0;}}img{{max-width:100%;height:auto;}}")
+  str.raw_sb_append(sb, f".md-toc{{background:{toc_bg};border:1px solid {border};border-radius:6px;padding:.75rem 1rem;margin-bottom:1.5rem;}}.md-toc ul{{list-style:none;margin:0;padding:0;}}.md-toc li{{margin:.2rem 0;}}.md-toc .toc-h2{{padding-left:1rem;}}.md-toc .toc-h3{{padding-left:2rem;}}.md-toc .toc-h4{{padding-left:3rem;}}")
+  if extra_css.len() > 0
+    str.raw_sb_append(sb, extra_css)
+  end
+  str.raw_sb_append(sb, "</style></head><body>\n")
+  if toc
+    let t = toc_html(src)
+    if t.len() > 0
+      str.raw_sb_append(sb, t)
+    end
+  end
+  str.raw_sb_append(sb, body)
+  str.raw_sb_append(sb, "</body></html>\n")
+  return str.raw_sb_to_str(sb)
+end
+
+def render_file(file_path: str) -> str
+  let src = fs.read_text_or(file_path, "")
+  return to_html(src)
+end
+
+def render_file_document(file_path: str, title: str = "", dark: bool = false, toc: bool = false) -> str
+  let src = fs.read_text_or(file_path, "")
+  return to_document(src, title, dark, toc)
+end
