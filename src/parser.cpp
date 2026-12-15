@@ -15,6 +15,25 @@ class Parser {
     skip_nl();
     Program p;
     while (!at_end()) {
+      if (check(TokKind::Ident) && cur().value == "pub") {
+        advance();
+        if (check(TokKind::Import)) {
+          ImportDecl imp = parse_import_decl();
+          imp.is_pub = true;
+          p.imports.push_back(std::move(imp));
+          skip_nl();
+          continue;
+        }
+        if (check(TokKind::Ident) && cur().value == "from") {
+          ImportDecl imp = parse_from_import_decl();
+          imp.is_pub = true;
+          p.imports.push_back(std::move(imp));
+          skip_nl();
+          continue;
+        }
+        diag::fail(cur().line, cur().col,
+                   "expected 'import' or 'from' after 'pub'");
+      }
       if (check(TokKind::Import)) {
         p.imports.push_back(parse_import_decl());
         skip_nl();

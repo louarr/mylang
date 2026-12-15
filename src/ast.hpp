@@ -268,6 +268,7 @@ struct ImportDecl {
   std::string spec;  // e.g. lib.math, math, or path from string literal
   ImportMode mode = ImportMode::Flat;
   bool path_literal = false;  // true when spec came from import "..."
+  bool is_pub = false;        // true when prefixed with 'pub' (re-export)
   std::string alias;          // non-empty for `import lib.str as s`
   std::vector<SelectiveItem> selective;  // for `from lib.path import a, b as c`
 };

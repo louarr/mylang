@@ -394,16 +394,30 @@ struct ImportLoaderState {
   std::set<fs::path> visiting;
   std::map<fs::path, std::string> loaded_mod;  // canon -> canonical prefix ("" if flat)
   std::map<fs::path, std::set<std::string>> module_exports;
+  std::map<fs::path, std::map<std::string, std::pair<std::string, std::string>>>
+      module_reexports;  // canon -> { exported_name -> { target_mod, target_sym } }
 };
 
 struct ImportRewriter {
   const std::map<std::string, std::string>& mod_aliases;
   const std::map<std::string, std::pair<std::string, std::string>>& selective;
+  const std::map<std::string,
+                 std::map<std::string, std::pair<std::string, std::string>>>&
+      mod_member_rewrites;
 
   std::string rewrite_type_name(const std::string& name) const {
     auto dot = name.find('.');
     if (dot != std::string::npos) {
       std::string head = name.substr(0, dot);
+      std::string tail = name.substr(dot + 1);
+      auto mit = mod_member_rewrites.find(head);
+      if (mit != mod_member_rewrites.end()) {
+        auto sit = mit->second.find(tail);
+        if (sit != mit->second.end()) {
+          if (sit->second.first.empty()) return sit->second.second;
+          return sit->second.first + "." + sit->second.second;
+        }
+      }
       auto it = mod_aliases.find(head);
       if (it != mod_aliases.end()) return it->second + name.substr(dot);
       return name;
@@ -453,6 +467,22 @@ struct ImportRewriter {
     if (auto* fg = dynamic_cast<FieldGet*>(e)) {
       if (auto* bnm = dynamic_cast<Name*>(fg->base.get())) {
         if (!shadowed.count(bnm->id)) {
+          auto mit = mod_member_rewrites.find(bnm->id);
+          if (mit != mod_member_rewrites.end()) {
+            auto sit = mit->second.find(fg->field);
+            if (sit != mit->second.end()) {
+              if (sit->second.first.empty()) {
+                auto nm = std::make_unique<Name>();
+                nm->line = fg->line;
+                nm->id = sit->second.second;
+                ep = std::move(nm);
+              } else {
+                bnm->id = sit->second.first;
+                fg->field = sit->second.second;
+              }
+              return;
+            }
+          }
           auto ait = mod_aliases.find(bnm->id);
           if (ait != mod_aliases.end()) {
             bnm->id = ait->second;
@@ -566,7 +596,8 @@ struct ImportRewriter {
   }
 
   void rewrite_program(Program& p) const {
-    if (mod_aliases.empty() && selective.empty()) return;
+    if (mod_aliases.empty() && selective.empty() && mod_member_rewrites.empty())
+      return;
     std::set<std::string> empty_shadow;
     for (auto& s : p.structs) {
       for (auto& bs : s.type_bounds)
@@ -625,9 +656,9 @@ static std::set<std::string> collect_exports(const Program& p) {
   return ex;
 }
 
-static void process_imports(Program& local, const fs::path& base,
-                            Program& flat_target, Program& out,
-                            ImportLoaderState& st);
+static void process_imports(Program& local, const fs::path& cur_canon,
+                            const fs::path& base, Program& flat_target,
+                            Program& out, ImportLoaderState& st);
 
 static std::string module_name_from_path_literal(const fs::path& canon) {
   if (canon.filename() == "mod.myl" && canon.has_parent_path()) {
@@ -649,8 +680,13 @@ static std::string load_qualified_module(const fs::path& file,
   st.visiting.insert(canon);
 
   Program local = parse_file(canon);
-  process_imports(local, canon.parent_path(), local, out, st);
-  st.module_exports[canon] = collect_exports(local);
+  process_imports(local, canon, canon.parent_path(), local, out, st);
+  auto exports = collect_exports(local);
+  auto reit = st.module_reexports.find(canon);
+  if (reit != st.module_reexports.end()) {
+    for (const auto& kv : reit->second) exports.insert(kv.first);
+  }
+  st.module_exports[canon] = std::move(exports);
   st.visiting.erase(canon);
   const std::string mod = path_literal ? module_name_from_path_literal(canon)
                                        : module_name_from_spec(spec);
@@ -669,25 +705,54 @@ static void load_flat(const fs::path& file, Program& flat_target, Program& out,
 
   Program local = parse_file(canon);
   st.module_exports[canon] = collect_exports(local);
-  process_imports(local, canon.parent_path(), flat_target, out, st);
+  process_imports(local, canon, canon.parent_path(), flat_target, out, st);
   st.visiting.erase(canon);
   st.loaded_mod[canon] = "";
   append_program(flat_target, std::move(local), canon);
 }
 
-static void process_imports(Program& local, const fs::path& base,
-                            Program& flat_target, Program& out,
-                            ImportLoaderState& st) {
+static std::pair<std::string, std::string> resolve_exported_target(
+    const fs::path& canon, const std::string& mod, const std::string& sym,
+    const ImportLoaderState& st) {
+  auto reit = st.module_reexports.find(canon);
+  if (reit != st.module_reexports.end()) {
+    auto sit = reit->second.find(sym);
+    if (sit != reit->second.end()) return sit->second;
+  }
+  return {mod, sym};
+}
+
+static void process_imports(Program& local, const fs::path& cur_canon,
+                            const fs::path& base, Program& flat_target,
+                            Program& out, ImportLoaderState& st) {
   std::map<std::string, std::string> mod_aliases;
   std::map<std::string, std::pair<std::string, std::string>> selective;
+  std::map<std::string,
+           std::map<std::string, std::pair<std::string, std::string>>>
+      mod_member_rewrites;
   for (const auto& imp : local.imports) {
     fs::path child = resolve_import(base, imp);
     fs::path canon = fs::weakly_canonical(child);
     if (imp.mode == ImportMode::Qualified) {
       std::string mod =
           load_qualified_module(child, imp.spec, imp.path_literal, out, st);
+      std::string local_mod = imp.alias.empty() ? mod : imp.alias;
       if (!imp.alias.empty() && imp.alias != mod) {
         mod_aliases[imp.alias] = mod;
+      }
+      auto reit = st.module_reexports.find(canon);
+      if (reit != st.module_reexports.end() && !reit->second.empty()) {
+        for (const auto& kv : reit->second) {
+          mod_member_rewrites[local_mod][kv.first] = kv.second;
+        }
+      }
+      if (imp.is_pub) {
+        const auto& ex = st.module_exports[canon];
+        for (const auto& sym : ex) {
+          auto target = resolve_exported_target(canon, mod, sym, st);
+          st.module_reexports[cur_canon][sym] = target;
+          selective[sym] = target;
+        }
       }
     } else if (imp.mode == ImportMode::Selective) {
       std::string mod =
@@ -699,13 +764,17 @@ static void process_imports(Program& local, const fs::path& base,
                                item.orig + "'");
         }
         std::string local_name = item.alias.empty() ? item.orig : item.alias;
-        selective[local_name] = {mod, item.orig};
+        auto target = resolve_exported_target(canon, mod, item.orig, st);
+        selective[local_name] = target;
+        if (imp.is_pub) {
+          st.module_reexports[cur_canon][local_name] = target;
+        }
       }
     } else {
       load_flat(child, flat_target, out, st);
     }
   }
-  ImportRewriter rw{mod_aliases, selective};
+  ImportRewriter rw{mod_aliases, selective, mod_member_rewrites};
   rw.rewrite_program(local);
 }
 
