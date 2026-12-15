@@ -1,0 +1,149 @@
+import fs
+import http
+import http_server
+import path
+import str
+import sys
+import thread
+
+def assert_true(cond: bool, msg: str) -> void
+  if not cond
+    print("FAIL: " + msg)
+    sys.exit(1)
+  end
+end
+
+def main() -> int
+  # Prepare a tiny static folder for static-file + traversal tests
+  let static_dir = "build-cpp/test_http_static"
+  let _mk = path.mkdir(static_dir)
+  let _w1 = fs.write_text(path.join(static_dir, "hello.txt"), "static hello!")
+
+  let app = http_server.new_app()
+  app.enable_cors("*")
+
+  app.get("/ping", fn(ctx: http_server.Context) -> void
+    let _r = ctx.text("pong")
+  end)
+
+  app.get("/users/:id/posts/:post_id", fn(ctx: http_server.Context) -> void
+    let uid = ctx.param("id")
+    let pid = ctx.param("post_id")
+    let lang = ctx.query_param("lang", "en")
+    let _r = ctx.json(f"{{\"uid\":\"{uid}\",\"pid\":\"{pid}\",\"lang\":\"{lang}\"}}")
+  end)
+
+  app.post("/echo", fn(ctx: http_server.Context) -> void
+    let _r = ctx.text("echo:" + ctx.body, 201)
+  end)
+
+  app.get("/files/*subpath", fn(ctx: http_server.Context) -> void
+    let _r = ctx.text("wild:" + ctx.param("subpath"))
+  end)
+
+  app.serve_static("/static", static_dir, false)
+
+  app.set_not_found(fn(ctx: http_server.Context) -> void
+    let _r = ctx.json("{\"error\":\"custom_404\"}", 404)
+  end)
+
+  match http.listen("127.0.0.1", 0)
+    case http.ServerResult.Err(e):
+      print("FAIL: listen: " + e)
+      return 1
+    case http.ServerResult.Ok(srv):
+      let port = srv.port()
+      let base = f"http://127.0.0.1:{port}"
+
+      # Serve 7 requests on a background thread
+      let worker = thread.spawn(fn() -> void
+        let i = 0
+        while i < 7
+          if app.handle_one(srv, 5000)
+            i += 1
+          else
+            break
+          end
+        end
+      end)
+
+      # 1. GET /ping
+      match http.get(base + "/ping")
+        case http.HttpResult.Ok(r):
+          assert_true(r.status() == 200, "ping status")
+          assert_true(r.body() == "pong", "ping body")
+          assert_true(r.header("Access-Control-Allow-Origin") == "*", "cors header")
+          r.free()
+        case http.HttpResult.Err(e):
+          assert_true(false, "ping err: " + e)
+      end
+
+      # 2. GET /users/:id/posts/:post_id?lang=ja
+      match http.get(base + "/users/42/posts/99?lang=ja")
+        case http.HttpResult.Ok(r):
+          assert_true(r.status() == 200, "params status")
+          assert_true(r.body() == "{\"uid\":\"42\",\"pid\":\"99\",\"lang\":\"ja\"}", "params body: " + r.body())
+          r.free()
+        case http.HttpResult.Err(e):
+          assert_true(false, "params err: " + e)
+      end
+
+      # 3. POST /echo
+      match http.post(base + "/echo", "hello world")
+        case http.HttpResult.Ok(r):
+          assert_true(r.status() == 201, "post status")
+          assert_true(r.body() == "echo:hello world", "post body")
+          r.free()
+        case http.HttpResult.Err(e):
+          assert_true(false, "post err: " + e)
+      end
+
+      # 4. Wildcard route /files/*subpath
+      match http.get(base + "/files/a/b/c.txt")
+        case http.HttpResult.Ok(r):
+          assert_true(r.status() == 200, "wild status")
+          assert_true(r.body() == "wild:a/b/c.txt", "wild body: " + r.body())
+          r.free()
+        case http.HttpResult.Err(e):
+          assert_true(false, "wild err: " + e)
+      end
+
+      # 5. Static file serving
+      match http.get(base + "/static/hello.txt")
+        case http.HttpResult.Ok(r):
+          assert_true(r.status() == 200, "static status")
+          assert_true(r.body() == "static hello!", "static body")
+          r.free()
+        case http.HttpResult.Err(e):
+          assert_true(false, "static err: " + e)
+      end
+
+      # 6. Path traversal blocked (403)
+      match http.get(base + "/static/..%2F..%2Fsecret.txt")
+        case http.HttpResult.Ok(r):
+          assert_true(r.status() == 403, "traversal should be 403")
+          r.free()
+        case http.HttpResult.Err(e):
+          assert_true(false, "traversal err: " + e)
+      end
+
+      # 7. Custom 404
+      match http.get(base + "/does-not-exist")
+        case http.HttpResult.Ok(r):
+          assert_true(r.status() == 404, "404 status")
+          assert_true(r.body() == "{\"error\":\"custom_404\"}", "404 body")
+          r.free()
+        case http.HttpResult.Err(e):
+          assert_true(false, "404 err: " + e)
+      end
+
+      worker.join()
+      srv.close()
+  end
+
+  let _rm1 = fs.remove(path.join(static_dir, "hello.txt"))
+  let _rm2 = path.rmdir(static_dir)
+
+  print("http_server_demo: ok")
+  return 0
+end

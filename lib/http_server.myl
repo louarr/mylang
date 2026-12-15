@@ -1,0 +1,499 @@
+# High-level HTTP/1.1 router, middleware, and static file server built on lib/http.
+# Import qualified: import http_server -> http_server.new_app(), app.get(...), app.listen(...).
+
+import http
+import path
+import str
+import time
+
+struct Context
+  req: http.IncomingRequest
+  method: str
+  path: str
+  query: str
+  body: str
+  params: {str: str}
+  query_map: {str: str}
+  cors_origin: str
+  state: {str: int}
+end
+
+struct Route
+  method: str
+  pattern: str
+  handler: fn(Context) -> void
+end
+
+struct StaticMount
+  prefix: str
+  root_dir: str
+  auto_index: bool
+end
+
+struct RouteMatch
+  matched: bool
+  params: {str: str}
+end
+
+struct App
+  routes: {int: Route}
+  statics: {int: StaticMount}
+  not_found_cb: {int: fn(Context) -> void}
+  meta: {str: int}
+  config: {str: str}
+end
+
+def new_app() -> App
+  let r: {int: Route} = {}
+  let s: {int: StaticMount} = {}
+  let nf: {int: fn(Context) -> void} = {}
+  let m: {str: int} = {
+    "route_count": 0,
+    "static_count": 0,
+    "has_not_found": 0,
+    "log_enabled": 0,
+    "cors_enabled": 0
+  }
+  let c: {str: str} = {
+    "cors_origin": "*"
+  }
+  return App(r, s, nf, m, c)
+end
+
+def mime_type(file_path: str) -> str
+  let ext = str.to_lower(path.ext(file_path))
+  if ext == ".html" or ext == ".htm"
+    return "text/html; charset=utf-8"
+  elif ext == ".css"
+    return "text/css; charset=utf-8"
+  elif ext == ".js" or ext == ".mjs"
+    return "application/javascript; charset=utf-8"
+  elif ext == ".json"
+    return "application/json; charset=utf-8"
+  elif ext == ".txt" or ext == ".log" or ext == ".myl"
+    return "text/plain; charset=utf-8"
+  elif ext == ".md"
+    return "text/markdown; charset=utf-8"
+  elif ext == ".csv"
+    return "text/csv; charset=utf-8"
+  elif ext == ".xml"
+    return "application/xml; charset=utf-8"
+  elif ext == ".svg"
+    return "image/svg+xml"
+  elif ext == ".png"
+    return "image/png"
+  elif ext == ".jpg" or ext == ".jpeg"
+    return "image/jpeg"
+  elif ext == ".gif"
+    return "image/gif"
+  elif ext == ".webp"
+    return "image/webp"
+  elif ext == ".ico"
+    return "image/x-icon"
+  elif ext == ".pdf"
+    return "application/pdf"
+  elif ext == ".wasm"
+    return "application/wasm"
+  elif ext == ".zip"
+    return "application/zip"
+  elif ext == ".toml"
+    return "application/toml; charset=utf-8"
+  elif ext == ".woff2"
+    return "font/woff2"
+  elif ext == ".mp3"
+    return "audio/mpeg"
+  elif ext == ".mp4"
+    return "video/mp4"
+  end
+  return "application/octet-stream"
+end
+
+private def split_segments(p: str) -> [str]
+  let raw = str.split(p, "/")
+  let out: [str] = []
+  let i = 0
+  while i < raw.len()
+    if raw[i].len() > 0
+      out.push(raw[i])
+    end
+    i += 1
+  end
+  return out
+end
+
+def match_route(pattern: str, req_path: str) -> RouteMatch
+  let p_segs = split_segments(pattern)
+  let r_segs = split_segments(req_path)
+  let params: {str: str} = {}
+  let pi = 0
+  let ri = 0
+  while pi < p_segs.len()
+    let pseg = p_segs[pi]
+    if str.starts_with(pseg, "*")
+      let key = "*"
+      if pseg.len() > 1
+        key = pseg[1..]
+      end
+      let rest = ""
+      let k = ri
+      while k < r_segs.len()
+        if rest.len() > 0
+          rest = rest + "/"
+        end
+        rest = rest + http.url_decode(r_segs[k])
+        k += 1
+      end
+      params[key] = rest
+      return RouteMatch(true, params)
+    end
+    if ri >= r_segs.len()
+      return RouteMatch(false, params)
+    end
+    let rseg = r_segs[ri]
+    if str.starts_with(pseg, ":")
+      let key = pseg[1..]
+      params[key] = http.url_decode(rseg)
+    elif pseg != rseg
+      return RouteMatch(false, params)
+    end
+    pi += 1
+    ri += 1
+  end
+  if ri != r_segs.len()
+    return RouteMatch(false, params)
+  end
+  return RouteMatch(true, params)
+end
+
+private def has_unsafe_segment(rel_path: str) -> bool
+  let norm = str.replace(rel_path, "\\", "/")
+  let segs = str.split(norm, "/")
+  let i = 0
+  while i < segs.len()
+    if segs[i] == ".."
+      return true
+    end
+    i += 1
+  end
+  return false
+end
+
+def Context.param(self, name: str, fallback: str = "") -> str
+  if self.params.has(name)
+    return self.params[name]
+  end
+  return fallback
+end
+
+def Context.query_param(self, name: str, fallback: str = "") -> str
+  if self.query_map.has(name)
+    return self.query_map[name]
+  end
+  return fallback
+end
+
+def Context.header(self, name: str) -> str
+  return self.req.header(name)
+end
+
+def Context.is_replied(self) -> bool
+  return self.state["replied"] != 0
+end
+
+def Context.send_with_headers(self, status: int, content_type: str, body: str, extra: {str: str}) -> bool
+  let hdrs: {str: str} = {}
+  for k in extra
+    hdrs[k] = extra[k]
+  end
+  if self.cors_origin.len() > 0 and not hdrs.has("Access-Control-Allow-Origin")
+    hdrs["Access-Control-Allow-Origin"] = self.cors_origin
+  end
+  self.state["replied"] = 1
+  self.state["status"] = status
+  return self.req.reply_with_headers(status, content_type, body, hdrs)
+end
+
+def Context.send(self, status: int, content_type: str, body: str) -> bool
+  let empty: {str: str} = {}
+  return self.send_with_headers(status, content_type, body, empty)
+end
+
+def Context.text(self, body: str, status: int = 200) -> bool
+  return self.send(status, "text/plain; charset=utf-8", body)
+end
+
+def Context.html(self, body: str, status: int = 200) -> bool
+  return self.send(status, "text/html; charset=utf-8", body)
+end
+
+def Context.json(self, body: str, status: int = 200) -> bool
+  return self.send(status, "application/json; charset=utf-8", body)
+end
+
+def Context.redirect(self, location: str, status: int = 302) -> bool
+  let hdrs: {str: str} = {"Location": location}
+  return self.send_with_headers(status, "text/plain; charset=utf-8", "", hdrs)
+end
+
+def Context.file(self, file_path: str, status: int = 200) -> bool
+  if not path.exists(file_path) or path.is_dir(file_path)
+    return self.not_found("File not found")
+  end
+  self.state["replied"] = 1
+  self.state["status"] = status
+  return self.req.reply_file(status, mime_type(file_path), file_path)
+end
+
+def Context.not_found(self, msg: str = "Not Found") -> bool
+  return self.text(msg, 404)
+end
+
+def Context.bad_request(self, msg: str = "Bad Request") -> bool
+  return self.text(msg, 400)
+end
+
+def Context.error(self, msg: str = "Internal Server Error", status: int = 500) -> bool
+  return self.text(msg, status)
+end
+
+def App.route(self, method: str, pattern: str, handler: fn(Context) -> void) -> void
+  let idx = self.meta["route_count"]
+  self.routes[idx] = Route(str.to_upper(method), pattern, handler)
+  self.meta["route_count"] = idx + 1
+end
+
+def App.get(self, pattern: str, handler: fn(Context) -> void) -> void
+  self.route("GET", pattern, handler)
+end
+
+def App.post(self, pattern: str, handler: fn(Context) -> void) -> void
+  self.route("POST", pattern, handler)
+end
+
+def App.put(self, pattern: str, handler: fn(Context) -> void) -> void
+  self.route("PUT", pattern, handler)
+end
+
+def App.delete(self, pattern: str, handler: fn(Context) -> void) -> void
+  self.route("DELETE", pattern, handler)
+end
+
+def App.patch(self, pattern: str, handler: fn(Context) -> void) -> void
+  self.route("PATCH", pattern, handler)
+end
+
+def App.any(self, pattern: str, handler: fn(Context) -> void) -> void
+  self.route("*", pattern, handler)
+end
+
+def App.serve_static(self, url_prefix: str, root_dir: str, auto_index: bool = true) -> void
+  let pref = url_prefix
+  if pref.len() == 0
+    pref = "/"
+  end
+  if not str.starts_with(pref, "/")
+    pref = "/" + pref
+  end
+  if pref.len() > 1 and str.ends_with(pref, "/")
+    pref = pref[0..pref.len() - 1]
+  end
+  let idx = self.meta["static_count"]
+  self.statics[idx] = StaticMount(pref, root_dir, auto_index)
+  self.meta["static_count"] = idx + 1
+end
+
+def App.enable_cors(self, origin: str = "*") -> void
+  self.meta["cors_enabled"] = 1
+  self.config["cors_origin"] = origin
+end
+
+def App.enable_logging(self, enabled: bool = true) -> void
+  if enabled
+    self.meta["log_enabled"] = 1
+  else
+    self.meta["log_enabled"] = 0
+  end
+end
+
+def App.set_not_found(self, handler: fn(Context) -> void) -> void
+  self.not_found_cb[0] = handler
+  self.meta["has_not_found"] = 1
+end
+
+private def try_serve_static(self_statics: {int: StaticMount}, count: int, ctx: Context) -> bool
+  if ctx.method != "GET" and ctx.method != "HEAD"
+    return false
+  end
+  let i = 0
+  while i < count
+    let m = self_statics[i]
+    let matched = false
+    let rel = ""
+    if m.prefix == "/"
+      matched = true
+      rel = ctx.path
+    elif ctx.path == m.prefix
+      matched = true
+      rel = ""
+    elif str.starts_with(ctx.path, m.prefix + "/")
+      matched = true
+      rel = ctx.path[m.prefix.len()..]
+    end
+    if matched
+      let decoded = http.url_decode(rel)
+      while str.starts_with(decoded, "/")
+        decoded = decoded[1..]
+      end
+      if has_unsafe_segment(decoded)
+        let _r = ctx.send(403, "text/plain; charset=utf-8", "Forbidden")
+        return true
+      end
+      let full = m.root_dir
+      if decoded.len() > 0
+        full = path.join(m.root_dir, decoded)
+      end
+      if path.is_dir(full)
+        let idx_file = path.join(full, "index.html")
+        if path.exists(idx_file) and not path.is_dir(idx_file)
+          let _f = ctx.file(idx_file, 200)
+          return true
+        elif m.auto_index
+          let entries = path.list_dir(full)
+          let html = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Index of " + ctx.path + "</title></head><body><h2>Index of " + ctx.path + "</h2><ul>"
+          let ei = 0
+          while ei < entries.len()
+            let name = entries[ei]
+            let href = ctx.path
+            if not str.ends_with(href, "/")
+              href = href + "/"
+            end
+            href = href + http.url_encode(name)
+            html = html + "<li><a href=\"" + href + "\">" + name + "</a></li>"
+            ei += 1
+          end
+          html = html + "</ul></body></html>"
+          let _h = ctx.html(html, 200)
+          return true
+        end
+      elif path.exists(full)
+        let _f = ctx.file(full, 200)
+        return true
+      end
+    end
+    i += 1
+  end
+  return false
+end
+
+def App.dispatch(self, req: http.IncomingRequest) -> void
+  let t0 = time.monotonic_ns()
+  let method = str.to_upper(req.method())
+  let req_path = req.path()
+  let query = req.query()
+  let body = req.body()
+  let qmap = req.query_params()
+  let cors = ""
+  if self.meta["cors_enabled"] != 0
+    cors = self.config["cors_origin"]
+  end
+  let empty_params: {str: str} = {}
+  let st: {str: int} = {"replied": 0, "status": 0}
+  let ctx = Context(req, method, req_path, query, body, empty_params, qmap, cors, st)
+
+  # Automatic CORS preflight handling
+  if method == "OPTIONS" and cors.len() > 0
+    let hdrs: {str: str} = {
+      "Access-Control-Allow-Origin": cors,
+      "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization"
+    }
+    let _o = ctx.send_with_headers(204, "text/plain; charset=utf-8", "", hdrs)
+  else
+    let rcount = self.meta["route_count"]
+    let ri = 0
+    let handled = false
+    while ri < rcount and not handled
+      let rt = self.routes[ri]
+      if rt.method == "*" or rt.method == method
+        let rm = match_route(rt.pattern, req_path)
+        if rm.matched
+          let rctx = Context(req, method, req_path, query, body, rm.params, qmap, cors, st)
+          rt.handler(rctx)
+          if not rctx.is_replied()
+            let _ok = rctx.text("", 200)
+          end
+          handled = true
+        end
+      end
+      ri += 1
+    end
+
+    if not handled
+      let scount = self.meta["static_count"]
+      if scount > 0
+        handled = try_serve_static(self.statics, scount, ctx)
+      end
+    end
+
+    if not handled
+      if self.meta["has_not_found"] != 0
+        let nf = self.not_found_cb[0]
+        nf(ctx)
+        if not ctx.is_replied()
+          let _n = ctx.not_found("Not Found")
+        end
+      else
+        let _n = ctx.not_found("Not Found")
+      end
+    end
+  end
+
+  if self.meta["log_enabled"] != 0
+    let ms = (time.monotonic_ns() - t0) / i64(1000000)
+    let st_code = st["status"]
+    print(f"[{method}] {req_path} -> {st_code} ({ms}ms)")
+  end
+  req.free()
+end
+
+def App.handle_one(self, srv: http.Server, timeout_ms: int = -1) -> bool
+  match srv.accept(timeout_ms)
+    case http.IncomingResult.Ok(req):
+      self.dispatch(req)
+      return true
+    case http.IncomingResult.Err(_):
+      return false
+  end
+  return false
+end
+
+def App.serve_n(self, host: str, port: int, max_requests: int) -> bool
+  match http.listen(host, port)
+    case http.ServerResult.Err(_):
+      return false
+    case http.ServerResult.Ok(srv):
+      let count = 0
+      while count < max_requests
+        if self.handle_one(srv, -1)
+          count += 1
+        end
+      end
+      srv.close()
+      return true
+  end
+  return false
+end
+
+def App.listen(self, host: str, port: int) -> bool
+  match http.listen(host, port)
+    case http.ServerResult.Err(_):
+      return false
+    case http.ServerResult.Ok(srv):
+      while true
+        let _h = self.handle_one(srv, -1)
+      end
+      srv.close()
+      return true
+  end
+  return false
+end
