@@ -255,42 +255,61 @@ static fs::path executable_dir() {
   return {};
 }
 
+static bool is_existing_source_file(const fs::path& p) {
+  if (has_source_overlay(p)) return true;
+  std::error_code ec;
+  return fs::exists(p, ec) && !fs::is_directory(p, ec);
+}
+
+static bool try_resolve_module_at(const fs::path& base, const fs::path& rel,
+                                  fs::path& out) {
+  fs::path base_target = rel.is_relative() ? (base / rel) : rel;
+  // 1. Direct file: <target> (adding .myl if missing)
+  fs::path file_cand = base_target;
+  if (file_cand.extension() != ".myl")
+    file_cand = fs::path(file_cand.string() + ".myl");
+  file_cand = fs::weakly_canonical(file_cand);
+  if (is_existing_source_file(file_cand)) {
+    out = std::move(file_cand);
+    return true;
+  }
+  // 2. Folder as module: <target>/mod.myl (when rel did not explicitly end in .myl)
+  if (rel.extension() != ".myl") {
+    fs::path mod_cand = fs::weakly_canonical(base_target / "mod.myl");
+    if (is_existing_source_file(mod_cand)) {
+      out = std::move(mod_cand);
+      return true;
+    }
+  }
+  return false;
+}
+
 static fs::path resolve_import(const fs::path& base_dir,
                                const ImportDecl& imp) {
   std::string rel =
       imp.path_literal ? imp.spec : spec_to_path(imp.spec);
-  fs::path p(rel);
-  if (p.extension() != ".myl") p = fs::path(rel + ".myl");
-  if (p.is_relative()) p = base_dir / p;
-  p = fs::weakly_canonical(p);
-  if (has_source_overlay(p) || fs::exists(p)) return p;
+  fs::path found;
+  if (try_resolve_module_at(base_dir, fs::path(rel), found)) return found;
 
   if (!imp.path_literal) {
     std::vector<fs::path> rel_candidates;
     if (imp.spec.rfind("lib.", 0) == 0 || imp.spec.rfind("std.", 0) == 0) {
       std::string sub = spec_to_path(imp.spec.substr(4));
-      if (!sub.empty()) {
-        fs::path sub_p(sub);
-        if (sub_p.extension() != ".myl") sub_p = fs::path(sub + ".myl");
-        rel_candidates.push_back(std::move(sub_p));
-      }
+      if (!sub.empty()) rel_candidates.emplace_back(sub);
     }
-    {
-      fs::path direct_p(spec_to_path(imp.spec));
-      if (direct_p.extension() != ".myl")
-        direct_p = fs::path(direct_p.string() + ".myl");
-      rel_candidates.push_back(std::move(direct_p));
-    }
+    rel_candidates.emplace_back(spec_to_path(imp.spec));
 
     auto roots = collect_lib_roots();
     for (const auto& root : roots) {
       for (const auto& sub_p : rel_candidates) {
-        fs::path cand = fs::weakly_canonical(root / sub_p);
-        if (has_source_overlay(cand) || fs::exists(cand)) return cand;
+        if (try_resolve_module_at(root, sub_p, found)) return found;
       }
     }
   }
-  diag::fail(0, 0, "import not found: " + p.string());
+  fs::path p(rel);
+  if (p.extension() != ".myl") p = fs::path(rel + ".myl");
+  if (p.is_relative()) p = base_dir / p;
+  diag::fail(0, 0, "import not found: " + fs::weakly_canonical(p).string());
 }
 
 static void append_program(Program& dst, Program src, const fs::path& from,
@@ -607,7 +626,16 @@ static std::set<std::string> collect_exports(const Program& p) {
 }
 
 static void process_imports(Program& local, const fs::path& base,
-                            Program& out, ImportLoaderState& st);
+                            Program& flat_target, Program& out,
+                            ImportLoaderState& st);
+
+static std::string module_name_from_path_literal(const fs::path& canon) {
+  if (canon.filename() == "mod.myl" && canon.has_parent_path()) {
+    std::string dir_name = canon.parent_path().filename().string();
+    if (!dir_name.empty()) return dir_name;
+  }
+  return canon.stem().string();
+}
 
 static std::string load_qualified_module(const fs::path& file,
                                          const std::string& spec,
@@ -621,17 +649,17 @@ static std::string load_qualified_module(const fs::path& file,
   st.visiting.insert(canon);
 
   Program local = parse_file(canon);
+  process_imports(local, canon.parent_path(), local, out, st);
   st.module_exports[canon] = collect_exports(local);
-  process_imports(local, canon.parent_path(), out, st);
   st.visiting.erase(canon);
-  const std::string mod =
-      path_literal ? canon.stem().string() : module_name_from_spec(spec);
+  const std::string mod = path_literal ? module_name_from_path_literal(canon)
+                                       : module_name_from_spec(spec);
   st.loaded_mod[canon] = mod;
   append_program(out, std::move(local), canon, mod);
   return mod;
 }
 
-static void load_flat(const fs::path& file, Program& out,
+static void load_flat(const fs::path& file, Program& flat_target, Program& out,
                       ImportLoaderState& st) {
   fs::path canon = fs::weakly_canonical(file);
   if (st.visiting.count(canon))
@@ -641,14 +669,15 @@ static void load_flat(const fs::path& file, Program& out,
 
   Program local = parse_file(canon);
   st.module_exports[canon] = collect_exports(local);
-  process_imports(local, canon.parent_path(), out, st);
+  process_imports(local, canon.parent_path(), flat_target, out, st);
   st.visiting.erase(canon);
   st.loaded_mod[canon] = "";
-  append_program(out, std::move(local), canon);
+  append_program(flat_target, std::move(local), canon);
 }
 
 static void process_imports(Program& local, const fs::path& base,
-                            Program& out, ImportLoaderState& st) {
+                            Program& flat_target, Program& out,
+                            ImportLoaderState& st) {
   std::map<std::string, std::string> mod_aliases;
   std::map<std::string, std::pair<std::string, std::string>> selective;
   for (const auto& imp : local.imports) {
@@ -673,7 +702,7 @@ static void process_imports(Program& local, const fs::path& base,
         selective[local_name] = {mod, item.orig};
       }
     } else {
-      load_flat(child, out, st);
+      load_flat(child, flat_target, out, st);
     }
   }
   ImportRewriter rw{mod_aliases, selective};
@@ -682,7 +711,7 @@ static void process_imports(Program& local, const fs::path& base,
 
 static void load_entry(const fs::path& file, Program& out,
                        ImportLoaderState& st) {
-  load_flat(file, out, st);
+  load_flat(file, out, out, st);
 }
 
 Program load_program(const fs::path& entry) {
