@@ -533,6 +533,15 @@ def main() -> int
   let lsp_dirty = false
   let lsp_dirty_ticks = 0
   let lsp_active_diags: [lsp.LspDiag] = []
+  let hover_mx = -1
+  let hover_my = -1
+  let hover_line = -1
+  let hover_col = -1
+  let hover_idle_ticks = 0
+  let hover_requested = false
+  let hover_req_id = 0
+  let hover_text = ""
+  let hover_is_diag = false
 
   let lsp_doc_path = fn() -> str
     if current_path.len() > 0
@@ -1101,6 +1110,31 @@ def main() -> int
         parent_nid = node_ids[it.parent_idx]
       end
       let nid = sym_tree.add_node(sym.format_symbol(it), parent_nid)
+      node_ids.push(nid)
+      sym_node_lines[nid] = it.line
+      if parent_nid > 0
+        sym_tree.expand(parent_nid, true)
+      end
+      i += 1
+    end
+  end
+
+  let apply_lsp_symbols = fn(items: [lsp.LspSymbol])
+    sym_tree.clear_items()
+    sym_node_lines.clear()
+    if items.len() == 0
+      let _empty = sym_tree.add_node("(no symbols)", 0)
+      return
+    end
+    let node_ids: [int] = []
+    let i = 0
+    while i < items.len()
+      let it = items[i]
+      let parent_nid = 0
+      if it.parent_idx >= 0 and it.parent_idx < node_ids.len()
+        parent_nid = node_ids[it.parent_idx]
+      end
+      let nid = sym_tree.add_node(lsp.format_lsp_symbol(it), parent_nid)
       node_ids.push(nid)
       sym_node_lines[nid] = it.line
       if parent_nid > 0
@@ -1758,6 +1792,82 @@ def main() -> int
           ed.frame_text_at(tip, tip_x + 7, tip_y + 4, tip_fg)
         end
       end
+    end
+
+    # Floating LSP hover / diagnostic tooltip card
+    if hover_text.len() > 0 and hover_mx >= 0
+      let hlines = str.split(hover_text, "\n")
+      let max_lines = hlines.len()
+      if max_lines > 12
+        max_lines = 12
+      end
+      let max_chars = 0
+      let hi = 0
+      while hi < max_lines
+        if hlines[hi].len() > max_chars
+          max_chars = hlines[hi].len()
+        end
+        hi += 1
+      end
+      if max_chars > 88
+        max_chars = 88
+      end
+      let box_w = (max_chars * m.cw) + 18
+      if box_w < 120
+        box_w = 120
+      end
+      let max_box_w = sb_x - m.gutter_w - 16
+      if max_box_w > 120 and box_w > max_box_w
+        box_w = max_box_w
+      end
+      let box_h = (max_lines * m.lh) + 12
+      let bx = hover_mx + 8
+      if bx + box_w > sb_x - 6
+        bx = sb_x - box_w - 6
+      end
+      if bx < m.gutter_w + 4
+        bx = m.gutter_w + 4
+      end
+      let by = hover_my + 18
+      if by + box_h > m.h - 6
+        by = hover_my - box_h - 8
+      end
+      if by < 4
+        by = 4
+      end
+      let h_shadow = "#090D16"
+      let h_bg = "#1E293B"
+      let h_border = "#3B82F6"
+      let h_fg = "#F1F5F9"
+      if hover_is_diag
+        h_border = "#EF4444"
+      end
+      if is_light_ed
+        h_shadow = "#CBD5E1"
+        h_bg = "#FFFFFF"
+        h_fg = "#0F172A"
+        if not hover_is_diag
+          h_border = "#2563EB"
+        end
+      elif theme.name == "Monokai"
+        h_shadow = "#141512"
+        h_bg = "#272822"
+        h_fg = "#F8F8F2"
+        if not hover_is_diag
+          h_border = "#A6E22E"
+        end
+      end
+      ed.frame_fill_rect(bx + 2, by + 2, box_w, box_h, h_shadow)
+      ed.frame_fill_rect(bx, by, box_w, box_h, h_bg)
+      ed.frame_draw_rect(bx, by, box_w, box_h, h_border, 1)
+      ed.frame_fill_rect(bx, by, 3, box_h, h_border)
+      ed.frame_clip(bx + 6, by + 4, box_w - 10, box_h - 8)
+      hi = 0
+      while hi < max_lines
+        ed.frame_text_at(hlines[hi], bx + 9, by + 6 + (hi * m.lh), h_fg)
+        hi += 1
+      end
+      ed.frame_clear_clip()
     end
 
     ed.end_frame()
@@ -3112,6 +3222,15 @@ def main() -> int
     end
     let line_s = gb.line_text(clicked_line)
     let clicked_col = syn.byte_col_from_visual(line_s, clicked_vcol, cfg.tab_width)
+    if hover_text.len() > 0
+      hover_text = ""
+    end
+    if not debug_active and gui.is_ctrl_down() and lsp_client.running
+      let ldp = lsp_doc_path()
+      if lsp.is_mylang_file(ldp)
+        let _did = lsp.request_definition(lsp_client, ldp, clicked_line, clicked_col)
+      end
+    end
     let next_pos = gb.line_col_to_pos(clicked_line, clicked_col)
     move_cursor(next_pos, gui.is_shift_down())
     if sel_anchor < 0
@@ -3253,6 +3372,44 @@ def main() -> int
         cur_pos = next_pos
         render()
       end
+      return
+    end
+    if mx >= m.code_x and mx < m.w - SCROLLBAR_W
+      let total_lines = gb.line_count()
+      let hln = scroll_y + (my / m.lh)
+      if hln >= 0 and hln < total_lines
+        let hvcol = scroll_x + ((mx - m.code_x) / m.cw)
+        if hvcol < 0
+          hvcol = 0
+        end
+        let hcol = syn.byte_col_from_visual(gb.line_text(hln), hvcol, cfg.tab_width)
+        hover_mx = mx
+        hover_my = my
+        if hln != hover_line or hcol != hover_col
+          hover_line = hln
+          hover_col = hcol
+          hover_idle_ticks = 0
+          hover_requested = false
+          if hover_text.len() > 0
+            hover_text = ""
+            render()
+          end
+        end
+      else
+        hover_line = -1
+        hover_col = -1
+        if hover_text.len() > 0
+          hover_text = ""
+          render()
+        end
+      end
+    else
+      hover_line = -1
+      hover_col = -1
+      if hover_text.len() > 0
+        hover_text = ""
+        render()
+      end
     end
   end)
 
@@ -3315,6 +3472,9 @@ def main() -> int
   end)
 
   win.on_msg(ed, gui.WM_KEYDOWN, fn(wp: i64, lp: i64)
+    if hover_text.len() > 0
+      hover_text = ""
+    end
     let vk = int(wp)
     let ctrl = gui.is_ctrl_down()
     let shift = gui.is_shift_down()
@@ -3341,6 +3501,16 @@ def main() -> int
       return
     elif vk == 121  # F10 -> Step Over
       do_debug_step("n", "Stepping over...")
+      return
+    elif vk == 123  # F12 -> Go to Definition
+      if lsp_client.running
+        let ldp = lsp_doc_path()
+        if lsp.is_mylang_file(ldp)
+          let ln = gb.line_at_pos(cur_pos)
+          let col = gb.col_at_pos(cur_pos)
+          let _did = lsp.request_definition(lsp_client, ldp, ln, col)
+        end
+      end
       return
     elif vk == 122  # F11 -> Step Into (Shift+F11 -> Step Out)
       if shift
@@ -4159,12 +4329,38 @@ def main() -> int
         end
       end
     end
-    let batches = lsp.poll(lsp_client)
-    if batches.len() > 0
-      let cur_uri_low = str.to_lower(lsp.path_to_uri(ldp))
+
+    # Hover tooltip trigger (~350ms idle over code)
+    if hover_line >= 0 and not hover_requested and not dragging_sb and not dragging_sel
+      hover_idle_ticks += 1
+      if hover_idle_ticks >= 7
+        hover_requested = true
+        let found_diag = false
+        let di = 0
+        while di < lsp_active_diags.len()
+          let ld = lsp_active_diags[di]
+          if ld.line == hover_line and hover_col >= ld.start_col and hover_col <= ld.end_col
+            hover_text = ld.message
+            hover_is_diag = true
+            found_diag = true
+            render()
+            break
+          end
+          di += 1
+        end
+        if not found_diag and lsp.is_mylang_file(ldp)
+          hover_req_id = lsp.request_hover(lsp_client, ldp, hover_line, hover_col)
+        end
+      end
+    end
+
+    let pr = lsp.poll_all(lsp_client)
+    let cur_uri_low = str.to_lower(lsp.path_to_uri(ldp))
+
+    if pr.diag_batches.len() > 0
       let bi = 0
-      while bi < batches.len()
-        let b = batches[bi]
+      while bi < pr.diag_batches.len()
+        let b = pr.diag_batches[bi]
         if cur_uri_low.len() > 0 and str.to_lower(b.uri) == cur_uri_low
           lsp_active_diags = b.diags
           let probs: [runner.Diagnostic] = []
@@ -4185,10 +4381,61 @@ def main() -> int
           else
             diag_line = -1
           end
+          if lsp.is_mylang_file(ldp)
+            let _sid = lsp.request_document_symbols(lsp_client, ldp)
+          end
           render()
         end
         bi += 1
       end
+    end
+
+    if pr.hovers.len() > 0
+      let hi = 0
+      while hi < pr.hovers.len()
+        let hv = pr.hovers[hi]
+        if hv.req_id == hover_req_id and hv.text.len() > 0 and hover_line >= 0
+          hover_text = hv.text
+          hover_is_diag = false
+          render()
+        end
+        hi += 1
+      end
+    end
+
+    if pr.defs.len() > 0
+      let df = pr.defs[pr.defs.len() - 1]
+      if df.path.len() > 0
+        let target_low = str.to_lower(str.replace(df.path, "\\", "/"))
+        let cur_low = str.to_lower(str.replace(ldp, "\\", "/"))
+        if target_low != cur_low and fs.exists(df.path)
+          open_file_path(df.path)
+        end
+        let lc = gb.line_count()
+        let tln = df.line
+        if tln < 0
+          tln = 0
+        elif tln >= lc
+          tln = lc - 1
+        end
+        let ltxt = gb.line_text(tln)
+        let tcol = df.col
+        if tcol < 0
+          tcol = 0
+        elif tcol > ltxt.len()
+          tcol = ltxt.len()
+        end
+        cur_pos = gb.line_col_to_pos(tln, tcol)
+        sel_anchor = -1
+        ensure_cursor_visible()
+        set_status(f"Definition: {path.basename(df.path)}:{tln + 1}")
+        ed.focus()
+        render()
+      end
+    end
+
+    if pr.has_symbols and str.to_lower(pr.sym_uri) == cur_uri_low and pr.symbols.len() > 0
+      apply_lsp_symbols(pr.symbols)
     end
   end)
   ed.focus()

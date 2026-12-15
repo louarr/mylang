@@ -20,6 +20,39 @@ struct LspDiagBatch
   diags: [LspDiag]
 end
 
+struct LspHoverResult
+  req_id: int
+  text: str
+  line: int
+  start_col: int
+  end_col: int
+end
+
+struct LspDefResult
+  req_id: int
+  uri: str
+  path: str
+  line: int
+  col: int
+end
+
+struct LspSymbol
+  name: str
+  detail: str
+  kind: int
+  line: int
+  parent_idx: int
+end
+
+struct LspPollResult
+  diag_batches: [LspDiagBatch]
+  hovers: [LspHoverResult]
+  defs: [LspDefResult]
+  has_symbols: bool
+  sym_uri: str
+  symbols: [LspSymbol]
+end
+
 struct LspClient
   running: bool
   initialized: bool
@@ -27,11 +60,15 @@ struct LspClient
   next_id: int
   recv_buf: str
   doc_versions: {str: int}
+  pending_reqs: {int: str}
+  pending_uris: {int: str}
 end
 
 def empty_client() -> LspClient
   let dv: {str: int} = {}
-  return LspClient(false, false, process.Child(int_to_ptr(0)), 1, "", dv)
+  let pr: {int: str} = {}
+  let pu: {int: str} = {}
+  return LspClient(false, false, process.Child(int_to_ptr(0)), 1, "", dv, pr, pu)
 end
 
 def is_mylang_file(fpath: str) -> bool
@@ -163,6 +200,8 @@ def stop(mut c: LspClient) -> void
   c.initialized = false
   c.recv_buf = ""
   c.doc_versions.clear()
+  c.pending_reqs.clear()
+  c.pending_uris.clear()
 end
 
 def did_open(mut c: LspClient, file_path: str, text: str) -> void
@@ -253,10 +292,170 @@ def parse_content_length(header_block: str) -> int
   return -1
 end
 
-def poll(mut c: LspClient) -> [LspDiagBatch]
+def strip_markdown_fences(raw: str) -> str
+  let lines = str.split(raw, "\n")
+  let out = ""
+  let i = 0
+  while i < lines.len()
+    let ln = lines[i]
+    if not str.starts_with(str.trim(ln), "```")
+      if out.len() > 0
+        out = out + "\n"
+      end
+      out = out + ln
+    end
+    i += 1
+  end
+  return str.trim(out)
+end
+
+def format_lsp_symbol(s: LspSymbol) -> str
+  let tag = "[sym]"
+  if s.kind == 23
+    tag = "[struct]"
+  elif s.kind == 10
+    tag = "[enum]"
+  elif s.kind == 11
+    tag = "[iface]"
+  elif s.kind == 14
+    tag = "[const]"
+  elif s.kind == 12
+    tag = "[fn]"
+  elif s.kind == 6
+    tag = "[method]"
+  elif s.kind == 8
+    tag = "[field]"
+  elif s.kind == 22
+    tag = "[case]"
+  end
+  if s.detail.len() > 0
+    if s.kind == 12 or s.kind == 6
+      return f"{tag} {s.name} -> {s.detail}"
+    end
+    return f"{tag} {s.name}: {s.detail}"
+  end
+  return f"{tag} {s.name}"
+end
+
+def request_hover(mut c: LspClient, file_path: str, line: int, col: int) -> int
+  if not c.running or not is_mylang_file(file_path)
+    return 0
+  end
+  let rid = c.next_id
+  c.next_id += 1
+  let uri = path_to_uri(file_path)
+  c.pending_reqs[rid] = "hover"
+  c.pending_uris[rid] = uri
+  let req = json.object()
+  json.set(req, "jsonrpc", json.str_val("2.0"))
+  json.set(req, "id", json.int_val(rid))
+  json.set(req, "method", json.str_val("textDocument/hover"))
+  let td = json.object()
+  json.set(td, "uri", json.str_val(uri))
+  let pos = json.object()
+  json.set(pos, "line", json.int_val(line))
+  json.set(pos, "character", json.int_val(col))
+  let params = json.object()
+  json.set(params, "textDocument", td)
+  json.set(params, "position", pos)
+  json.set(req, "params", params)
+  let payload = json.stringify(req)
+  json.free(req)
+  if send_raw(c, payload)
+    return rid
+  end
+  return 0
+end
+
+def request_definition(mut c: LspClient, file_path: str, line: int, col: int) -> int
+  if not c.running or not is_mylang_file(file_path)
+    return 0
+  end
+  let rid = c.next_id
+  c.next_id += 1
+  let uri = path_to_uri(file_path)
+  c.pending_reqs[rid] = "def"
+  c.pending_uris[rid] = uri
+  let req = json.object()
+  json.set(req, "jsonrpc", json.str_val("2.0"))
+  json.set(req, "id", json.int_val(rid))
+  json.set(req, "method", json.str_val("textDocument/definition"))
+  let td = json.object()
+  json.set(td, "uri", json.str_val(uri))
+  let pos = json.object()
+  json.set(pos, "line", json.int_val(line))
+  json.set(pos, "character", json.int_val(col))
+  let params = json.object()
+  json.set(params, "textDocument", td)
+  json.set(params, "position", pos)
+  json.set(req, "params", params)
+  let payload = json.stringify(req)
+  json.free(req)
+  if send_raw(c, payload)
+    return rid
+  end
+  return 0
+end
+
+def request_document_symbols(mut c: LspClient, file_path: str) -> int
+  if not c.running or not is_mylang_file(file_path)
+    return 0
+  end
+  let rid = c.next_id
+  c.next_id += 1
+  let uri = path_to_uri(file_path)
+  c.pending_reqs[rid] = "syms"
+  c.pending_uris[rid] = uri
+  let req = json.object()
+  json.set(req, "jsonrpc", json.str_val("2.0"))
+  json.set(req, "id", json.int_val(rid))
+  json.set(req, "method", json.str_val("textDocument/documentSymbol"))
+  let td = json.object()
+  json.set(td, "uri", json.str_val(uri))
+  let params = json.object()
+  json.set(params, "textDocument", td)
+  json.set(req, "params", params)
+  let payload = json.stringify(req)
+  json.free(req)
+  if send_raw(c, payload)
+    return rid
+  end
+  return 0
+end
+
+def flatten_doc_symbols(arr: json.Json, parent_idx: int, mut out: [LspSymbol]) -> void
+  if not arr.is_array()
+    return
+  end
+  let n = arr.len()
+  let i = 0
+  while i < n
+    let item = arr.at(i)
+    let name = "" + item.get_str("name", "")
+    let detail = "" + item.get_str("detail", "")
+    let kind = item.get_int("kind", 12)
+    let rng = item.get("selectionRange")
+    let st = rng.get("start")
+    let ln = st.get_int("line", 0)
+    let my_idx = out.len()
+    out.push(LspSymbol(name, detail, kind, ln, parent_idx))
+    if item.has("children")
+      flatten_doc_symbols(item.get("children"), my_idx, out)
+    end
+    i += 1
+  end
+end
+
+def poll_all(mut c: LspClient) -> LspPollResult
   let batches: [LspDiagBatch] = []
+  let hovers: [LspHoverResult] = []
+  let defs: [LspDefResult] = []
+  let syms: [LspSymbol] = []
+  let has_syms = false
+  let sym_uri = ""
+
   if not c.running or is_null(c.child.handle)
-    return batches
+    return LspPollResult(batches, hovers, defs, has_syms, sym_uri, syms)
   end
 
   let reads = 0
@@ -294,15 +493,53 @@ def poll(mut c: LspClient) -> [LspDiagBatch]
 
     let doc = json.loads(body)
     if doc.is_valid() and doc.is_object()
-      if doc.has("id") and doc.get_int("id", 0) == 1 and not c.initialized
-        c.initialized = true
-        let init_n = json.object()
-        json.set(init_n, "jsonrpc", json.str_val("2.0"))
-        json.set(init_n, "method", json.str_val("initialized"))
-        json.set(init_n, "params", json.object())
-        let ip = json.stringify(init_n)
-        json.free(init_n)
-        send_raw(c, ip)
+      if doc.has("id") and not doc.has("method")
+        let rid = doc.get_int("id", 0)
+        if rid == 1 and not c.initialized
+          c.initialized = true
+          let init_n = json.object()
+          json.set(init_n, "jsonrpc", json.str_val("2.0"))
+          json.set(init_n, "method", json.str_val("initialized"))
+          json.set(init_n, "params", json.object())
+          let ip = json.stringify(init_n)
+          json.free(init_n)
+          send_raw(c, ip)
+        elif c.pending_reqs.has(rid)
+          let rkind = "" + c.pending_reqs[rid]
+          let ruri = ""
+          if c.pending_uris.has(rid)
+            ruri = "" + c.pending_uris[rid]
+          end
+          c.pending_reqs[rid] = ""
+          let res = doc.get("result")
+          if rkind == "hover" and res.is_object()
+            let contents = res.get("contents")
+            let raw_val = ""
+            if contents.is_object()
+              raw_val = "" + contents.get_str("value", "")
+            elif contents.is_str()
+              raw_val = "" + contents.as_str("")
+            end
+            let clean = strip_markdown_fences(raw_val)
+            let rng = res.get("range")
+            let st = rng.get("start")
+            let en = rng.get("end")
+            hovers.push(LspHoverResult(rid, clean, st.get_int("line", 0), st.get_int("character", 0), en.get_int("character", 0)))
+          elif rkind == "def" and res.is_object()
+            let duri = "" + res.get_str("uri", "")
+            let rng = res.get("range")
+            let st = rng.get("start")
+            if duri.len() > 0
+              defs.push(LspDefResult(rid, duri, uri_to_path(duri), st.get_int("line", 0), st.get_int("character", 0)))
+            end
+          elif rkind == "syms" and res.is_array()
+            let next_syms: [LspSymbol] = []
+            flatten_doc_symbols(res, -1, next_syms)
+            syms = next_syms
+            has_syms = true
+            sym_uri = ruri
+          end
+        end
       elif doc.get_str("method", "") == "textDocument/publishDiagnostics"
         let params = doc.get("params")
         let uri = "" + params.get_str("uri", "")
@@ -334,5 +571,10 @@ def poll(mut c: LspClient) -> [LspDiagBatch]
   if not c.child.is_running() and c.recv_buf.len() == 0
     c.running = false
   end
-  return batches
+  return LspPollResult(batches, hovers, defs, has_syms, sym_uri, syms)
+end
+
+def poll(mut c: LspClient) -> [LspDiagBatch]
+  let pr = poll_all(c)
+  return pr.diag_batches
 end

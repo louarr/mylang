@@ -288,6 +288,40 @@ def main() -> int
       tries += 1
     end
     assert(got_clear)
+
+    # Phase 2: hover, definition & documentSymbol round-trip
+    let _hid = lsp.request_hover(lc, test_file, 0, 5)
+    let _did = lsp.request_definition(lc, test_file, 0, 5)
+    let _sid = lsp.request_document_symbols(lc, test_file)
+    let got_hover = false
+    let got_def = false
+    let got_syms = false
+    tries = 0
+    while tries < 40 and (not got_hover or not got_def or not got_syms)
+      let pr = lsp.poll_all(lc)
+      for h in pr.hovers
+        if str.contains(h.text, "good_fn")
+          got_hover = true
+        end
+      end
+      for df in pr.defs
+        if df.line == 0
+          got_def = true
+        end
+      end
+      if pr.has_symbols and pr.symbols.len() > 0
+        got_syms = true
+        assert(pr.symbols[0].name == "good_fn")
+      end
+      if not got_hover or not got_def or not got_syms
+        os.sleep_ms(25)
+      end
+      tries += 1
+    end
+    assert(got_hover)
+    assert(got_def)
+    assert(got_syms)
+
     lsp.stop(lc)
     assert(not lc.running)
   end
