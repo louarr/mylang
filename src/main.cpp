@@ -12,7 +12,7 @@ namespace fs = std::filesystem;
 static void usage() {
   std::cerr
       << "mylangc — mylang compiler (C++)\n"
-      << "  mylangc build [<input.myl>] [-o <out.exe>] [-I <dir>] [--emit-ir <out.ll>] [--gui] [--debug] [--dynamic-crt]\n"
+      << "  mylangc build [<input.myl>] [-o <out.exe>] [-I <dir>] [--emit-ir <out.ll>] [--gui] [--debug] [--dynamic-crt] [--size]\n"
       << "  mylangc ir [<input.myl>] [-o <out.ll>] [-I <dir>]\n"
       << "  mylangc run [-I <dir>] [<input.myl>] [-- args...]\n"
       << "  mylangc check [-I <dir>] [<input.myl>]\n"
@@ -85,6 +85,7 @@ int main(int argc, char** argv) {
       bool gui_subsystem = false;
       bool debug_trace = false;
       bool dynamic_crt = false;
+      bool optimize_size = false;
       for (size_t i = 1; i < args.size(); ++i) {
         if (args[i] == "-o" && i + 1 < args.size())
           output = args[++i];
@@ -99,6 +100,8 @@ int main(int argc, char** argv) {
           debug_trace = true;
         } else if (args[i] == "--dynamic-crt") {
           dynamic_crt = true;
+        } else if (args[i] == "--size" || args[i] == "-Oz") {
+          optimize_size = true;
         } else if (input.empty())
           input = args[i];
         else
@@ -111,6 +114,7 @@ int main(int argc, char** argv) {
         if (m.gui) gui_subsystem = true;
         if (m.debug) debug_trace = true;
         if (m.dynamic_crt) dynamic_crt = true;
+        if (m.optimize_size) optimize_size = true;
       }
       if (input.empty() || output.empty()) {
         usage();
@@ -119,7 +123,8 @@ int main(int argc, char** argv) {
       if (output.has_parent_path())
         fs::create_directories(output.parent_path());
       build_executable_from_file(input, output, have_emit ? &emit_ir : nullptr,
-                                 gui_subsystem, debug_trace, dynamic_crt);
+                                 gui_subsystem, debug_trace, dynamic_crt,
+                                 optimize_size);
       std::cout << "wrote " << output.string() << "\n";
       return 0;
     }

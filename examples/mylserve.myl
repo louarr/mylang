@@ -1,0 +1,310 @@
+# mylserve — Tiny Static & Mock HTTP/1.1 Dev Server (lib/http_server + lib/term + lib/md + lib/json).
+# Usage:
+#   ./build-cpp/mylangc.exe run examples/mylserve.myl -- . --port 8080
+#   ./build-cpp/mylangc.exe build examples/mylserve.myl --dynamic-crt -o mylserve.exe
+
+import lib.http_server as srv
+import lib.term as term
+import lib.md as md
+import lib.json as json
+import lib.fs as fs
+import lib.path as path
+import lib.os as os
+import lib.str as str
+import lib.time as time
+
+def print_help() -> void
+  term.init()
+  term.writeln(term.bold(term.cyan("mylserve")) + " — Tiny Static & Mock HTTP/1.1 Dev Server\n")
+  term.writeln(term.bold("Usage:"))
+  term.writeln("  mylserve [dir] [options]\n")
+  term.writeln(term.bold("Options:"))
+  term.writeln("  -p, --port <port>       Port to listen on (default: 8080)")
+  term.writeln("  -H, --host <host>       Host to bind (default: 127.0.0.1)")
+  term.writeln("  -m, --mock <file.json>  Load mock API routes from a JSON file")
+  term.writeln("  -d, --delay <ms>        Artificial latency (ms) on mock routes (default: 0)")
+  term.writeln("  -w, --workers <n>       Worker threads (default: 4)")
+  term.writeln("  --cors <origin>         CORS origin header (default: *, 'off' to disable)")
+  term.writeln("  --spa                   SPA fallback (serve index.html on 404)")
+  term.writeln("  --no-md                 Serve .md files raw instead of rendering HTML")
+  term.writeln("  --no-index              Disable directory listing")
+  term.writeln("  -q, --quiet             Suppress per-request logs")
+  term.writeln("  -h, --help              Show this help\n")
+  term.writeln(term.bold("Built-in Dev Endpoints:"))
+  term.writeln("  GET  /_health           Server health & config JSON")
+  term.writeln("  ANY  /_echo             Echoes request method, query, headers, and body\n")
+  term.writeln(term.bold("Mock JSON Format (--mock routes.json):"))
+  term.writeln("""  [
+    { "method": "GET",  "path": "/api/users", "status": 200, "body": [{"id": 1, "name": "Alice"}] },
+    { "method": "POST", "path": "/api/login", "delay_ms": 150, "body": {"token": "demo-123"} },
+    { "method": "GET",  "path": "/api/ping",  "text": "pong" }
+  ]""")
+end
+
+def method_badge(m: str) -> str
+  if m == "GET"
+    return term.cyan("GET   ")
+  elif m == "POST"
+    return term.green("POST  ")
+  elif m == "PUT"
+    return term.yellow("PUT   ")
+  elif m == "PATCH"
+    return term.yellow("PATCH ")
+  elif m == "DELETE"
+    return term.red("DELETE")
+  end
+  return term.magenta(m)
+end
+
+def register_mock_route(app: srv.App, method: str, route_path: str, status: int, content_type: str, resp_body: str, delay_ms: int) -> void
+  let m = str.to_upper(str.trim(method))
+  if m.len() == 0
+    m = "GET"
+  end
+  app.route(m, route_path, fn(ctx: srv.Context) -> void
+    if delay_ms > 0
+      time.sleep_ms(i64(delay_ms))
+    end
+    ctx.send(status, content_type, resp_body)
+  end)
+end
+
+def main() -> int
+  term.init()
+
+  let root_dir = "."
+  let host = "127.0.0.1"
+  let port = 8080
+  let mock_file = ""
+  let global_delay = 0
+  let workers = 4
+  let cors_origin = "*"
+  let spa_mode = false
+  let render_md = true
+  let auto_index = true
+  let quiet = false
+
+  let argv = os.args()
+  let i = 1
+  while i < argv.len()
+    let a = argv[i]
+    if a == "-h" or a == "--help"
+      print_help()
+      return 0
+    elif (a == "-p" or a == "--port") and i + 1 < argv.len()
+      port = str.parse_int_or(argv[i + 1], 8080)
+      i += 2
+      continue
+    elif (a == "-H" or a == "--host") and i + 1 < argv.len()
+      host = argv[i + 1]
+      i += 2
+      continue
+    elif (a == "-m" or a == "--mock") and i + 1 < argv.len()
+      mock_file = argv[i + 1]
+      i += 2
+      continue
+    elif (a == "-d" or a == "--delay") and i + 1 < argv.len()
+      global_delay = str.parse_int_or(argv[i + 1], 0)
+      i += 2
+      continue
+    elif (a == "-w" or a == "--workers") and i + 1 < argv.len()
+      workers = str.parse_int_or(argv[i + 1], 4)
+      i += 2
+      continue
+    elif a == "--cors" and i + 1 < argv.len()
+      cors_origin = argv[i + 1]
+      i += 2
+      continue
+    elif a == "--spa"
+      spa_mode = true
+    elif a == "--no-md"
+      render_md = false
+    elif a == "--no-index"
+      auto_index = false
+    elif a == "-q" or a == "--quiet"
+      quiet = true
+    elif not str.starts_with(a, "-")
+      root_dir = a
+    end
+    i += 1
+  end
+
+  if not path.exists(root_dir)
+    term.writeln(term.err("Directory not found: " + root_dir))
+    return 1
+  end
+
+  let app = srv.new_app()
+  if cors_origin != "off" and cors_origin.len() > 0
+    app.enable_cors(cors_origin)
+  end
+
+  # Colored request logger middleware
+  if not quiet
+    app.use(fn(ctx: srv.Context) -> bool
+      let dt = time.local_now()
+      let q_str = ""
+      if ctx.query.len() > 0
+        q_str = "?" + ctx.query
+      end
+      term.writeln(term.dim(dt.format_time()) + " " + method_badge(ctx.method) + " " + ctx.path + term.dim(q_str))
+      return true
+    end)
+  end
+
+  # Optional live Markdown preview middleware for GET /*.md (bypass with ?raw=1)
+  if render_md
+    app.use(fn(ctx: srv.Context) -> bool
+      if ctx.method != "GET"
+        return true
+      end
+      if not str.ends_with(str.to_lower(ctx.path), ".md")
+        return true
+      end
+      if ctx.query_param("raw", "") == "1"
+        return true
+      end
+      if str.contains(ctx.path, "..")
+        ctx.error("Forbidden", 403)
+        return false
+      end
+      let rel = ctx.path
+      if str.starts_with(rel, "/")
+        rel = rel[1..]
+      end
+      let fp = path.join(root_dir, rel)
+      if path.exists(fp) and not path.is_dir(fp)
+        let src = fs.read_text_or(fp, "")
+        let html = md.to_document(src, "", true, true)
+        ctx.html(html, 200)
+        return false
+      end
+      return true
+    end)
+  end
+
+  # Load optional mock routes JSON
+  let mock_rows: [[str]] = []
+  let mock_count = 0
+  if mock_file.len() > 0
+    if not path.exists(mock_file)
+      term.writeln(term.err("Mock file not found: " + mock_file))
+      return 1
+    end
+    let jdoc = json.load_file(mock_file)
+    defer jdoc.free()
+    if not jdoc.is_valid()
+      term.writeln(term.err("Failed to parse mock JSON: " + mock_file))
+      return 1
+    end
+    let list_v = jdoc
+    if jdoc.is_object() and jdoc.has("routes")
+      list_v = jdoc.get("routes")
+    end
+    if list_v.is_array()
+      let k = 0
+      while k < list_v.len()
+        let entry = list_v.at(k)
+        if entry.is_object()
+          let m = str.to_upper(entry.get_str("method", "GET"))
+          let rp = entry.get_str("path", "")
+          let st = entry.get_int("status", 200)
+          let dly = entry.get_int("delay_ms", global_delay)
+          if rp.len() > 0
+            let ctype = "application/json; charset=utf-8"
+            let rbody = "{}"
+            if entry.has("html")
+              ctype = "text/html; charset=utf-8"
+              rbody = entry.get_str("html", "")
+            elif entry.has("text")
+              ctype = "text/plain; charset=utf-8"
+              rbody = entry.get_str("text", "")
+            elif entry.has("body")
+              let bv = entry.get("body")
+              if bv.is_str()
+                rbody = bv.as_str("")
+              else
+                rbody = bv.stringify()
+              end
+            end
+            register_mock_route(app, m, rp, st, ctype, rbody, dly)
+            mock_rows.push([method_badge(m), rp, f"{st}", f"{dly}ms"])
+            mock_count += 1
+          end
+        end
+        k += 1
+      end
+    end
+  end
+
+  # Built-in dev endpoints
+  let abs_root = path.abs(root_dir)
+  app.get("/_health", fn(ctx: srv.Context) -> void
+    let obj = json.new_object()
+    defer obj.free()
+    obj.set_str("status", "ok")
+    obj.set_str("server", "mylserve")
+    obj.set_str("root", abs_root)
+    obj.set_int("mock_routes", mock_count)
+    ctx.json(obj.stringify(), 200)
+  end)
+
+  app.any("/_echo", fn(ctx: srv.Context) -> void
+    let obj = json.new_object()
+    defer obj.free()
+    obj.set_str("method", ctx.method)
+    obj.set_str("path", ctx.path)
+    obj.set_str("query", ctx.query)
+    obj.set_str("body", ctx.body)
+    obj.set_str("user_agent", ctx.header("User-Agent"))
+    obj.set_str("content_type", ctx.header("Content-Type"))
+    ctx.json(obj.stringify(), 200)
+  end)
+
+  # Static file serving
+  app.serve_static("/", root_dir, auto_index)
+
+  # Optional SPA fallback (serve index.html on 404)
+  if spa_mode
+    let idx_path = path.join(root_dir, "index.html")
+    app.set_not_found(fn(ctx: srv.Context) -> void
+      if ctx.method == "GET" and path.exists(idx_path)
+        ctx.file(idx_path, 200)
+      else
+        ctx.not_found("Not Found")
+      end
+    end)
+  end
+
+  # Startup banner
+  let url = f"http://{host}:{port}"
+  let title = term.style().bold().fg_hex("#38bdf8").paint("mylserve")
+  let md_label = "off"
+  if render_md
+    md_label = "on (append ?raw=1 for raw)"
+  end
+  let spa_label = "off"
+  if spa_mode
+    spa_label = "on"
+  end
+  let info_lines = term.bold("Local:    ") + term.hyperlink(url, term.green(url)) + "\n" + term.bold("Root:     ") + abs_root + "\n" + term.bold("CORS:     ") + cors_origin + "   " + term.bold("SPA: ") + spa_label + "   " + term.bold("Workers: ") + f"{workers}\n" + term.bold("Markdown: ") + md_label + "\n" + term.bold("Dev APIs: ") + term.cyan("/_health") + ", " + term.cyan("/_echo")
+  term.writeln("")
+  term.writeln(term.box(info_lines, title, 2))
+
+  if mock_rows.len() > 0
+    term.writeln("")
+    term.writeln(term.rule(term.bold(f"Mock Routes ({mock_count})"), 60))
+    let mhdr = [term.bold("Method"), term.bold("Path"), term.bold("Status"), term.bold("Delay")]
+    let malign = ["l", "l", "r", "r"]
+    term.writeln(term.table_aligned(mhdr, mock_rows, malign, true))
+  end
+
+  term.writeln("")
+  term.writeln(term.dim("Press Ctrl+C to stop.\n"))
+
+  if not app.listen_threaded(host, port, workers)
+    term.writeln(term.err(f"Failed to bind {host}:{port}"))
+    return 1
+  end
+  return 0
+end

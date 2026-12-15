@@ -24,6 +24,7 @@ struct ProjectManifest {
   bool gui = false;
   bool debug = false;
   bool dynamic_crt = false;
+  bool optimize_size = false;
   std::vector<std::string> lib_paths;
 };
 
@@ -45,7 +46,8 @@ void build_executable_from_file(const std::filesystem::path& entry,
                                 const std::filesystem::path* emit_ir = nullptr,
                                 bool gui_subsystem = false,
                                 bool debug_trace = false,
-                                bool dynamic_crt = false);
+                                bool dynamic_crt = false,
+                                bool optimize_size = false);
 int run_program_file(const std::filesystem::path& entry,
                      const std::vector<std::string>& prog_args = {});
 std::string compile_to_llir_file(const std::filesystem::path& entry);

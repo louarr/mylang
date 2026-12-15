@@ -170,6 +170,7 @@ ProjectManifest find_and_load_manifest(const fs::path& start_path) {
     else if (key == "gui") m.gui = (trim_ascii(val) == "true");
     else if (key == "debug") m.debug = (trim_ascii(val) == "true");
     else if (key == "dynamic_crt") m.dynamic_crt = (trim_ascii(val) == "true");
+    else if (key == "optimize_size" || key == "size") m.optimize_size = (trim_ascii(val) == "true");
     else if (key == "lib_paths") m.lib_paths = parse_toml_str_array(val);
   };
 
@@ -1290,7 +1291,8 @@ static void write_manifest_res_file(const fs::path& path, const char* xml) {
 
 void build_executable_from_file(const fs::path& entry, const fs::path& output,
                                 const fs::path* emit_ir, bool gui_subsystem,
-                                bool debug_trace, bool dynamic_crt) {
+                                bool debug_trace, bool dynamic_crt,
+                                bool optimize_size) {
   Program program = load_program(entry);
 #ifdef _WIN32
   const bool uses_gui = program_uses_gui(program);
@@ -1310,7 +1312,8 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
   }
 
   std::string clang = find_clang();
-  const std::string opt_flag = debug_trace ? "-O0" : "-O2";
+  const std::string opt_flag =
+      debug_trace ? "-O0" : (optimize_size ? "-Oz" : "-O2");
 #ifdef _WIN32
   const bool is_mingw = clang_is_mingw_target(clang);
 #else
