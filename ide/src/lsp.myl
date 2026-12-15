@@ -61,6 +61,37 @@ struct LspSigHelpResult
   active_param: int
 end
 
+struct LspRefLocation
+  uri: str
+  path: str
+  line: int
+  start_col: int
+  end_col: int
+end
+
+struct LspRefsResult
+  req_id: int
+  locations: [LspRefLocation]
+end
+
+struct LspTextEdit
+  line: int
+  start_col: int
+  end_col: int
+  new_text: str
+end
+
+struct LspFileEdits
+  uri: str
+  path: str
+  edits: [LspTextEdit]
+end
+
+struct LspRenameResult
+  req_id: int
+  files: [LspFileEdits]
+end
+
 struct LspPollResult
   diag_batches: [LspDiagBatch]
   hovers: [LspHoverResult]
@@ -70,6 +101,8 @@ struct LspPollResult
   symbols: [LspSymbol]
   completions: [LspCompletionResult]
   sig_helps: [LspSigHelpResult]
+  refs: [LspRefsResult]
+  renames: [LspRenameResult]
 end
 
 struct LspClient
@@ -443,6 +476,70 @@ def request_signature_help(mut c: LspClient, file_path: str, line: int, col: int
   return 0
 end
 
+def request_references(mut c: LspClient, file_path: str, line: int, col: int) -> int
+  if not c.running or not is_mylang_file(file_path)
+    return 0
+  end
+  let rid = c.next_id
+  c.next_id += 1
+  let uri = path_to_uri(file_path)
+  c.pending_reqs[rid] = "refs"
+  c.pending_uris[rid] = uri
+  let req = json.object()
+  json.set(req, "jsonrpc", json.str_val("2.0"))
+  json.set(req, "id", json.int_val(rid))
+  json.set(req, "method", json.str_val("textDocument/references"))
+  let td = json.object()
+  json.set(td, "uri", json.str_val(uri))
+  let pos = json.object()
+  json.set(pos, "line", json.int_val(line))
+  json.set(pos, "character", json.int_val(col))
+  let ctx = json.object()
+  json.set(ctx, "includeDeclaration", json.bool_val(true))
+  let params = json.object()
+  json.set(params, "textDocument", td)
+  json.set(params, "position", pos)
+  json.set(params, "context", ctx)
+  json.set(req, "params", params)
+  let payload = json.stringify(req)
+  json.free(req)
+  if send_raw(c, payload)
+    return rid
+  end
+  return 0
+end
+
+def request_rename(mut c: LspClient, file_path: str, line: int, col: int, new_name: str) -> int
+  if not c.running or not is_mylang_file(file_path) or new_name.len() == 0
+    return 0
+  end
+  let rid = c.next_id
+  c.next_id += 1
+  let uri = path_to_uri(file_path)
+  c.pending_reqs[rid] = "rename"
+  c.pending_uris[rid] = uri
+  let req = json.object()
+  json.set(req, "jsonrpc", json.str_val("2.0"))
+  json.set(req, "id", json.int_val(rid))
+  json.set(req, "method", json.str_val("textDocument/rename"))
+  let td = json.object()
+  json.set(td, "uri", json.str_val(uri))
+  let pos = json.object()
+  json.set(pos, "line", json.int_val(line))
+  json.set(pos, "character", json.int_val(col))
+  let params = json.object()
+  json.set(params, "textDocument", td)
+  json.set(params, "position", pos)
+  json.set(params, "newName", json.str_val(new_name))
+  json.set(req, "params", params)
+  let payload = json.stringify(req)
+  json.free(req)
+  if send_raw(c, payload)
+    return rid
+  end
+  return 0
+end
+
 def request_hover(mut c: LspClient, file_path: str, line: int, col: int) -> int
   if not c.running or not is_mylang_file(file_path)
     return 0
@@ -561,9 +658,11 @@ def poll_all(mut c: LspClient) -> LspPollResult
   let sym_uri = ""
   let comps: [LspCompletionResult] = []
   let sigs: [LspSigHelpResult] = []
+  let refs: [LspRefsResult] = []
+  let renames: [LspRenameResult] = []
 
   if not c.running or is_null(c.child.handle)
-    return LspPollResult(batches, hovers, defs, has_syms, sym_uri, syms, comps, sigs)
+    return LspPollResult(batches, hovers, defs, has_syms, sym_uri, syms, comps, sigs, refs, renames)
   end
 
   let reads = 0
@@ -671,6 +770,52 @@ def poll_all(mut c: LspClient) -> LspPollResult
                 sigs.push(LspSigHelpResult(rid, slbl, ap))
               end
             end
+          elif rkind == "refs" and res.is_array()
+            let locs: [LspRefLocation] = []
+            let rn = res.len()
+            let ri = 0
+            while ri < rn
+              let loc = res.at(ri)
+              let luri = "" + loc.get_str("uri", "")
+              let rng = loc.get("range")
+              let st = rng.get("start")
+              let en = rng.get("end")
+              if luri.len() > 0
+                locs.push(LspRefLocation(luri, uri_to_path(luri), st.get_int("line", 0), st.get_int("character", 0), en.get_int("character", 0)))
+              end
+              ri += 1
+            end
+            refs.push(LspRefsResult(rid, locs))
+          elif rkind == "rename" and res.is_object()
+            let ch = res.get("changes")
+            let feds: [LspFileEdits] = []
+            if ch.is_object()
+              let fn_cnt = ch.len()
+              let fi = 0
+              while fi < fn_cnt
+                let furi = "" + ch.key_at(fi)
+                let earr = ch.get(furi)
+                let edits: [LspTextEdit] = []
+                if earr.is_array()
+                  let en_cnt = earr.len()
+                  let ei = 0
+                  while ei < en_cnt
+                    let te = earr.at(ei)
+                    let rng = te.get("range")
+                    let st = rng.get("start")
+                    let en = rng.get("end")
+                    let nt = "" + te.get_str("newText", "")
+                    edits.push(LspTextEdit(st.get_int("line", 0), st.get_int("character", 0), en.get_int("character", 0), nt))
+                    ei += 1
+                  end
+                end
+                if edits.len() > 0
+                  feds.push(LspFileEdits(furi, uri_to_path(furi), edits))
+                end
+                fi += 1
+              end
+            end
+            renames.push(LspRenameResult(rid, feds))
           end
         end
       elif doc.get_str("method", "") == "textDocument/publishDiagnostics"
@@ -704,7 +849,7 @@ def poll_all(mut c: LspClient) -> LspPollResult
   if not c.child.is_running() and c.recv_buf.len() == 0
     c.running = false
   end
-  return LspPollResult(batches, hovers, defs, has_syms, sym_uri, syms, comps, sigs)
+  return LspPollResult(batches, hovers, defs, has_syms, sym_uri, syms, comps, sigs, refs, renames)
 end
 
 def poll(mut c: LspClient) -> [LspDiagBatch]

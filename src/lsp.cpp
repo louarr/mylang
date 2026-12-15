@@ -1015,19 +1015,31 @@ static std::string resolve_var_type(const Program* ast, const TypedProgram* tp,
   return "";
 }
 
-static std::string builtin_hover(const std::string& w) {
+static std::string builtin_hover(const std::string& w, bool is_call) {
   if (w == "print") return "builtin def print(value: any) -> void";
   if (w == "assert") return "builtin def assert(cond: bool) -> void";
-  if (w == "int") return "builtin def int(x: any) -> int";
-  if (w == "i64") return "builtin def i64(x: any) -> i64";
-  if (w == "u8") return "builtin def u8(x: any) -> u8";
-  if (w == "usize") return "builtin def usize(x: any) -> usize";
-  if (w == "float") return "builtin def float(x: any) -> float";
-  if (w == "bool") return "builtin def bool(x: any) -> bool";
-  if (w == "str") return "builtin def str(x: any) -> str";
   if (w == "is_null") return "builtin def is_null(p: ptr) -> bool";
   if (w == "int_to_ptr") return "builtin def int_to_ptr(n: int) -> ptr";
   if (w == "ptr_to_int") return "builtin def ptr_to_int(p: ptr) -> int";
+  if (is_call) {
+    if (w == "int") return "builtin def int(x: any) -> int";
+    if (w == "i64") return "builtin def i64(x: any) -> i64";
+    if (w == "u8") return "builtin def u8(x: any) -> u8";
+    if (w == "usize") return "builtin def usize(x: any) -> usize";
+    if (w == "float") return "builtin def float(x: any) -> float";
+    if (w == "bool") return "builtin def bool(x: any) -> bool";
+    if (w == "str") return "builtin def str(x: any) -> str";
+  } else {
+    if (w == "int") return "builtin type int";
+    if (w == "i64") return "builtin type i64";
+    if (w == "u8") return "builtin type u8";
+    if (w == "usize") return "builtin type usize";
+    if (w == "float") return "builtin type float";
+    if (w == "bool") return "builtin type bool";
+    if (w == "str") return "builtin type str";
+    if (w == "ptr") return "builtin type ptr";
+    if (w == "void") return "builtin type void";
+  }
   return "";
 }
 
@@ -1187,7 +1199,23 @@ static std::string resolve_hover_text(const LspDoc& doc, int line0, int col0,
     }
   }
 
-  return builtin_hover(id.word);
+  bool is_call = false;
+  {
+    int cur = 0;
+    size_t ls = 0;
+    while (cur < line0 && ls < doc.text.size()) {
+      if (doc.text[ls] == '\n') ++cur;
+      ++ls;
+    }
+    if (cur == line0) {
+      size_t le = ls;
+      while (le < doc.text.size() && doc.text[le] != '\n' && doc.text[le] != '\r') ++le;
+      size_t pos = ls + static_cast<size_t>(id.end_col);
+      while (pos < le && (doc.text[pos] == ' ' || doc.text[pos] == '\t')) ++pos;
+      if (pos < le && doc.text[pos] == '(') is_call = true;
+    }
+  }
+  return builtin_hover(id.word, is_call);
 }
 
 static bool resolve_definition(const LspDoc& doc, int line0, int col0,
@@ -1778,6 +1806,208 @@ static JsonVal build_signature_help(const LspDoc& doc, int line0, int col0) {
   return res;
 }
 
+static bool is_mylang_keyword(const std::string& w) {
+  static const char* kKws[] = {
+      "def", "let", "mut", "if", "elif", "else", "while", "for", "in",
+      "match", "case", "return", "break", "continue", "struct", "enum",
+      "interface", "impl", "const", "import", "from", "as", "extern",
+      "defer", "true", "false", "end", "and", "or", "not", "self", "void"};
+  for (const char* kw : kKws) {
+    if (w == kw) return true;
+  }
+  return false;
+}
+
+static bool is_valid_ident(const std::string& s) {
+  if (s.empty() || is_mylang_keyword(s)) return false;
+  unsigned char c0 = static_cast<unsigned char>(s[0]);
+  if (!(std::isalpha(c0) || c0 == '_')) return false;
+  for (size_t i = 1; i < s.size(); ++i) {
+    unsigned char c = static_cast<unsigned char>(s[i]);
+    if (!(std::isalnum(c) || c == '_')) return false;
+  }
+  return true;
+}
+
+struct SymOccurrence {
+  std::string uri;
+  int line0 = 0;
+  int start_col = 0;
+  int end_col = 0;
+};
+
+static void scan_ident_occurrences(const std::string& uri, const std::string& text,
+                                   const std::string& word, int min_line0, int max_line0,
+                                   bool skip_after_dot, std::vector<SymOccurrence>& out) {
+  auto is_id = [](unsigned char c) { return std::isalnum(c) != 0 || c == '_'; };
+  int line0 = 0;
+  size_t pos = 0;
+  const size_t n = text.size();
+  while (pos <= n) {
+    size_t le = pos;
+    while (le < n && text[le] != '\n') ++le;
+    if (line0 >= min_line0 && (max_line0 < 0 || line0 <= max_line0)) {
+      bool in_str = false;
+      char quote = 0;
+      size_t i = pos;
+      while (i < le) {
+        char c = text[i];
+        if (in_str) {
+          if (c == '\\' && i + 1 < le) {
+            i += 2;
+            continue;
+          }
+          if (c == quote) in_str = false;
+          ++i;
+          continue;
+        }
+        if (c == '#') break;
+        if (c == '"' || c == '\'') {
+          in_str = true;
+          quote = c;
+          ++i;
+          continue;
+        }
+        if (is_id(static_cast<unsigned char>(c))) {
+          size_t s = i;
+          while (i < le && is_id(static_cast<unsigned char>(text[i]))) ++i;
+          if (i - s == word.size() && text.compare(s, word.size(), word) == 0) {
+            bool after_dot = (s > pos && text[s - 1] == '.');
+            if (!(skip_after_dot && after_dot)) {
+              out.push_back({uri, line0, static_cast<int>(s - pos), static_cast<int>(i - pos)});
+            }
+          }
+          continue;
+        }
+        ++i;
+      }
+    }
+    if (le >= n) break;
+    pos = le + 1;
+    ++line0;
+    if (max_line0 >= 0 && line0 > max_line0) break;
+  }
+}
+
+static int find_func_end_line0(const std::string& text, int start_line0) {
+  int line0 = 0;
+  size_t pos = 0;
+  const size_t n = text.size();
+  int last_line0 = start_line0;
+  while (pos <= n) {
+    size_t le = pos;
+    while (le < n && text[le] != '\n') ++le;
+    if (line0 > start_line0) {
+      size_t trim = pos;
+      while (trim < le && (text[trim] == ' ' || text[trim] == '\t')) ++trim;
+      int indent = static_cast<int>(trim - pos);
+      std::string trimmed = text.substr(trim, le - trim);
+      while (!trimmed.empty() && (trimmed.back() == '\r' || trimmed.back() == ' ')) {
+        trimmed.pop_back();
+      }
+      if (indent == 0 && trimmed == "end") {
+        return line0;
+      }
+      if (indent == 0 && (trimmed.rfind("def ", 0) == 0 || trimmed.rfind("struct ", 0) == 0 ||
+                          trimmed.rfind("enum ", 0) == 0 || trimmed.rfind("impl ", 0) == 0 ||
+                          trimmed.rfind("interface ", 0) == 0)) {
+        return line0 - 1;
+      }
+    }
+    last_line0 = line0;
+    if (le >= n) break;
+    pos = le + 1;
+    ++line0;
+  }
+  return last_line0;
+}
+
+static std::vector<SymOccurrence> collect_symbol_occurrences(
+    const std::unordered_map<std::string, LspDoc>& open_docs, const LspDoc& doc, int line0,
+    int col0) {
+  std::vector<SymOccurrence> out;
+  IdentAtPos id = extract_ident_at(doc.text, line0, col0);
+  if (id.word.empty() || is_mylang_keyword(id.word)) return out;
+
+  bool is_local = false;
+  int min_ln0 = 0;
+  int max_ln0 = -1;
+  if (id.qualifier.empty() && doc.ast) {
+    int line1 = line0 + 1;
+    if (const FunctionDef* ef = find_enclosing_func(*doc.ast, doc.path, line1)) {
+      for (const auto& pm : ef->params) {
+        if (pm.name == id.word) {
+          is_local = true;
+          break;
+        }
+      }
+      if (!is_local) {
+        std::vector<LocalBinding> locs;
+        collect_func_locals(doc.ast.get(), doc.typed.get(), ef, 1000000, locs);
+        for (const auto& lb : locs) {
+          if (lb.name == id.word) {
+            is_local = true;
+            break;
+          }
+        }
+      }
+      if (is_local && ef->line > 0) {
+        min_ln0 = ef->line - 1;
+        max_ln0 = find_func_end_line0(doc.text, min_ln0);
+      }
+    }
+  }
+
+  if (is_local) {
+    scan_ident_occurrences(doc.uri, doc.text, id.word, min_ln0, max_ln0, true, out);
+    return out;
+  }
+
+  // Non-local symbol: search current document first, then other open documents.
+  scan_ident_occurrences(doc.uri, doc.text, id.word, 0, -1, false, out);
+  std::string cur_key = norm_path_key(doc.path);
+  for (const auto& kv : open_docs) {
+    if (norm_path_key(kv.second.path) == cur_key) continue;
+    scan_ident_occurrences(kv.second.uri, kv.second.text, id.word, 0, -1, false, out);
+  }
+  return out;
+}
+
+static JsonVal build_references(const std::unordered_map<std::string, LspDoc>& open_docs,
+                                const LspDoc& doc, int line0, int col0) {
+  auto occs = collect_symbol_occurrences(open_docs, doc, line0, col0);
+  JsonVal arr = JsonVal::make_arr();
+  for (const auto& o : occs) {
+    JsonVal loc = JsonVal::make_obj();
+    loc.obj["uri"] = JsonVal::make_str(o.uri);
+    loc.obj["range"] = make_range(o.line0, o.start_col, o.end_col);
+    arr.arr.push_back(std::move(loc));
+  }
+  return arr;
+}
+
+static JsonVal build_rename(const std::unordered_map<std::string, LspDoc>& open_docs,
+                            const LspDoc& doc, int line0, int col0,
+                            const std::string& new_name) {
+  if (!is_valid_ident(new_name)) return JsonVal::make_null();
+  auto occs = collect_symbol_occurrences(open_docs, doc, line0, col0);
+  if (occs.empty()) return JsonVal::make_null();
+
+  JsonVal changes = JsonVal::make_obj();
+  for (const auto& o : occs) {
+    if (changes.obj.find(o.uri) == changes.obj.end()) {
+      changes.obj[o.uri] = JsonVal::make_arr();
+    }
+    JsonVal te = JsonVal::make_obj();
+    te.obj["range"] = make_range(o.line0, o.start_col, o.end_col);
+    te.obj["newText"] = JsonVal::make_str(new_name);
+    changes.obj[o.uri].arr.push_back(std::move(te));
+  }
+  JsonVal edit = JsonVal::make_obj();
+  edit.obj["changes"] = std::move(changes);
+  return edit;
+}
+
 static void analyze_and_publish(LspDoc& doc) {
   JsonVal diags = JsonVal::make_arr();
   try {
@@ -1870,6 +2100,8 @@ int run_lsp_server() {
       caps.obj["hoverProvider"] = JsonVal::make_bool(true);
       caps.obj["definitionProvider"] = JsonVal::make_bool(true);
       caps.obj["documentSymbolProvider"] = JsonVal::make_bool(true);
+      caps.obj["referencesProvider"] = JsonVal::make_bool(true);
+      caps.obj["renameProvider"] = JsonVal::make_bool(true);
       JsonVal comp_opts = JsonVal::make_obj();
       JsonVal comp_trigs = JsonVal::make_arr();
       comp_trigs.arr.push_back(JsonVal::make_str("."));
@@ -1883,7 +2115,7 @@ int run_lsp_server() {
       caps.obj["signatureHelpProvider"] = std::move(sig_opts);
       JsonVal info = JsonVal::make_obj();
       info.obj["name"] = JsonVal::make_str("mylang-lsp");
-      info.obj["version"] = JsonVal::make_str("0.3.0");
+      info.obj["version"] = JsonVal::make_str("0.4.0");
       JsonVal res = JsonVal::make_obj();
       res.obj["capabilities"] = std::move(caps);
       res.obj["serverInfo"] = std::move(info);
@@ -2044,6 +2276,44 @@ int run_lsp_server() {
             int ln0 = (lv && lv->kind == JsonVal::Kind::Int) ? static_cast<int>(lv->ival) : 0;
             int col0 = (cv && cv->kind == JsonVal::Kind::Int) ? static_cast<int>(cv->ival) : 0;
             res = build_signature_help(it->second, ln0, col0);
+          }
+        }
+        send_response(*id_v, std::move(res));
+      }
+    } else if (method == "textDocument/references") {
+      const JsonVal* td = params_v ? params_v->get("textDocument") : nullptr;
+      const JsonVal* uri_v = td ? td->get("uri") : nullptr;
+      const JsonVal* pos_v = params_v ? params_v->get("position") : nullptr;
+      if (id_v) {
+        JsonVal res = JsonVal::make_arr();
+        if (uri_v && uri_v->kind == JsonVal::Kind::String && pos_v) {
+          auto it = open_docs.find(uri_v->sval);
+          if (it != open_docs.end()) {
+            const JsonVal* lv = pos_v->get("line");
+            const JsonVal* cv = pos_v->get("character");
+            int ln0 = (lv && lv->kind == JsonVal::Kind::Int) ? static_cast<int>(lv->ival) : 0;
+            int col0 = (cv && cv->kind == JsonVal::Kind::Int) ? static_cast<int>(cv->ival) : 0;
+            res = build_references(open_docs, it->second, ln0, col0);
+          }
+        }
+        send_response(*id_v, std::move(res));
+      }
+    } else if (method == "textDocument/rename") {
+      const JsonVal* td = params_v ? params_v->get("textDocument") : nullptr;
+      const JsonVal* uri_v = td ? td->get("uri") : nullptr;
+      const JsonVal* pos_v = params_v ? params_v->get("position") : nullptr;
+      const JsonVal* nn_v = params_v ? params_v->get("newName") : nullptr;
+      if (id_v) {
+        JsonVal res = JsonVal::make_null();
+        if (uri_v && uri_v->kind == JsonVal::Kind::String && pos_v && nn_v &&
+            nn_v->kind == JsonVal::Kind::String) {
+          auto it = open_docs.find(uri_v->sval);
+          if (it != open_docs.end()) {
+            const JsonVal* lv = pos_v->get("line");
+            const JsonVal* cv = pos_v->get("character");
+            int ln0 = (lv && lv->kind == JsonVal::Kind::Int) ? static_cast<int>(lv->ival) : 0;
+            int col0 = (cv && cv->kind == JsonVal::Kind::Int) ? static_cast<int>(cv->ival) : 0;
+            res = build_rename(open_docs, it->second, ln0, col0, nn_v->sval);
           }
         }
         send_response(*id_v, std::move(res));

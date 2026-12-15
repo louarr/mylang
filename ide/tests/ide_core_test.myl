@@ -391,6 +391,46 @@ def main() -> int
     assert(got_count)
     assert(not got_bad_push)
 
+    # Phase 4: scope-aware references & rename round-trip
+    let src_p4 = "def helper(val: int) -> int\n  let res = val + 1\n  return res\nend\ndef other() -> int\n  let res = 99\n  return helper(res)\nend\n"
+    lsp.did_change(lc, test_file, src_p4)
+    os.sleep_ms(50)
+    let _drain2 = lsp.poll_all(lc)
+    # Local `res` in `helper` (line 1, col 6) should find only the 2 occurrences inside `helper`, not `other`
+    let ref_rid = lsp.request_references(lc, test_file, 1, 6)
+    # Top-level `helper` (line 0, col 5) rename to `compute` should produce 2 edits (def + call)
+    let ren_rid = lsp.request_rename(lc, test_file, 0, 5, "compute")
+    let ref_cnt = -1
+    let ren_cnt = -1
+    let ren_new = ""
+    tries = 0
+    while tries < 40 and (ref_cnt < 0 or ren_cnt < 0)
+      let pr = lsp.poll_all(lc)
+      for rr in pr.refs
+        if rr.req_id == ref_rid
+          ref_cnt = rr.locations.len()
+        end
+      end
+      for rn in pr.renames
+        if rn.req_id == ren_rid
+          ren_cnt = 0
+          for fe in rn.files
+            ren_cnt += fe.edits.len()
+            if fe.edits.len() > 0
+              ren_new = fe.edits[0].new_text
+            end
+          end
+        end
+      end
+      if ref_cnt < 0 or ren_cnt < 0
+        os.sleep_ms(25)
+      end
+      tries += 1
+    end
+    assert(ref_cnt == 2)
+    assert(ren_cnt == 2)
+    assert(ren_new == "compute")
+
     lsp.stop(lc)
     assert(not lc.running)
   end

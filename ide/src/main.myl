@@ -327,7 +327,7 @@ end
 
 def resolve_settings_path() -> str
   let cwd = os.cwd()
-  if fs.exists(path.join(cwd, "ide"))
+  if path.is_dir(path.join(cwd, "ide"))
     return path.to_native(path.clean(path.join(cwd, "ide/ide_settings.toml")))
   end
   let argv = os.args()
@@ -339,11 +339,11 @@ def resolve_settings_path() -> str
     let exe_dir = path.dirname(path.clean(exe_p))
     if str.to_lower(path.basename(exe_dir)) == "out"
       let parent = path.dirname(exe_dir)
-      if parent.len() > 0 and fs.exists(parent)
+      if parent.len() > 0 and path.is_dir(parent)
         return path.to_native(path.clean(path.join(parent, "ide_settings.toml")))
       end
     end
-    if exe_dir.len() > 0 and fs.exists(exe_dir)
+    if exe_dir.len() > 0 and path.is_dir(exe_dir)
       return path.to_native(path.clean(path.join(exe_dir, "ide_settings.toml")))
     end
   end
@@ -357,7 +357,7 @@ def main() -> int
   let theme = cfgmod.resolve_theme(ide_cfg.theme_name)
 
   let project_root = ide_cfg.last_folder
-  if project_root.len() == 0 or not fs.exists(project_root)
+  if project_root.len() == 0 or not path.is_dir(project_root)
     project_root = os.cwd()
   end
   let compiler_path = runner.find_compiler(ide_cfg.compiler_path, project_root)
@@ -556,6 +556,8 @@ def main() -> int
   let comp_row_h = 20
   let sig_text = ""
   let sig_req_id = 0
+  let refs_req_id = 0
+  let rename_req_id = 0
 
   let lsp_doc_path = fn() -> str
     if current_path.len() > 0
@@ -619,6 +621,91 @@ def main() -> int
     let ln = gb.line_at_pos(cur_pos)
     let col = gb.col_at_pos(cur_pos)
     sig_req_id = lsp.request_signature_help(lsp_client, ldp, ln, col)
+  end
+
+  let trigger_lsp_definition = fn()
+    if not lsp_client.running
+      return
+    end
+    let ldp = lsp_doc_path()
+    if not lsp.is_mylang_file(ldp)
+      return
+    end
+    if lsp_dirty
+      lsp_dirty = false
+      lsp_dirty_ticks = 0
+      lsp.did_change(lsp_client, ldp, gb.to_str())
+    end
+    let ln = gb.line_at_pos(cur_pos)
+    let col = gb.col_at_pos(cur_pos)
+    let _did = lsp.request_definition(lsp_client, ldp, ln, col)
+  end
+
+  let trigger_lsp_references = fn()
+    if not lsp_client.running
+      return
+    end
+    let ldp = lsp_doc_path()
+    if not lsp.is_mylang_file(ldp)
+      return
+    end
+    if lsp_dirty
+      lsp_dirty = false
+      lsp_dirty_ticks = 0
+      lsp.did_change(lsp_client, ldp, gb.to_str())
+    end
+    let ln = gb.line_at_pos(cur_pos)
+    let col = gb.col_at_pos(cur_pos)
+    refs_req_id = lsp.request_references(lsp_client, ldp, ln, col)
+  end
+
+  let trigger_lsp_rename = fn()
+    if not lsp_client.running
+      return
+    end
+    let ldp = lsp_doc_path()
+    if not lsp.is_mylang_file(ldp)
+      return
+    end
+    let ln = gb.line_at_pos(cur_pos)
+    let col = gb.col_at_pos(cur_pos)
+    let ltxt = gb.line_text(ln)
+    if ltxt.len() == 0
+      return
+    end
+    let p = col
+    if p >= ltxt.len()
+      p = ltxt.len() - 1
+    end
+    if not is_ident_byte(int(ltxt[p]))
+      if p > 0 and is_ident_byte(int(ltxt[p - 1]))
+        p -= 1
+      else
+        return
+      end
+    end
+    let s = p
+    while s > 0 and is_ident_byte(int(ltxt[s - 1]))
+      s -= 1
+    end
+    let e = p + 1
+    while e < ltxt.len() and is_ident_byte(int(ltxt[e]))
+      e += 1
+    end
+    let old_word = ltxt[s..e]
+    if old_word.len() == 0
+      return
+    end
+    let new_word = str.trim(gui.prompt("Rename Symbol", f"Rename '{old_word}' to:", old_word))
+    if new_word.len() == 0 or new_word == old_word
+      return
+    end
+    if lsp_dirty
+      lsp_dirty = false
+      lsp_dirty_ticks = 0
+      lsp.did_change(lsp_client, ldp, gb.to_str())
+    end
+    rename_req_id = lsp.request_rename(lsp_client, ldp, ln, col, new_word)
   end
 
   toolbar.set_font("Segoe UI", 12, bold: false)
@@ -2547,7 +2634,7 @@ def main() -> int
       open_file_path(fpath)
     end
     let open_recent_folder = fn(dir: str)
-      if not fs.exists(dir)
+      if not path.is_dir(dir)
         set_status(f"Recent folder not found: {dir}")
         return
       end
@@ -3118,6 +3205,14 @@ def main() -> int
   let _mi_save_as = win.add_menu_item(m_file, "Save As...", fn() do_save_as() end)
   let _mi_fmt = win.add_menu_item(m_file, "Format Document (Ctrl+Shift+F)", fn() do_format_document(false) end)
   let _mi_close_tab = win.add_menu_item(m_file, "Close Tab (Ctrl+W)", fn() close_tab_at(active_tab) end)
+
+  let m_code = win.add_menu("Code")
+  let _mi_def = win.add_menu_item(m_code, "Go to Definition (F12)", fn() trigger_lsp_definition() end)
+  let _mi_refs = win.add_menu_item(m_code, "Find References (Shift+F12)", fn() trigger_lsp_references() end)
+  let _mi_ren = win.add_menu_item(m_code, "Rename Symbol (F2)", fn() trigger_lsp_rename() end)
+  win.add_menu_separator(m_code)
+  let _mi_comp = win.add_menu_item(m_code, "Trigger Autocomplete (Ctrl+Space)", fn() trigger_lsp_completion() end)
+  let _mi_code_fmt = win.add_menu_item(m_code, "Format Document (Ctrl+Shift+F)", fn() do_format_document(false) end)
 
   let m_build = win.add_menu("Build")
   let _mi_chk = win.add_menu_item(m_build, "Check Syntax & Types (F7)", fn() do_check() end)
@@ -3794,7 +3889,10 @@ def main() -> int
       return
     end
 
-    if vk == 114  # F3 -> Find Next
+    if vk == 113  # F2 -> Rename Symbol
+      trigger_lsp_rename()
+      return
+    elif vk == 114  # F3 -> Find Next
       do_find_next()
       return
     elif vk == 116  # F5 -> Run (Shift+F5 -> Stop Debugging)
@@ -3816,14 +3914,11 @@ def main() -> int
     elif vk == 121  # F10 -> Step Over
       do_debug_step("n", "Stepping over...")
       return
-    elif vk == 123  # F12 -> Go to Definition
-      if lsp_client.running
-        let ldp = lsp_doc_path()
-        if lsp.is_mylang_file(ldp)
-          let ln = gb.line_at_pos(cur_pos)
-          let col = gb.col_at_pos(cur_pos)
-          let _did = lsp.request_definition(lsp_client, ldp, ln, col)
-        end
+    elif vk == 123  # F12 -> Go to Definition / Shift+F12 -> Find References
+      if shift
+        trigger_lsp_references()
+      else
+        trigger_lsp_definition()
       end
       return
     elif vk == 122  # F11 -> Step Into (Shift+F11 -> Step Out)
@@ -4776,6 +4871,111 @@ def main() -> int
           render()
         end
         si += 1
+      end
+    end
+
+    if pr.refs.len() > 0
+      let ri = 0
+      while ri < pr.refs.len()
+        let rr = pr.refs[ri]
+        if rr.req_id == refs_req_id
+          if rr.locations.len() == 0
+            set_status("No references found.")
+          else
+            let rprobs: [runner.Diagnostic] = []
+            let li = 0
+            while li < rr.locations.len()
+              let loc = rr.locations[li]
+              let preview = ""
+              if str.to_lower(loc.uri) == cur_uri_low
+                if loc.line >= 0 and loc.line < gb.line_count()
+                  preview = str.trim(gb.line_text(loc.line))
+                end
+              else
+                preview = path.basename(loc.path)
+              end
+              let disp_f = loc.path
+              if str.to_lower(loc.uri) == cur_uri_low and current_path.len() == 0
+                disp_f = open_tabs[active_tab].title
+              end
+              rprobs.push(runner.Diagnostic(false, disp_f, loc.line + 1, loc.start_col + 1, f"[REF] {preview}", preview))
+              li += 1
+            end
+            current_problems = rprobs
+            refresh_problems()
+            dock_st.activate_panel(dock.PANEL_PROBLEMS)
+            apply_dock_layout()
+            set_status(f"Found {rr.locations.len()} reference(s).")
+            render()
+          end
+        end
+        ri += 1
+      end
+    end
+
+    if pr.renames.len() > 0
+      let rni = 0
+      while rni < pr.renames.len()
+        let rn = pr.renames[rni]
+        if rn.req_id == rename_req_id and rn.files.len() > 0
+          let total_edits = 0
+          let fi = 0
+          while fi < rn.files.len()
+            let fe = rn.files[fi]
+            if str.to_lower(fe.uri) == cur_uri_low
+              let ei = fe.edits.len() - 1
+              while ei >= 0
+                let te = fe.edits[ei]
+                if te.line >= 0 and te.line < gb.line_count()
+                  let p0 = gb.line_col_to_pos(te.line, te.start_col)
+                  let p1 = gb.line_col_to_pos(te.line, te.end_col)
+                  replace_range(p0, p1, te.new_text)
+                  total_edits += 1
+                end
+                ei -= 1
+              end
+            else
+              let tidx = tabs.find_tab_by_path(open_tabs, fe.path)
+              if tidx >= 0
+                let tgb = open_tabs[tidx].gb
+                let ei = fe.edits.len() - 1
+                while ei >= 0
+                  let te = fe.edits[ei]
+                  if te.line >= 0 and te.line < tgb.line_count()
+                    let p0 = tgb.line_col_to_pos(te.line, te.start_col)
+                    let p1 = tgb.line_col_to_pos(te.line, te.end_col)
+                    if p1 > p0
+                      tgb.delete_range(p0, p1 - p0)
+                    end
+                    if te.new_text.len() > 0
+                      tgb.insert(p0, te.new_text)
+                    end
+                    total_edits += 1
+                  end
+                  ei -= 1
+                end
+                open_tabs[tidx].modified = true
+                if lsp.is_mylang_file(fe.path)
+                  lsp.did_change(lsp_client, fe.path, tgb.to_str())
+                end
+              end
+            end
+            fi += 1
+          end
+          if total_edits > 0
+            lsp_dirty = false
+            lsp_dirty_ticks = 0
+            if lsp.is_mylang_file(ldp)
+              lsp.did_change(lsp_client, ldp, gb.to_str())
+            end
+            ensure_cursor_visible()
+            refresh_symbols()
+            set_status(f"Renamed {total_edits} occurrence(s) across {rn.files.len()} file(s).")
+            ed.focus()
+            render()
+          end
+        end
+        rni += 1
       end
     end
   end)

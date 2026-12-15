@@ -18,7 +18,7 @@ def is_ignored_dir(name: str) -> bool
   if name == ".git" or name == ".vs" or name == ".vscode" or name == ".cursor"
     return true
   end
-  if name == "build-cpp" or name == "build" or name == "out" or name == "node_modules" or name == "__pycache__"
+  if name == "build-cpp" or name == "build" or name == "node_modules" or name == "__pycache__"
     return true
   end
   return false
