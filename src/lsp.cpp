@@ -1381,7 +1381,8 @@ static JsonVal build_document_symbols(const LspDoc& doc) {
     if (!is_local(s.source_file)) continue;
     JsonVal kids = JsonVal::make_arr();
     for (const auto& fd : s.fields) {
-      kids.arr.push_back(make_doc_symbol(fd.name, format_type_ann(fd.ann.get()), 8, s.line));
+      kids.arr.push_back(make_doc_symbol(fd.name, format_type_ann(fd.ann.get()), 8,
+                                         fd.line > 0 ? fd.line : s.line));
     }
     for (const auto& f : ast.funcs) {
       if (!is_local(f.source_file)) continue;

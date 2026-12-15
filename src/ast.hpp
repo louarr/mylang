@@ -207,6 +207,7 @@ struct FieldDef {
   std::string name;
   TypeAnnPtr ann;
   ExprPtr default_val;  // optional default value expression
+  int line = 0;
 };
 
 struct StructDef {

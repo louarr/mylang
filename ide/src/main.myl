@@ -2340,6 +2340,267 @@ def main() -> int
     cur_pos = p0 + out.len()
   end
 
+  let comment_prefix_for_current = fn() -> str
+    let low = str.to_lower(current_path)
+    if str.ends_with(low, ".c") or str.ends_with(low, ".h") or str.ends_with(low, ".cpp") or str.ends_with(low, ".hpp") or str.ends_with(low, ".js") or str.ends_with(low, ".ts")
+      return "//"
+    end
+    return "#"
+  end
+
+  let do_toggle_comment = fn()
+    let sel = get_sel()
+    let l0 = gb.line_at_pos(cur_pos)
+    let l1 = l0
+    if sel.has_sel
+      l0 = gb.line_at_pos(sel.a)
+      l1 = gb.line_at_pos(sel.b)
+      if l1 > l0 and gb.col_at_pos(sel.b) == 0
+        l1 -= 1
+      end
+    end
+    let pfx = comment_prefix_for_current()
+    let pfx_len = pfx.len()
+    let all_commented = true
+    let has_non_empty = false
+    let min_indent = 999999
+    let li = l0
+    while li <= l1
+      let ls = gb.line_text(li)
+      let ind = 0
+      while ind < ls.len() and (int(ls[ind]) == 32 or int(ls[ind]) == 9)
+        ind += 1
+      end
+      if ind < ls.len()
+        has_non_empty = true
+        if ind < min_indent
+          min_indent = ind
+        end
+        let rest = ls[ind..ls.len()]
+        if not str.starts_with(rest, pfx)
+          all_commented = false
+        end
+      end
+      li += 1
+    end
+    if not has_non_empty
+      all_commented = false
+      min_indent = 0
+    end
+    let p0 = gb.line_col_to_pos(l0, 0)
+    let p1 = gb.line_col_to_pos(l1, gb.line_text(l1).len())
+    let sb = str.raw_sb_new((p1 - p0) + ((l1 - l0 + 1) * (pfx_len + 2)) + 16)
+    li = l0
+    while li <= l1
+      let ls = gb.line_text(li)
+      if all_commented
+        let ind = 0
+        while ind < ls.len() and (int(ls[ind]) == 32 or int(ls[ind]) == 9)
+          ind += 1
+        end
+        if ind < ls.len() and str.starts_with(ls[ind..ls.len()], pfx)
+          let after = ind + pfx_len
+          if after < ls.len() and int(ls[after]) == 32
+            after += 1
+          end
+          str.raw_sb_append(sb, ls[0..ind])
+          str.raw_sb_append(sb, ls[after..ls.len()])
+        else
+          str.raw_sb_append(sb, ls)
+        end
+      else
+        if ls.len() > 0 or l0 == l1
+          let cut = min_indent
+          if cut > ls.len()
+            cut = ls.len()
+          end
+          str.raw_sb_append(sb, ls[0..cut])
+          str.raw_sb_append(sb, pfx)
+          str.raw_sb_append(sb, " ")
+          str.raw_sb_append(sb, ls[cut..ls.len()])
+        end
+      end
+      if li < l1
+        str.raw_sb_append_byte(sb, u8(10))
+      end
+      li += 1
+    end
+    let out = str.raw_sb_to_str(sb)
+    str.raw_sb_free(sb)
+    replace_range(p0, p1, out)
+    if sel.has_sel
+      sel_anchor = p0
+      cur_pos = p0 + out.len()
+    end
+    ensure_cursor_visible()
+    render()
+  end
+
+  let do_goto_line = fn()
+    let lc = gb.line_count()
+    let cur_ln = gb.line_at_pos(cur_pos) + 1
+    let raw = str.trim(gui.prompt("Go to Line", f"Line[:Col] (1 - {lc}):", f"{cur_ln}"))
+    if raw.len() == 0
+      return
+    end
+    let target_ln = cur_ln
+    let target_col = 1
+    let colon = str.find(raw, ":")
+    if colon >= 0
+      target_ln = str.parse_int_or(str.trim(raw[0..colon]), -1)
+      target_col = str.parse_int_or(str.trim(raw[colon + 1..raw.len()]), 1)
+    else
+      target_ln = str.parse_int_or(raw, -1)
+    end
+    if target_ln < 1
+      return
+    end
+    if target_ln > lc
+      target_ln = lc
+    end
+    let ln0 = target_ln - 1
+    let line_len = gb.line_text(ln0).len()
+    let col0 = target_col - 1
+    if col0 < 0
+      col0 = 0
+    elif col0 > line_len
+      col0 = line_len
+    end
+    cur_pos = gb.line_col_to_pos(ln0, col0)
+    sel_anchor = -1
+    ensure_cursor_visible()
+    ed.focus()
+    render()
+  end
+
+  let do_duplicate_line_or_sel = fn()
+    let sel = get_sel()
+    if sel.has_sel
+      let txt = gb.slice_str(sel.a, sel.b)
+      replace_range(sel.b, sel.b, txt)
+      sel_anchor = sel.b
+      cur_pos = sel.b + txt.len()
+    else
+      let cl = gb.line_at_pos(cur_pos)
+      let cc = gb.col_at_pos(cur_pos)
+      let ls = gb.line_text(cl)
+      let line_end = gb.line_col_to_pos(cl, ls.len())
+      replace_range(line_end, line_end, "\n" + ls)
+      cur_pos = gb.line_col_to_pos(cl + 1, cc)
+    end
+    ensure_cursor_visible()
+    refresh_symbols()
+    render()
+  end
+
+  let do_move_lines = fn(dir: int)
+    let lc = gb.line_count()
+    let sel = get_sel()
+    let l0 = gb.line_at_pos(cur_pos)
+    let l1 = l0
+    let cc = gb.col_at_pos(cur_pos)
+    if sel.has_sel
+      l0 = gb.line_at_pos(sel.a)
+      l1 = gb.line_at_pos(sel.b)
+      if l1 > l0 and gb.col_at_pos(sel.b) == 0
+        l1 -= 1
+      end
+    end
+    if dir < 0 and l0 <= 0
+      return
+    end
+    if dir > 0 and l1 + 1 >= lc
+      return
+    end
+    let blk_p0 = gb.line_col_to_pos(l0, 0)
+    let blk_p1 = gb.line_col_to_pos(l1, gb.line_text(l1).len())
+    let blk_txt = gb.slice_str(blk_p0, blk_p1)
+    if dir < 0
+      let prev_txt = gb.line_text(l0 - 1)
+      let rp0 = gb.line_col_to_pos(l0 - 1, 0)
+      replace_range(rp0, blk_p1, blk_txt + "\n" + prev_txt)
+      if sel.has_sel
+        sel_anchor = rp0
+        cur_pos = rp0 + blk_txt.len()
+      else
+        cur_pos = gb.line_col_to_pos(l0 - 1, cc)
+      end
+    else
+      let next_txt = gb.line_text(l1 + 1)
+      let rp1 = gb.line_col_to_pos(l1 + 1, next_txt.len())
+      replace_range(blk_p0, rp1, next_txt + "\n" + blk_txt)
+      let new_start = blk_p0 + next_txt.len() + 1
+      if sel.has_sel
+        sel_anchor = new_start
+        cur_pos = new_start + blk_txt.len()
+      else
+        cur_pos = gb.line_col_to_pos(l0 + 1, cc)
+      end
+    end
+    ensure_cursor_visible()
+    refresh_symbols()
+    render()
+  end
+
+  let do_delete_lines = fn()
+    let lc = gb.line_count()
+    let sel = get_sel()
+    let l0 = gb.line_at_pos(cur_pos)
+    let l1 = l0
+    if sel.has_sel
+      l0 = gb.line_at_pos(sel.a)
+      l1 = gb.line_at_pos(sel.b)
+      if l1 > l0 and gb.col_at_pos(sel.b) == 0
+        l1 -= 1
+      end
+    end
+    let p0 = gb.line_col_to_pos(l0, 0)
+    let p1 = gb.line_col_to_pos(l1, gb.line_text(l1).len())
+    if l1 + 1 < lc
+      p1 += 1  # include trailing newline
+    elif l0 > 0
+      p0 -= 1  # deleting final line(s): include preceding newline
+    end
+    replace_range(p0, p1, "")
+    ensure_cursor_visible()
+    refresh_symbols()
+    render()
+  end
+
+  let peek_byte = fn(pos: int) -> int
+    if pos < 0 or pos >= gb.len()
+      return 0
+    end
+    let s = gb.slice_str(pos, pos + 1)
+    if s.len() == 0
+      return 0
+    end
+    return int(s[0])
+  end
+
+  let closing_pair_for = fn(ch: int) -> str
+    if ch == 40
+      return ")"
+    elif ch == 91
+      return "]"
+    elif ch == 123
+      return "}"
+    elif ch == 34
+      return "\""
+    elif ch == 39
+      return "'"
+    end
+    return ""
+  end
+
+  let can_auto_close_before = fn(b: int) -> bool
+    return b == 0 or b == 10 or b == 13 or b == 32 or b == 9 or b == 41 or b == 93 or b == 125 or b == 44 or b == 59 or b == 58
+  end
+
+  let is_matching_pair = fn(a: int, b: int) -> bool
+    return (a == 40 and b == 41) or (a == 91 and b == 93) or (a == 123 and b == 125) or (a == 34 and b == 34) or (a == 39 and b == 39)
+  end
+
   let maybe_auto_deindent_keyword = fn()
     if not cfg.auto_deindent_end
       return
@@ -3213,6 +3474,13 @@ def main() -> int
   win.add_menu_separator(m_code)
   let _mi_comp = win.add_menu_item(m_code, "Trigger Autocomplete (Ctrl+Space)", fn() trigger_lsp_completion() end)
   let _mi_code_fmt = win.add_menu_item(m_code, "Format Document (Ctrl+Shift+F)", fn() do_format_document(false) end)
+  win.add_menu_separator(m_code)
+  let _mi_cmt = win.add_menu_item(m_code, "Toggle Line Comment (Ctrl+/)", fn() do_toggle_comment() end)
+  let _mi_goto = win.add_menu_item(m_code, "Go to Line... (Ctrl+G)", fn() do_goto_line() end)
+  let _mi_dup = win.add_menu_item(m_code, "Duplicate Line (Ctrl+D)", fn() do_duplicate_line_or_sel() end)
+  let _mi_mup = win.add_menu_item(m_code, "Move Line Up (Ctrl+Shift+Up)", fn() do_move_lines(-1) end)
+  let _mi_mdn = win.add_menu_item(m_code, "Move Line Down (Ctrl+Shift+Down)", fn() do_move_lines(1) end)
+  let _mi_dln = win.add_menu_item(m_code, "Delete Line (Ctrl+Shift+K)", fn() do_delete_lines() end)
 
   let m_build = win.add_menu("Build")
   let _mi_chk = win.add_menu_item(m_build, "Check Syntax & Types (F7)", fn() do_check() end)
@@ -3809,7 +4077,33 @@ def main() -> int
       str.raw_sb_append_byte(sb, u8(ch))
       let ins = str.raw_sb_to_str(sb)
       str.raw_sb_free(sb)
-      replace_range(sel.a, sel.b, ins)
+      let close_pair = closing_pair_for(ch)
+      let is_close_only = ch == 41 or ch == 93 or ch == 125
+      let is_quote = ch == 34 or ch == 39
+      let handled_pair = false
+      if not sel.has_sel and (is_close_only or is_quote) and peek_byte(cur_pos) == ch
+        cur_pos += 1
+        handled_pair = true
+      elif sel.has_sel and close_pair.len() > 0
+        let wrapped = gb.slice_str(sel.a, sel.b)
+        replace_range(sel.a, sel.b, ins + wrapped + close_pair)
+        sel_anchor = sel.a + 1
+        cur_pos = sel.a + 1 + wrapped.len()
+        handled_pair = true
+      elif not sel.has_sel and close_pair.len() > 0 and can_auto_close_before(peek_byte(cur_pos))
+        let allow = true
+        if is_quote and is_ident_byte(peek_byte(cur_pos - 1))
+          allow = false
+        end
+        if allow
+          replace_range(sel.a, sel.b, ins + close_pair)
+          cur_pos = sel.a + 1
+          handled_pair = true
+        end
+      end
+      if not handled_pair
+        replace_range(sel.a, sel.b, ins)
+      end
       if ch == 100 or ch == 101 or ch == 102
         maybe_auto_deindent_keyword()
       end
@@ -4027,6 +4321,24 @@ def main() -> int
           find_box.focus()
         end
         return
+      elif vk == 191  # Ctrl+/ -> Toggle Line Comment
+        do_toggle_comment()
+        return
+      elif vk == 71  # Ctrl+G -> Go to Line
+        do_goto_line()
+        return
+      elif vk == 68  # Ctrl+D / Ctrl+Shift+D -> Duplicate Line or Selection
+        do_duplicate_line_or_sel()
+        return
+      elif vk == 75 and shift  # Ctrl+Shift+K -> Delete Line
+        do_delete_lines()
+        return
+      elif vk == 38 and shift  # Ctrl+Shift+Up -> Move Line(s) Up
+        do_move_lines(-1)
+        return
+      elif vk == 40 and shift  # Ctrl+Shift+Down -> Move Line(s) Down
+        do_move_lines(1)
+        return
       elif vk == 187 or vk == 107  # Ctrl+=
         if cfg.font_size < 32
           cfg.font_size += 2
@@ -4070,12 +4382,22 @@ def main() -> int
       if cl + 1 < gb.line_count()
         move_cursor(gb.line_col_to_pos(cl + 1, cc), shift)
       end
-    elif vk == 36  # Home
+    elif vk == 36  # Home (smart toggle: first non-whitespace <-> col 0)
       if ctrl
         move_cursor(0, shift)
       else
         let cl = gb.line_at_pos(cur_pos)
-        move_cursor(gb.line_col_to_pos(cl, 0), shift)
+        let ls = gb.line_text(cl)
+        let col = gb.col_at_pos(cur_pos)
+        let first_nb = 0
+        while first_nb < ls.len() and (int(ls[first_nb]) == 32 or int(ls[first_nb]) == 9)
+          first_nb += 1
+        end
+        let target_col = first_nb
+        if col == first_nb
+          target_col = 0
+        end
+        move_cursor(gb.line_col_to_pos(cl, target_col), shift)
       end
     elif vk == 35  # End
       if ctrl
@@ -4100,12 +4422,16 @@ def main() -> int
         nl = gb.line_count() - 1
       end
       move_cursor(gb.line_col_to_pos(nl, cc), shift)
-    elif vk == 8  # Backspace
+    elif vk == 8  # Backspace (deletes empty auto-closed pair together)
       let sel = get_sel()
       if sel.has_sel
         replace_range(sel.a, sel.b, "")
       elif cur_pos > 0
-        replace_range(cur_pos - 1, cur_pos, "")
+        if cur_pos < gb.len() and is_matching_pair(peek_byte(cur_pos - 1), peek_byte(cur_pos))
+          replace_range(cur_pos - 1, cur_pos + 1, "")
+        else
+          replace_range(cur_pos - 1, cur_pos, "")
+        end
       end
     elif vk == 46  # Delete
       let sel = get_sel()

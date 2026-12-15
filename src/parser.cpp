@@ -380,7 +380,9 @@ class Parser {
     sd.line = start.line;
     while (!check(TokKind::End) && !at_end()) {
       FieldDef fd;
-      fd.name = expect(TokKind::Ident, "expected field name").value;
+      Token ftok = expect(TokKind::Ident, "expected field name");
+      fd.name = ftok.value;
+      fd.line = ftok.line;
       if (match(TokKind::Colon)) fd.ann = parse_type_ann();
       if (match(TokKind::Eq)) fd.default_val = parse_expr();
       sd.fields.push_back(std::move(fd));
