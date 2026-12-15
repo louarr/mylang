@@ -15,9 +15,11 @@ import lib.time as time
 import "config.myl" as cfgmod
 import "debugger.myl" as dbg
 import "dock.myl" as dock
+import "formatter.myl" as fmt
 import "runner.myl" as runner
 import "symbols.myl" as sym
 import "tabs.myl" as tabs
+import "templates.myl" as tmpl
 import "workspace.myl" as ws
 
 struct EditorMetrics
@@ -1168,11 +1170,52 @@ def main() -> int
     end
   end
 
+  let do_format_document = fn(quiet: bool)
+    let is_myl = current_path.len() == 0 or str.ends_with(str.to_lower(current_path), ".myl")
+    if not is_myl
+      if not quiet
+        status.set_text("Format Document is only available for .myl files.")
+      end
+      return
+    end
+    let cur_ln = gb.line_at_pos(cur_pos)
+    let cur_col = gb.col_at_pos(cur_pos)
+    let raw = gb.to_str()
+    let formatted = fmt.format_source(raw, cfg.indent_unit())
+    if formatted != raw
+      replace_range(0, gb.len(), formatted)
+      let lc = gb.line_count()
+      if cur_ln >= lc
+        cur_ln = lc - 1
+      end
+      if cur_ln < 0
+        cur_ln = 0
+      end
+      let line_len = gb.line_text(cur_ln).len()
+      if cur_col > line_len
+        cur_col = line_len
+      end
+      cur_pos = gb.line_col_to_pos(cur_ln, cur_col)
+      sel_anchor = -1
+      ensure_cursor_visible()
+      refresh_symbols()
+      render()
+      if not quiet
+        status.set_text("Formatted document.")
+      end
+    elif not quiet
+      status.set_text("Document is already formatted.")
+    end
+  end
+
   let do_save_as = fn()
     let path_out = gui.save_file("Save mylang file", "mylang files (*.myl)", "*.myl")
     if path_out.len() > 0
-      fs.write_text(path_out, gb.to_str())
       current_path = path_out
+      if ide_cfg.format_on_save
+        do_format_document(true)
+      end
+      fs.write_text(path_out, gb.to_str())
       modified = false
       refresh_symbols()
       persist_settings()
@@ -1185,6 +1228,9 @@ def main() -> int
     if current_path.len() == 0
       do_save_as()
       return
+    end
+    if ide_cfg.format_on_save
+      do_format_document(true)
     end
     fs.write_text(current_path, gb.to_str())
     modified = false
@@ -1346,6 +1392,86 @@ def main() -> int
     if dir.len() > 0
       populate_tree(dir)
       persist_settings()
+    end
+  end
+
+  let do_new_project_wizard = fn()
+    let dlg = gui.window(title: "New Mylang Project", width: 520, height: 300, resizable: false)
+    dlg.set_padding(16, 10)
+    dlg.set_dark_mode(theme.name != "Light")
+    dlg.center()
+
+    let _lbl_name = dlg.label("Project Name:", width: 480, height: 20, bold: true)
+    let inp_name = dlg.input("my_app", placeholder: "e.g. my_app", width: 480)
+
+    let _lbl_dir = dlg.label("Parent Folder:", width: 480, height: 20, bold: true)
+    dlg.begin_row(8)
+    let inp_dir = dlg.input(project_root, placeholder: "Select parent folder...", width: 382)
+    let btn_browse = dlg.button("Browse...", width: 90, height: 26)
+    dlg.end_row()
+
+    let _lbl_tmpl = dlg.label("Project Template:", width: 480, height: 20, bold: true)
+    let tmpl_names = tmpl.template_names()
+    let sel_tmpl = dlg.select(tmpl_names, selected: 0, width: 480)
+    let lbl_desc = dlg.label(tmpl.template_description(0), width: 480, height: 34)
+
+    dlg.begin_row(8)
+    let btn_create = dlg.button("Create Project", width: 140, height: 30)
+    let btn_cancel = dlg.button("Cancel", width: 100, height: 30)
+    dlg.end_row()
+
+    let created_ok = false
+    let created_dir = ""
+    let created_entry = ""
+    let created_name = ""
+    let created_tmpl = ""
+
+    dlg.on_change(sel_tmpl, fn()
+      let idx = sel_tmpl.selected()
+      lbl_desc.set_text(tmpl.template_description(idx))
+    end)
+
+    dlg.on_click(btn_browse, fn()
+      let picked = dlg.open_folder("Select Parent Folder for New Project")
+      if picked.len() > 0
+        inp_dir.set_text(picked)
+      end
+    end)
+
+    let submit_create = fn()
+      let pname = inp_name.text()
+      let pdir = inp_dir.text()
+      let tidx = sel_tmpl.selected()
+      if tidx < 0 or tidx >= tmpl_names.len()
+        tidx = 0
+      end
+      let res = tmpl.create_project(pdir, pname, tidx)
+      if not res.ok
+        dlg.alert("New Mylang Project", res.error)
+        return
+      end
+      created_ok = true
+      created_dir = res.project_dir
+      created_entry = res.entry_file
+      created_name = pname
+      created_tmpl = tmpl_names[tidx]
+      dlg.close()
+    end
+
+    dlg.on_click(btn_create, submit_create)
+    dlg.on_submit(inp_name, submit_create)
+    dlg.on_click(btn_cancel, fn()
+      dlg.close()
+    end)
+
+    dlg.run()
+    dlg.free()
+
+    if created_ok
+      populate_tree(created_dir)
+      open_file_path(created_entry)
+      persist_settings()
+      status.set_text(f"Created {created_tmpl} '{created_name}' in {created_dir}")
     end
   end
 
@@ -1724,11 +1850,13 @@ def main() -> int
 
   # --- Native Menu Bar ---
   let m_file = win.add_menu("File")
+  let _mi_new_proj = win.add_menu_item(m_file, "New Project...", fn() do_new_project_wizard() end)
   let _mi_new = win.add_menu_item(m_file, "New Tab (Ctrl+N)", fn() do_new_file() end)
   let _mi_open = win.add_menu_item(m_file, "Open File... (Ctrl+O)", fn() do_open_file() end)
   let _mi_folder = win.add_menu_item(m_file, "Open Folder...", fn() do_open_folder() end)
   let _mi_save = win.add_menu_item(m_file, "Save (Ctrl+S)", fn() do_save() end)
   let _mi_save_as = win.add_menu_item(m_file, "Save As...", fn() do_save_as() end)
+  let _mi_fmt = win.add_menu_item(m_file, "Format Document (Ctrl+Shift+F)", fn() do_format_document(false) end)
   let _mi_close_tab = win.add_menu_item(m_file, "Close Tab (Ctrl+W)", fn() close_tab_at(active_tab) end)
 
   let m_build = win.add_menu("Build")
@@ -1938,6 +2066,13 @@ def main() -> int
     persist_settings()
     render()
   end, checked: cfg.auto_deindent_end)
+  let mi_fos = 0
+  mi_fos = win.add_menu_item(m_opts, "Format on Save", fn()
+    ide_cfg.format_on_save = not ide_cfg.format_on_save
+    win.set_menu_item_checked(mi_fos, ide_cfg.format_on_save)
+    persist_settings()
+    render()
+  end, checked: ide_cfg.format_on_save)
 
   # --- Editor CustomControl Event Handlers ---
   win.on_msg(ed, gui.WM_SETFOCUS, fn(wp: i64, lp: i64)
@@ -2270,8 +2405,12 @@ def main() -> int
       elif vk == 79  # Ctrl+O
         do_open_file()
         return
-      elif vk == 70  # Ctrl+F
-        find_box.focus()
+      elif vk == 70  # Ctrl+F -> Find / Ctrl+Shift+F -> Format Document
+        if shift
+          do_format_document(false)
+        else
+          find_box.focus()
+        end
         return
       elif vk == 187 or vk == 107  # Ctrl+=
         if cfg.font_size < 32

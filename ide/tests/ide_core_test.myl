@@ -4,9 +4,11 @@
 import "../src/config.myl" as cfgmod
 import "../src/debugger.myl" as dbg
 import "../src/dock.myl" as dock
+import "../src/formatter.myl" as fmt
 import "../src/runner.myl" as runner
 import "../src/symbols.myl" as sym
 import "../src/tabs.myl" as tabs
+import "../src/templates.myl" as tmpl
 import "../src/workspace.myl" as ws
 import lib.fs as fs
 import lib.os as os
@@ -40,6 +42,7 @@ def main() -> int
   c.tab_width = 4
   c.auto_deindent_end = false
   c.last_folder = "examples"
+  c.format_on_save = true
   assert(cfgmod.save_config(tmp_path, c))
 
   let reloaded = cfgmod.load_config(tmp_path)
@@ -51,6 +54,7 @@ def main() -> int
   assert(reloaded.tab_width == 4)
   assert(not reloaded.auto_deindent_end)
   assert(reloaded.last_folder == "examples")
+  assert(reloaded.format_on_save)
   fs.remove(tmp_path)
 
   # 3. Diagnostic parser (POSIX and Windows drive-letter paths)
@@ -172,6 +176,42 @@ def main() -> int
   assert(ds.last_pause.stack.len() == 2 and ds.last_pause.stack[0].func == "fact" and ds.last_pause.stack[1].func == "main")
   assert(ds.last_pause.vars.len() == 1 and dbg.format_var_row(ds.last_pause.vars[0]) == "n: int = 6")
   assert(dbg.build_bp_cmd("factorial.myl", 3) == "bp factorial.myl|4\n")
+
+  # 9. Source Formatter & Project Templates (M5)
+  let messy = "\n\n  def demo(x: int) -> str   \n\n\nmatch x\ncase 0:\nreturn \"zero\"  \ncase _:\nif x > 10\nreturn \"big\"\nelse\nreturn \"small\"\nend\nend\nend\n\n\n"
+  let expected_fmt = "def demo(x: int) -> str\n\n  match x\n    case 0:\n      return \"zero\"\n    case _:\n      if x > 10\n        return \"big\"\n      else\n        return \"small\"\n      end\n  end\nend\n"
+  let formatted = fmt.format_source(messy, "  ")
+  assert(formatted == expected_fmt)
+  # Idempotency check
+  assert(fmt.format_source(formatted, "  ") == expected_fmt)
+
+  # Inline closure & multi-line parens + comment preservation
+  let closure_src = "def wire()\nwin.on_click(btn, fn()\nlet s = \"end if match\" # keep comment\nprint(s)\nend)\nlet arr = [\n1,\n2,\n]\nend"
+  let closure_exp = "def wire()\n  win.on_click(btn, fn()\n    let s = \"end if match\" # keep comment\n    print(s)\n  end)\n  let arr = [\n    1,\n    2,\n  ]\nend\n"
+  assert(fmt.format_source(closure_src, "  ") == closure_exp)
+  assert(fmt.format_source(closure_exp, "  ") == closure_exp)
+
+  # Project templates validation & generation
+  assert(tmpl.template_names().len() == 3)
+  assert(tmpl.sanitize_project_name("  hello_app  ") == "hello_app")
+  assert(tmpl.sanitize_project_name("../escape") == "")
+  assert(tmpl.sanitize_project_name("a/b") == "")
+
+  let tmp_parent = path.join(os.temp_dir(), "mylang_ide_m5_test")
+  let p_console = tmpl.create_project(tmp_parent, "demo_cli", tmpl.TMPL_CONSOLE)
+  assert(p_console.ok)
+  assert(fs.exists(p_console.entry_file))
+  assert(fs.exists(path.join(p_console.project_dir, "tests/main_test.myl")))
+  assert(fs.exists(path.join(p_console.project_dir, "README.md")))
+  # Duplicate creation must fail cleanly without overwriting
+  let p_dup = tmpl.create_project(tmp_parent, "demo_cli", tmpl.TMPL_CONSOLE)
+  assert(not p_dup.ok)
+  # Cleanup generated files
+  let fi = 0
+  while fi < p_console.created_files.len()
+    fs.remove(p_console.created_files[fi])
+    fi += 1
+  end
 
   print("ide_core_test: ok")
   return 0

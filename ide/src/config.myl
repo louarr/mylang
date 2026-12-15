@@ -27,6 +27,7 @@ struct IdeConfig
   dock_left_size: int
   dock_right_size: int
   dock_bottom_size: int
+  format_on_save: bool
 end
 
 def default_config() -> IdeConfig
@@ -53,6 +54,7 @@ def default_config() -> IdeConfig
     240,
     240,
     155,
+    false,
   )
 end
 
@@ -123,6 +125,7 @@ def load_config(path: str) -> IdeConfig
   cfg.dock_left_size = doc.get_int("dock_left_size", cfg.dock_left_size)
   cfg.dock_right_size = doc.get_int("dock_right_size", cfg.dock_right_size)
   cfg.dock_bottom_size = doc.get_int("dock_bottom_size", cfg.dock_bottom_size)
+  cfg.format_on_save = doc.get_bool("format_on_save", cfg.format_on_save)
   doc.free()
   return cfg
 end
@@ -151,6 +154,7 @@ def save_config(path: str, cfg: IdeConfig) -> bool
   t.set_int("dock_left_size", cfg.dock_left_size)
   t.set_int("dock_right_size", cfg.dock_right_size)
   t.set_int("dock_bottom_size", cfg.dock_bottom_size)
+  t.set_bool("format_on_save", cfg.format_on_save)
   let ok = t.save_file(path)
   t.free()
   return ok

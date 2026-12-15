@@ -1,0 +1,286 @@
+# Project template generator for the Mylang IDE "New Mylang Project" wizard (M5).
+
+import lib.fs as fs
+import lib.path as path
+import lib.str as str
+
+const TMPL_CONSOLE: int = 0
+const TMPL_GUI: int = 1
+const TMPL_LIBRARY: int = 2
+
+struct ProjectResult
+  ok: bool
+  project_dir: str
+  entry_file: str
+  error: str
+  created_files: [str]
+end
+
+def template_names() -> [str]
+  return ["Console App", "GUI App (Win32)", "Library & Tests"]
+end
+
+def template_description(idx: int) -> str
+  if idx == TMPL_GUI
+    return "Native Win32 desktop app using lib.gui with src/main.myl and README.md."
+  elif idx == TMPL_LIBRARY
+    return "Reusable module in src/lib.myl with automated assert() tests in tests/lib_test.myl."
+  end
+  return "Standard CLI executable with src/main.myl, tests/main_test.myl, and README.md."
+end
+
+def sanitize_project_name(raw: str) -> str
+  let s = str.trim(raw)
+  if s.len() == 0
+    return ""
+  end
+  if s == "." or s == ".."
+    return ""
+  end
+  let i = 0
+  while i < s.len()
+    let b = int(s[i])
+    if b == 47 or b == 92 or b == 58 or b == 42 or b == 63 or b == 34 or b == 60 or b == 62 or b == 124
+      return ""
+    end
+    i += 1
+  end
+  return s
+end
+
+def write_file_checked(fpath: str, content: str) -> str
+  match fs.write_text_mkdir(fpath, content)
+    case fs.IoResult.Ok:
+      return ""
+    case fs.IoResult.Err(err):
+      return f"Failed to write {fpath}: {err}"
+  end
+end
+
+def console_main_src(name: str) -> str
+  return f"""# {name} — Mylang Console Application
+
+def greet(target: str) -> str
+  return f"Hello from {name}, {{target}}!"
+end
+
+def main() -> int
+  print(greet("mylang"))
+  return 0
+end
+"""
+end
+
+def console_test_src(name: str) -> str
+  return f"""# Unit tests for {name}
+import "../src/main.myl" as app
+
+def main() -> int
+  assert(app.greet("world") == "Hello from {name}, world!")
+  print("{name}_test: ok")
+  return 0
+end
+"""
+end
+
+def console_readme(name: str) -> str
+  return f"""# {name}
+
+A console application written in **mylang**.
+
+## Commands
+
+```bash
+mylangc check src/main.myl
+mylangc run src/main.myl
+mylangc run tests/main_test.myl
+mylangc build src/main.myl -o out/{name}.exe
+```
+"""
+end
+
+def gui_main_src(name: str) -> str
+  return f"""# {name} — Native Win32 GUI Application
+import lib.gui as gui
+
+def main() -> int
+  let win = gui.window(title: "{name}", width: 420, height: 220, resizable: false)
+  win.set_padding(16, 10)
+  win.center()
+
+  let count = 0
+  let heading = win.label("Welcome to {name}", width: 380, size: 13, bold: true)
+  let name_box = win.input("mylang", placeholder: "Enter your name...", width: 380)
+  let status_lbl = win.label("Clicks: 0", width: 380)
+
+  win.begin_row(8)
+  let btn_hi = win.button("Say Hello", width: 120, height: 30)
+  let btn_inc = win.button("Increment", width: 120, height: 30)
+  win.end_row()
+
+  win.on_click(btn_hi, fn()
+    let who = name_box.text()
+    if who.len() == 0
+      who = "world"
+    end
+    heading.set_text(f"Hello, {{who}}!")
+  end)
+
+  win.on_click(btn_inc, fn()
+    count += 1
+    status_lbl.set_text(f"Clicks: {{count}}")
+  end)
+
+  win.run()
+  win.free()
+  return 0
+end
+"""
+end
+
+def gui_readme(name: str) -> str
+  return f"""# {name}
+
+A native Win32 GUI application written in **mylang** using `lib.gui`.
+
+## Commands
+
+```bash
+mylangc check src/main.myl
+mylangc build --gui src/main.myl -o out/{name}.exe
+./out/{name}.exe
+```
+"""
+end
+
+def library_src(name: str) -> str
+  return f"""# {name} — Reusable Mylang Library Module
+
+struct Counter
+  value: int
+end
+
+impl Counter
+  def add(mut self, delta: int) -> void
+    self.value += delta
+  end
+
+  def current(self) -> int
+    return self.value
+  end
+end
+
+def new_counter(initial: int = 0) -> Counter
+  return Counter(initial)
+end
+"""
+end
+
+def library_test_src(name: str) -> str
+  return f"""# Automated tests for {name}
+import "../src/lib.myl" as libmod
+
+def main() -> int
+  let c = libmod.new_counter(10)
+  assert(c.current() == 10)
+  c.add(5)
+  assert(c.current() == 15)
+  print("{name}_test: ok")
+  return 0
+end
+"""
+end
+
+def library_readme(name: str) -> str
+  return f"""# {name}
+
+A reusable **mylang** library with automated tests.
+
+## Commands
+
+```bash
+mylangc check src/lib.myl
+mylangc run tests/lib_test.myl
+```
+"""
+end
+
+def create_project(parent_dir: str, project_name: str, template_idx: int) -> ProjectResult
+  let empty_files: [str] = []
+  let clean_name = sanitize_project_name(project_name)
+  if clean_name.len() == 0
+    return ProjectResult(false, "", "", "Project name is empty or contains invalid path characters.", empty_files)
+  end
+  let clean_parent = str.trim(parent_dir)
+  if clean_parent.len() == 0
+    return ProjectResult(false, "", "", "Parent folder is required.", empty_files)
+  end
+
+  let proj_dir = path.join(clean_parent, clean_name)
+  let files: [str] = []
+  let entry = ""
+
+  if template_idx == TMPL_GUI
+    entry = path.join(proj_dir, "src/main.myl")
+    if fs.exists(entry)
+      return ProjectResult(false, proj_dir, entry, f"Project already exists at {proj_dir}.", empty_files)
+    end
+    let err1 = write_file_checked(entry, gui_main_src(clean_name))
+    if err1.len() > 0
+      return ProjectResult(false, proj_dir, entry, err1, empty_files)
+    end
+    let readme = path.join(proj_dir, "README.md")
+    let err2 = write_file_checked(readme, gui_readme(clean_name))
+    if err2.len() > 0
+      return ProjectResult(false, proj_dir, entry, err2, empty_files)
+    end
+    files.push(entry)
+    files.push(readme)
+  elif template_idx == TMPL_LIBRARY
+    entry = path.join(proj_dir, "src/lib.myl")
+    if fs.exists(entry)
+      return ProjectResult(false, proj_dir, entry, f"Project already exists at {proj_dir}.", empty_files)
+    end
+    let err1 = write_file_checked(entry, library_src(clean_name))
+    if err1.len() > 0
+      return ProjectResult(false, proj_dir, entry, err1, empty_files)
+    end
+    let tfile = path.join(proj_dir, "tests/lib_test.myl")
+    let err2 = write_file_checked(tfile, library_test_src(clean_name))
+    if err2.len() > 0
+      return ProjectResult(false, proj_dir, entry, err2, empty_files)
+    end
+    let readme = path.join(proj_dir, "README.md")
+    let err3 = write_file_checked(readme, library_readme(clean_name))
+    if err3.len() > 0
+      return ProjectResult(false, proj_dir, entry, err3, empty_files)
+    end
+    files.push(entry)
+    files.push(tfile)
+    files.push(readme)
+  else
+    entry = path.join(proj_dir, "src/main.myl")
+    if fs.exists(entry)
+      return ProjectResult(false, proj_dir, entry, f"Project already exists at {proj_dir}.", empty_files)
+    end
+    let err1 = write_file_checked(entry, console_main_src(clean_name))
+    if err1.len() > 0
+      return ProjectResult(false, proj_dir, entry, err1, empty_files)
+    end
+    let tfile = path.join(proj_dir, "tests/main_test.myl")
+    let err2 = write_file_checked(tfile, console_test_src(clean_name))
+    if err2.len() > 0
+      return ProjectResult(false, proj_dir, entry, err2, empty_files)
+    end
+    let readme = path.join(proj_dir, "README.md")
+    let err3 = write_file_checked(readme, console_readme(clean_name))
+    if err3.len() > 0
+      return ProjectResult(false, proj_dir, entry, err3, empty_files)
+    end
+    files.push(entry)
+    files.push(tfile)
+    files.push(readme)
+  end
+
+  return ProjectResult(true, proj_dir, entry, "", files)
+end
