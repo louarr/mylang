@@ -5,13 +5,14 @@
 #include <vector>
 
 Program load_program(const std::filesystem::path& entry);
-std::string compile_program(Program& program);
+std::string compile_program(Program& program, bool debug_trace = false);
 void check_program(const std::filesystem::path& entry);
 
 void build_executable_from_file(const std::filesystem::path& entry,
                                 const std::filesystem::path& output,
                                 const std::filesystem::path* emit_ir = nullptr,
-                                bool gui_subsystem = false);
+                                bool gui_subsystem = false,
+                                bool debug_trace = false);
 int run_program_file(const std::filesystem::path& entry,
                      const std::vector<std::string>& prog_args = {});
 std::string compile_to_llir_file(const std::filesystem::path& entry);

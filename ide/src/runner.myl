@@ -269,3 +269,8 @@ def run_build(compiler: str, file_path: str, out_path: str, gui_app: bool, cwd: 
   args.push(out_path)
   return run_compiler(compiler, args, cwd, f"mylangc build {path.basename(file_path)} -> {path.basename(out_path)}")
 end
+
+def run_build_debug(compiler: str, file_path: str, out_path: str, cwd: str) -> RunResult
+  let args: [str] = ["build", "--debug", file_path, "-o", out_path]
+  return run_compiler(compiler, args, cwd, f"mylangc build --debug {path.basename(file_path)}")
+end

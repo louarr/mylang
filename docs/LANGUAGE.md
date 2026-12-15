@@ -559,13 +559,13 @@ end
 ## 11. Compiler interface
 
 ```text
-mylangc build <file.myl> -o <out.exe> [--emit-ir <out.ll>]
+mylangc build <file.myl> -o <out.exe> [--emit-ir <out.ll>] [--gui] [--debug]
 mylangc ir <file.myl> [-o <out.ll>]
 mylangc run <file.myl> [-- args...]
 mylangc check <file.myl>
 ```
 
-- `build` / `ir`: compile the entry file and its import graph  
+- `build` / `ir`: compile the entry file and its import graph (`--gui` sets Windows GUI subsystem; `--debug` links `src/runtime/mylang_debug.c` and instruments user functions with line-stepping, call stack, and local variable inspection when launched with `MYLANG_DEBUG=1`)  
 - `run`: compile to a temp executable, forward any arguments after `--` (or trailing program arguments) to `sys.args()`, execute it, and propagate the process exit code (program stdout/stderr pass through)
 - `check`: parse, resolve imports, and typecheck only (prints `ok` on success)
 

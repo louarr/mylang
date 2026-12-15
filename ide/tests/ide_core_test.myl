@@ -2,6 +2,7 @@
 # Run: build-cpp/mylangc run ide/tests/ide_core_test.myl
 
 import "../src/config.myl" as cfgmod
+import "../src/debugger.myl" as dbg
 import "../src/dock.myl" as dock
 import "../src/runner.myl" as runner
 import "../src/symbols.myl" as sym
@@ -131,10 +132,10 @@ def main() -> int
   assert(dst.bottom_panels[1] == dock.PANEL_OUTPUT)
   assert(dst.bottom_panels[2] == dock.PANEL_PROBLEMS)
 
-  # Move Output to Right -> Right becomes a 2-tab group (Symbols + Output) at full height
+  # Move Output to Right -> Right becomes a 3-tab group (Symbols + Debug + Output) at full height
   assert(dst.move_panel(dock.PANEL_OUTPUT, dock.ZONE_RIGHT))
   let dlay3 = dock.compute_layout(dst, 6, 38, 1200, 700)
-  assert(dlay3.right_visible and dst.right_panels.len() == 2 and dlay3.right_tab.h + dlay3.right_body.h == 700)
+  assert(dlay3.right_visible and dst.right_panels.len() == 3 and dlay3.right_tab.h + dlay3.right_body.h == 700)
 
   # Guide hit-testing & serialization round-trip
   let guides = dock.compute_guides(dlay3)
@@ -162,6 +163,15 @@ def main() -> int
   assert(diags.len() == 2)
   assert(runner.format_problem_row(diags[0]) == "[E] app.myl:12:5  undefined variable 'foo'")
   assert(runner.format_problem_row(diags[1]) == "[W] util.myl:3:1  warning: unused import")
+
+  # 8. Debugger stream protocol parser (M4)
+  let ds = dbg.new_stream_state()
+  ds.feed_stderr("@DBG PAUSED examples/factorial.myl|4|fact|2\n@DBG STACK 2|fact|examples/factorial.myl|4\n@DBG STACK 1|main|examples/factorial.myl|10\n@DBG VAR n|int|6\n@DBG END\n")
+  assert(ds.has_pause)
+  assert(ds.last_pause.func == "fact" and ds.last_pause.line == 4 and ds.last_pause.depth == 2)
+  assert(ds.last_pause.stack.len() == 2 and ds.last_pause.stack[0].func == "fact" and ds.last_pause.stack[1].func == "main")
+  assert(ds.last_pause.vars.len() == 1 and dbg.format_var_row(ds.last_pause.vars[0]) == "n: int = 6")
+  assert(dbg.build_bp_cmd("factorial.myl", 3) == "bp factorial.myl|4\n")
 
   print("ide_core_test: ok")
   return 0

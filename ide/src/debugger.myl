@@ -1,0 +1,176 @@
+# Pure-mylang interactive debugger protocol parser & helpers for `mylangc build --debug`.
+
+import lib.path as path
+import lib.str as str
+
+struct DebugVar
+  name: str
+  vtype: str
+  value: str
+end
+
+struct DebugFrame
+  depth: int
+  func: str
+  file: str
+  line: int
+end
+
+struct DebugPause
+  active: bool
+  file: str
+  line: int
+  func: str
+  depth: int
+  stack: [DebugFrame]
+  vars: [DebugVar]
+end
+
+struct DebugStreamState
+  pending_err: str
+  in_packet: bool
+  cur_file: str
+  cur_line: int
+  cur_func: str
+  cur_depth: int
+  cur_stack: [DebugFrame]
+  cur_vars: [DebugVar]
+  has_pause: bool
+  last_pause: DebugPause
+  extra_stderr: str
+end
+
+def empty_pause() -> DebugPause
+  let st: [DebugFrame] = []
+  let vs: [DebugVar] = []
+  return DebugPause(false, "", 0, "", 0, st, vs)
+end
+
+def new_stream_state() -> DebugStreamState
+  let st: [DebugFrame] = []
+  let vs: [DebugVar] = []
+  return DebugStreamState("", false, "", 0, "", 0, st, vs, false, empty_pause(), "")
+end
+
+def parse_int_safe(s: str) -> int
+  let t = str.trim(s)
+  if t.len() == 0
+    return 0
+  end
+  let neg = false
+  let i = 0
+  if int(t[0]) == 45
+    neg = true
+    i = 1
+  end
+  let val = 0
+  while i < t.len()
+    let ch = int(t[i])
+    if ch >= 48 and ch <= 57
+      val = (val * 10) + (ch - 48)
+      i += 1
+    else
+      break
+    end
+  end
+  if neg
+    return -val
+  end
+  return val
+end
+
+def build_bp_cmd(file: str, line_0based: int) -> str
+  let ln = line_0based + 1
+  return f"bp {file}|{ln}\n"
+end
+
+def format_frame_row(fr: DebugFrame) -> str
+  let fname = path.basename(fr.file)
+  if fname.len() == 0
+    fname = fr.file
+  end
+  return f"{fr.func}()  {fname}:{fr.line}"
+end
+
+def format_var_row(v: DebugVar) -> str
+  return f"{v.name}: {v.vtype} = {v.value}"
+end
+
+impl DebugStreamState
+  def feed_stderr(mut self, chunk: str) -> void
+    self.has_pause = false
+    self.extra_stderr = ""
+    if chunk.len() == 0
+      return
+    end
+    let combined = self.pending_err + chunk
+    let lines = str.split(combined, "\n")
+    let n = lines.len()
+    if n == 0
+      return
+    end
+    # Keep trailing incomplete line in pending_err unless chunk ended with '\n'
+    let end_i = n
+    if not str.ends_with(combined, "\n")
+      self.pending_err = lines[n - 1]
+      end_i = n - 1
+    else
+      self.pending_err = ""
+      end_i = n - 1
+    end
+    let i = 0
+    while i < end_i
+      let raw = lines[i]
+      if raw.len() > 0 and int(raw[raw.len() - 1]) == 13
+        raw = raw[0..raw.len() - 1]
+      end
+      if str.starts_with(raw, "@DBG PAUSED ")
+        let rest = raw[12..raw.len()]
+        let parts = str.split(rest, "|")
+        if parts.len() >= 4
+          self.in_packet = true
+          self.cur_file = parts[0]
+          self.cur_line = parse_int_safe(parts[1])
+          self.cur_func = parts[2]
+          self.cur_depth = parse_int_safe(parts[3])
+          let es: [DebugFrame] = []
+          let ev: [DebugVar] = []
+          self.cur_stack = es
+          self.cur_vars = ev
+        end
+      elif str.starts_with(raw, "@DBG STACK ")
+        let rest = raw[11..raw.len()]
+        let parts = str.split(rest, "|")
+        if parts.len() >= 4
+          self.cur_stack.push(DebugFrame(parse_int_safe(parts[0]), parts[1], parts[2], parse_int_safe(parts[3])))
+        end
+      elif str.starts_with(raw, "@DBG VAR ")
+        let rest = raw[9..raw.len()]
+        let parts = str.split(rest, "|")
+        if parts.len() >= 3
+          self.cur_vars.push(DebugVar(parts[0], parts[1], parts[2]))
+        end
+      elif raw == "@DBG END"
+        if self.in_packet
+          self.last_pause = DebugPause(
+            true,
+            self.cur_file,
+            self.cur_line,
+            self.cur_func,
+            self.cur_depth,
+            self.cur_stack,
+            self.cur_vars,
+          )
+          self.has_pause = true
+          self.in_packet = false
+        end
+      else
+        if self.extra_stderr.len() > 0
+          self.extra_stderr = self.extra_stderr + "\n"
+        end
+        self.extra_stderr = self.extra_stderr + raw
+      end
+      i += 1
+    end
+  end
+end

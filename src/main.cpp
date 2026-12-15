@@ -11,7 +11,7 @@ namespace fs = std::filesystem;
 static void usage() {
   std::cerr
       << "mylangc — mylang compiler (C++)\n"
-      << "  mylangc build <input.myl> -o <out.exe> [--emit-ir <out.ll>] [--gui]\n"
+      << "  mylangc build <input.myl> -o <out.exe> [--emit-ir <out.ll>] [--gui] [--debug]\n"
       << "  mylangc ir <input.myl> [-o <out.ll>]\n"
       << "  mylangc run <input.myl> [-- args...]\n"
       << "  mylangc check <input.myl>\n";
@@ -47,6 +47,7 @@ int main(int argc, char** argv) {
       fs::path emit_ir;
       bool have_emit = false;
       bool gui_subsystem = false;
+      bool debug_trace = false;
       for (size_t i = 1; i < args.size(); ++i) {
         if (args[i] == "-o" && i + 1 < args.size())
           output = args[++i];
@@ -55,6 +56,8 @@ int main(int argc, char** argv) {
           have_emit = true;
         } else if (args[i] == "--gui") {
           gui_subsystem = true;
+        } else if (args[i] == "--debug") {
+          debug_trace = true;
         } else if (input.empty())
           input = args[i];
         else
@@ -67,7 +70,7 @@ int main(int argc, char** argv) {
       if (output.has_parent_path())
         fs::create_directories(output.parent_path());
       build_executable_from_file(input, output, have_emit ? &emit_ir : nullptr,
-                                 gui_subsystem);
+                                 gui_subsystem, debug_trace);
       std::cout << "wrote " << output.string() << "\n";
       return 0;
     }

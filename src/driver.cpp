@@ -612,10 +612,10 @@ Program load_program(const fs::path& entry) {
   return out;
 }
 
-std::string compile_program(Program& program) {
+std::string compile_program(Program& program, bool debug_trace) {
   monomorphize(program);
   TypedProgram typed = typecheck(program);
-  std::string ir = emit_llir(typed);
+  std::string ir = emit_llir(typed, debug_trace);
   verify_llir_or_throw(ir);
   return ir;
 }
@@ -756,12 +756,13 @@ static void write_manifest_res_file(const fs::path& path, const char* xml) {
 #endif
 
 void build_executable_from_file(const fs::path& entry, const fs::path& output,
-                                const fs::path* emit_ir, bool gui_subsystem) {
+                                const fs::path* emit_ir, bool gui_subsystem,
+                                bool debug_trace) {
   Program program = load_program(entry);
 #ifdef _WIN32
   const bool uses_gui = program_uses_gui(program);
 #endif
-  std::string llir = compile_program(program);
+  std::string llir = compile_program(program, debug_trace);
   if (emit_ir) {
     std::ofstream out(*emit_ir);
     out << llir;
@@ -776,11 +777,20 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
   }
 
   std::string clang = find_clang();
-  std::vector<std::string> link_args = {ll_path.string(), "-O2",
+  std::vector<std::string> link_args = {ll_path.string(),
+                                        debug_trace ? "-O0" : "-O2",
                                         "-Wno-override-module"};
   for (const auto& lib : dedupe_links(program.links)) link_args.push_back(lib);
   for (const auto& arg : extra_link_args()) link_args.push_back(arg);
-  link_args.push_back(runtime_c_file().string());
+  fs::path rt_file = runtime_c_file();
+  link_args.push_back(rt_file.string());
+  if (debug_trace) {
+    fs::path dbg_file = rt_file.parent_path() / "mylang_debug.c";
+    if (!fs::exists(dbg_file)) {
+      diag::fail(0, 0, "mylang debug runtime not found: " + dbg_file.string());
+    }
+    link_args.push_back(dbg_file.string());
+  }
 #ifdef _WIN32
   const bool is_mingw = clang_is_mingw_target(clang);
   if (!is_mingw) {

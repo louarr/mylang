@@ -9,9 +9,11 @@ import lib.gui as gui
 import lib.mylang_syntax as syn
 import lib.os as os
 import lib.path as path
+import lib.process as process
 import lib.str as str
 import lib.time as time
 import "config.myl" as cfgmod
+import "debugger.myl" as dbg
 import "dock.myl" as dock
 import "runner.myl" as runner
 import "symbols.myl" as sym
@@ -270,6 +272,7 @@ def main() -> int
   let btn_check = win.button("Check (F7)", width: 84, height: 26)
   let btn_run = win.button("Run (F5)", width: 76, height: 26)
   let btn_build = win.button("Build (F6)", width: 82, height: 26)
+  let btn_debug = win.button("Debug (F9)", width: 82, height: 26)
   let find_box = win.input(placeholder: "Find (Ctrl+F)...", width: 180, height: 26, stretch: true)
   let btn_find = win.button("Next", width: 54, height: 26)
   win.end_row()
@@ -297,6 +300,8 @@ def main() -> int
 
   let tree = win.treeview(x: 6, y: 64, width: 240, height: 640)
   let sym_tree = win.treeview(x: 960, y: 64, width: 240, height: 640)
+  let debug_tree = win.treeview(x: 960, y: 64, width: 240, height: 640)
+  let _dbg_init = debug_tree.add_node("(not debugging — press F9)", 0)
   let tabbar = win.add_custom("MylangIdeTabBar", x: 252, y: 38, width: 920, height: 30)
   let ed = win.add_custom("MylangIdeEditor", x: 252, y: 68, width: 920, height: 480)
   let out_box = win.textarea(
@@ -357,6 +362,16 @@ def main() -> int
   let node_is_dir: {int: bool} = {}
   let sym_node_lines: {int: int} = {}
   let current_problems: [runner.Diagnostic] = []
+  let debug_active = false
+  let debug_paused = false
+  let debug_child = process.Child(int_to_ptr(0))
+  let debug_stream = dbg.new_stream_state()
+  let debug_line = -1
+  let debug_file = ""
+  let debug_out_acc = ""
+  let debug_timer_id = 0
+  let debug_frame_files: {int: str} = {}
+  let debug_frame_lines: {int: int} = {}
 
   tabbar.set_font("Segoe UI", 13, bold: false)
   dock_tab_left.set_font("Segoe UI", 12, bold: true)
@@ -545,6 +560,21 @@ def main() -> int
       prob_list.set_visible(true)
     else
       prob_list.set_visible(false)
+    end
+
+    let dbg_z = dock.find_panel_zone(dock_st, dock.PANEL_DEBUG)
+    let dbg_active = dbg_z >= 0 and dock.zone_active_panel(dock_st, dbg_z) == dock.PANEL_DEBUG
+    if dbg_active
+      let r = dock_lay.right_body
+      if dbg_z == dock.ZONE_LEFT
+        r = dock_lay.left_body
+      elif dbg_z == dock.ZONE_BOTTOM
+        r = dock_lay.bottom_body
+      end
+      debug_tree.widget().set_bounds(r.x, r.y, r.w, r.h)
+      debug_tree.widget().set_visible(true)
+    else
+      debug_tree.widget().set_visible(false)
     end
     win.end_layout_batch()
 
@@ -869,7 +899,10 @@ def main() -> int
       let line_start_pos = gb.line_col_to_pos(li, 0)
       let line_len = line_str.len()
 
-      if li == diag_line
+      let is_debug_here = debug_paused and debug_line == li and (debug_file.len() == 0 or str.to_lower(path.basename(debug_file)) == str.to_lower(path.basename(current_path)))
+      if is_debug_here
+        ed.frame_fill_rect(m.gutter_w, y, content_right - m.gutter_w, m.lh, "#423815")
+      elif li == diag_line
         ed.frame_fill_rect(m.gutter_w, y, content_right - m.gutter_w, m.lh, "#4C1D24")
       elif cfg.highlight_current_line and li == cur_line and not sel.has_sel
         ed.frame_fill_rect(m.gutter_w, y, content_right - m.gutter_w, m.lh, theme.active_line)
@@ -883,6 +916,9 @@ def main() -> int
           end
           if li == diag_line
             ed.frame_fill_circle(9, y + (m.lh / 2), 3, "#F87171")
+          end
+          if is_debug_here
+            ed.frame_text_at(">", 4, y, "#FACC15")
           end
         end
         if cfg.show_line_numbers
@@ -1430,6 +1466,215 @@ def main() -> int
     ed.focus()
   end
 
+  # --- Integrated Debugger (M4) ---
+  let refresh_debug_tree = fn(p: dbg.DebugPause)
+    debug_tree.clear_items()
+    debug_frame_files.clear()
+    debug_frame_lines.clear()
+    if not p.active
+      let _idle = debug_tree.add_node("(not debugging — press F9)", 0)
+      return
+    end
+    let vroot = debug_tree.add_node(f"Variables ({p.vars.len()})", 0)
+    if p.vars.len() == 0
+      let _nv = debug_tree.add_node("(no local variables)", vroot)
+    else
+      let i = 0
+      while i < p.vars.len()
+        let _vn = debug_tree.add_node(dbg.format_var_row(p.vars[i]), vroot)
+        i += 1
+      end
+    end
+    debug_tree.expand(vroot, true)
+
+    let sroot = debug_tree.add_node(f"Call Stack ({p.stack.len()})", 0)
+    let j = 0
+    while j < p.stack.len()
+      let fr = p.stack[j]
+      let fnid = debug_tree.add_node(dbg.format_frame_row(fr), sroot)
+      debug_frame_files[fnid] = fr.file
+      debug_frame_lines[fnid] = fr.line
+      j += 1
+    end
+    debug_tree.expand(sroot, true)
+  end
+
+  let send_all_breakpoints = fn() -> int
+    if not debug_active
+      return 0
+    end
+    save_active_to_tab()
+    let _ok = debug_child.write_stdin("bpclear\n")
+    let sent = 0
+    let ti = 0
+    while ti < open_tabs.len()
+      let t = open_tabs[ti]
+      if t.path.len() > 0
+        let lc = t.gb.line_count()
+        let li = 0
+        while li < lc
+          if t.breakpoints.has(li) and t.breakpoints[li]
+            let _w = debug_child.write_stdin(dbg.build_bp_cmd(t.path, li))
+            sent += 1
+          end
+          li += 1
+        end
+      end
+      ti += 1
+    end
+    return sent
+  end
+
+  let stop_debugging = fn(keep_output: bool)
+    if debug_timer_id > 0
+      win.clear_interval(debug_timer_id)
+      debug_timer_id = 0
+    end
+    if debug_active
+      if debug_child.is_running()
+        let _q = debug_child.write_stdin("q\n")
+        let _k = debug_child.kill()
+      end
+      debug_child.free()
+      debug_child = process.Child(int_to_ptr(0))
+    end
+    debug_active = false
+    debug_paused = false
+    debug_line = -1
+    debug_file = ""
+    refresh_debug_tree(dbg.empty_pause())
+    if not keep_output
+      status.set_text("Debugging stopped.")
+    end
+    render()
+  end
+
+  let poll_debugger = fn()
+    if not debug_active
+      return
+    end
+    let out_chunk = debug_child.try_read_stdout()
+    if out_chunk.len() > 0
+      debug_out_acc = debug_out_acc + out_chunk
+      out_box.set_text(to_crlf(debug_out_acc))
+    end
+    let err_chunk = debug_child.try_read_stderr()
+    if err_chunk.len() > 0
+      debug_stream.feed_stderr(err_chunk)
+      if debug_stream.extra_stderr.len() > 0
+        if debug_out_acc.len() > 0 and not str.ends_with(debug_out_acc, "\n")
+          debug_out_acc = debug_out_acc + "\n"
+        end
+        debug_out_acc = debug_out_acc + debug_stream.extra_stderr + "\n"
+        out_box.set_text(to_crlf(debug_out_acc))
+      end
+      if debug_stream.has_pause
+        let p = debug_stream.last_pause
+        debug_paused = true
+        debug_file = p.file
+        debug_line = p.line - 1
+        if debug_line < 0
+          debug_line = 0
+        end
+        let resolved = runner.resolve_diag_path(p.file, project_root, current_path)
+        if resolved.len() > 0 and str.to_lower(resolved) != str.to_lower(current_path)
+          open_file_path(resolved)
+        end
+        let lc = gb.line_count()
+        if debug_line >= lc
+          debug_line = lc - 1
+        end
+        cur_pos = gb.line_col_to_pos(debug_line, 0)
+        sel_anchor = -1
+        ensure_cursor_visible()
+        refresh_debug_tree(p)
+        status.set_text(f"Paused at {p.func}() — {path.basename(p.file)}:{p.line}  (F9 Continue | F10 Over | F11 Into | Shift+F11 Out)")
+        render()
+      end
+    end
+    if not debug_child.is_running()
+      let rem_out = debug_child.try_read_stdout()
+      if rem_out.len() > 0
+        debug_out_acc = debug_out_acc + rem_out
+      end
+      let code = debug_child.poll()
+      if debug_out_acc.len() > 0 and not str.ends_with(debug_out_acc, "\n")
+        debug_out_acc = debug_out_acc + "\n"
+      end
+      debug_out_acc = debug_out_acc + f"[debug process exited with code {code}]\n"
+      out_box.set_text(to_crlf(debug_out_acc))
+      status.set_text(f"Debug finished (exit {code}).")
+      stop_debugging(true)
+    end
+  end
+
+  let do_debug_start_or_continue = fn()
+    if debug_active and debug_paused
+      let _bps = send_all_breakpoints()
+      debug_paused = false
+      debug_line = -1
+      let _w = debug_child.write_stdin("c\n")
+      status.set_text("Debugging (running)...")
+      render()
+      return
+    end
+    if debug_active
+      return
+    end
+    if not ensure_saved_for_compiler()
+      return
+    end
+    let stem = path.stem(current_path)
+    let out_exe = path.join(project_root, f"out/{stem}_dbg.exe")
+    dock_st.activate_panel(dock.PANEL_OUTPUT)
+    apply_dock_layout()
+    out_box.set_text(f"Building debug executable {out_exe}...")
+    let res = runner.run_build_debug(compiler_path, current_path, out_exe, project_root)
+    if not res.ok
+      show_run_result(res)
+      return
+    end
+    current_problems = res.diagnostics
+    refresh_problems()
+    let sp = process.cmd(out_exe).cwd(project_root).env("MYLANG_DEBUG", "1").no_window(true).spawn()
+    match sp
+      case process.SpawnResult.Ok(ch):
+        debug_child = ch
+        debug_active = true
+        debug_paused = false
+        debug_stream = dbg.new_stream_state()
+        debug_out_acc = f"$ debug {path.basename(current_path)}\n"
+        out_box.set_text(to_crlf(debug_out_acc))
+        dock_st.activate_panel(dock.PANEL_DEBUG)
+        apply_dock_layout()
+        let bp_cnt = send_all_breakpoints()
+        if bp_cnt > 0
+          let _w = debug_child.write_stdin("c\n")
+          status.set_text(f"Debugging ({bp_cnt} breakpoint(s) active)...")
+        else
+          let _w = debug_child.write_stdin("s\n")
+          status.set_text("Debugging (pausing at entry)...")
+        end
+        debug_timer_id = win.set_interval(30, fn()
+          poll_debugger()
+        end)
+      case process.SpawnResult.Err(err):
+        out_box.set_text(to_crlf(f"Failed to launch debug target: {err}"))
+    end
+  end
+
+  let do_debug_step = fn(cmd_ch: str, label: str)
+    if not debug_active or not debug_paused
+      return
+    end
+    let _bps = send_all_breakpoints()
+    debug_paused = false
+    debug_line = -1
+    let _w = debug_child.write_stdin(cmd_ch + "\n")
+    status.set_text(label)
+    render()
+  end
+
   let do_find_next = fn()
     let needle = find_box.text()
     if needle.len() == 0
@@ -1490,6 +1735,17 @@ def main() -> int
   let _mi_chk = win.add_menu_item(m_build, "Check Syntax & Types (F7)", fn() do_check() end)
   let _mi_run = win.add_menu_item(m_build, "Run Current File (F5)", fn() do_run() end)
   let _mi_bld = win.add_menu_item(m_build, "Build Executable (F6)", fn() do_build() end)
+
+  let m_debug = win.add_menu("Debug")
+  let _mi_dbg_go = win.add_menu_item(m_debug, "Start / Continue (F9)", fn() do_debug_start_or_continue() end)
+  let _mi_dbg_over = win.add_menu_item(m_debug, "Step Over (F10)", fn() do_debug_step("n", "Stepping over...") end)
+  let _mi_dbg_into = win.add_menu_item(m_debug, "Step Into (F11)", fn() do_debug_step("s", "Stepping into...") end)
+  let _mi_dbg_out = win.add_menu_item(m_debug, "Step Out (Shift+F11)", fn() do_debug_step("o", "Stepping out...") end)
+  let _mi_dbg_stop = win.add_menu_item(m_debug, "Stop Debugging (Shift+F5)", fn() stop_debugging(false) end)
+  let _mi_dbg_bp = win.add_menu_item(m_debug, "Toggle Breakpoint (Ctrl+B)", fn()
+    toggle_breakpoint(gb.line_at_pos(cur_pos))
+    render()
+  end)
 
   let m_view = win.add_menu("View")
   let mi_dark = 0
@@ -1904,8 +2160,12 @@ def main() -> int
     if vk == 114  # F3 -> Find Next
       do_find_next()
       return
-    elif vk == 116  # F5 -> Run
-      do_run()
+    elif vk == 116  # F5 -> Run (Shift+F5 -> Stop Debugging)
+      if shift
+        stop_debugging(false)
+      else
+        do_run()
+      end
       return
     elif vk == 117  # F6 -> Build
       do_build()
@@ -1913,12 +2173,29 @@ def main() -> int
     elif vk == 118  # F7 -> Check
       do_check()
       return
+    elif vk == 120  # F9 -> Start / Continue Debugging
+      do_debug_start_or_continue()
+      return
+    elif vk == 121  # F10 -> Step Over
+      do_debug_step("n", "Stepping over...")
+      return
+    elif vk == 122  # F11 -> Step Into (Shift+F11 -> Step Out)
+      if shift
+        do_debug_step("o", "Stepping out...")
+      else
+        do_debug_step("s", "Stepping into...")
+      end
+      return
     end
 
     if ctrl
       if vk == 65  # Ctrl+A
         sel_anchor = 0
         cur_pos = gb.len()
+        render()
+        return
+      elif vk == 66  # Ctrl+B -> Toggle Breakpoint
+        toggle_breakpoint(gb.line_at_pos(cur_pos))
         render()
         return
       elif vk == 67  # Ctrl+C
@@ -2550,6 +2827,40 @@ def main() -> int
     end
   end)
 
+  let jump_to_debug_frame = fn(focus_editor: bool)
+    let nid = debug_tree.selected()
+    if debug_frame_files.has(nid) and debug_frame_lines.has(nid)
+      let f = debug_frame_files[nid]
+      let ln = debug_frame_lines[nid] - 1
+      let resolved = runner.resolve_diag_path(f, project_root, current_path)
+      if resolved.len() > 0 and str.to_lower(resolved) != str.to_lower(current_path)
+        open_file_path(resolved)
+      end
+      if ln < 0
+        ln = 0
+      end
+      let lc = gb.line_count()
+      if ln >= lc
+        ln = lc - 1
+      end
+      cur_pos = gb.line_col_to_pos(ln, 0)
+      sel_anchor = -1
+      ensure_cursor_visible()
+      if focus_editor
+        ed.focus()
+      end
+      render()
+    end
+  end
+
+  win.on_change(debug_tree.widget(), fn()
+    jump_to_debug_frame(false)
+  end)
+
+  win.on_double_click(debug_tree.widget(), fn()
+    jump_to_debug_frame(true)
+  end)
+
   win.on_double_click(tree.widget(), fn()
     let nid = tree.selected()
     if node_paths.has(nid) and not (node_is_dir.has(nid) and node_is_dir[nid])
@@ -2563,10 +2874,12 @@ def main() -> int
   win.on_click(btn_check, fn() do_check() end)
   win.on_click(btn_run, fn() do_run() end)
   win.on_click(btn_build, fn() do_build() end)
+  win.on_click(btn_debug, fn() do_debug_start_or_continue() end)
   win.on_click(btn_find, fn() do_find_next() end)
   win.on_submit(find_box, fn() do_find_next() end)
 
   win.on_close(fn() -> bool
+    stop_debugging(true)
     save_active_to_tab()
     let i = 0
     while i < open_tabs.len()

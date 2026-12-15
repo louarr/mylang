@@ -104,6 +104,8 @@ struct DeferEntry {
 
 struct FnGen {
   std::string name;
+  std::string source_file;
+  bool dbg_enabled = false;
   std::string ret_ty;
   TypePtr ret_type;
   std::unordered_map<std::string, std::pair<std::string, std::string>>
@@ -128,7 +130,8 @@ struct FnGen {
 
 class ModuleGen {
  public:
-  explicit ModuleGen(const TypedProgram& typed) : typed_(typed) {
+  explicit ModuleGen(const TypedProgram& typed, bool debug_trace = false)
+      : typed_(typed), debug_trace_(debug_trace) {
     for (auto& tf : typed_.funcs) {
       sigs_[tf.def->name] = tf.type;
       if (tf.def->is_extern && !tf.def->is_dyn) {
@@ -208,6 +211,15 @@ class ModuleGen {
     out << "declare ptr @mylang_arr_push_slot(ptr, i32)\n";
     out << "declare ptr @mylang_arr_pop_slot(ptr, i32)\n";
     out << "declare void @mylang_arr_splice_mut(ptr, i32, i32, ptr, i32)\n";
+    if (debug_trace_) {
+      out << "declare void @mylang_dbg_enter(ptr, ptr, i32)\n";
+      out << "declare void @mylang_dbg_leave()\n";
+      out << "declare void @mylang_dbg_step(ptr, i32)\n";
+      out << "declare void @mylang_dbg_var_int(ptr, i64)\n";
+      out << "declare void @mylang_dbg_var_float(ptr, double)\n";
+      out << "declare void @mylang_dbg_var_bool(ptr, i32)\n";
+      out << "declare void @mylang_dbg_var_str(ptr, ptr)\n";
+    }
     out << "declare ptr @mylang_str_slice(ptr, i32, i32, i32, i32)\n";
     out << "declare ptr @mylang_str_splice(ptr, i32, i32, ptr)\n";
     out << "declare i8 @mylang_str_byte_at(ptr, i32)\n";
@@ -253,6 +265,7 @@ class ModuleGen {
 
  private:
   const TypedProgram& typed_;
+  bool debug_trace_ = false;
   std::unordered_map<std::string, TypePtr> sigs_;
   std::unordered_map<std::string, std::string> abi_syms_;
   std::unordered_set<std::string> extern_c_syms_;
@@ -657,11 +670,67 @@ class ModuleGen {
     }
   }
 
+  bool should_debug_fn(const FunctionDef& fn) const {
+    if (!debug_trace_ || fn.is_extern) return false;
+    if (fn.source_file.find("/lib/") != std::string::npos ||
+        fn.source_file.find("\\lib\\") != std::string::npos) {
+      return false;
+    }
+    return true;
+  }
+
+  std::string emit_cstr_ptr(FnGen& cg, const std::string& s) {
+    auto [gname, len] = mangle_string(s);
+    (void)len;
+    std::string p = cg.fresh();
+    cg.lines.push_back("  " + p + " = getelementptr inbounds i8, ptr " + gname +
+                       ", i64 0");
+    return p;
+  }
+
+  void emit_dbg_var(FnGen& cg, const std::string& name, const std::string& ty,
+                    const std::string& val, const TypePtr& sem_ty = nullptr) {
+    if (!cg.dbg_enabled || name.empty()) return;
+    if (ty == "i32") {
+      std::string np = emit_cstr_ptr(cg, name);
+      std::string ext = cg.fresh();
+      cg.lines.push_back("  " + ext + " = sext i32 " + val + " to i64");
+      cg.lines.push_back("  call void @mylang_dbg_var_int(ptr " + np +
+                         ", i64 " + ext + ")");
+    } else if (ty == "i64") {
+      std::string np = emit_cstr_ptr(cg, name);
+      cg.lines.push_back("  call void @mylang_dbg_var_int(ptr " + np +
+                         ", i64 " + val + ")");
+    } else if (ty == "i8") {
+      std::string np = emit_cstr_ptr(cg, name);
+      std::string ext = cg.fresh();
+      cg.lines.push_back("  " + ext + " = zext i8 " + val + " to i64");
+      cg.lines.push_back("  call void @mylang_dbg_var_int(ptr " + np +
+                         ", i64 " + ext + ")");
+    } else if (ty == "double") {
+      std::string np = emit_cstr_ptr(cg, name);
+      cg.lines.push_back("  call void @mylang_dbg_var_float(ptr " + np +
+                         ", double " + val + ")");
+    } else if (ty == "i1") {
+      std::string np = emit_cstr_ptr(cg, name);
+      std::string ext = cg.fresh();
+      cg.lines.push_back("  " + ext + " = zext i1 " + val + " to i32");
+      cg.lines.push_back("  call void @mylang_dbg_var_bool(ptr " + np +
+                         ", i32 " + ext + ")");
+    } else if (ty == "ptr" && sem_ty && sem_ty->kind == TypeKind::String) {
+      std::string np = emit_cstr_ptr(cg, name);
+      cg.lines.push_back("  call void @mylang_dbg_var_str(ptr " + np +
+                         ", ptr " + val + ")");
+    }
+  }
+
   void emit_function(FunctionDef& fn, TypePtr ft) {
     val_types_.clear();
     array_elem_ty_.clear();
     FnGen cg;
     cg.name = fn.name;
+    cg.source_file = fn.source_file;
+    cg.dbg_enabled = should_debug_fn(fn);
     cg.ret_type = ft->ret;
     cg.ret_ty = llvm_type(ft->ret);
     compute_boxed_vars(fn.body, cg.boxed_vars);
@@ -703,12 +772,36 @@ class ModuleGen {
       }
     }
 
+    if (cg.dbg_enabled) {
+      std::string fp = emit_cstr_ptr(cg, fn.name);
+      std::string sp = emit_cstr_ptr(cg, fn.source_file);
+      cg.lines.push_back("  call void @mylang_dbg_enter(ptr " + fp + ", ptr " +
+                         sp + ", i32 " + std::to_string(fn.line) + ")");
+      if (!(fn.name == "main" && fn.params.empty())) {
+        for (size_t i = 0; i < fn.params.size(); ++i) {
+          const std::string& pname = fn.params[i].name;
+          std::string ty = llvm_type(ft->params[i]);
+          if (fn.params[i].is_mut) {
+            std::string ld = cg.fresh();
+            cg.lines.push_back("  " + ld + " = load " + ty + ", ptr %loc." +
+                               pname);
+            emit_dbg_var(cg, pname, ty, ld, ft->params[i]);
+          } else {
+            emit_dbg_var(cg, pname, ty, "%" + pname, ft->params[i]);
+          }
+        }
+      }
+    }
+
     for (auto& st : fn.body) {
       if (cg.terminated) break;
       emit_stmt(cg, st.get());
     }
     if (!cg.terminated) {
       emit_defers(cg);
+      if (cg.dbg_enabled) {
+        cg.lines.push_back("  call void @mylang_dbg_leave()");
+      }
       if (cg.ret_ty == "void")
         cg.lines.push_back("  ret void");
       else if (cg.ret_ty == "ptr")
@@ -1247,6 +1340,11 @@ class ModuleGen {
 
   void emit_stmt(FnGen& cg, Stmt* s) {
     if (dynamic_cast<Pass*>(s)) return;
+    if (cg.dbg_enabled && s->line > 0) {
+      std::string sp = emit_cstr_ptr(cg, cg.source_file);
+      cg.lines.push_back("  call void @mylang_dbg_step(ptr " + sp + ", i32 " +
+                         std::to_string(s->line) + ")");
+    }
     if (auto* br = dynamic_cast<Break*>(s)) {
       (void)br;
       if (cg.loops.empty()) throw std::runtime_error("break outside loop");
@@ -1317,6 +1415,13 @@ class ModuleGen {
       }
       auto slot = ensure_local(cg, l->name, ty);
       cg.lines.push_back("  store " + ty + " " + val + ", ptr " + slot);
+      if (cg.dbg_enabled) {
+        TypePtr st = cg.local_types.count(l->name) ? cg.local_types[l->name]
+                                                   : nullptr;
+        if (!st && ty == "ptr" && dynamic_cast<StringLit*>(l->value.get()))
+          st = Type::make(TypeKind::String);
+        emit_dbg_var(cg, l->name, ty, val, st);
+      }
       return;
     }
     if (auto* a = dynamic_cast<Assign*>(s)) {
@@ -1329,6 +1434,13 @@ class ModuleGen {
       if (val_types_.count(val)) cg.local_types[a->name] = val_types_[val];
       auto slot = ensure_local(cg, a->name, ty);
       cg.lines.push_back("  store " + ty + " " + val + ", ptr " + slot);
+      if (cg.dbg_enabled) {
+        TypePtr st = cg.local_types.count(a->name) ? cg.local_types[a->name]
+                                                   : nullptr;
+        if (!st && ty == "ptr" && dynamic_cast<StringLit*>(a->value.get()))
+          st = Type::make(TypeKind::String);
+        emit_dbg_var(cg, a->name, ty, val, st);
+      }
       return;
     }
     if (auto* a = dynamic_cast<AugAssign*>(s)) {
@@ -1388,6 +1500,11 @@ class ModuleGen {
       }
       auto slot = ensure_local(cg, a->name, ty);
       cg.lines.push_back("  store " + ty + " " + res + ", ptr " + slot);
+      if (cg.dbg_enabled) {
+        TypePtr st = cg.local_types.count(a->name) ? cg.local_types[a->name]
+                                                   : nullptr;
+        emit_dbg_var(cg, a->name, ty, res, st);
+      }
       return;
     }
     if (auto* a = dynamic_cast<IndexAssign*>(s)) {
@@ -1499,10 +1616,16 @@ class ModuleGen {
     if (auto* r = dynamic_cast<Return*>(s)) {
       if (!r->value) {
         emit_defers(cg);
+        if (cg.dbg_enabled) {
+          cg.lines.push_back("  call void @mylang_dbg_leave()");
+        }
         cg.lines.push_back("  ret void");
       } else {
         auto [ty, val] = emit_expr(cg, r->value.get());
         emit_defers(cg);
+        if (cg.dbg_enabled) {
+          cg.lines.push_back("  call void @mylang_dbg_leave()");
+        }
         if (ty == "void" || cg.ret_ty == "void")
           cg.lines.push_back("  ret void");
         else
@@ -4313,6 +4436,6 @@ class ModuleGen {
 
 }  // namespace
 
-std::string emit_llir(const TypedProgram& typed) {
-  return ModuleGen(typed).emit();
+std::string emit_llir(const TypedProgram& typed, bool debug_trace) {
+  return ModuleGen(typed, debug_trace).emit();
 }
