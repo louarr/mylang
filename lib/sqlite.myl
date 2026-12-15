@@ -1,5 +1,5 @@
 # SQLite 3 database wrapper (dynamically loads winsqlite3.dll on Windows, libsqlite3 on POSIX).
-# Import qualified: import sqlite -> sqlite.open("app.db"), db.exec(...), db.query_params(...), etc.
+# Import qualified: import sqlite -> sqlite.open("app.db"), db.exec(...), db.query_params_checked(...), etc.
 
 extern def version as "mylang_sqlite_version"() -> str
 extern def last_error as "mylang_sqlite_last_error"() -> str
@@ -19,12 +19,14 @@ extern def raw_bind_null as "mylang_sqlite_bind_null"(stmt: ptr, idx: int) -> bo
 extern def raw_bind_int as "mylang_sqlite_bind_int"(stmt: ptr, idx: int, val: i64) -> bool
 extern def raw_bind_float as "mylang_sqlite_bind_float"(stmt: ptr, idx: int, val: float) -> bool
 extern def raw_bind_str as "mylang_sqlite_bind_str"(stmt: ptr, idx: int, val: str) -> bool
+extern def raw_bind_blob as "mylang_sqlite_bind_blob"(stmt: ptr, idx: int, data: ptr, len: usize) -> bool
 extern def raw_column_count as "mylang_sqlite_column_count"(stmt: ptr) -> int
 extern def raw_column_name as "mylang_sqlite_column_name"(stmt: ptr, col: int) -> str
 extern def raw_column_type as "mylang_sqlite_column_type"(stmt: ptr, col: int) -> int
 extern def raw_column_int as "mylang_sqlite_column_int"(stmt: ptr, col: int) -> i64
 extern def raw_column_float as "mylang_sqlite_column_float"(stmt: ptr, col: int) -> float
 extern def raw_column_str as "mylang_sqlite_column_str"(stmt: ptr, col: int) -> str
+extern def raw_column_blob as "mylang_sqlite_column_blob"(stmt: ptr, col: int, out_len: ptr) -> ptr
 
 const TYPE_INT = 1
 const TYPE_FLOAT = 2
@@ -65,14 +67,30 @@ enum Value
   Int(i64)
   Float(float)
   Text(str)
+  Blob([u8])
 end
 
 struct Row
   cols: [str]
   vals: [str]
+  ints: [i64]
+  floats: [float]
+  blobs: [[u8]]
   types: [int]
 end
 
+enum QueryResult
+  Ok([Row])
+  Err(str)
+end
+
+enum RowResult
+  Some(Row)
+  None
+  Err(str)
+end
+
+# Parameter value constructors (full names + short aliases)
 def val_null() -> Value
   return Value.Null
 end
@@ -93,6 +111,35 @@ def val_str(v: str) -> Value
   return Value.Text(v)
 end
 
+def val_blob(v: [u8]) -> Value
+  return Value.Blob(v)
+end
+
+def null() -> Value
+  return Value.Null
+end
+
+def i(v: int) -> Value
+  return Value.Int(i64(v))
+end
+
+def i64v(v: i64) -> Value
+  return Value.Int(v)
+end
+
+def f(v: float) -> Value
+  return Value.Float(v)
+end
+
+def s(v: str) -> Value
+  return Value.Text(v)
+end
+
+def blob(v: [u8]) -> Value
+  return Value.Blob(v)
+end
+
+# Connection constructors
 def open_flags(path: str, flags: int) -> DbResult
   let h = raw_open(path, flags)
   if is_null(h)
@@ -113,6 +160,7 @@ def open_readonly(path: str) -> DbResult
   return open_flags(path, OPEN_READONLY)
 end
 
+# Row methods (typed + named accessors)
 def Row.len(self) -> int
   return self.vals.len()
 end
@@ -124,11 +172,19 @@ def Row.col_name(self, idx: int) -> str
   return self.cols[idx]
 end
 
-def Row.get(self, idx: int) -> str
-  if idx < 0 or idx >= self.vals.len()
-    return ""
+def Row.col_index(self, name: str) -> int
+  let k = 0
+  while k < self.cols.len()
+    if self.cols[k] == name
+      return k
+    end
+    k += 1
   end
-  return self.vals[idx]
+  return -1
+end
+
+def Row.has_col(self, name: str) -> bool
+  return self.col_index(name) >= 0
 end
 
 def Row.col_type(self, idx: int) -> int
@@ -142,27 +198,102 @@ def Row.is_null(self, idx: int) -> bool
   return self.col_type(idx) == TYPE_NULL
 end
 
-def Row.get_by(self, name: str) -> str
-  let i = 0
-  while i < self.cols.len()
-    if self.cols[i] == name
-      return self.vals[i]
-    end
-    i += 1
+def Row.is_null_by(self, name: str) -> bool
+  let idx = self.col_index(name)
+  if idx < 0
+    return true
   end
-  return ""
+  return self.is_null(idx)
+end
+
+def Row.get(self, idx: int) -> str
+  if idx < 0 or idx >= self.vals.len()
+    return ""
+  end
+  return self.vals[idx]
+end
+
+def Row.get_by(self, name: str, fallback: str = "") -> str
+  let idx = self.col_index(name)
+  if idx < 0 or self.is_null(idx)
+    return fallback
+  end
+  return self.vals[idx]
+end
+
+def Row.get_i64(self, idx: int, fallback: i64 = i64(0)) -> i64
+  if idx < 0 or idx >= self.ints.len() or self.is_null(idx)
+    return fallback
+  end
+  return self.ints[idx]
+end
+
+def Row.get_i64_by(self, name: str, fallback: i64 = i64(0)) -> i64
+  let idx = self.col_index(name)
+  if idx < 0
+    return fallback
+  end
+  return self.get_i64(idx, fallback)
+end
+
+def Row.get_int(self, idx: int, fallback: int = 0) -> int
+  if idx < 0 or idx >= self.ints.len() or self.is_null(idx)
+    return fallback
+  end
+  return int(self.ints[idx])
+end
+
+def Row.get_int_by(self, name: str, fallback: int = 0) -> int
+  let idx = self.col_index(name)
+  if idx < 0
+    return fallback
+  end
+  return self.get_int(idx, fallback)
+end
+
+def Row.get_float(self, idx: int, fallback: float = 0.0) -> float
+  if idx < 0 or idx >= self.floats.len() or self.is_null(idx)
+    return fallback
+  end
+  return self.floats[idx]
+end
+
+def Row.get_float_by(self, name: str, fallback: float = 0.0) -> float
+  let idx = self.col_index(name)
+  if idx < 0
+    return fallback
+  end
+  return self.get_float(idx, fallback)
+end
+
+def Row.get_blob(self, idx: int) -> [u8]
+  if idx < 0 or idx >= self.blobs.len()
+    let empty: [u8] = []
+    return empty
+  end
+  return self.blobs[idx]
+end
+
+def Row.get_blob_by(self, name: str) -> [u8]
+  let idx = self.col_index(name)
+  if idx < 0
+    let empty: [u8] = []
+    return empty
+  end
+  return self.get_blob(idx)
 end
 
 def Row.to_map(self) -> {str: str}
   let out: {str: str} = {}
-  let i = 0
-  while i < self.cols.len() and i < self.vals.len()
-    out[self.cols[i]] = self.vals[i]
-    i += 1
+  let k = 0
+  while k < self.cols.len() and k < self.vals.len()
+    out[self.cols[k]] = self.vals[k]
+    k += 1
   end
   return out
 end
 
+# Prepared statement methods
 def Stmt.finalize(self) -> void
   raw_finalize(self.handle)
 end
@@ -195,16 +326,22 @@ def Stmt.bind_str(self, idx: int, val: str) -> bool
   return raw_bind_str(self.handle, idx, val)
 end
 
+def Stmt.bind_blob(self, idx: int, data: [u8]) -> bool
+  return raw_bind_blob(self.handle, idx, array_ptr(data), len(data))
+end
+
 def Stmt.bind_value(self, idx: int, v: Value) -> bool
   match v
     case Value.Null:
       return self.bind_null(idx)
     case Value.Int(n):
       return self.bind_i64(idx, n)
-    case Value.Float(f):
-      return self.bind_float(idx, f)
-    case Value.Text(s):
-      return self.bind_str(idx, s)
+    case Value.Float(fv):
+      return self.bind_float(idx, fv)
+    case Value.Text(sv):
+      return self.bind_str(idx, sv)
+    case Value.Blob(bv):
+      return self.bind_blob(idx, bv)
   end
   return false
 end
@@ -247,6 +384,14 @@ def Stmt.bind_named_str(self, name: str, val: str) -> bool
     return false
   end
   return self.bind_str(idx, val)
+end
+
+def Stmt.bind_named_blob(self, name: str, data: [u8]) -> bool
+  let idx = raw_bind_index(self.handle, name)
+  if idx <= 0
+    return false
+  end
+  return self.bind_blob(idx, data)
 end
 
 def Stmt.step(self) -> StepStatus
@@ -295,21 +440,53 @@ def Stmt.col_str(self, col: int) -> str
   return raw_column_str(self.handle, col)
 end
 
+def Stmt.col_blob(self, col: int) -> [u8]
+  let n: usize = 0
+  let p = raw_column_blob(self.handle, col, addr_of(n))
+  if is_null(p)
+    let empty: [u8] = []
+    return empty
+  end
+  return bytes_from_ptr(p, n)
+end
+
 def Stmt.read_row(self) -> Row
   let n = self.col_count()
   let cols: [str] = []
   let vals: [str] = []
+  let ints: [i64] = []
+  let floats: [float] = []
+  let blobs: [[u8]] = []
   let types: [int] = []
-  let i = 0
-  while i < n
-    cols.push(self.col_name(i))
-    vals.push(self.col_str(i))
-    types.push(self.col_type(i))
-    i += 1
+  let k = 0
+  while k < n
+    let ct = self.col_type(k)
+    cols.push(self.col_name(k))
+    types.push(ct)
+    if ct == TYPE_BLOB
+      vals.push("")
+      ints.push(i64(0))
+      floats.push(0.0)
+      blobs.push(self.col_blob(k))
+    elif ct == TYPE_NULL
+      let empty: [u8] = []
+      vals.push("")
+      ints.push(i64(0))
+      floats.push(0.0)
+      blobs.push(empty)
+    else
+      let empty: [u8] = []
+      vals.push(self.col_str(k))
+      ints.push(self.col_i64(k))
+      floats.push(self.col_float(k))
+      blobs.push(empty)
+    end
+    k += 1
   end
-  return Row(cols, vals, types)
+  return Row(cols, vals, ints, floats, blobs, types)
 end
 
+# Database methods
 def Db.is_open(self) -> bool
   return not is_null(self.handle)
 end
@@ -346,6 +523,25 @@ def Db.rollback(self) -> bool
   return self.exec("ROLLBACK;")
 end
 
+def Db.transaction(self, work: fn(Db) -> bool) -> bool
+  if not self.begin()
+    return false
+  end
+  if work(self)
+    return self.commit()
+  end
+  let _rb = self.rollback()
+  return false
+end
+
+def Db.enable_wal(self) -> bool
+  return self.exec("PRAGMA journal_mode=WAL;")
+end
+
+def Db.enable_foreign_keys(self) -> bool
+  return self.exec("PRAGMA foreign_keys=ON;")
+end
+
 def Db.prepare(self, sql: str) -> StmtResult
   let h = raw_prepare(self.handle, sql)
   if is_null(h)
@@ -359,13 +555,13 @@ def Db.exec_params(self, sql: str, params: [Value]) -> bool
     case StmtResult.Err(_):
       return false
     case StmtResult.Ok(st):
-      let i = 0
-      while i < params.len()
-        if not st.bind_value(i + 1, params[i])
+      let k = 0
+      while k < params.len()
+        if not st.bind_value(k + 1, params[k])
           st.finalize()
           return false
         end
-        i += 1
+        k += 1
       end
       let rc = raw_step(st.handle)
       st.finalize()
@@ -374,27 +570,95 @@ def Db.exec_params(self, sql: str, params: [Value]) -> bool
   return false
 end
 
-def Db.query_params(self, sql: str, params: [Value]) -> [Row]
-  let rows: [Row] = []
+def Db.exec_many(self, sql: str, param_rows: [[Value]]) -> bool
+  if param_rows.len() == 0
+    return true
+  end
   match self.prepare(sql)
     case StmtResult.Err(_):
-      return rows
+      return false
     case StmtResult.Ok(st):
-      let i = 0
-      while i < params.len()
-        if not st.bind_value(i + 1, params[i])
-          st.finalize()
-          return rows
-        end
-        i += 1
+      if not self.begin()
+        st.finalize()
+        return false
       end
-      while st.next()
-        rows.push(st.read_row())
+      let r = 0
+      while r < param_rows.len()
+        let row_params = param_rows[r]
+        let k = 0
+        while k < row_params.len()
+          if not st.bind_value(k + 1, row_params[k])
+            st.finalize()
+            let _rb = self.rollback()
+            return false
+          end
+          k += 1
+        end
+        let rc = raw_step(st.handle)
+        if rc < 0
+          st.finalize()
+          let _rb = self.rollback()
+          return false
+        end
+        let _rs = st.reset()
+        let _cb = st.clear_bindings()
+        r += 1
       end
       st.finalize()
-      return rows
+      return self.commit()
   end
-  return rows
+  return false
+end
+
+def Db.query_params_checked(self, sql: str, params: [Value]) -> QueryResult
+  match self.prepare(sql)
+    case StmtResult.Err(e):
+      return QueryResult.Err(e)
+    case StmtResult.Ok(st):
+      let k = 0
+      while k < params.len()
+        if not st.bind_value(k + 1, params[k])
+          let err = last_error()
+          st.finalize()
+          return QueryResult.Err(err)
+        end
+        k += 1
+      end
+      let rows: [Row] = []
+      while true
+        let rc = raw_step(st.handle)
+        if rc == 1
+          rows.push(st.read_row())
+        elif rc == 0
+          st.finalize()
+          return QueryResult.Ok(rows)
+        else
+          let err = last_error()
+          st.finalize()
+          return QueryResult.Err(err)
+        end
+      end
+      st.finalize()
+      return QueryResult.Ok(rows)
+  end
+  return QueryResult.Err("prepare failed")
+end
+
+def Db.query_checked(self, sql: str) -> QueryResult
+  let empty: [Value] = []
+  return self.query_params_checked(sql, empty)
+end
+
+def Db.query_params(self, sql: str, params: [Value]) -> [Row]
+  match self.query_params_checked(sql, params)
+    case QueryResult.Ok(rows):
+      return rows
+    case QueryResult.Err(_):
+      let empty: [Row] = []
+      return empty
+  end
+  let empty: [Row] = []
+  return empty
 end
 
 def Db.query(self, sql: str) -> [Row]
@@ -402,32 +666,113 @@ def Db.query(self, sql: str) -> [Row]
   return self.query_params(sql, empty)
 end
 
-def Db.query_scalar_str(self, sql: str, fallback: str) -> str
+def Db.query_one_params(self, sql: str, params: [Value]) -> RowResult
   match self.prepare(sql)
-    case StmtResult.Err(_):
-      return fallback
+    case StmtResult.Err(e):
+      return RowResult.Err(e)
     case StmtResult.Ok(st):
-      let out = fallback
-      if st.next() and not st.is_null(0)
-        out = st.col_str(0)
+      let k = 0
+      while k < params.len()
+        if not st.bind_value(k + 1, params[k])
+          let err = last_error()
+          st.finalize()
+          return RowResult.Err(err)
+        end
+        k += 1
       end
+      let rc = raw_step(st.handle)
+      if rc == 1
+        let row = st.read_row()
+        st.finalize()
+        return RowResult.Some(row)
+      elif rc == 0
+        st.finalize()
+        return RowResult.None
+      end
+      let err = last_error()
       st.finalize()
-      return out
+      return RowResult.Err(err)
+  end
+  return RowResult.Err("prepare failed")
+end
+
+def Db.query_one(self, sql: str) -> RowResult
+  let empty: [Value] = []
+  return self.query_one_params(sql, empty)
+end
+
+def Db.query_scalar_str_params(self, sql: str, params: [Value], fallback: str = "") -> str
+  match self.query_one_params(sql, params)
+    case RowResult.Some(row):
+      if row.is_null(0)
+        return fallback
+      end
+      return row.get(0)
+    case RowResult.None:
+      return fallback
+    case RowResult.Err(_):
+      return fallback
   end
   return fallback
 end
 
-def Db.query_scalar_i64(self, sql: str, fallback: i64) -> i64
-  match self.prepare(sql)
-    case StmtResult.Err(_):
+def Db.query_scalar_str(self, sql: str, fallback: str = "") -> str
+  let empty: [Value] = []
+  return self.query_scalar_str_params(sql, empty, fallback)
+end
+
+def Db.query_scalar_i64_params(self, sql: str, params: [Value], fallback: i64 = i64(0)) -> i64
+  match self.query_one_params(sql, params)
+    case RowResult.Some(row):
+      return row.get_i64(0, fallback)
+    case RowResult.None:
       return fallback
-    case StmtResult.Ok(st):
-      let out = fallback
-      if st.next() and not st.is_null(0)
-        out = st.col_i64(0)
-      end
-      st.finalize()
-      return out
+    case RowResult.Err(_):
+      return fallback
   end
   return fallback
+end
+
+def Db.query_scalar_i64(self, sql: str, fallback: i64 = i64(0)) -> i64
+  let empty: [Value] = []
+  return self.query_scalar_i64_params(sql, empty, fallback)
+end
+
+def Db.query_scalar_float_params(self, sql: str, params: [Value], fallback: float = 0.0) -> float
+  match self.query_one_params(sql, params)
+    case RowResult.Some(row):
+      return row.get_float(0, fallback)
+    case RowResult.None:
+      return fallback
+    case RowResult.Err(_):
+      return fallback
+  end
+  return fallback
+end
+
+def Db.query_scalar_float(self, sql: str, fallback: float = 0.0) -> float
+  let empty: [Value] = []
+  return self.query_scalar_float_params(sql, empty, fallback)
+end
+
+def Db.table_exists(self, name: str) -> bool
+  let p: [Value] = [s(name)]
+  return self.query_scalar_i64_params(
+    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?",
+    p,
+    i64(0)
+  ) > i64(0)
+end
+
+def Db.tables(self) -> [str]
+  let rows = self.query(
+    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+  )
+  let out: [str] = []
+  let k = 0
+  while k < rows.len()
+    out.push(rows[k].get(0))
+    k += 1
+  end
+  return out
 end

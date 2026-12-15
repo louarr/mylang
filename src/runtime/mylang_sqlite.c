@@ -11,6 +11,7 @@
 #ifdef _WIN32
 #define ML_SQLITE_CALL __stdcall
 #else
+#include <pthread.h>
 #define ML_SQLITE_CALL
 #endif
 
@@ -45,12 +46,14 @@ typedef int (ML_SQLITE_CALL* pfn_sqlite3_bind_null)(ml_sqlite3_stmt*, int);
 typedef int (ML_SQLITE_CALL* pfn_sqlite3_bind_int64)(ml_sqlite3_stmt*, int, int64_t);
 typedef int (ML_SQLITE_CALL* pfn_sqlite3_bind_double)(ml_sqlite3_stmt*, int, double);
 typedef int (ML_SQLITE_CALL* pfn_sqlite3_bind_text)(ml_sqlite3_stmt*, int, const char*, int, void (*)(void*));
+typedef int (ML_SQLITE_CALL* pfn_sqlite3_bind_blob)(ml_sqlite3_stmt*, int, const void*, int, void (*)(void*));
 typedef int (ML_SQLITE_CALL* pfn_sqlite3_column_count)(ml_sqlite3_stmt*);
 typedef const char* (ML_SQLITE_CALL* pfn_sqlite3_column_name)(ml_sqlite3_stmt*, int);
 typedef int (ML_SQLITE_CALL* pfn_sqlite3_column_type)(ml_sqlite3_stmt*, int);
 typedef int64_t (ML_SQLITE_CALL* pfn_sqlite3_column_int64)(ml_sqlite3_stmt*, int);
 typedef double (ML_SQLITE_CALL* pfn_sqlite3_column_double)(ml_sqlite3_stmt*, int);
 typedef const unsigned char* (ML_SQLITE_CALL* pfn_sqlite3_column_text)(ml_sqlite3_stmt*, int);
+typedef const void* (ML_SQLITE_CALL* pfn_sqlite3_column_blob)(ml_sqlite3_stmt*, int);
 typedef int (ML_SQLITE_CALL* pfn_sqlite3_column_bytes)(ml_sqlite3_stmt*, int);
 
 typedef struct {
@@ -81,16 +84,25 @@ typedef struct {
   pfn_sqlite3_bind_int64 bind_int64;
   pfn_sqlite3_bind_double bind_double;
   pfn_sqlite3_bind_text bind_text;
+  pfn_sqlite3_bind_blob bind_blob;
   pfn_sqlite3_column_count column_count;
   pfn_sqlite3_column_name column_name;
   pfn_sqlite3_column_type column_type;
   pfn_sqlite3_column_int64 column_int64;
   pfn_sqlite3_column_double column_double;
   pfn_sqlite3_column_text column_text;
+  pfn_sqlite3_column_blob column_blob;
   pfn_sqlite3_column_bytes column_bytes;
 } MlSqliteApi;
 
 static MlSqliteApi g_sq = {0};
+static char g_sq_load_err[256] = {0};
+
+#ifdef _WIN32
+static INIT_ONCE g_sq_once = INIT_ONCE_STATIC_INIT;
+#else
+static pthread_once_t g_sq_once = PTHREAD_ONCE_INIT;
+#endif
 
 #if defined(_MSC_VER)
 static __declspec(thread) char g_sqlite_err[512] = {0};
@@ -122,32 +134,32 @@ static void* ml_sqlite_sym(const char* name) {
 #endif
 }
 
-static int ml_sqlite_ensure_loaded(void) {
-  if (g_sq.loaded) return 1;
-  if (g_sq.failed) return 0;
-
+static void ml_sqlite_do_load(void) {
 #ifdef _WIN32
   g_sq.mod = LoadLibraryW(L"winsqlite3.dll");
   if (!g_sq.mod) g_sq.mod = LoadLibraryW(L"sqlite3.dll");
   if (!g_sq.mod) {
     g_sq.failed = 1;
-    ml_sqlite_set_err("failed to load winsqlite3.dll or sqlite3.dll");
-    return 0;
+    snprintf(g_sq_load_err, sizeof(g_sq_load_err),
+             "failed to load winsqlite3.dll or sqlite3.dll");
+    return;
   }
 #elif defined(__APPLE__)
   g_sq.mod = dlopen("libsqlite3.dylib", RTLD_NOW);
   if (!g_sq.mod) {
     g_sq.failed = 1;
-    ml_sqlite_set_err("failed to load libsqlite3.dylib");
-    return 0;
+    snprintf(g_sq_load_err, sizeof(g_sq_load_err),
+             "failed to load libsqlite3.dylib");
+    return;
   }
 #else
   g_sq.mod = dlopen("libsqlite3.so.0", RTLD_NOW);
   if (!g_sq.mod) g_sq.mod = dlopen("libsqlite3.so", RTLD_NOW);
   if (!g_sq.mod) {
     g_sq.failed = 1;
-    ml_sqlite_set_err("failed to load libsqlite3.so.0 or libsqlite3.so");
-    return 0;
+    snprintf(g_sq_load_err, sizeof(g_sq_load_err),
+             "failed to load libsqlite3.so.0 or libsqlite3.so");
+    return;
   }
 #endif
 
@@ -172,25 +184,52 @@ static int ml_sqlite_ensure_loaded(void) {
   g_sq.bind_int64 = (pfn_sqlite3_bind_int64)ml_sqlite_sym("sqlite3_bind_int64");
   g_sq.bind_double = (pfn_sqlite3_bind_double)ml_sqlite_sym("sqlite3_bind_double");
   g_sq.bind_text = (pfn_sqlite3_bind_text)ml_sqlite_sym("sqlite3_bind_text");
+  g_sq.bind_blob = (pfn_sqlite3_bind_blob)ml_sqlite_sym("sqlite3_bind_blob");
   g_sq.column_count = (pfn_sqlite3_column_count)ml_sqlite_sym("sqlite3_column_count");
   g_sq.column_name = (pfn_sqlite3_column_name)ml_sqlite_sym("sqlite3_column_name");
   g_sq.column_type = (pfn_sqlite3_column_type)ml_sqlite_sym("sqlite3_column_type");
   g_sq.column_int64 = (pfn_sqlite3_column_int64)ml_sqlite_sym("sqlite3_column_int64");
   g_sq.column_double = (pfn_sqlite3_column_double)ml_sqlite_sym("sqlite3_column_double");
   g_sq.column_text = (pfn_sqlite3_column_text)ml_sqlite_sym("sqlite3_column_text");
+  g_sq.column_blob = (pfn_sqlite3_column_blob)ml_sqlite_sym("sqlite3_column_blob");
   g_sq.column_bytes = (pfn_sqlite3_column_bytes)ml_sqlite_sym("sqlite3_column_bytes");
 
   if (!g_sq.open_v2 || !g_sq.close_v2 || !g_sq.exec || !g_sq.prepare_v2 ||
       !g_sq.finalize || !g_sq.step || !g_sq.bind_null || !g_sq.bind_int64 ||
-      !g_sq.bind_double || !g_sq.bind_text || !g_sq.column_count ||
-      !g_sq.column_name || !g_sq.column_type || !g_sq.column_int64 ||
-      !g_sq.column_double || !g_sq.column_text || !g_sq.column_bytes) {
+      !g_sq.bind_double || !g_sq.bind_text || !g_sq.bind_blob ||
+      !g_sq.column_count || !g_sq.column_name || !g_sq.column_type ||
+      !g_sq.column_int64 || !g_sq.column_double || !g_sq.column_text ||
+      !g_sq.column_blob || !g_sq.column_bytes) {
     g_sq.failed = 1;
-    ml_sqlite_set_err("loaded sqlite library is missing required symbols");
-    return 0;
+    snprintf(g_sq_load_err, sizeof(g_sq_load_err),
+             "loaded sqlite library is missing required symbols");
+    return;
   }
 
   g_sq.loaded = 1;
+}
+
+#ifdef _WIN32
+static BOOL CALLBACK ml_sqlite_init_once_win(PINIT_ONCE once, PVOID param,
+                                             PVOID* ctx) {
+  (void)once;
+  (void)param;
+  (void)ctx;
+  ml_sqlite_do_load();
+  return TRUE;
+}
+#endif
+
+static int ml_sqlite_ensure_loaded(void) {
+#ifdef _WIN32
+  InitOnceExecuteOnce(&g_sq_once, ml_sqlite_init_once_win, NULL, NULL);
+#else
+  pthread_once(&g_sq_once, ml_sqlite_do_load);
+#endif
+  if (!g_sq.loaded) {
+    ml_sqlite_set_err(g_sq_load_err[0] ? g_sq_load_err : "sqlite load failed");
+    return 0;
+  }
   return 1;
 }
 
@@ -405,6 +444,20 @@ int32_t mylang_sqlite_bind_str(void* sp, int32_t idx, const char* val) {
   return 1;
 }
 
+int32_t mylang_sqlite_bind_blob(void* sp, int32_t idx, const void* data,
+                                size_t len) {
+  if (!sp || !ml_sqlite_ensure_loaded()) return 0;
+  MlSqliteStmtBox* box = (MlSqliteStmtBox*)sp;
+  if (!box->stmt) return 0;
+  const void* ptr = (len > 0 && data) ? data : (const void*)"";
+  int rc = g_sq.bind_blob(box->stmt, (int)idx, ptr, (int)len, ML_SQLITE_TRANSIENT);
+  if (rc != ML_SQLITE_OK) {
+    ml_sqlite_set_db_err(box->db, "sqlite3_bind_blob failed");
+    return 0;
+  }
+  return 1;
+}
+
 int32_t mylang_sqlite_column_count(void* sp) {
   if (!sp || !ml_sqlite_ensure_loaded()) return 0;
   MlSqliteStmtBox* box = (MlSqliteStmtBox*)sp;
@@ -450,4 +503,19 @@ const char* mylang_sqlite_column_str(void* sp, int32_t col) {
   int n = g_sq.column_bytes(box->stmt, (int)col);
   if (n < 0) n = 0;
   return ml_sqlite_strdup_n((const char*)txt, (size_t)n);
+}
+
+void* mylang_sqlite_column_blob(void* sp, int32_t col, size_t* out_len) {
+  if (out_len) *out_len = 0;
+  if (!sp || !ml_sqlite_ensure_loaded()) return NULL;
+  MlSqliteStmtBox* box = (MlSqliteStmtBox*)sp;
+  if (!box->stmt) return NULL;
+  const void* src = g_sq.column_blob(box->stmt, (int)col);
+  int n = g_sq.column_bytes(box->stmt, (int)col);
+  if (!src || n <= 0) return NULL;
+  void* dst = mylang_alloc((size_t)n);
+  if (!dst) exit(1);
+  memcpy(dst, src, (size_t)n);
+  if (out_len) *out_len = (size_t)n;
+  return dst;
 }
