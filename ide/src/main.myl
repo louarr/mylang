@@ -113,6 +113,47 @@ def dbg_bar_tooltip(hit: int) -> str
   return ""
 end
 
+struct ToolbarBtn
+  x: int
+  w: int
+  label: str
+end
+
+def compute_toolbar_btns() -> [ToolbarBtn]
+  let out: [ToolbarBtn] = []
+  let x = 8
+  out.push(ToolbarBtn(x, 70, "Folder"))
+  x += 74
+  out.push(ToolbarBtn(x, 62, "Open"))
+  x += 66
+  out.push(ToolbarBtn(x, 54, "New"))
+  x += 58
+  out.push(ToolbarBtn(x, 58, "Save"))
+  x += 72
+  out.push(ToolbarBtn(x, 66, "Check"))
+  x += 70
+  out.push(ToolbarBtn(x, 54, "Run"))
+  x += 58
+  out.push(ToolbarBtn(x, 62, "Build"))
+  x += 66
+  out.push(ToolbarBtn(x, 68, "Debug"))
+  return out
+end
+
+def hit_test_toolbar(btns: [ToolbarBtn], mx: int, my: int) -> int
+  if my < 4 or my >= 30
+    return -1
+  end
+  let i = 0
+  while i < btns.len()
+    if mx >= btns[i].x and mx < btns[i].x + btns[i].w
+      return i
+    end
+    i += 1
+  end
+  return -1
+end
+
 def to_crlf(s: str) -> str
   let norm = str.replace(s, "\r\n", "\n")
   return str.replace(norm, "\n", "\r\n")
@@ -349,6 +390,18 @@ def main() -> int
     cursor: "sizens",
     double_clicks: false,
   ))
+  assert(gui.register_class(
+    "MylangIdeToolbar",
+    bg_color: "none",
+    cursor: "arrow",
+    double_clicks: false,
+  ))
+  assert(gui.register_class(
+    "MylangIdeStatusBar",
+    bg_color: "none",
+    cursor: "arrow",
+    double_clicks: false,
+  ))
 
   let win = gui.window(
     title: "Mylang IDE",
@@ -359,18 +412,13 @@ def main() -> int
   win.set_padding(pad: 6, gap: 4)
   win.set_min_size(820, 520)
 
-  # --- Toolbar ---
-  win.begin_row(gap: 6)
-  let btn_folder = win.button("Open Folder", width: 96, height: 26)
-  let btn_new = win.button("New", width: 52, height: 26)
-  let btn_save = win.button("Save", width: 58, height: 26)
-  let btn_check = win.button("Check (F7)", width: 84, height: 26)
-  let btn_run = win.button("Run (F5)", width: 76, height: 26)
-  let btn_build = win.button("Build (F6)", width: 82, height: 26)
-  let btn_debug = win.button("Debug (F9)", width: 82, height: 26)
-  let find_box = win.input(placeholder: "Find (Ctrl+F)...", width: 180, height: 26, stretch: true)
-  let btn_find = win.button("Next", width: 54, height: 26)
-  win.end_row()
+  # --- Custom Command Bar + Find Box ---
+  let toolbar = win.add_custom("MylangIdeToolbar", x: 0, y: 0, width: 954, height: 34)
+  let find_box = win.input(placeholder: "Find (Ctrl+F)...", x: 958, y: 5, width: 204, height: 24)
+  let find_next_bar = win.add_custom("MylangIdeToolbar", x: 1166, y: 0, width: 54, height: 34)
+  let tb_btns = compute_toolbar_btns()
+  let tb_hover = -1
+  let find_next_hover = 0
 
   # --- Dockable Workspace (Left / Right full-height, Bottom under Editor) ---
   let dock_st = dock.DockState(
@@ -415,7 +463,10 @@ def main() -> int
     width: 920,
     height: 130,
   )
-  let status = win.label("Ready", x: 6, y: 754, width: 1200, height: 20)
+  let statusbar = win.add_custom("MylangIdeStatusBar", x: 0, y: 756, width: 1220, height: 24)
+  let status_msg = "Ready"
+  let status_line = 1
+  let status_col = 1
 
   let dock_lay = dock.compute_layout(dock_st, 6, 38, 1208, 712)
   let dock_drag_panel = -1
@@ -473,11 +524,262 @@ def main() -> int
   let dbg_bar_dragging = false
   let dbg_bar_drag_off = 0
 
+  toolbar.set_font("Segoe UI", 12, bold: false)
+  find_next_bar.set_font("Segoe UI", 12, bold: false)
+  statusbar.set_font("Segoe UI", 11, bold: false)
   tabbar.set_font("Segoe UI", 13, bold: false)
   dock_tab_left.set_font("Segoe UI", 12, bold: true)
   dock_tab_right.set_font("Segoe UI", 12, bold: true)
   dock_tab_bottom.set_font("Segoe UI", 12, bold: true)
   ed.set_font(cfg.font_family, cfg.font_size, bold: cfg.font_bold, ligatures: cfg.ligatures)
+
+  let render_toolbar = fn()
+    let is_light = theme.name == "Light"
+    let bar_bg = "#131822"
+    let bar_border = "#283244"
+    let hov_bg = "#232C3D"
+    let hov_border = "#3B4A66"
+    let text_col = "#D8E1EC"
+    if is_light
+      bar_bg = "#F1F5F9"
+      bar_border = "#CBD5E1"
+      hov_bg = "#E2E8F0"
+      hov_border = "#94A3B8"
+      text_col = "#1E293B"
+    elif theme.name == "Monokai"
+      bar_bg = "#1E1F1C"
+      bar_border = "#3E3D32"
+      hov_bg = "#32332B"
+      hov_border = "#5A584B"
+      text_col = "#F8F8F2"
+    end
+
+    let tw = toolbar.width()
+    if tw <= 0
+      tw = 954
+    end
+    toolbar.begin_frame()
+    toolbar.frame_fill_rect(0, 0, tw, 34, bar_bg)
+    toolbar.frame_draw_line(0, 33, tw, 33, bar_border, 1)
+
+    # Vertical divider between File group (0..3) and Build/Run group (4..7)
+    let div_x = tb_btns[3].x + tb_btns[3].w + 7
+    toolbar.frame_draw_line(div_x, 8, div_x, 26, bar_border, 1)
+
+    let i = 0
+    while i < tb_btns.len()
+      let b = tb_btns[i]
+      let is_hov = tb_hover == i
+      let is_dbg_on = i == 7 and debug_active
+      if is_hov or is_dbg_on
+        let bg = hov_bg
+        let brd = hov_border
+        if is_dbg_on and not is_hov
+          if is_light
+            bg = "#DBEAFE"
+            brd = "#93C5FD"
+          else
+            bg = "#1E3A5F"
+            brd = "#38BDF8"
+          end
+        end
+        toolbar.frame_fill_rect(b.x, 5, b.w, 24, bg)
+        toolbar.frame_draw_rect(b.x, 5, b.w, 24, brd, 1)
+      end
+
+      let ix = b.x + 12
+      let iy = 17
+      if i == 0
+        # Open Folder: amber folder icon
+        let fc = "#FBBF24"
+        if is_light
+          fc = "#D97706"
+        end
+        toolbar.frame_fill_rect(ix - 5, iy - 5, 5, 2, fc)
+        toolbar.frame_draw_rect(ix - 5, iy - 3, 11, 8, fc, 1)
+        toolbar.frame_fill_rect(ix - 4, iy - 2, 9, 6, fc)
+      elif i == 1
+        # Open File: crisp document page with folded corner
+        let oc = "#60A5FA"
+        if is_light
+          oc = "#2563EB"
+        end
+        toolbar.frame_draw_rect(ix - 4, iy - 5, 9, 11, oc, 1)
+        toolbar.frame_fill_rect(ix + 1, iy - 5, 4, 4, bar_bg)
+        toolbar.frame_draw_line(ix + 1, iy - 5, ix + 4, iy - 2, oc, 1)
+        toolbar.frame_draw_line(ix - 2, iy, ix + 2, iy, oc, 1)
+        toolbar.frame_draw_line(ix - 2, iy + 3, ix + 2, iy + 3, oc, 1)
+      elif i == 2
+        # New: crisp '+' icon
+        let nc = "#94A3B8"
+        if is_light
+          nc = "#475569"
+        end
+        toolbar.frame_draw_line(ix - 4, iy, ix + 4, iy, nc, 2)
+        toolbar.frame_draw_line(ix, iy - 4, ix, iy + 4, nc, 2)
+      elif i == 3
+        # Save: disk icon (bright blue when modified, muted otherwise)
+        let sc = "#94A3B8"
+        if modified
+          if is_light
+            sc = "#2563EB"
+          else
+            sc = "#60A5FA"
+          end
+        elif is_light
+          sc = "#475569"
+        end
+        toolbar.frame_draw_rect(ix - 5, iy - 5, 10, 10, sc, 1)
+        toolbar.frame_fill_rect(ix - 3, iy - 5, 6, 3, sc)
+        toolbar.frame_fill_rect(ix - 3, iy + 1, 6, 3, sc)
+      elif i == 4
+        # Check: teal checkmark
+        let cc = "#2DD4BF"
+        if is_light
+          cc = "#0D9488"
+        end
+        toolbar.frame_draw_line(ix - 5, iy, ix - 1, iy + 4, cc, 2)
+        toolbar.frame_draw_line(ix - 1, iy + 4, ix + 5, iy - 4, cc, 2)
+      elif i == 5
+        # Run: vibrant green play triangle
+        let rc = "#4ADE80"
+        if is_light
+          rc = "#16A34A"
+        end
+        let ci = 0
+        while ci < 5
+          let hh = 4 - ci
+          toolbar.frame_fill_rect(ix - 3 + ci, iy - hh, 1, (hh * 2) + 1, rc)
+          ci += 1
+        end
+        toolbar.frame_fill_rect(ix + 2, iy, 1, 1, rc)
+      elif i == 6
+        # Build: sky-blue hammer/cube icon
+        let bc = "#38BDF8"
+        if is_light
+          bc = "#0284C7"
+        end
+        toolbar.frame_draw_rect(ix - 5, iy - 4, 10, 8, bc, 1)
+        toolbar.frame_draw_line(ix - 5, iy, ix + 5, iy, bc, 1)
+        toolbar.frame_draw_line(ix, iy - 4, ix, iy + 4, bc, 1)
+      elif i == 7
+        # Debug: orange play+dot icon
+        let dc = "#FB923C"
+        if is_light
+          dc = "#EA580C"
+        end
+        toolbar.frame_fill_circle(ix - 1, iy, 4, dc)
+        toolbar.frame_draw_line(ix - 6, iy - 3, ix - 4, iy - 1, dc, 1)
+        toolbar.frame_draw_line(ix - 6, iy + 3, ix - 4, iy + 1, dc, 1)
+        toolbar.frame_draw_line(ix + 4, iy - 3, ix + 2, iy - 1, dc, 1)
+        toolbar.frame_draw_line(ix + 4, iy + 3, ix + 2, iy + 1, dc, 1)
+      end
+
+      toolbar.frame_text_at(b.label, b.x + 24, 9, text_col)
+      i += 1
+    end
+    toolbar.end_frame()
+
+    # Right-side Find Next button
+    let nw = find_next_bar.width()
+    if nw <= 0
+      nw = 54
+    end
+    find_next_bar.begin_frame()
+    find_next_bar.frame_fill_rect(0, 0, nw, 34, bar_bg)
+    find_next_bar.frame_draw_line(0, 33, nw, 33, bar_border, 1)
+    let fbx = 2
+    let fbw = nw - 8
+    if fbw < 32
+      fbw = 32
+    end
+    if find_next_hover != 0
+      find_next_bar.frame_fill_rect(fbx, 5, fbw, 24, hov_bg)
+      find_next_bar.frame_draw_rect(fbx, 5, fbw, 24, hov_border, 1)
+    else
+      find_next_bar.frame_draw_rect(fbx, 5, fbw, 24, bar_border, 1)
+    end
+    find_next_bar.frame_text_at("Next", fbx + 10, 9, text_col)
+    find_next_bar.end_frame()
+  end
+
+  let render_statusbar = fn()
+    let sw = statusbar.width()
+    if sw <= 0
+      sw = win.width()
+    end
+    if sw <= 0
+      sw = 1220
+    end
+    let is_light = theme.name == "Light"
+    let sb_bg = "#0E131B"
+    let sb_border = "#283244"
+    let sb_fg = "#CBD5E1"
+    let sb_muted = "#94A3B8"
+    if is_light
+      sb_bg = "#E2E8F0"
+      sb_border = "#CBD5E1"
+      sb_fg = "#1E293B"
+      sb_muted = "#475569"
+    elif theme.name == "Monokai"
+      sb_bg = "#181915"
+      sb_border = "#3E3D32"
+      sb_fg = "#F8F8F2"
+      sb_muted = "#A6A28C"
+    end
+
+    let badge_bg = "#0F766E"
+    let badge_txt = "MYLANG"
+    if debug_paused
+      badge_bg = "#D97706"
+      badge_txt = "PAUSED"
+    elif debug_active
+      badge_bg = "#2563EB"
+      badge_txt = "DEBUG"
+    elif current_problems.len() > 0
+      badge_bg = "#DC2626"
+      badge_txt = f"{current_problems.len()} ERR"
+    end
+
+    statusbar.begin_frame()
+    statusbar.frame_fill_rect(0, 0, sw, 24, sb_bg)
+    statusbar.frame_draw_line(0, 0, sw, 0, sb_border, 1)
+
+    let badge_w = 72
+    statusbar.frame_fill_rect(0, 1, badge_w, 23, badge_bg)
+    statusbar.frame_text_at(badge_txt, 12, 4, "#FFFFFF")
+
+    let left_txt = status_msg
+    if left_txt.len() == 0
+      if current_path.len() > 0
+        left_txt = path.basename(current_path)
+      else
+        left_txt = "(untitled)"
+      end
+      if modified
+        left_txt = left_txt + " *"
+      end
+    end
+    statusbar.frame_text_at(left_txt, badge_w + 12, 4, sb_fg)
+
+    let ind_mode = "Tabs"
+    if cfg.use_spaces
+      ind_mode = "Spaces"
+    end
+    let right_txt = f"Ln {status_line}, Col {status_col}   |   {ind_mode}: {cfg.tab_width}   |   UTF-8   |   {theme.name}"
+    let est_w = (right_txt.len() * 6) + 16
+    let rx = sw - est_w
+    if rx > badge_w + 180
+      statusbar.frame_fill_rect(rx - 8, 1, sw - rx + 8, 23, sb_bg)
+      statusbar.frame_text_at(right_txt, rx, 4, sb_muted)
+    end
+    statusbar.end_frame()
+  end
+
+  let set_status = fn(msg: str)
+    status_msg = msg
+    render_statusbar()
+  end
 
   let render_one_dock_tabbar = fn(bar: gui.CustomControl, zone: int, w: int, h: int)
     let panels = dock.zone_panels(dock_st, zone)
@@ -576,8 +878,18 @@ def main() -> int
     end
     dock_lay = dock.compute_layout(dock_st, work_x, work_y, work_w, work_h)
 
-    win.begin_layout_batch(14)
-    status.set_bounds(6, wh - 24, ww - 12, 20)
+    let find_w = 204
+    let next_w = 54
+    let tb_w = ww - find_w - next_w - 8
+    if tb_w < 460
+      tb_w = 460
+    end
+
+    win.begin_layout_batch(18)
+    toolbar.set_bounds(0, 0, tb_w, 34)
+    find_box.set_bounds(tb_w + 4, 5, find_w, 24)
+    find_next_bar.set_bounds(tb_w + 4 + find_w + 4, 0, next_w, 34)
+    statusbar.set_bounds(0, wh - 24, ww, 24)
     tabbar.set_bounds(dock_lay.editor_tab.x, dock_lay.editor_tab.y, dock_lay.editor_tab.w, dock_lay.editor_tab.h)
     ed.set_bounds(dock_lay.editor_body.x, dock_lay.editor_body.y, dock_lay.editor_body.w, dock_lay.editor_body.h)
 
@@ -1293,23 +1605,13 @@ def main() -> int
       end
     end
 
-    let dt_us = (time.monotonic_ns() - t0) / i64(1000)
-    let fname = "(untitled)"
-    if current_path.len() > 0
-      fname = current_path
-    end
-    let dirty_mark = ""
-    if modified
-      dirty_mark = "*"
-    end
-    let ind_mode = "Tabs"
-    if cfg.use_spaces
-      ind_mode = "Spaces"
-    end
+    status_line = cur_line + 1
+    status_col = cur_col + 1
+    render_toolbar()
     render_tabs()
     render_dock_tabs()
     render_sashes()
-    status.set_text(f"{fname}{dirty_mark} | {theme.name} | {ind_mode}:{cfg.tab_width} | {cfg.font_size}pt | Ln {cur_line + 1}, Col {cur_col + 1} | {dt_us} us")
+    render_statusbar()
   end
 
   let apply_font = fn()
@@ -1465,7 +1767,7 @@ def main() -> int
     let is_myl = current_path.len() == 0 or str.ends_with(str.to_lower(current_path), ".myl")
     if not is_myl
       if not quiet
-        status.set_text("Format Document is only available for .myl files.")
+        set_status("Format Document is only available for .myl files.")
       end
       return
     end
@@ -1492,10 +1794,10 @@ def main() -> int
       refresh_symbols()
       render()
       if not quiet
-        status.set_text("Formatted document.")
+        set_status("Formatted document.")
       end
     elif not quiet
-      status.set_text("Document is already formatted.")
+      set_status("Document is already formatted.")
     end
   end
 
@@ -1685,14 +1987,14 @@ def main() -> int
   rebuild_recent_menus = fn()
     let open_recent_file = fn(fpath: str)
       if not fs.exists(fpath)
-        status.set_text(f"Recent file not found: {fpath}")
+        set_status(f"Recent file not found: {fpath}")
         return
       end
       open_file_path(fpath)
     end
     let open_recent_folder = fn(dir: str)
       if not fs.exists(dir)
-        status.set_text(f"Recent folder not found: {dir}")
+        set_status(f"Recent folder not found: {dir}")
         return
       end
       populate_tree(dir)
@@ -1844,7 +2146,7 @@ def main() -> int
       populate_tree(created_dir)
       open_file_path(created_entry)
       persist_settings()
-      status.set_text(f"Created {created_tmpl} '{created_name}' in {created_dir}")
+      set_status(f"Created {created_tmpl} '{created_name}' in {created_dir}")
     end
   end
 
@@ -2056,7 +2358,7 @@ def main() -> int
     dbg_bar_dragging = false
     refresh_debug_tree(dbg.empty_pause())
     if not keep_output
-      status.set_text("Debugging stopped.")
+      set_status("Debugging stopped.")
     end
     render()
   end
@@ -2100,7 +2402,7 @@ def main() -> int
         sel_anchor = -1
         ensure_cursor_visible()
         refresh_debug_tree(p)
-        status.set_text(f"Paused at {p.func}() — {path.basename(p.file)}:{p.line}  (F9 Continue | F10 Over | F11 Into | Shift+F11 Out)")
+        set_status(f"Paused at {p.func}() — {path.basename(p.file)}:{p.line}  (F9 Continue | F10 Over | F11 Into | Shift+F11 Out)")
         render()
       end
     end
@@ -2115,7 +2417,7 @@ def main() -> int
       end
       debug_out_acc = debug_out_acc + f"[debug process exited with code {code}]\n"
       out_box.set_text(to_crlf(debug_out_acc))
-      status.set_text(f"Debug finished (exit {code}).")
+      set_status(f"Debug finished (exit {code}).")
       stop_debugging(true)
     end
   end
@@ -2126,7 +2428,7 @@ def main() -> int
       debug_paused = false
       debug_line = -1
       let _w = debug_child.write_stdin("c\n")
-      status.set_text("Debugging (running)...")
+      set_status("Debugging (running)...")
       render()
       return
     end
@@ -2162,10 +2464,10 @@ def main() -> int
         let bp_cnt = send_all_breakpoints()
         if bp_cnt > 0
           let _w = debug_child.write_stdin("c\n")
-          status.set_text(f"Debugging ({bp_cnt} breakpoint(s) active)...")
+          set_status(f"Debugging ({bp_cnt} breakpoint(s) active)...")
         else
           let _w = debug_child.write_stdin("s\n")
-          status.set_text("Debugging (pausing at entry)...")
+          set_status("Debugging (pausing at entry)...")
         end
         debug_timer_id = win.set_interval(30, fn()
           poll_debugger()
@@ -2184,7 +2486,7 @@ def main() -> int
     debug_paused = false
     debug_line = -1
     let _w = debug_child.write_stdin(cmd_ch + "\n")
-    status.set_text(label)
+    set_status(label)
     render()
   end
 
@@ -2197,7 +2499,7 @@ def main() -> int
     debug_paused = false
     debug_line = -1
     let _w = debug_child.write_stdin("c\n")
-    status.set_text(f"Running to {path.basename(current_path)}:{target_line + 1}...")
+    set_status(f"Running to {path.basename(current_path)}:{target_line + 1}...")
     render()
   end
 
@@ -2222,7 +2524,7 @@ def main() -> int
       ed.focus()
       render()
     else
-      status.set_text(f"Not found: \"{needle}\"")
+      set_status(f"Not found: \"{needle}\"")
     end
   end
 
@@ -2651,6 +2953,11 @@ def main() -> int
   end)
 
   win.on_msg(ed, gui.WM_MOUSEMOVE, fn(wp: i64, lp: i64)
+    if tb_hover != -1 or find_next_hover != 0
+      tb_hover = -1
+      find_next_hover = 0
+      render_toolbar()
+    end
     let mx = gui.lparam_x(lp)
     let my = gui.lparam_y(lp)
     let m = get_metrics()
@@ -3516,14 +3823,57 @@ def main() -> int
     end
   end)
 
-  win.on_click(btn_folder, fn() do_open_folder() end)
-  win.on_click(btn_new, fn() do_new_file() end)
-  win.on_click(btn_save, fn() do_save() end)
-  win.on_click(btn_check, fn() do_check() end)
-  win.on_click(btn_run, fn() do_run() end)
-  win.on_click(btn_build, fn() do_build() end)
-  win.on_click(btn_debug, fn() do_debug_start_or_continue() end)
-  win.on_click(btn_find, fn() do_find_next() end)
+  win.on_msg(toolbar, gui.WM_MOUSEMOVE, fn(wp: i64, lp: i64)
+    let mx = gui.lparam_x(lp)
+    let my = gui.lparam_y(lp)
+    let h = hit_test_toolbar(tb_btns, mx, my)
+    if h != tb_hover or find_next_hover != 0
+      tb_hover = h
+      find_next_hover = 0
+      render_toolbar()
+    end
+  end)
+
+  win.on_msg(toolbar, gui.WM_LBUTTONDOWN, fn(wp: i64, lp: i64)
+    let mx = gui.lparam_x(lp)
+    let my = gui.lparam_y(lp)
+    let h = hit_test_toolbar(tb_btns, mx, my)
+    if h == 0
+      do_open_folder()
+    elif h == 1
+      do_open_file()
+    elif h == 2
+      do_new_file()
+    elif h == 3
+      do_save()
+    elif h == 4
+      do_check()
+    elif h == 5
+      do_run()
+    elif h == 6
+      do_build()
+    elif h == 7
+      do_debug_start_or_continue()
+    end
+  end)
+
+  win.on_msg(find_next_bar, gui.WM_MOUSEMOVE, fn(wp: i64, lp: i64)
+    let my = gui.lparam_y(lp)
+    let hov = 0
+    if my >= 5 and my < 29
+      hov = 1
+    end
+    if hov != find_next_hover or tb_hover != -1
+      find_next_hover = hov
+      tb_hover = -1
+      render_toolbar()
+    end
+  end)
+
+  win.on_msg(find_next_bar, gui.WM_LBUTTONDOWN, fn(wp: i64, lp: i64)
+    do_find_next()
+  end)
+
   win.on_submit(find_box, fn() do_find_next() end)
 
   win.on_close(fn() -> bool
@@ -3570,5 +3920,7 @@ def main() -> int
   gui.unregister_class("MylangDockTabBar")
   gui.unregister_class("MylangDockSashV")
   gui.unregister_class("MylangDockSashH")
+  gui.unregister_class("MylangIdeToolbar")
+  gui.unregister_class("MylangIdeStatusBar")
   return 0
 end
