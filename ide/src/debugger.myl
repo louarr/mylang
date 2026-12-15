@@ -1,7 +1,7 @@
 # Pure-mylang interactive debugger protocol parser & helpers for `mylangc build --debug`.
 
-import lib.path as path
-import lib.str as str
+import path
+import str
 
 struct DebugVar
   name: str

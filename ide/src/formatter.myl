@@ -2,7 +2,7 @@
 # Deterministic block/expression indentation, trailing whitespace trimming,
 # blank-line collapsing, and full preservation of strings and '#' comments.
 
-import lib.str as str
+import str
 
 const KIND_BLOCK: int = 1
 const KIND_MATCH: int = 2

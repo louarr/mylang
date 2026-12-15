@@ -1,8 +1,8 @@
 # Multi-tab document buffer model and tab-bar layout/hit-testing for Mylang IDE.
 
-import lib.mylang_syntax as syn
-import lib.os as os
-import lib.path as path
+import mylang_syntax as syn
+import os
+import path
 
 struct TabDoc
   path: str

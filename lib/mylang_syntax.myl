@@ -1,7 +1,7 @@
 # GapBuffer + O(log N) line-offset index + incremental mylang syntax tokenizer.
 # Designed for pure-mylang custom-control code editors (viewport-only rendering).
 
-import lib.str as str
+import str
 
 const TOK_PLAIN = 0
 const TOK_KEYWORD = 1

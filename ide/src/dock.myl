@@ -2,7 +2,7 @@
 # Supports 3 dock zones (Left, Right, Bottom) with Left/Right full-height,
 # tabbed panel groups per zone, draggable sashes, and floating docking guides.
 
-import lib.str as str
+import str
 
 const ZONE_NONE = -1
 const ZONE_LEFT = 0

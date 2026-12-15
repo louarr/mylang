@@ -17,6 +17,7 @@
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #ifdef _WIN32
@@ -552,12 +553,21 @@ static void publish_diagnostics(const std::string& uri, JsonVal diags_arr) {
   send_notification("textDocument/publishDiagnostics", std::move(params));
 }
 
+struct SavedDiag {
+  int line0 = 0;
+  int start_col = 0;
+  int end_col = 1;
+  int severity = 1;
+  std::string message;
+};
+
 struct LspDoc {
   std::string uri;
   fs::path path;
   std::string text;
   std::unique_ptr<Program> ast;
   std::unique_ptr<TypedProgram> typed;
+  std::vector<SavedDiag> last_diags;
 };
 
 static std::string format_type_ann(const TypeAnn* t) {
@@ -2009,14 +2019,338 @@ static JsonVal build_rename(const std::unordered_map<std::string, LspDoc>& open_
   return edit;
 }
 
+static void collect_expr_reads(const Expr* e, std::unordered_set<std::string>& reads);
+static void collect_stmt_reads(const std::vector<StmtPtr>& stmts,
+                               std::unordered_set<std::string>& reads);
+
+static void collect_expr_reads(const Expr* e, std::unordered_set<std::string>& reads) {
+  if (!e) return;
+  if (auto* nm = dynamic_cast<const Name*>(e)) {
+    reads.insert(nm->id);
+  } else if (auto* uo = dynamic_cast<const UnaryOp*>(e)) {
+    collect_expr_reads(uo->operand.get(), reads);
+  } else if (auto* bo = dynamic_cast<const BinOp*>(e)) {
+    collect_expr_reads(bo->left.get(), reads);
+    collect_expr_reads(bo->right.get(), reads);
+  } else if (auto* ca = dynamic_cast<const Call*>(e)) {
+    collect_expr_reads(ca->func.get(), reads);
+    for (const auto& a : ca->args) collect_expr_reads(a.get(), reads);
+  } else if (auto* ix = dynamic_cast<const Index*>(e)) {
+    collect_expr_reads(ix->base.get(), reads);
+    collect_expr_reads(ix->index.get(), reads);
+  } else if (auto* sl = dynamic_cast<const Slice*>(e)) {
+    collect_expr_reads(sl->base.get(), reads);
+    collect_expr_reads(sl->start.get(), reads);
+    collect_expr_reads(sl->end_excl.get(), reads);
+  } else if (auto* fg = dynamic_cast<const FieldGet*>(e)) {
+    collect_expr_reads(fg->base.get(), reads);
+  } else if (auto* tr = dynamic_cast<const TryExpr*>(e)) {
+    collect_expr_reads(tr->operand.get(), reads);
+  } else if (auto* gi = dynamic_cast<const GenericInst*>(e)) {
+    collect_expr_reads(gi->base.get(), reads);
+  } else if (auto* al = dynamic_cast<const ArrayLit*>(e)) {
+    for (const auto& el : al->elems) collect_expr_reads(el.get(), reads);
+  } else if (auto* dl = dynamic_cast<const DictLit*>(e)) {
+    for (const auto& kv : dl->entries) {
+      collect_expr_reads(kv.first.get(), reads);
+      collect_expr_reads(kv.second.get(), reads);
+    }
+  } else if (auto* lm = dynamic_cast<const Lambda*>(e)) {
+    collect_stmt_reads(lm->body, reads);
+  } else if (auto* rg = dynamic_cast<const Range*>(e)) {
+    collect_expr_reads(rg->start.get(), reads);
+    collect_expr_reads(rg->end_excl.get(), reads);
+  }
+}
+
+static void collect_stmt_reads(const std::vector<StmtPtr>& stmts,
+                               std::unordered_set<std::string>& reads) {
+  for (const auto& sp : stmts) {
+    if (!sp) continue;
+    if (auto* es = dynamic_cast<const ExprStmt*>(sp.get())) {
+      collect_expr_reads(es->expr.get(), reads);
+    } else if (auto* lt = dynamic_cast<const Let*>(sp.get())) {
+      collect_expr_reads(lt->value.get(), reads);
+    } else if (auto* as = dynamic_cast<const Assign*>(sp.get())) {
+      collect_expr_reads(as->value.get(), reads);
+    } else if (auto* ia = dynamic_cast<const IndexAssign*>(sp.get())) {
+      collect_expr_reads(ia->base.get(), reads);
+      collect_expr_reads(ia->index.get(), reads);
+      collect_expr_reads(ia->value.get(), reads);
+    } else if (auto* fa = dynamic_cast<const FieldAssign*>(sp.get())) {
+      collect_expr_reads(fa->base.get(), reads);
+      collect_expr_reads(fa->value.get(), reads);
+    } else if (auto* aa = dynamic_cast<const AugAssign*>(sp.get())) {
+      reads.insert(aa->name);
+      collect_expr_reads(aa->value.get(), reads);
+    } else if (auto* rt = dynamic_cast<const Return*>(sp.get())) {
+      collect_expr_reads(rt->value.get(), reads);
+    } else if (auto* df = dynamic_cast<const Defer*>(sp.get())) {
+      std::vector<StmtPtr> dummy;
+      if (df->stmt) {
+        if (auto* es2 = dynamic_cast<const ExprStmt*>(df->stmt.get())) {
+          collect_expr_reads(es2->expr.get(), reads);
+        }
+      }
+      (void)dummy;
+    } else if (auto* iff = dynamic_cast<const If*>(sp.get())) {
+      collect_expr_reads(iff->cond.get(), reads);
+      collect_stmt_reads(iff->then_body, reads);
+      for (const auto& el : iff->elifs) {
+        collect_expr_reads(el.first.get(), reads);
+        collect_stmt_reads(el.second, reads);
+      }
+      collect_stmt_reads(iff->else_body, reads);
+    } else if (auto* wh = dynamic_cast<const While*>(sp.get())) {
+      collect_expr_reads(wh->cond.get(), reads);
+      collect_stmt_reads(wh->body, reads);
+    } else if (auto* fr = dynamic_cast<const For*>(sp.get())) {
+      collect_expr_reads(fr->iterable.get(), reads);
+      collect_stmt_reads(fr->body, reads);
+    } else if (auto* mc = dynamic_cast<const Match*>(sp.get())) {
+      collect_expr_reads(mc->scrutinee.get(), reads);
+      for (const auto& arm : mc->arms) {
+        collect_stmt_reads(arm.body, reads);
+      }
+    }
+  }
+}
+
+static void find_ident_span_on_line(const std::string& text, int line0, const std::string& name,
+                                    int& out_sc, int& out_ec) {
+  int cur = 0;
+  size_t ls = 0;
+  while (cur < line0 && ls < text.size()) {
+    if (text[ls] == '\n') ++cur;
+    ++ls;
+  }
+  size_t le = ls;
+  while (le < text.size() && text[le] != '\n' && text[le] != '\r') ++le;
+  auto is_id = [](unsigned char c) { return std::isalnum(c) != 0 || c == '_'; };
+  size_t i = ls;
+  while (i < le) {
+    if (text[i] == '#') break;
+    if (is_id(static_cast<unsigned char>(text[i]))) {
+      size_t s = i;
+      while (i < le && is_id(static_cast<unsigned char>(text[i]))) ++i;
+      if (i - s == name.size() && text.compare(s, name.size(), name) == 0) {
+        out_sc = static_cast<int>(s - ls);
+        out_ec = static_cast<int>(i - ls);
+        return;
+      }
+      continue;
+    }
+    ++i;
+  }
+  size_t ts = ls;
+  while (ts < le && (text[ts] == ' ' || text[ts] == '\t')) ++ts;
+  out_sc = static_cast<int>(ts - ls);
+  out_ec = static_cast<int>(le - ls);
+  if (out_ec <= out_sc) out_ec = out_sc + 1;
+}
+
+static void lint_stmts_block(const std::vector<StmtPtr>& stmts, const std::string& text,
+                             const std::unordered_set<std::string>& reads,
+                             const std::unordered_set<std::string>& outer_scope,
+                             bool is_nested, std::vector<SavedDiag>& out) {
+  std::unordered_set<std::string> local_scope = outer_scope;
+  bool terminated = false;
+  for (const auto& sp : stmts) {
+    if (!sp) continue;
+    if (terminated) {
+      if (sp->line > 0) {
+        int ln0 = sp->line - 1;
+        int sc = 0, ec = 1;
+        find_ident_span_on_line(text, ln0, "", sc, ec);
+        out.push_back({ln0, sc, ec, 2, "unreachable code"});
+      }
+      break;
+    }
+    if (auto* lt = dynamic_cast<const Let*>(sp.get())) {
+      if (!lt->name.empty() && lt->name[0] != '_' && lt->line > 0) {
+        int ln0 = lt->line - 1;
+        int sc = 0, ec = 1;
+        find_ident_span_on_line(text, ln0, lt->name, sc, ec);
+        if (reads.find(lt->name) == reads.end()) {
+          out.push_back({ln0, sc, ec, 2, "unused variable '" + lt->name + "'"});
+        } else if (is_nested && outer_scope.find(lt->name) != outer_scope.end()) {
+          out.push_back({ln0, sc, ec, 2,
+                         "variable '" + lt->name + "' shadows an outer binding"});
+        }
+      }
+      local_scope.insert(lt->name);
+      if (auto* lm = dynamic_cast<const Lambda*>(lt->value.get())) {
+        std::unordered_set<std::string> lreads;
+        collect_stmt_reads(lm->body, lreads);
+        std::unordered_set<std::string> lscope = local_scope;
+        for (const auto& pm : lm->params) lscope.insert(pm.name);
+        lint_stmts_block(lm->body, text, lreads, lscope, false, out);
+      }
+    } else if (auto* iff = dynamic_cast<const If*>(sp.get())) {
+      lint_stmts_block(iff->then_body, text, reads, local_scope, true, out);
+      for (const auto& el : iff->elifs) {
+        lint_stmts_block(el.second, text, reads, local_scope, true, out);
+      }
+      lint_stmts_block(iff->else_body, text, reads, local_scope, true, out);
+    } else if (auto* wh = dynamic_cast<const While*>(sp.get())) {
+      lint_stmts_block(wh->body, text, reads, local_scope, true, out);
+    } else if (auto* fr = dynamic_cast<const For*>(sp.get())) {
+      std::unordered_set<std::string> fscope = local_scope;
+      fscope.insert(fr->var);
+      lint_stmts_block(fr->body, text, reads, fscope, true, out);
+    } else if (auto* mc = dynamic_cast<const Match*>(sp.get())) {
+      for (const auto& arm : mc->arms) {
+        std::unordered_set<std::string> ascope = local_scope;
+        for (const auto& b : arm.pat.bindings) ascope.insert(b);
+        lint_stmts_block(arm.body, text, reads, ascope, true, out);
+      }
+    } else if (dynamic_cast<const Return*>(sp.get()) ||
+               dynamic_cast<const Break*>(sp.get()) ||
+               dynamic_cast<const Continue*>(sp.get())) {
+      terminated = true;
+    }
+  }
+}
+
+static void collect_doc_warnings(const LspDoc& doc, std::vector<SavedDiag>& out) {
+  if (!doc.ast) return;
+  std::string doc_key = norm_path_key(doc.path);
+  for (const auto& f : doc.ast->funcs) {
+    if (f.is_extern) continue;
+    bool same = f.source_file.empty() || norm_path_key(f.source_file) == doc_key;
+    if (!same) continue;
+    std::unordered_set<std::string> reads;
+    collect_stmt_reads(f.body, reads);
+    std::unordered_set<std::string> scope;
+    for (const auto& pm : f.params) scope.insert(pm.name);
+    lint_stmts_block(f.body, doc.text, reads, scope, false, out);
+  }
+}
+
+static bool is_known_stdlib_mod(const std::string& m) {
+  static const char* kMods[] = {
+      "str", "fs", "path", "os", "json", "toml", "gui", "math", "process", "time",
+      "http", "net", "regex", "crypto", "env", "bytes", "collections", "csv",
+      "fmt", "hash", "io", "log", "random", "sort", "sync", "sys", "test", "url", "uuid"};
+  for (const char* km : kMods) {
+    if (m == km) return true;
+  }
+  return false;
+}
+
+static int find_import_insert_line0(const std::string& text) {
+  int line0 = 0;
+  int insert_at = 0;
+  size_t pos = 0;
+  while (pos <= text.size()) {
+    size_t le = pos;
+    while (le < text.size() && text[le] != '\n') ++le;
+    size_t ts = pos;
+    while (ts < le && (text[ts] == ' ' || text[ts] == '\t')) ++ts;
+    std::string tr = text.substr(ts, le - ts);
+    if (tr.rfind("import ", 0) == 0 || tr.rfind("from ", 0) == 0) {
+      insert_at = line0 + 1;
+    } else if (!tr.empty() && tr[0] != '#' && tr[0] != '\r') {
+      break;
+    }
+    if (le >= text.size()) break;
+    pos = le + 1;
+    ++line0;
+  }
+  return insert_at;
+}
+
+static JsonVal make_quickfix_action(const std::string& title, const std::string& uri,
+                                    int sl, int sc, int el, int ec,
+                                    const std::string& new_text) {
+  JsonVal te = JsonVal::make_obj();
+  JsonVal st = JsonVal::make_obj();
+  st.obj["line"] = JsonVal::make_int(sl);
+  st.obj["character"] = JsonVal::make_int(sc);
+  JsonVal en = JsonVal::make_obj();
+  en.obj["line"] = JsonVal::make_int(el);
+  en.obj["character"] = JsonVal::make_int(ec);
+  JsonVal rng = JsonVal::make_obj();
+  rng.obj["start"] = std::move(st);
+  rng.obj["end"] = std::move(en);
+  te.obj["range"] = std::move(rng);
+  te.obj["newText"] = JsonVal::make_str(new_text);
+
+  JsonVal edits = JsonVal::make_arr();
+  edits.arr.push_back(std::move(te));
+  JsonVal changes = JsonVal::make_obj();
+  changes.obj[uri] = std::move(edits);
+  JsonVal wedit = JsonVal::make_obj();
+  wedit.obj["changes"] = std::move(changes);
+
+  JsonVal act = JsonVal::make_obj();
+  act.obj["title"] = JsonVal::make_str(title);
+  act.obj["kind"] = JsonVal::make_str("quickfix");
+  act.obj["edit"] = std::move(wedit);
+  return act;
+}
+
+static JsonVal build_code_actions(const LspDoc& doc, int line0) {
+  JsonVal arr = JsonVal::make_arr();
+  int total_lines = 1;
+  for (char c : doc.text) {
+    if (c == '\n') ++total_lines;
+  }
+  for (const auto& d : doc.last_diags) {
+    if (d.line0 != line0) continue;
+    const std::string& msg = d.message;
+    // 1. Unused variable -> prefix with '_'
+    const std::string u_pre = "unused variable '";
+    if (msg.rfind(u_pre, 0) == 0 && msg.size() > u_pre.size() + 1) {
+      std::string vname = msg.substr(u_pre.size(), msg.size() - u_pre.size() - 1);
+      arr.arr.push_back(make_quickfix_action("Prefix '" + vname + "' with '_'", doc.uri,
+                                             d.line0, d.start_col, d.line0, d.end_col,
+                                             "_" + vname));
+    }
+    // 2. Unreachable code -> remove line
+    if (msg == "unreachable code") {
+      int el = (d.line0 + 1 < total_lines) ? (d.line0 + 1) : d.line0;
+      int ec = (d.line0 + 1 < total_lines) ? 0 : d.end_col;
+      arr.arr.push_back(make_quickfix_action("Remove unreachable line", doc.uri,
+                                             d.line0, 0, el, ec, ""));
+    }
+    // 3. Missing stdlib module import
+    auto extract_quoted = [&](const std::string& pfx) -> std::string {
+      auto p = msg.find(pfx);
+      if (p == std::string::npos) return "";
+      size_t s = p + pfx.size();
+      auto e = msg.find('\'', s);
+      if (e == std::string::npos) return "";
+      return msg.substr(s, e - s);
+    };
+    std::string undef = extract_quoted("undefined variable '");
+    if (undef.empty()) undef = extract_quoted("unknown module '");
+    if (undef.empty()) undef = extract_quoted("undefined variable '");
+    if (undef.empty()) undef = extract_quoted("undefined identifier '");
+    if (!undef.empty() && is_known_stdlib_mod(undef)) {
+      int ins_ln = find_import_insert_line0(doc.text);
+      std::string imp = "import " + undef + "\n";
+      arr.arr.push_back(make_quickfix_action("Add 'import " + undef + "'",
+                                             doc.uri, ins_ln, 0, ins_ln, 0, imp));
+    }
+  }
+  return arr;
+}
+
 static void analyze_and_publish(LspDoc& doc) {
   JsonVal diags = JsonVal::make_arr();
+  doc.last_diags.clear();
   try {
     auto prog = std::make_unique<Program>(load_program(doc.path));
     doc.ast = std::move(prog);
     doc.typed.reset();
     monomorphize(*doc.ast);
     doc.typed = std::make_unique<TypedProgram>(typecheck(*doc.ast, false));
+    // No fatal errors: run non-fatal AST warnings (unused locals, unreachable code, shadowing)
+    collect_doc_warnings(doc, doc.last_diags);
+    for (const auto& w : doc.last_diags) {
+      diags.arr.push_back(make_diag(w.line0, w.start_col, w.end_col, w.severity, w.message));
+    }
   } catch (const diag::Error& e) {
     // If full load failed, try single-file parse so documentSymbol/outline still works.
     if (!doc.ast) {
@@ -2053,6 +2387,7 @@ static void analyze_and_publish(LspDoc& doc) {
         end_col = compute_end_col(doc.text, line0, col0);
       }
       diags.arr.push_back(make_diag(line0, col0, end_col, 1, msg));
+      doc.last_diags.push_back({line0, col0, end_col, 1, msg});
     } else {
       std::string fname = e.file().filename().string();
       std::string prefix = "[" + fname;
@@ -2103,6 +2438,7 @@ int run_lsp_server() {
       caps.obj["documentSymbolProvider"] = JsonVal::make_bool(true);
       caps.obj["referencesProvider"] = JsonVal::make_bool(true);
       caps.obj["renameProvider"] = JsonVal::make_bool(true);
+      caps.obj["codeActionProvider"] = JsonVal::make_bool(true);
       JsonVal comp_opts = JsonVal::make_obj();
       JsonVal comp_trigs = JsonVal::make_arr();
       comp_trigs.arr.push_back(JsonVal::make_str("."));
@@ -2116,7 +2452,7 @@ int run_lsp_server() {
       caps.obj["signatureHelpProvider"] = std::move(sig_opts);
       JsonVal info = JsonVal::make_obj();
       info.obj["name"] = JsonVal::make_str("mylang-lsp");
-      info.obj["version"] = JsonVal::make_str("0.4.0");
+      info.obj["version"] = JsonVal::make_str("0.5.0");
       JsonVal res = JsonVal::make_obj();
       res.obj["capabilities"] = std::move(caps);
       res.obj["serverInfo"] = std::move(info);
@@ -2315,6 +2651,23 @@ int run_lsp_server() {
             int ln0 = (lv && lv->kind == JsonVal::Kind::Int) ? static_cast<int>(lv->ival) : 0;
             int col0 = (cv && cv->kind == JsonVal::Kind::Int) ? static_cast<int>(cv->ival) : 0;
             res = build_rename(open_docs, it->second, ln0, col0, nn_v->sval);
+          }
+        }
+        send_response(*id_v, std::move(res));
+      }
+    } else if (method == "textDocument/codeAction") {
+      const JsonVal* td = params_v ? params_v->get("textDocument") : nullptr;
+      const JsonVal* uri_v = td ? td->get("uri") : nullptr;
+      const JsonVal* rng_v = params_v ? params_v->get("range") : nullptr;
+      const JsonVal* st_v = rng_v ? rng_v->get("start") : nullptr;
+      if (id_v) {
+        JsonVal res = JsonVal::make_arr();
+        if (uri_v && uri_v->kind == JsonVal::Kind::String && st_v) {
+          auto it = open_docs.find(uri_v->sval);
+          if (it != open_docs.end()) {
+            const JsonVal* lv = st_v->get("line");
+            int ln0 = (lv && lv->kind == JsonVal::Kind::Int) ? static_cast<int>(lv->ival) : 0;
+            res = build_code_actions(it->second, ln0);
           }
         }
         send_response(*id_v, std::move(res));

@@ -1,7 +1,7 @@
 # Portable 2D charting (line, area, scatter, bar, histogram, reference lines) for gui.Canvas and headless SVG.
 # Import qualified: import lib.plot -> let ch = plot.chart(title: "...")
 
-import lib.gui
+import gui
 
 extern def raw_floor as "floor"(x: float) -> float
 extern def raw_ceil as "ceil"(x: float) -> float

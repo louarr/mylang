@@ -1,9 +1,9 @@
 # Workspace folder enumeration and file filtering for Mylang IDE.
 
-import lib.os as os
-import lib.path as path
-import lib.process as process
-import lib.str as str
+import os
+import path
+import process
+import str
 
 struct FileEntry
   name: str

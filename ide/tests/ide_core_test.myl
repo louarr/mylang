@@ -12,9 +12,9 @@ import "../src/tabs.myl" as tabs
 import "../src/templates.myl" as tmpl
 import "../src/version.myl" as ver
 import "../src/workspace.myl" as ws
-import lib.fs as fs
-import lib.os as os
-import lib.path as path
+import fs
+import os
+import path
 
 def main() -> int
   # 1. Config defaults, version & theme resolution
@@ -430,6 +430,112 @@ def main() -> int
     assert(ref_cnt == 2)
     assert(ren_cnt == 2)
     assert(ren_new == "compute")
+
+    # Phase 5: non-fatal warnings (unused var, unreachable code) & Quick Fix codeAction
+    let src_warn = "def warn_demo(x: int) -> int\n  let unused_v = 42\n  return x + 1\n  let dead = 99\nend\n"
+    lsp.did_change(lc, test_file, src_warn)
+    let got_unused_w = false
+    let got_unreach_w = false
+    tries = 0
+    while tries < 40 and (not got_unused_w or not got_unreach_w)
+      let pr = lsp.poll_all(lc)
+      for b in pr.diag_batches
+        for d in b.diags
+          if d.severity == 2 and str.contains(d.message, "unused variable 'unused_v'")
+            got_unused_w = true
+          elif d.severity == 2 and str.contains(d.message, "unreachable code")
+            got_unreach_w = true
+          end
+        end
+      end
+      if not got_unused_w or not got_unreach_w
+        os.sleep_ms(25)
+      end
+      tries += 1
+    end
+    assert(got_unused_w)
+    assert(got_unreach_w)
+
+    let ca_rid = lsp.request_code_action(lc, test_file, 1, 6)
+    let got_qf = false
+    tries = 0
+    while tries < 40 and not got_qf
+      let pr = lsp.poll_all(lc)
+      for car in pr.code_actions
+        if car.req_id == ca_rid
+          for a in car.actions
+            if str.contains(a.title, "Prefix 'unused_v' with '_'")
+              got_qf = true
+            end
+          end
+        end
+      end
+      if not got_qf
+        os.sleep_ms(25)
+      end
+      tries += 1
+    end
+    assert(got_qf)
+
+    # Phase 5b: bare stdlib import resolution & Quick Fix emits `import <mod>`
+    let src_missing_imp = "def use_str() -> str\n  return str.trim(\" hi \")\nend\n"
+    lsp.did_change(lc, test_file, src_missing_imp)
+    let got_undef_str = false
+    tries = 0
+    while tries < 40 and not got_undef_str
+      let pr = lsp.poll_all(lc)
+      for b in pr.diag_batches
+        for d in b.diags
+          if d.severity == 1 and str.contains(d.message, "str")
+            got_undef_str = true
+          end
+        end
+      end
+      if not got_undef_str
+        os.sleep_ms(25)
+      end
+      tries += 1
+    end
+    assert(got_undef_str)
+
+    let imp_ca_rid = lsp.request_code_action(lc, test_file, 1, 9)
+    let got_imp_qf = false
+    tries = 0
+    while tries < 40 and not got_imp_qf
+      let pr = lsp.poll_all(lc)
+      for car in pr.code_actions
+        if car.req_id == imp_ca_rid
+          for a in car.actions
+            if a.title == "Add 'import str'" and a.files.len() > 0 and a.files[0].edits.len() > 0 and a.files[0].edits[0].new_text == "import str\n"
+              got_imp_qf = true
+            end
+          end
+        end
+      end
+      if not got_imp_qf
+        os.sleep_ms(25)
+      end
+      tries += 1
+    end
+    assert(got_imp_qf)
+
+    let src_bare_imp = "import str\ndef use_str() -> str\n  return str.trim(\" hi \")\nend\n"
+    lsp.did_change(lc, test_file, src_bare_imp)
+    let got_clean_bare = false
+    tries = 0
+    while tries < 40 and not got_clean_bare
+      let pr = lsp.poll_all(lc)
+      for b in pr.diag_batches
+        if b.diags.len() == 0
+          got_clean_bare = true
+        end
+      end
+      if not got_clean_bare
+        os.sleep_ms(25)
+      end
+      tries += 1
+    end
+    assert(got_clean_bare)
 
     lsp.stop(lc)
     assert(not lc.running)

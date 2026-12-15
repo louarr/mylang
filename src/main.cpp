@@ -12,11 +12,11 @@ namespace fs = std::filesystem;
 static void usage() {
   std::cerr
       << "mylangc — mylang compiler (C++)\n"
-      << "  mylangc build <input.myl> -o <out.exe> [--emit-ir <out.ll>] [--gui] [--debug]\n"
-      << "  mylangc ir <input.myl> [-o <out.ll>]\n"
-      << "  mylangc run <input.myl> [-- args...]\n"
-      << "  mylangc check <input.myl>\n"
-      << "  mylangc lsp\n";
+      << "  mylangc build <input.myl> -o <out.exe> [-I <dir>] [--emit-ir <out.ll>] [--gui] [--debug]\n"
+      << "  mylangc ir <input.myl> [-o <out.ll>] [-I <dir>]\n"
+      << "  mylangc run [-I <dir>] <input.myl> [-- args...]\n"
+      << "  mylangc check [-I <dir>] <input.myl>\n"
+      << "  mylangc lsp [-I <dir>]\n";
 }
 
 int main(int argc, char** argv) {
@@ -26,23 +26,33 @@ int main(int argc, char** argv) {
       usage();
       return 1;
     }
-    auto need_input = [&](size_t i) -> fs::path {
-      if (i >= args.size()) {
-        usage();
-        throw std::runtime_error("missing input file");
-      }
-      return args[i];
-    };
 
     if (args[0] == "lsp") {
+      for (size_t i = 1; i < args.size(); ++i) {
+        if ((args[i] == "-I" || args[i] == "--lib-path") && i + 1 < args.size()) {
+          add_lib_search_path(args[++i]);
+        } else {
+          throw std::runtime_error("unexpected argument: " + args[i]);
+        }
+      }
       return run_lsp_server();
     }
     if (args[0] == "check") {
-      if (args.size() != 2) {
+      fs::path input;
+      for (size_t i = 1; i < args.size(); ++i) {
+        if ((args[i] == "-I" || args[i] == "--lib-path") && i + 1 < args.size()) {
+          add_lib_search_path(args[++i]);
+        } else if (input.empty()) {
+          input = args[i];
+        } else {
+          throw std::runtime_error("unexpected argument: " + args[i]);
+        }
+      }
+      if (input.empty()) {
         usage();
         return 1;
       }
-      check_program(need_input(1));
+      check_program(input);
       std::cout << "ok\n";
       return 0;
     }
@@ -56,6 +66,8 @@ int main(int argc, char** argv) {
       for (size_t i = 1; i < args.size(); ++i) {
         if (args[i] == "-o" && i + 1 < args.size())
           output = args[++i];
+        else if ((args[i] == "-I" || args[i] == "--lib-path") && i + 1 < args.size())
+          add_lib_search_path(args[++i]);
         else if (args[i] == "--emit-ir" && i + 1 < args.size()) {
           emit_ir = args[++i];
           have_emit = true;
@@ -85,6 +97,8 @@ int main(int argc, char** argv) {
       for (size_t i = 1; i < args.size(); ++i) {
         if (args[i] == "-o" && i + 1 < args.size())
           output = args[++i];
+        else if ((args[i] == "-I" || args[i] == "--lib-path") && i + 1 < args.size())
+          add_lib_search_path(args[++i]);
         else if (input.empty())
           input = args[i];
         else
@@ -106,16 +120,24 @@ int main(int argc, char** argv) {
       return 0;
     }
     if (args[0] == "run") {
-      if (args.size() < 2) {
+      fs::path input;
+      std::vector<std::string> prog_args;
+      size_t i = 1;
+      for (; i < args.size(); ++i) {
+        if ((args[i] == "-I" || args[i] == "--lib-path") && i + 1 < args.size()) {
+          add_lib_search_path(args[++i]);
+        } else {
+          input = args[i++];
+          break;
+        }
+      }
+      if (input.empty()) {
         usage();
         return 1;
       }
-      std::vector<std::string> prog_args;
-      if (args.size() > 2) {
-        size_t start = (args[2] == "--") ? 3 : 2;
-        for (size_t i = start; i < args.size(); ++i) prog_args.push_back(args[i]);
-      }
-      return run_program_file(need_input(1), prog_args);
+      if (i < args.size() && args[i] == "--") ++i;
+      for (; i < args.size(); ++i) prog_args.push_back(args[i]);
+      return run_program_file(input, prog_args);
     }
     usage();
     return 1;

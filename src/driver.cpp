@@ -46,6 +46,51 @@ static fs::path runtime_c_file() {
 }
 
 static std::unordered_map<std::string, std::string> g_source_overlays;
+static std::vector<fs::path> g_extra_lib_paths;
+
+void add_lib_search_path(const fs::path& dir) {
+  if (!dir.empty()) g_extra_lib_paths.push_back(dir);
+}
+
+void clear_lib_search_paths() {
+  g_extra_lib_paths.clear();
+}
+
+static void append_env_paths(std::vector<fs::path>& roots, const char* var_name) {
+  const char* val = std::getenv(var_name);
+  if (!val || !val[0]) return;
+#ifdef _WIN32
+  const char sep = ';';
+#else
+  const char sep = ':';
+#endif
+  std::string s(val);
+  size_t start = 0;
+  while (start <= s.size()) {
+    size_t pos = s.find(sep, start);
+    std::string part =
+        (pos == std::string::npos) ? s.substr(start) : s.substr(start, pos - start);
+    if (!part.empty()) roots.emplace_back(part);
+    if (pos == std::string::npos) break;
+    start = pos + 1;
+  }
+}
+
+static fs::path executable_dir();
+
+static std::vector<fs::path> collect_lib_roots() {
+  std::vector<fs::path> roots;
+  for (const auto& p : g_extra_lib_paths) roots.push_back(p);
+  append_env_paths(roots, "MYLANG_PATH");
+  append_env_paths(roots, "MYLANG_LIB_DIR");
+  if (MYLANG_LIB_DIR[0] != '\0') roots.emplace_back(MYLANG_LIB_DIR);
+  fs::path exe_d = executable_dir();
+  if (!exe_d.empty()) {
+    roots.push_back(exe_d / "lib");
+    roots.push_back(exe_d.parent_path() / "lib");
+  }
+  return roots;
+}
 
 static std::string overlay_key(const fs::path& p) {
   std::error_code ec;
@@ -221,27 +266,27 @@ static fs::path resolve_import(const fs::path& base_dir,
   if (has_source_overlay(p) || fs::exists(p)) return p;
 
   if (!imp.path_literal) {
-    std::string sub;
-    if (imp.spec.rfind("lib.", 0) == 0)
-      sub = spec_to_path(imp.spec.substr(4));
-    else if (imp.spec.rfind("std.", 0) == 0)
-      sub = spec_to_path(imp.spec.substr(4));
-    if (!sub.empty()) {
-      fs::path sub_p(sub);
-      if (sub_p.extension() != ".myl") sub_p = fs::path(sub + ".myl");
-      std::vector<fs::path> roots;
-      if (const char* env_lib = std::getenv("MYLANG_LIB_DIR");
-          env_lib && env_lib[0])
-        roots.emplace_back(env_lib);
-      if (MYLANG_LIB_DIR[0] != '\0') roots.emplace_back(MYLANG_LIB_DIR);
-      fs::path exe_d = executable_dir();
-      if (!exe_d.empty()) {
-        roots.push_back(exe_d / "lib");
-        roots.push_back(exe_d.parent_path() / "lib");
+    std::vector<fs::path> rel_candidates;
+    if (imp.spec.rfind("lib.", 0) == 0 || imp.spec.rfind("std.", 0) == 0) {
+      std::string sub = spec_to_path(imp.spec.substr(4));
+      if (!sub.empty()) {
+        fs::path sub_p(sub);
+        if (sub_p.extension() != ".myl") sub_p = fs::path(sub + ".myl");
+        rel_candidates.push_back(std::move(sub_p));
       }
-      for (const auto& root : roots) {
+    }
+    {
+      fs::path direct_p(spec_to_path(imp.spec));
+      if (direct_p.extension() != ".myl")
+        direct_p = fs::path(direct_p.string() + ".myl");
+      rel_candidates.push_back(std::move(direct_p));
+    }
+
+    auto roots = collect_lib_roots();
+    for (const auto& root : roots) {
+      for (const auto& sub_p : rel_candidates) {
         fs::path cand = fs::weakly_canonical(root / sub_p);
-        if (fs::exists(cand)) return cand;
+        if (has_source_overlay(cand) || fs::exists(cand)) return cand;
       }
     }
   }

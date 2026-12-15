@@ -1,10 +1,10 @@
 # Compiler runner (mylangc check / build / run) and file:line:col diagnostic parser.
 
-import lib.fs as fs
-import lib.os as os
-import lib.path as path
-import lib.process as process
-import lib.str as str
+import fs
+import os
+import path
+import process
+import str
 
 struct Diagnostic
   valid: bool

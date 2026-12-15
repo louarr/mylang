@@ -1,6 +1,6 @@
 # Pure-mylang source symbol extractor for the IDE Symbols (Outline) panel.
 
-import lib.str as str
+import str
 
 struct SymbolItem
   kind: str

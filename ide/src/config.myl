@@ -1,9 +1,9 @@
 # Persistent IDE configuration backed by lib.toml (ide_settings.toml).
 
-import lib.fs as fs
-import lib.str as str
-import lib.toml as toml
-import lib.mylang_syntax as syn
+import fs
+import str
+import toml
+import mylang_syntax as syn
 
 struct IdeConfig
   theme_name: str

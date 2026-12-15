@@ -158,10 +158,9 @@ class Parser {
       return imp;
     }
     imp.spec = first;
-    imp.mode = ImportMode::Flat;
+    imp.mode = ImportMode::Qualified;
     if (match(TokKind::As)) {
       imp.alias = expect(TokKind::Ident, "expected alias after 'as'").value;
-      imp.mode = ImportMode::Qualified;
     }
     return imp;
   }

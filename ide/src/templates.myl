@@ -1,8 +1,8 @@
 # Project template generator for the Mylang IDE "New Mylang Project" wizard (M5).
 
-import lib.fs as fs
-import lib.path as path
-import lib.str as str
+import fs
+import path
+import str
 
 const TMPL_CONSOLE: int = 0
 const TMPL_GUI: int = 1
@@ -101,7 +101,7 @@ end
 
 def gui_main_src(name: str) -> str
   return f"""# {name} — Native Win32 GUI Application
-import lib.gui as gui
+import gui
 
 def main() -> int
   let win = gui.window(title: "{name}", width: 420, height: 220, resizable: false)

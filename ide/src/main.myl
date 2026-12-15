@@ -4,14 +4,14 @@
 # Build: ./build-cpp/mylangc.exe build --gui ide/src/main.myl -o ide/out/mylang_ide.exe
 # Run:   ./ide/out/mylang_ide.exe
 
-import lib.fs as fs
-import lib.gui as gui
-import lib.mylang_syntax as syn
-import lib.os as os
-import lib.path as path
-import lib.process as process
-import lib.str as str
-import lib.time as time
+import fs
+import gui
+import mylang_syntax as syn
+import os
+import path
+import process
+import str
+import time
 import "config.myl" as cfgmod
 import "debugger.myl" as dbg
 import "dock.myl" as dock
@@ -542,6 +542,7 @@ def main() -> int
   let hover_req_id = 0
   let hover_text = ""
   let hover_is_diag = false
+  let hover_diag_sev = 1
   let comp_open = false
   let comp_items: [lsp.LspCompletionItem] = []
   let comp_sel = 0
@@ -558,6 +559,7 @@ def main() -> int
   let sig_req_id = 0
   let refs_req_id = 0
   let rename_req_id = 0
+  let code_action_req_id = 0
 
   let lsp_doc_path = fn() -> str
     if current_path.len() > 0
@@ -706,6 +708,24 @@ def main() -> int
       lsp.did_change(lsp_client, ldp, gb.to_str())
     end
     rename_req_id = lsp.request_rename(lsp_client, ldp, ln, col, new_word)
+  end
+
+  let trigger_lsp_code_action = fn()
+    if not lsp_client.running
+      return
+    end
+    let ldp = lsp_doc_path()
+    if not lsp.is_mylang_file(ldp)
+      return
+    end
+    if lsp_dirty
+      lsp_dirty = false
+      lsp_dirty_ticks = 0
+      lsp.did_change(lsp_client, ldp, gb.to_str())
+    end
+    let ln = gb.line_at_pos(cur_pos)
+    let col = gb.col_at_pos(cur_pos)
+    code_action_req_id = lsp.request_code_action(lsp_client, ldp, ln, col)
   end
 
   toolbar.set_font("Segoe UI", 12, bold: false)
@@ -1991,7 +2011,11 @@ def main() -> int
       let h_border = "#3B82F6"
       let h_fg = "#F1F5F9"
       if hover_is_diag
-        h_border = "#EF4444"
+        if hover_diag_sev == 2
+          h_border = "#F59E0B"
+        else
+          h_border = "#EF4444"
+        end
       end
       if is_light_ed
         h_shadow = "#CBD5E1"
@@ -3471,6 +3495,7 @@ def main() -> int
   let _mi_def = win.add_menu_item(m_code, "Go to Definition (F12)", fn() trigger_lsp_definition() end)
   let _mi_refs = win.add_menu_item(m_code, "Find References (Shift+F12)", fn() trigger_lsp_references() end)
   let _mi_ren = win.add_menu_item(m_code, "Rename Symbol (F2)", fn() trigger_lsp_rename() end)
+  let _mi_qf = win.add_menu_item(m_code, "Quick Fix (Ctrl+.)", fn() trigger_lsp_code_action() end)
   win.add_menu_separator(m_code)
   let _mi_comp = win.add_menu_item(m_code, "Trigger Autocomplete (Ctrl+Space)", fn() trigger_lsp_completion() end)
   let _mi_code_fmt = win.add_menu_item(m_code, "Format Document (Ctrl+Shift+F)", fn() do_format_document(false) end)
@@ -4324,6 +4349,9 @@ def main() -> int
       elif vk == 191  # Ctrl+/ -> Toggle Line Comment
         do_toggle_comment()
         return
+      elif vk == 190  # Ctrl+. -> Quick Fix (LSP Code Action)
+        trigger_lsp_code_action()
+        return
       elif vk == 71  # Ctrl+G -> Go to Line
         do_goto_line()
         return
@@ -5077,6 +5105,7 @@ def main() -> int
           if ld.line == hover_line and hover_col >= ld.start_col and hover_col <= ld.end_col
             hover_text = ld.message
             hover_is_diag = true
+            hover_diag_sev = ld.severity
             found_diag = true
             render()
             break
@@ -5106,15 +5135,19 @@ def main() -> int
             if disp_file.len() == 0
               disp_file = open_tabs[active_tab].title
             end
-            probs.push(runner.Diagnostic(true, disp_file, ld.line + 1, ld.start_col + 1, ld.message, ld.message))
+            probs.push(runner.Diagnostic(ld.severity == 1, disp_file, ld.line + 1, ld.start_col + 1, ld.message, ld.message))
             di += 1
           end
           current_problems = probs
           refresh_problems()
-          if b.diags.len() > 0
-            diag_line = b.diags[0].line
-          else
-            diag_line = -1
+          diag_line = -1
+          di = 0
+          while di < b.diags.len()
+            if b.diags[di].severity == 1
+              diag_line = b.diags[di].line
+              break
+            end
+            di += 1
           end
           if lsp.is_mylang_file(ldp)
             let _sid = lsp.request_document_symbols(lsp_client, ldp)
@@ -5302,6 +5335,63 @@ def main() -> int
           end
         end
         rni += 1
+      end
+    end
+
+    if pr.code_actions.len() > 0
+      let cai = 0
+      while cai < pr.code_actions.len()
+        let car = pr.code_actions[cai]
+        if car.req_id == code_action_req_id
+          if car.actions.len() == 0
+            set_status("No quick fixes available on this line.")
+          else
+            let act = car.actions[0]
+            let applied = 0
+            let fi = 0
+            while fi < act.files.len()
+              let fe = act.files[fi]
+              if str.to_lower(fe.uri) == cur_uri_low
+                let ei = fe.edits.len() - 1
+                while ei >= 0
+                  let te = fe.edits[ei]
+                  let lc = gb.line_count()
+                  let sl = te.line
+                  let el = te.end_line
+                  if sl < 0
+                    sl = 0
+                  elif sl >= lc
+                    sl = lc - 1
+                  end
+                  if el < 0
+                    el = 0
+                  elif el >= lc
+                    el = lc - 1
+                  end
+                  let p0 = gb.line_col_to_pos(sl, te.start_col)
+                  let p1 = gb.line_col_to_pos(el, te.end_col)
+                  replace_range(p0, p1, te.new_text)
+                  applied += 1
+                  ei -= 1
+                end
+              end
+              fi += 1
+            end
+            if applied > 0
+              lsp_dirty = false
+              lsp_dirty_ticks = 0
+              if lsp.is_mylang_file(ldp)
+                lsp.did_change(lsp_client, ldp, gb.to_str())
+              end
+              ensure_cursor_visible()
+              refresh_symbols()
+              set_status(f"Quick Fix: {act.title}")
+              ed.focus()
+              render()
+            end
+          end
+        end
+        cai += 1
       end
     end
   end)

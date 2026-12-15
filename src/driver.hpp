@@ -11,6 +11,8 @@ void check_program_lsp(const std::filesystem::path& entry);
 void set_source_overlay(const std::filesystem::path& path, const std::string& text);
 void clear_source_overlay(const std::filesystem::path& path);
 void clear_all_source_overlays();
+void add_lib_search_path(const std::filesystem::path& dir);
+void clear_lib_search_paths();
 
 void build_executable_from_file(const std::filesystem::path& entry,
                                 const std::filesystem::path& output,
