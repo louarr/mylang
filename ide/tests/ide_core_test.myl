@@ -7,6 +7,7 @@ import "../src/dock.myl" as dock
 import "../src/formatter.myl" as fmt
 import "../src/lsp.myl" as lsp
 import "../src/runner.myl" as runner
+import "../src/search.myl" as srch
 import "../src/symbols.myl" as sym
 import "../src/tabs.myl" as tabs
 import "../src/templates.myl" as tmpl
@@ -136,8 +137,10 @@ def main() -> int
   assert(dlay.bottom_tab.w == dlay.editor_tab.w)
   assert(dlay.editor_body.y + dlay.editor_body.h + dock.SASH_SIZE == dlay.bottom_tab.y)
 
-  # Move Explorer into Bottom -> Left collapses, Bottom becomes a 3-tab group!
+  # Move Explorer into Bottom & Search into Right -> Left collapses, Bottom becomes a 3-tab group!
   assert(dst.move_panel(dock.PANEL_EXPLORER, dock.ZONE_BOTTOM))
+  assert(dst.left_panels.len() == 1)
+  assert(dst.move_panel(dock.PANEL_SEARCH, dock.ZONE_RIGHT))
   assert(dst.left_panels.len() == 0)
   assert(dst.bottom_panels.len() == 3)
   assert(dock.zone_active_panel(dst, dock.ZONE_BOTTOM) == dock.PANEL_EXPLORER)
@@ -151,10 +154,10 @@ def main() -> int
   assert(dst.bottom_panels[1] == dock.PANEL_OUTPUT)
   assert(dst.bottom_panels[2] == dock.PANEL_PROBLEMS)
 
-  # Move Output to Right -> Right becomes a 3-tab group (Symbols + Debug + Output) at full height
+  # Move Output to Right -> Right becomes a 4-tab group (Symbols + Debug + Search + Output) at full height
   assert(dst.move_panel(dock.PANEL_OUTPUT, dock.ZONE_RIGHT))
   let dlay3 = dock.compute_layout(dst, 6, 38, 1200, 700)
-  assert(dlay3.right_visible and dst.right_panels.len() == 3 and dlay3.right_tab.h + dlay3.right_body.h == 700)
+  assert(dlay3.right_visible and dst.right_panels.len() == 4 and dlay3.right_tab.h + dlay3.right_body.h == 700)
 
   # Guide hit-testing & serialization round-trip
   let guides = dock.compute_guides(dlay3)
@@ -540,6 +543,55 @@ def main() -> int
     lsp.stop(lc)
     assert(not lc.running)
   end
+
+  # Workspace Search & Replace tests
+  let sample_txt = "let foo = 1\nlet foobar = 2\nlet FOO = foo + 3\n"
+  let m_ci = srch.find_in_text(sample_txt, "foo", false, false, "a.myl", "a.myl", 100)
+  assert(m_ci.len() == 4)
+  let m_cs = srch.find_in_text(sample_txt, "foo", true, false, "a.myl", "a.myl", 100)
+  assert(m_cs.len() == 3)
+  let m_ww = srch.find_in_text(sample_txt, "foo", false, true, "a.myl", "a.myl", 100)
+  assert(m_ww.len() == 3)
+  let m_cs_ww = srch.find_in_text(sample_txt, "foo", true, true, "a.myl", "a.myl", 100)
+  assert(m_cs_ww.len() == 2)
+  assert(m_cs_ww[0].line == 1 and m_cs_ww[0].col == 4)
+  assert(m_cs_ww[1].line == 3 and m_cs_ww[1].col == 10)
+
+  let rep_ww = srch.replace_in_text(sample_txt, "foo", "baz", true, true)
+  assert(rep_ww.count == 2)
+  assert(rep_ww.text == "let baz = 1\nlet foobar = 2\nlet FOO = baz + 3\n")
+
+  assert(srch.matches_file_filter("src/main.myl", ".myl"))
+  assert(not srch.matches_file_filter("README.md", ".myl"))
+  assert(srch.matches_file_filter("README.md", ".myl, .md"))
+  assert(dock.panel_from_key("search") == dock.PANEL_SEARCH)
+  assert(dock.panel_key(dock.PANEL_SEARCH) == "search")
+
+  # End-to-end workspace search & replace on temp folder
+  let ws_tmp = path.join(os.temp_dir(), "mylang_ide_search_test")
+  let ws_sub = path.join(ws_tmp, "sub")
+  let f1 = path.join(ws_tmp, "one.myl")
+  let f2 = path.join(ws_sub, "two.myl")
+  let f3 = path.join(ws_tmp, "notes.txt")
+  let _w1 = fs.write_text_mkdir(f1, "def alpha() -> int\n  return alpha_helper()\nend\n")
+  let _w2 = fs.write_text_mkdir(f2, "let alpha = 7\n")
+  let _w3 = fs.write_text_mkdir(f3, "alpha in txt\n")
+
+  let ws_opts = srch.SearchOptions(true, true, ".myl", 100)
+  let ws_res = srch.search_workspace(ws_tmp, "alpha", ws_opts)
+  assert(ws_res.files_searched == 2)
+  assert(ws_res.files_matched == 2)
+  assert(ws_res.matches.len() == 2)
+
+  let ws_rep = srch.replace_in_workspace(ws_tmp, "alpha", "omega", ws_opts)
+  assert(ws_rep.files_changed == 2)
+  assert(ws_rep.replacements == 2)
+  assert(fs.read_text_or(f1, "") == "def omega() -> int\n  return alpha_helper()\nend\n")
+  assert(fs.read_text_or(f2, "") == "let omega = 7\n")
+  assert(fs.read_text_or(f3, "") == "alpha in txt\n")
+  let _rm1 = fs.remove(f1)
+  let _rm2 = fs.remove(f2)
+  let _rm3 = fs.remove(f3)
 
   print("ide_core_test: ok")
   return 0

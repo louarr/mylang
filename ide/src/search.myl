@@ -1,0 +1,343 @@
+# Workspace-wide Search & Replace engine for Mylang IDE.
+
+import fs
+import path
+import str
+import "workspace.myl" as ws
+
+struct SearchOptions
+  case_sensitive: bool
+  whole_word: bool
+  file_filter: str
+  max_matches: int
+end
+
+struct SearchMatch
+  file_path: str
+  rel_path: str
+  line: int
+  col: int
+  match_len: int
+  preview: str
+end
+
+struct SearchResult
+  matches: [SearchMatch]
+  files_searched: int
+  files_matched: int
+  truncated: bool
+end
+
+struct TextReplaceResult
+  text: str
+  count: int
+end
+
+struct ReplaceResult
+  files_changed: int
+  replacements: int
+  changed_paths: [str]
+end
+
+def default_options() -> SearchOptions
+  return SearchOptions(false, false, "", 500)
+end
+
+def is_word_byte(b: u8) -> bool
+  if b >= u8(65) and b <= u8(90)
+    return true
+  end
+  if b >= u8(97) and b <= u8(122)
+    return true
+  end
+  if b >= u8(48) and b <= u8(57)
+    return true
+  end
+  return b == u8(95)
+end
+
+def has_word_boundaries(line: str, col: int, mlen: int) -> bool
+  if col > 0 and is_word_byte(line[col - 1])
+    return false
+  end
+  let end_pos = col + mlen
+  if end_pos < line.len() and is_word_byte(line[end_pos])
+    return false
+  end
+  return true
+end
+
+def make_rel_path(root_dir: str, full_path: str) -> str
+  let r = str.replace(path.clean(root_dir), "\\", "/")
+  let f = str.replace(path.clean(full_path), "\\", "/")
+  if str.ends_with(r, "/") and r.len() > 1
+    r = r[0..r.len() - 1]
+  end
+  let rl = str.to_lower(r)
+  let fl = str.to_lower(f)
+  if fl.len() > rl.len() and str.starts_with(fl, rl + "/")
+    return f[rl.len() + 1..f.len()]
+  end
+  return path.basename(full_path)
+end
+
+def matches_file_filter(rel_path: str, file_filter: str) -> bool
+  let trimmed = str.trim(file_filter)
+  if trimmed.len() == 0
+    return true
+  end
+  let low_rel = str.to_lower(str.replace(rel_path, "\\", "/"))
+  let parts = str.split(trimmed, ",")
+  let i = 0
+  while i < parts.len()
+    let pat = str.to_lower(str.trim(parts[i]))
+    if pat.len() > 0
+      if str.starts_with(pat, "*")
+        pat = pat[1..pat.len()]
+      end
+      if pat.len() > 0 and str.contains(low_rel, pat)
+        return true
+      end
+    end
+    i += 1
+  end
+  return false
+end
+
+def collect_workspace_files(root_dir: str, file_filter: str) -> [str]
+  let out: [str] = []
+  if root_dir.len() == 0 or not path.is_dir(root_dir)
+    return out
+  end
+  let dirs: [str] = [root_dir]
+  let depths: [int] = [0]
+  let head = 0
+  while head < dirs.len() and out.len() < 2000
+    let cur_dir = dirs[head]
+    let cur_depth = depths[head]
+    head += 1
+    let entries = ws.list_entries(cur_dir)
+    let i = 0
+    while i < entries.len() and out.len() < 2000
+      let e = entries[i]
+      if e.is_dir
+        if cur_depth < 12
+          dirs.push(e.full_path)
+          depths.push(cur_depth + 1)
+        end
+      else
+        let rel = make_rel_path(root_dir, e.full_path)
+        if matches_file_filter(rel, file_filter)
+          out.push(e.full_path)
+        end
+      end
+      i += 1
+    end
+  end
+  return out
+end
+
+def make_preview(line: str) -> str
+  let s = str.trim(line)
+  if s.len() > 120
+    return s[0..117] + "..."
+  end
+  return s
+end
+
+def find_in_text(
+  text: str,
+  query: str,
+  case_sensitive: bool,
+  whole_word: bool,
+  file_path: str,
+  rel_path: str,
+  limit: int
+) -> [SearchMatch]
+  let out: [SearchMatch] = []
+  if query.len() == 0 or text.len() == 0 or limit <= 0
+    return out
+  end
+  let needle = query
+  if not case_sensitive
+    needle = str.to_lower(query)
+  end
+  let nlen = query.len()
+  let raw_lines = str.split(text, "\n")
+  let li = 0
+  while li < raw_lines.len()
+    let ln = raw_lines[li]
+    if str.ends_with(ln, "\r")
+      ln = ln[0..ln.len() - 1]
+    end
+    let hay = ln
+    if not case_sensitive
+      hay = str.to_lower(ln)
+    end
+    let pos = 0
+    while pos <= hay.len() - nlen
+      let hit = str.find_from(hay, needle, pos)
+      if hit < 0
+        break
+      end
+      let ok = true
+      if whole_word
+        ok = has_word_boundaries(ln, hit, nlen)
+      end
+      if ok
+        out.push(SearchMatch(file_path, rel_path, li + 1, hit, nlen, make_preview(ln)))
+        if out.len() >= limit
+          return out
+        end
+        pos = hit + nlen
+      else
+        pos = hit + 1
+      end
+    end
+    li += 1
+  end
+  return out
+end
+
+def replace_in_text(
+  text: str,
+  query: str,
+  replacement: str,
+  case_sensitive: bool,
+  whole_word: bool
+) -> TextReplaceResult
+  if query.len() == 0 or text.len() == 0
+    return TextReplaceResult(text, 0)
+  end
+  let needle = query
+  let hay = text
+  if not case_sensitive
+    needle = str.to_lower(query)
+    hay = str.to_lower(text)
+  end
+  let nlen = query.len()
+  let sb = str.raw_sb_new(text.len() + 64)
+  let pos = 0
+  let count = 0
+  while pos <= hay.len() - nlen
+    let hit = str.find_from(hay, needle, pos)
+    if hit < 0
+      break
+    end
+    let ok = true
+    if whole_word
+      ok = has_word_boundaries(text, hit, nlen)
+    end
+    if ok
+      if hit > pos
+        str.raw_sb_append(sb, text[pos..hit])
+      end
+      str.raw_sb_append(sb, replacement)
+      count += 1
+      pos = hit + nlen
+    else
+      str.raw_sb_append(sb, text[pos..hit + 1])
+      pos = hit + 1
+    end
+  end
+  if pos < text.len()
+    str.raw_sb_append(sb, text[pos..text.len()])
+  end
+  let out = str.raw_sb_to_str(sb)
+  str.raw_sb_free(sb)
+  if count == 0
+    return TextReplaceResult(text, 0)
+  end
+  return TextReplaceResult(out, count)
+end
+
+def search_workspace(root_dir: str, query: str, opts: SearchOptions) -> SearchResult
+  let matches: [SearchMatch] = []
+  if query.len() == 0 or root_dir.len() == 0
+    return SearchResult(matches, 0, 0, false)
+  end
+  let limit = opts.max_matches
+  if limit <= 0
+    limit = 500
+  end
+  let files = collect_workspace_files(root_dir, opts.file_filter)
+  let searched = 0
+  let matched_files = 0
+  let truncated = false
+  let i = 0
+  while i < files.len()
+    let fp = files[i]
+    let rel = make_rel_path(root_dir, fp)
+    if fs.exists(fp)
+      let content = fs.read_text_or(fp, "")
+      searched += 1
+      let rem = limit - matches.len()
+      if rem <= 0
+        truncated = true
+        break
+      end
+      let file_hits = find_in_text(
+        content,
+        query,
+        opts.case_sensitive,
+        opts.whole_word,
+        fp,
+        rel,
+        rem + 1
+      )
+      if file_hits.len() > 0
+        matched_files += 1
+        let j = 0
+        while j < file_hits.len()
+          if matches.len() >= limit
+            truncated = true
+            break
+          end
+          matches.push(file_hits[j])
+          j += 1
+        end
+      end
+    end
+    if truncated
+      break
+    end
+    i += 1
+  end
+  return SearchResult(matches, searched, matched_files, truncated)
+end
+
+def replace_in_workspace(
+  root_dir: str,
+  query: str,
+  replacement: str,
+  opts: SearchOptions
+) -> ReplaceResult
+  let changed_paths: [str] = []
+  if query.len() == 0 or root_dir.len() == 0
+    return ReplaceResult(0, 0, changed_paths)
+  end
+  let files = collect_workspace_files(root_dir, opts.file_filter)
+  let files_changed = 0
+  let total_reps = 0
+  let i = 0
+  while i < files.len()
+    let fp = files[i]
+    if fs.exists(fp)
+      let content = fs.read_text_or(fp, "")
+      let res = replace_in_text(content, query, replacement, opts.case_sensitive, opts.whole_word)
+      if res.count > 0
+        if fs.write_text(fp, res.text)
+          files_changed += 1
+          total_reps += res.count
+          changed_paths.push(fp)
+        end
+      end
+    end
+    i += 1
+  end
+  return ReplaceResult(files_changed, total_reps, changed_paths)
+end
+
+def format_match_row(m: SearchMatch) -> str
+  return f"{m.rel_path}:{m.line}: {m.preview}"
+end
