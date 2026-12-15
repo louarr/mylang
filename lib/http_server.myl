@@ -1,9 +1,11 @@
-# High-level HTTP/1.1 router, middleware, and static file server built on lib/http.
-# Import qualified: import http_server -> http_server.new_app(), app.get(...), app.listen(...).
+# High-level HTTP/1.1 router, middleware, route groups, and static file server built on lib/http.
+# Import qualified: import http_server -> http_server.new_app(), app.get(...), app.listen_threaded(...).
 
 import http
+import json
 import path
 import str
+import thread
 import time
 
 struct Context
@@ -15,6 +17,8 @@ struct Context
   params: {str: str}
   query_map: {str: str}
   cors_origin: str
+  resp_headers: {str: str}
+  set_cookies: {int: str}
   state: {str: int}
 end
 
@@ -37,27 +41,36 @@ end
 
 struct App
   routes: {int: Route}
+  middlewares: {int: fn(Context) -> bool}
   statics: {int: StaticMount}
   not_found_cb: {int: fn(Context) -> void}
   meta: {str: int}
   config: {str: str}
 end
 
+struct RouteGroup
+  app: App
+  prefix: str
+end
+
 def new_app() -> App
   let r: {int: Route} = {}
+  let mw: {int: fn(Context) -> bool} = {}
   let s: {int: StaticMount} = {}
   let nf: {int: fn(Context) -> void} = {}
   let m: {str: int} = {
     "route_count": 0,
+    "mw_count": 0,
     "static_count": 0,
     "has_not_found": 0,
     "log_enabled": 0,
-    "cors_enabled": 0
+    "cors_enabled": 0,
+    "stop": 0
   }
   let c: {str: str} = {
     "cors_origin": "*"
   }
-  return App(r, s, nf, m, c)
+  return App(r, mw, s, nf, m, c)
 end
 
 def mime_type(file_path: str) -> str
@@ -178,6 +191,35 @@ private def has_unsafe_segment(rel_path: str) -> bool
   return false
 end
 
+private def normalize_prefix(prefix: str) -> str
+  let p = str.trim(prefix)
+  if p.len() == 0 or p == "/"
+    return ""
+  end
+  if not str.starts_with(p, "/")
+    p = "/" + p
+  end
+  while p.len() > 1 and str.ends_with(p, "/")
+    p = p[0..p.len() - 1]
+  end
+  return p
+end
+
+private def join_route_pattern(prefix: str, pattern: str) -> str
+  let p = normalize_prefix(prefix)
+  let sub = str.trim(pattern)
+  if sub.len() == 0 or sub == "/"
+    if p.len() == 0
+      return "/"
+    end
+    return p
+  end
+  if not str.starts_with(sub, "/")
+    sub = "/" + sub
+  end
+  return p + sub
+end
+
 def Context.param(self, name: str, fallback: str = "") -> str
   if self.params.has(name)
     return self.params[name]
@@ -192,25 +234,103 @@ def Context.query_param(self, name: str, fallback: str = "") -> str
   return fallback
 end
 
+def Context.form_params(self) -> {str: str}
+  return http.parse_query(self.body)
+end
+
+def Context.json_body(self) -> json.JsonResult
+  return json.parse(self.body)
+end
+
 def Context.header(self, name: str) -> str
   return self.req.header(name)
+end
+
+def Context.cookies(self) -> {str: str}
+  let out: {str: str} = {}
+  let raw = self.req.header("Cookie")
+  if raw.len() == 0
+    return out
+  end
+  let parts = str.split(raw, ";")
+  let i = 0
+  while i < parts.len()
+    let item = str.trim(parts[i])
+    let eq = str.find(item, "=")
+    if eq > 0
+      let k = str.trim(item[0..eq])
+      let v = str.trim(item[eq + 1..])
+      out[k] = http.url_decode(v)
+    end
+    i += 1
+  end
+  return out
+end
+
+def Context.cookie(self, name: str, fallback: str = "") -> str
+  let cs = self.cookies()
+  if cs.has(name)
+    return cs[name]
+  end
+  return fallback
+end
+
+def Context.set_header(self, name: str, val: str) -> void
+  self.resp_headers[name] = val
+end
+
+def Context.set_cookie(self, name: str, val: str, cookie_path: str = "/", max_age: int = -1, http_only: bool = true, same_site: str = "Lax") -> void
+  let c = name + "=" + http.url_encode(val) + "; Path=" + cookie_path
+  if max_age >= 0
+    c = c + f"; Max-Age={max_age}"
+  end
+  if http_only
+    c = c + "; HttpOnly"
+  end
+  if same_site.len() > 0
+    c = c + "; SameSite=" + same_site
+  end
+  let idx = self.state["cookie_count"]
+  self.set_cookies[idx] = c
+  self.state["cookie_count"] = idx + 1
 end
 
 def Context.is_replied(self) -> bool
   return self.state["replied"] != 0
 end
 
-def Context.send_with_headers(self, status: int, content_type: str, body: str, extra: {str: str}) -> bool
-  let hdrs: {str: str} = {}
+private def build_extra_raw(self_cors: str, resp_headers: {str: str}, set_cookies: {int: str}, cookie_count: int, extra: {str: str}) -> str
+  let merged: {str: str} = {}
+  for k in resp_headers
+    merged[k] = resp_headers[k]
+  end
   for k in extra
-    hdrs[k] = extra[k]
+    merged[k] = extra[k]
   end
-  if self.cors_origin.len() > 0 and not hdrs.has("Access-Control-Allow-Origin")
-    hdrs["Access-Control-Allow-Origin"] = self.cors_origin
+  if self_cors.len() > 0 and not merged.has("Access-Control-Allow-Origin")
+    merged["Access-Control-Allow-Origin"] = self_cors
   end
+  let raw = ""
+  for k in merged
+    raw = http.raw_hdr_add(raw, k, merged[k])
+  end
+  let ci = 0
+  while ci < cookie_count
+    raw = http.raw_hdr_add(raw, "Set-Cookie", set_cookies[ci])
+    ci += 1
+  end
+  return raw
+end
+
+def Context.send_with_headers(self, status: int, content_type: str, body: str, extra: {str: str}) -> bool
+  let raw = build_extra_raw(self.cors_origin, self.resp_headers, self.set_cookies, self.state["cookie_count"], extra)
   self.state["replied"] = 1
   self.state["status"] = status
-  return self.req.reply_with_headers(status, content_type, body, hdrs)
+  let out_body = body
+  if self.method == "HEAD"
+    out_body = ""
+  end
+  return http.raw_req_reply_raw(self.req.handle, status, content_type, out_body, raw)
 end
 
 def Context.send(self, status: int, content_type: str, body: str) -> bool
@@ -230,6 +350,10 @@ def Context.json(self, body: str, status: int = 200) -> bool
   return self.send(status, "application/json; charset=utf-8", body)
 end
 
+def Context.json_val(self, v: ptr, status: int = 200) -> bool
+  return self.json(json.stringify(v), status)
+end
+
 def Context.redirect(self, location: str, status: int = 302) -> bool
   let hdrs: {str: str} = {"Location": location}
   return self.send_with_headers(status, "text/plain; charset=utf-8", "", hdrs)
@@ -239,9 +363,15 @@ def Context.file(self, file_path: str, status: int = 200) -> bool
   if not path.exists(file_path) or path.is_dir(file_path)
     return self.not_found("File not found")
   end
+  let empty: {str: str} = {}
+  let raw = build_extra_raw(self.cors_origin, self.resp_headers, self.set_cookies, self.state["cookie_count"], empty)
   self.state["replied"] = 1
   self.state["status"] = status
-  return self.req.reply_file(status, mime_type(file_path), file_path)
+  let mt = mime_type(file_path)
+  if self.method == "HEAD"
+    return http.raw_req_reply_raw(self.req.handle, status, mt, "", raw)
+  end
+  return http.raw_req_reply_file(self.req.handle, status, mt, file_path, raw)
 end
 
 def Context.not_found(self, msg: str = "Not Found") -> bool
@@ -254,6 +384,12 @@ end
 
 def Context.error(self, msg: str = "Internal Server Error", status: int = 500) -> bool
   return self.text(msg, status)
+end
+
+def App.use(self, mw: fn(Context) -> bool) -> void
+  let idx = self.meta["mw_count"]
+  self.middlewares[idx] = mw
+  self.meta["mw_count"] = idx + 1
 end
 
 def App.route(self, method: str, pattern: str, handler: fn(Context) -> void) -> void
@@ -283,6 +419,42 @@ def App.patch(self, pattern: str, handler: fn(Context) -> void) -> void
 end
 
 def App.any(self, pattern: str, handler: fn(Context) -> void) -> void
+  self.route("*", pattern, handler)
+end
+
+def App.group(self, prefix: str) -> RouteGroup
+  return RouteGroup(self, normalize_prefix(prefix))
+end
+
+def RouteGroup.group(self, sub_prefix: str) -> RouteGroup
+  return RouteGroup(self.app, join_route_pattern(self.prefix, sub_prefix))
+end
+
+def RouteGroup.route(self, method: str, pattern: str, handler: fn(Context) -> void) -> void
+  self.app.route(method, join_route_pattern(self.prefix, pattern), handler)
+end
+
+def RouteGroup.get(self, pattern: str, handler: fn(Context) -> void) -> void
+  self.route("GET", pattern, handler)
+end
+
+def RouteGroup.post(self, pattern: str, handler: fn(Context) -> void) -> void
+  self.route("POST", pattern, handler)
+end
+
+def RouteGroup.put(self, pattern: str, handler: fn(Context) -> void) -> void
+  self.route("PUT", pattern, handler)
+end
+
+def RouteGroup.delete(self, pattern: str, handler: fn(Context) -> void) -> void
+  self.route("DELETE", pattern, handler)
+end
+
+def RouteGroup.patch(self, pattern: str, handler: fn(Context) -> void) -> void
+  self.route("PATCH", pattern, handler)
+end
+
+def RouteGroup.any(self, pattern: str, handler: fn(Context) -> void) -> void
   self.route("*", pattern, handler)
 end
 
@@ -318,6 +490,18 @@ end
 def App.set_not_found(self, handler: fn(Context) -> void) -> void
   self.not_found_cb[0] = handler
   self.meta["has_not_found"] = 1
+end
+
+def App.stop(self) -> void
+  self.meta["stop"] = 1
+end
+
+def App.reset_stop(self) -> void
+  self.meta["stop"] = 0
+end
+
+def App.is_stopped(self) -> bool
+  return self.meta["stop"] != 0
 end
 
 private def try_serve_static(self_statics: {int: StaticMount}, count: int, ctx: Context) -> bool
@@ -397,8 +581,10 @@ def App.dispatch(self, req: http.IncomingRequest) -> void
     cors = self.config["cors_origin"]
   end
   let empty_params: {str: str} = {}
-  let st: {str: int} = {"replied": 0, "status": 0}
-  let ctx = Context(req, method, req_path, query, body, empty_params, qmap, cors, st)
+  let resp_hdrs: {str: str} = {}
+  let cookies_out: {int: str} = {}
+  let st: {str: int} = {"replied": 0, "status": 0, "cookie_count": 0}
+  let ctx = Context(req, method, req_path, query, body, empty_params, qmap, cors, resp_hdrs, cookies_out, st)
 
   # Automatic CORS preflight handling
   if method == "OPTIONS" and cors.len() > 0
@@ -409,41 +595,57 @@ def App.dispatch(self, req: http.IncomingRequest) -> void
     }
     let _o = ctx.send_with_headers(204, "text/plain; charset=utf-8", "", hdrs)
   else
-    let rcount = self.meta["route_count"]
-    let ri = 0
-    let handled = false
-    while ri < rcount and not handled
-      let rt = self.routes[ri]
-      if rt.method == "*" or rt.method == method
-        let rm = match_route(rt.pattern, req_path)
-        if rm.matched
-          let rctx = Context(req, method, req_path, query, body, rm.params, qmap, cors, st)
-          rt.handler(rctx)
-          if not rctx.is_replied()
-            let _ok = rctx.text("", 200)
+    let mw_count = self.meta["mw_count"]
+    let mi = 0
+    let cont = true
+    while mi < mw_count and cont
+      let mw = self.middlewares[mi]
+      cont = mw(ctx)
+      mi += 1
+    end
+
+    if not cont
+      if not ctx.is_replied()
+        let _ok = ctx.text("", 200)
+      end
+    else
+      let rcount = self.meta["route_count"]
+      let ri = 0
+      let handled = false
+      while ri < rcount and not handled
+        let rt = self.routes[ri]
+        let match_method = rt.method == "*" or rt.method == method or (method == "HEAD" and rt.method == "GET")
+        if match_method
+          let rm = match_route(rt.pattern, req_path)
+          if rm.matched
+            let rctx = Context(req, method, req_path, query, body, rm.params, qmap, cors, resp_hdrs, cookies_out, st)
+            rt.handler(rctx)
+            if not rctx.is_replied()
+              let _ok = rctx.text("", 200)
+            end
+            handled = true
           end
-          handled = true
+        end
+        ri += 1
+      end
+
+      if not handled
+        let scount = self.meta["static_count"]
+        if scount > 0
+          handled = try_serve_static(self.statics, scount, ctx)
         end
       end
-      ri += 1
-    end
 
-    if not handled
-      let scount = self.meta["static_count"]
-      if scount > 0
-        handled = try_serve_static(self.statics, scount, ctx)
-      end
-    end
-
-    if not handled
-      if self.meta["has_not_found"] != 0
-        let nf = self.not_found_cb[0]
-        nf(ctx)
-        if not ctx.is_replied()
+      if not handled
+        if self.meta["has_not_found"] != 0
+          let nf = self.not_found_cb[0]
+          nf(ctx)
+          if not ctx.is_replied()
+            let _n = ctx.not_found("Not Found")
+          end
+        else
           let _n = ctx.not_found("Not Found")
         end
-      else
-        let _n = ctx.not_found("Not Found")
       end
     end
   end
@@ -473,8 +675,8 @@ def App.serve_n(self, host: str, port: int, max_requests: int) -> bool
       return false
     case http.ServerResult.Ok(srv):
       let count = 0
-      while count < max_requests
-        if self.handle_one(srv, -1)
+      while count < max_requests and not self.is_stopped()
+        if self.handle_one(srv, 100)
           count += 1
         end
       end
@@ -484,14 +686,48 @@ def App.serve_n(self, host: str, port: int, max_requests: int) -> bool
   return false
 end
 
+def App.listen_server(self, srv: http.Server) -> void
+  self.reset_stop()
+  while not self.is_stopped()
+    let _h = self.handle_one(srv, 100)
+  end
+end
+
+def App.listen_server_threaded(self, srv: http.Server, workers: int = 0) -> void
+  self.reset_stop()
+  let wp = thread.pool(workers)
+  while not self.is_stopped()
+    match srv.accept(100)
+      case http.IncomingResult.Ok(req):
+        let _ok = wp.submit(fn() -> void
+          self.dispatch(req)
+        end)
+      case http.IncomingResult.Err(_):
+        let _idle = true
+    end
+  end
+  wp.shutdown()
+  wp.free()
+end
+
 def App.listen(self, host: str, port: int) -> bool
   match http.listen(host, port)
     case http.ServerResult.Err(_):
       return false
     case http.ServerResult.Ok(srv):
-      while true
-        let _h = self.handle_one(srv, -1)
-      end
+      self.listen_server(srv)
+      srv.close()
+      return true
+  end
+  return false
+end
+
+def App.listen_threaded(self, host: str, port: int, workers: int = 0) -> bool
+  match http.listen(host, port)
+    case http.ServerResult.Err(_):
+      return false
+    case http.ServerResult.Ok(srv):
+      self.listen_server_threaded(srv, workers)
       srv.close()
       return true
   end

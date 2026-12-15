@@ -1,6 +1,7 @@
 import fs
 import http
 import http_server
+import json
 import path
 import str
 import sys
@@ -14,7 +15,6 @@ def assert_true(cond: bool, msg: str) -> void
 end
 
 def main() -> int
-  # Prepare a tiny static folder for static-file + traversal tests
   let static_dir = "build-cpp/test_http_static"
   let _mk = path.mkdir(static_dir)
   let _w1 = fs.write_text(path.join(static_dir, "hello.txt"), "static hello!")
@@ -22,8 +22,50 @@ def main() -> int
   let app = http_server.new_app()
   app.enable_cors("*")
 
+  # Middleware: adds X-Powered-By to all responses and blocks /secret
+  app.use(fn(ctx: http_server.Context) -> bool
+    ctx.set_header("X-Powered-By", "mylang")
+    if ctx.path == "/secret"
+      let _r = ctx.text("unauthorized", 401)
+      return false
+    end
+    return true
+  end)
+
   app.get("/ping", fn(ctx: http_server.Context) -> void
     let _r = ctx.text("pong")
+  end)
+
+  # Route group + nested group + JSON body/response
+  let api = app.group("/api")
+  let v1 = api.group("/v1")
+  v1.post("/echo-json", fn(ctx: http_server.Context) -> void
+    match ctx.json_body()
+      case json.JsonResult.Err(e):
+        let _b = ctx.bad_request(e)
+      case json.JsonResult.Ok(doc):
+        let name = json.as_str(json.get(doc, "name"))
+        let out = json.object()
+        json.set(out, "hello", json.str_val(name))
+        let _r = ctx.json_val(out)
+        json.free(out)
+        json.free(doc)
+    end
+  end)
+
+  # Form params + cookies
+  app.post("/login", fn(ctx: http_server.Context) -> void
+    let form = ctx.form_params()
+    let user = ""
+    if form.has("user")
+      user = form["user"]
+    end
+    ctx.set_cookie("sid", "tok_" + user)
+    let _r = ctx.text("logged:" + user)
+  end)
+
+  app.get("/whoami", fn(ctx: http_server.Context) -> void
+    let _r = ctx.text("sid=" + ctx.cookie("sid", "none"))
   end)
 
   app.get("/users/:id/posts/:post_id", fn(ctx: http_server.Context) -> void
@@ -31,10 +73,6 @@ def main() -> int
     let pid = ctx.param("post_id")
     let lang = ctx.query_param("lang", "en")
     let _r = ctx.json(f"{{\"uid\":\"{uid}\",\"pid\":\"{pid}\",\"lang\":\"{lang}\"}}")
-  end)
-
-  app.post("/echo", fn(ctx: http_server.Context) -> void
-    let _r = ctx.text("echo:" + ctx.body, 201)
   end)
 
   app.get("/files/*subpath", fn(ctx: http_server.Context) -> void
@@ -55,70 +93,96 @@ def main() -> int
       let port = srv.port()
       let base = f"http://127.0.0.1:{port}"
 
-      # Serve 7 requests on a background thread
-      let worker = thread.spawn(fn() -> void
-        let i = 0
-        while i < 7
-          if app.handle_one(srv, 5000)
-            i += 1
-          else
-            break
-          end
-        end
+      # Run concurrent threaded server loop until app.stop() is called
+      let server_thread = thread.spawn(fn() -> void
+        app.listen_server_threaded(srv, 4)
       end)
 
-      # 1. GET /ping
+      # 1. GET /ping + middleware header + CORS
       match http.get(base + "/ping")
         case http.HttpResult.Ok(r):
           assert_true(r.status() == 200, "ping status")
           assert_true(r.body() == "pong", "ping body")
           assert_true(r.header("Access-Control-Allow-Origin") == "*", "cors header")
+          assert_true(r.header("X-Powered-By") == "mylang", "middleware header")
           r.free()
         case http.HttpResult.Err(e):
           assert_true(false, "ping err: " + e)
       end
 
-      # 2. GET /users/:id/posts/:post_id?lang=ja
+      # 2. Middleware short-circuit on /secret
+      match http.get(base + "/secret")
+        case http.HttpResult.Ok(r):
+          assert_true(r.status() == 401, "secret 401")
+          assert_true(r.body() == "unauthorized", "secret body")
+          r.free()
+        case http.HttpResult.Err(e):
+          assert_true(false, "secret err: " + e)
+      end
+
+      # 3. Nested route group + JSON body + json_val response
+      match http.post_json(base + "/api/v1/echo-json", "{\"name\":\"Mylang\"}")
+        case http.HttpResult.Ok(r):
+          assert_true(r.status() == 200, "json status")
+          assert_true(r.body() == "{\"hello\":\"Mylang\"}", "json body: " + r.body())
+          r.free()
+        case http.HttpResult.Err(e):
+          assert_true(false, "json err: " + e)
+      end
+
+      # 4. Form params + Set-Cookie
+      match http.post(base + "/login", "user=alice", "application/x-www-form-urlencoded")
+        case http.HttpResult.Ok(r):
+          assert_true(r.status() == 200, "login status")
+          assert_true(r.body() == "logged:alice", "login body")
+          assert_true(str.contains(r.header("Set-Cookie"), "sid=tok_alice"), "set-cookie: " + r.header("Set-Cookie"))
+          r.free()
+        case http.HttpResult.Err(e):
+          assert_true(false, "login err: " + e)
+      end
+
+      # 5. Cookie parsing on /whoami
+      match http.new_request("GET", base + "/whoami").header("Cookie", "theme=dark; sid=tok_alice").send()
+        case http.HttpResult.Ok(r):
+          assert_true(r.status() == 200, "whoami status")
+          assert_true(r.body() == "sid=tok_alice", "whoami body: " + r.body())
+          r.free()
+        case http.HttpResult.Err(e):
+          assert_true(false, "whoami err: " + e)
+      end
+
+      # 6. Route params + query params
       match http.get(base + "/users/42/posts/99?lang=ja")
         case http.HttpResult.Ok(r):
           assert_true(r.status() == 200, "params status")
-          assert_true(r.body() == "{\"uid\":\"42\",\"pid\":\"99\",\"lang\":\"ja\"}", "params body: " + r.body())
+          assert_true(r.body() == "{\"uid\":\"42\",\"pid\":\"99\",\"lang\":\"ja\"}", "params body")
           r.free()
         case http.HttpResult.Err(e):
           assert_true(false, "params err: " + e)
       end
 
-      # 3. POST /echo
-      match http.post(base + "/echo", "hello world")
-        case http.HttpResult.Ok(r):
-          assert_true(r.status() == 201, "post status")
-          assert_true(r.body() == "echo:hello world", "post body")
-          r.free()
-        case http.HttpResult.Err(e):
-          assert_true(false, "post err: " + e)
-      end
-
-      # 4. Wildcard route /files/*subpath
+      # 7. Wildcard route
       match http.get(base + "/files/a/b/c.txt")
         case http.HttpResult.Ok(r):
           assert_true(r.status() == 200, "wild status")
-          assert_true(r.body() == "wild:a/b/c.txt", "wild body: " + r.body())
+          assert_true(r.body() == "wild:a/b/c.txt", "wild body")
           r.free()
         case http.HttpResult.Err(e):
           assert_true(false, "wild err: " + e)
       end
 
-      # 5. Static file serving
+      # 8. Static file serving + CORS header on static file
       match http.get(base + "/static/hello.txt")
         case http.HttpResult.Ok(r):
           assert_true(r.status() == 200, "static status")
           assert_true(r.body() == "static hello!", "static body")
+          assert_true(r.header("Access-Control-Allow-Origin") == "*", "static cors header")
           r.free()
         case http.HttpResult.Err(e):
           assert_true(false, "static err: " + e)
       end
 
-      # 6. Path traversal blocked (403)
+      # 9. Path traversal blocked (403)
       match http.get(base + "/static/..%2F..%2Fsecret.txt")
         case http.HttpResult.Ok(r):
           assert_true(r.status() == 403, "traversal should be 403")
@@ -127,7 +191,7 @@ def main() -> int
           assert_true(false, "traversal err: " + e)
       end
 
-      # 7. Custom 404
+      # 10. Custom 404
       match http.get(base + "/does-not-exist")
         case http.HttpResult.Ok(r):
           assert_true(r.status() == 404, "404 status")
@@ -137,7 +201,9 @@ def main() -> int
           assert_true(false, "404 err: " + e)
       end
 
-      worker.join()
+      # Graceful shutdown
+      app.stop()
+      server_thread.join()
       srv.close()
   end
 
