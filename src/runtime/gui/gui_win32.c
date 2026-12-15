@@ -358,10 +358,72 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
       return 0;
     }
   }
+  if (msg == WM_ERASEBKGND && win && win->has_theme_colors &&
+      win->theme_bg_brush) {
+    HDC hdc = (HDC)wp;
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    FillRect(hdc, &rc, win->theme_bg_brush);
+    return 1;
+  }
+  if ((msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX) && win &&
+      win->has_theme_colors && win->theme_surface_brush) {
+    HDC hdc = (HDC)wp;
+    GuiWidget* cw = gui_find_by_hwnd(win, (HWND)lp);
+    COLORREF surf_cr =
+        RGB((win->theme_surface_rgb >> 16) & 0xFF,
+            (win->theme_surface_rgb >> 8) & 0xFF,
+            win->theme_surface_rgb & 0xFF);
+    COLORREF txt_cr =
+        RGB((win->theme_text_rgb >> 16) & 0xFF,
+            (win->theme_text_rgb >> 8) & 0xFF, win->theme_text_rgb & 0xFF);
+    SetBkMode(hdc, OPAQUE);
+    SetBkColor(hdc, surf_cr);
+    if (cw && cw->has_text_color) {
+      uint32_t c = cw->text_color_rgb;
+      SetTextColor(hdc, RGB((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF));
+    } else {
+      SetTextColor(hdc, txt_cr);
+    }
+    return (LRESULT)win->theme_surface_brush;
+  }
   if (msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLORBTN) {
     HDC hdc = (HDC)wp;
     if (win) {
       GuiWidget* cw = gui_find_by_hwnd(win, (HWND)lp);
+      if (win->has_theme_colors && win->theme_bg_brush &&
+          win->theme_surface_brush) {
+        COLORREF bg_cr =
+            RGB((win->theme_bg_rgb >> 16) & 0xFF,
+                (win->theme_bg_rgb >> 8) & 0xFF, win->theme_bg_rgb & 0xFF);
+        COLORREF surf_cr =
+            RGB((win->theme_surface_rgb >> 16) & 0xFF,
+                (win->theme_surface_rgb >> 8) & 0xFF,
+                win->theme_surface_rgb & 0xFF);
+        COLORREF txt_cr =
+            RGB((win->theme_text_rgb >> 16) & 0xFF,
+                (win->theme_text_rgb >> 8) & 0xFF, win->theme_text_rgb & 0xFF);
+        if (cw && (cw->kind == GUI_W_TEXTAREA || cw->kind == GUI_W_INPUT)) {
+          SetBkMode(hdc, OPAQUE);
+          SetBkColor(hdc, surf_cr);
+          if (cw->has_text_color) {
+            uint32_t c = cw->text_color_rgb;
+            SetTextColor(hdc, RGB((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF));
+          } else {
+            SetTextColor(hdc, txt_cr);
+          }
+          return (LRESULT)win->theme_surface_brush;
+        }
+        SetBkMode(hdc, OPAQUE);
+        SetBkColor(hdc, bg_cr);
+        if (cw && cw->has_text_color) {
+          uint32_t c = cw->text_color_rgb;
+          SetTextColor(hdc, RGB((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF));
+        } else {
+          SetTextColor(hdc, txt_cr);
+        }
+        return (LRESULT)win->theme_bg_brush;
+      }
       if (cw && (cw->kind == GUI_W_TEXTAREA || cw->kind == GUI_W_INPUT)) {
         SetBkMode(hdc, OPAQUE);
         SetBkColor(hdc, GetSysColor(COLOR_BTNFACE));
@@ -466,6 +528,7 @@ static LRESULT CALLBACK mylang_gui_scroll_wndproc(HWND hwnd, UINT msg,
              : NULL;
   if (msg == WM_COMMAND || msg == WM_NOTIFY || msg == WM_HSCROLL ||
       msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLORBTN ||
+      msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX ||
       msg == WM_CONTEXTMENU) {
     if (parent) return mylang_gui_wndproc(parent, msg, wp, lp);
   }

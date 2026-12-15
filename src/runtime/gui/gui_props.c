@@ -802,6 +802,14 @@ void mylang_gui_window_free(void* wp) {
     DeleteObject(win->font);
     win->font = NULL;
   }
+  if (win->theme_bg_brush) {
+    DeleteObject(win->theme_bg_brush);
+    win->theme_bg_brush = NULL;
+  }
+  if (win->theme_surface_brush) {
+    DeleteObject(win->theme_surface_brush);
+    win->theme_surface_brush = NULL;
+  }
 #endif
   for (int32_t i = 0; i < win->w_len; ++i) {
     GuiWidget* gw = &win->widgets[i];

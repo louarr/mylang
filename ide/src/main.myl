@@ -45,6 +45,74 @@ struct SelRange
   b: int
 end
 
+struct DbgBarGeom
+  x: int
+  y: int
+  w: int
+  h: int
+  grip_w: int
+  btn_w: int
+  gap: int
+end
+
+def calc_dbg_bar(m: EditorMetrics, sb_w: int, custom_x: int) -> DbgBarGeom
+  let grip_w = 16
+  let gap = 3
+  let btn_w = 28
+  let bar_h = 32
+  let bar_w = grip_w + 4 + (5 * btn_w) + (4 * gap) + 6
+  let min_x = m.gutter_w + 8
+  let max_x = (m.w - sb_w) - bar_w - 10
+  if max_x < min_x
+    max_x = min_x
+  end
+  let bx = max_x
+  if custom_x >= 0
+    bx = custom_x
+    if bx < min_x
+      bx = min_x
+    elif bx > max_x
+      bx = max_x
+    end
+  end
+  return DbgBarGeom(bx, 8, bar_w, bar_h, grip_w, btn_w, gap)
+end
+
+def hit_test_dbg_bar(b: DbgBarGeom, mx: int, my: int) -> int
+  if mx < b.x or mx >= b.x + b.w or my < b.y or my >= b.y + b.h
+    return -1
+  end
+  if mx < b.x + b.grip_w
+    return 0
+  end
+  let i = 0
+  while i < 5
+    let bx = b.x + b.grip_w + 4 + (i * (b.btn_w + b.gap))
+    if mx >= bx and mx < bx + b.btn_w
+      return i + 1
+    end
+    i += 1
+  end
+  return 0
+end
+
+def dbg_bar_tooltip(hit: int) -> str
+  if hit == 0
+    return "Drag to move"
+  elif hit == 1
+    return "Continue (F9)"
+  elif hit == 2
+    return "Step Over (F10)"
+  elif hit == 3
+    return "Step Into (F11)"
+  elif hit == 4
+    return "Step Out (Shift+F11)"
+  elif hit == 5
+    return "Stop (Shift+F5)"
+  end
+  return ""
+end
+
 def to_crlf(s: str) -> str
   let norm = str.replace(s, "\r\n", "\n")
   return str.replace(norm, "\n", "\r\n")
@@ -400,6 +468,10 @@ def main() -> int
   let debug_timer_id = 0
   let debug_frame_files: {int: str} = {}
   let debug_frame_lines: {int: int} = {}
+  let dbg_bar_x_offset = -1
+  let dbg_bar_hover = -1
+  let dbg_bar_dragging = false
+  let dbg_bar_drag_off = 0
 
   tabbar.set_font("Segoe UI", 13, bold: false)
   dock_tab_left.set_font("Segoe UI", 12, bold: true)
@@ -1019,6 +1091,195 @@ def main() -> int
       thumb_color = theme.sb_thumb_drag
     end
     ed.frame_fill_rect(sb_x + 2, tg.y + 1, SCROLLBAR_W - 4, tg.h - 2, thumb_color)
+
+    # Floating debug control bar (top-right of editor while debugging)
+    if debug_active
+      let db = calc_dbg_bar(m, SCROLLBAR_W, dbg_bar_x_offset)
+      let is_light = theme.name == "Light"
+
+      # Elevated card surface with soft shadow
+      let shadow_col = "#0B0F17"
+      let bar_bg = "#1E2430"
+      let bar_border = "#334155"
+      let div_col = "#2E3748"
+      let disabled_col = "#525E70"
+      if is_light
+        shadow_col = "#CBD5E1"
+        bar_bg = "#FFFFFF"
+        bar_border = "#CBD5E1"
+        div_col = "#E2E8F0"
+        disabled_col = "#94A3B8"
+      elif theme.name == "Monokai"
+        shadow_col = "#141411"
+        bar_bg = "#2D2E27"
+        bar_border = "#49483E"
+        div_col = "#3E3D32"
+        disabled_col = "#6E6D5F"
+      end
+      ed.frame_fill_rect(db.x + 1, db.y + 3, db.w, db.h, shadow_col)
+      ed.frame_fill_rect(db.x, db.y, db.w, db.h, bar_bg)
+      ed.frame_draw_rect(db.x, db.y, db.w, db.h, bar_border, 1)
+
+      # Subtle 2px top status accent bar (amber/blue when paused, muted when running)
+      if debug_paused
+        let accent_col = "#38BDF8"
+        if is_light
+          accent_col = "#0284C7"
+        end
+        ed.frame_fill_rect(db.x + 1, db.y + 1, db.w - 2, 2, accent_col)
+      end
+
+      # 6-dot drag grip on left edge + subtle vertical divider
+      let grip_col = disabled_col
+      if dbg_bar_hover == 0 or dbg_bar_dragging
+        grip_col = theme.line_num_active
+      end
+      let gy0 = db.y + ((db.h - 10) / 2)
+      let gr = 0
+      while gr < 3
+        ed.frame_fill_rect(db.x + 5, gy0 + (gr * 4), 2, 2, grip_col)
+        ed.frame_fill_rect(db.x + 9, gy0 + (gr * 4), 2, 2, grip_col)
+        gr += 1
+      end
+      ed.frame_draw_line(db.x + db.grip_w, db.y + 7, db.x + db.grip_w, db.y + db.h - 7, div_col, 1)
+
+      # 5 crisp vector icon buttons: Continue, Step Over, Step Into, Step Out, Stop
+      let bi = 0
+      while bi < 5
+        let bx = db.x + db.grip_w + 4 + (bi * (db.btn_w + db.gap))
+        let by = db.y + 4
+        let bh = db.h - 7
+        let cx = bx + (db.btn_w / 2)
+        let cy = by + (bh / 2)
+        let enabled = debug_paused or bi == 4
+
+        if dbg_bar_hover == bi + 1 and enabled
+          let hov_bg = "#2D3648"
+          if is_light
+            hov_bg = "#F1F5F9"
+          elif theme.name == "Monokai"
+            hov_bg = "#3E3D32"
+          end
+          if bi == 4
+            if is_light
+              hov_bg = "#FEE2E2"
+            else
+              hov_bg = "#4C1D24"
+            end
+          end
+          ed.frame_fill_rect(bx, by, db.btn_w, bh, hov_bg)
+          ed.frame_draw_rect(bx, by, db.btn_w, bh, bar_border, 1)
+        end
+
+        let fg = disabled_col
+        if enabled
+          if bi == 0
+            if is_light
+              fg = "#16A34A"
+            else
+              fg = "#4ADE80"
+            end
+          elif bi == 4
+            if is_light
+              fg = "#DC2626"
+            else
+              fg = "#F87171"
+            end
+          else
+            if is_light
+              fg = "#0284C7"
+            else
+              fg = "#38BDF8"
+            end
+          end
+        end
+
+        if bi == 0
+          # Continue: crisp filled right-pointing Play triangle
+          let col_i = 0
+          while col_i < 6
+            let half_h = 5 - col_i
+            ed.frame_fill_rect(cx - 3 + col_i, cy - half_h, 1, (half_h * 2) + 1, fg)
+            col_i += 1
+          end
+          ed.frame_fill_rect(cx + 3, cy, 1, 1, fg)
+        elif bi == 1
+          # Step Over: arch arrow hopping over a bottom dot
+          ed.frame_draw_line(cx - 6, cy + 1, cx - 3, cy - 4, fg, 2)
+          ed.frame_draw_line(cx - 3, cy - 4, cx + 3, cy - 4, fg, 2)
+          ed.frame_draw_line(cx + 3, cy - 4, cx + 6, cy + 1, fg, 2)
+          ed.frame_draw_line(cx + 2, cy + 1, cx + 6, cy + 1, fg, 2)
+          ed.frame_draw_line(cx + 6, cy - 3, cx + 6, cy + 1, fg, 2)
+          ed.frame_fill_circle(cx, cy + 5, 2, fg)
+        elif bi == 2
+          # Step Into: downward arrow pointing into a dot
+          ed.frame_draw_line(cx, cy - 6, cx, cy + 1, fg, 2)
+          ed.frame_draw_line(cx - 4, cy - 2, cx, cy + 2, fg, 2)
+          ed.frame_draw_line(cx + 4, cy - 2, cx, cy + 2, fg, 2)
+          ed.frame_fill_circle(cx, cy + 6, 2, fg)
+        elif bi == 3
+          # Step Out: upward arrow leaving a dot
+          ed.frame_draw_line(cx, cy + 2, cx, cy - 5, fg, 2)
+          ed.frame_draw_line(cx - 4, cy - 2, cx, cy - 6, fg, 2)
+          ed.frame_draw_line(cx + 4, cy - 2, cx, cy - 6, fg, 2)
+          ed.frame_fill_circle(cx, cy + 6, 2, fg)
+        elif bi == 4
+          # Stop: crisp filled square
+          ed.frame_fill_rect(cx - 4, cy - 4, 9, 9, fg)
+        end
+
+        bi += 1
+      end
+
+      # Floating tooltip pill directly beneath the hovered button
+      if dbg_bar_hover >= 0 and not dbg_bar_dragging
+        let tip = dbg_bar_tooltip(dbg_bar_hover)
+        if tip.len() > 0
+          let anchor_x = db.x + (db.grip_w / 2)
+          if dbg_bar_hover >= 1
+            let hbi = dbg_bar_hover - 1
+            anchor_x = db.x + db.grip_w + 4 + (hbi * (db.btn_w + db.gap)) + (db.btn_w / 2)
+          end
+          let tip_w = (tip.len() * m.cw) + 14
+          let tip_h = m.lh + 8
+          let tip_x = anchor_x - (tip_w / 2)
+          let min_tx = m.gutter_w + 6
+          let max_tx = content_right - tip_w - 6
+          if max_tx < min_tx
+            max_tx = min_tx
+          end
+          if tip_x < min_tx
+            tip_x = min_tx
+          elif tip_x > max_tx
+            tip_x = max_tx
+          end
+          let tip_y = db.y + db.h + 6
+          let tip_bg = "#0F172A"
+          let tip_fg = "#E2E8F0"
+          if is_light
+            tip_bg = "#1E293B"
+            tip_fg = "#F8FAFC"
+          elif theme.name == "Monokai"
+            tip_bg = "#1E1F1C"
+            tip_fg = "#F8F8F2"
+          end
+          ed.frame_fill_rect(tip_x + 1, tip_y + 2, tip_w, tip_h, shadow_col)
+          ed.frame_fill_rect(tip_x, tip_y, tip_w, tip_h, tip_bg)
+          ed.frame_draw_rect(tip_x, tip_y, tip_w, tip_h, bar_border, 1)
+          # Tiny upward pointer notch under the hovered button
+          let notch_x = anchor_x
+          if notch_x < tip_x + 6
+            notch_x = tip_x + 6
+          elif notch_x > tip_x + tip_w - 6
+            notch_x = tip_x + tip_w - 6
+          end
+          ed.frame_fill_rect(notch_x - 3, tip_y - 2, 6, 3, tip_bg)
+          ed.frame_fill_rect(notch_x - 1, tip_y - 4, 2, 2, bar_border)
+          ed.frame_text_at(tip, tip_x + 7, tip_y + 4, tip_fg)
+        end
+      end
+    end
+
     ed.end_frame()
 
     if has_focus
@@ -1791,6 +2052,8 @@ def main() -> int
     debug_paused = false
     debug_line = -1
     debug_file = ""
+    dbg_bar_hover = -1
+    dbg_bar_dragging = false
     refresh_debug_tree(dbg.empty_pause())
     if not keep_output
       status.set_text("Debugging stopped.")
@@ -1907,6 +2170,7 @@ def main() -> int
         debug_timer_id = win.set_interval(30, fn()
           poll_debugger()
         end)
+        render()
       case process.SpawnResult.Err(err):
         out_box.set_text(to_crlf(f"Failed to launch debug target: {err}"))
     end
@@ -1921,6 +2185,19 @@ def main() -> int
     debug_line = -1
     let _w = debug_child.write_stdin(cmd_ch + "\n")
     status.set_text(label)
+    render()
+  end
+
+  let do_debug_run_to_line = fn(target_line: int)
+    if not debug_active or not debug_paused or current_path.len() == 0
+      return
+    end
+    let _bps = send_all_breakpoints()
+    let _tmp_bp = debug_child.write_stdin(dbg.build_bp_cmd(current_path, target_line))
+    debug_paused = false
+    debug_line = -1
+    let _w = debug_child.write_stdin("c\n")
+    status.set_text(f"Running to {path.basename(current_path)}:{target_line + 1}...")
     render()
   end
 
@@ -2011,21 +2288,38 @@ def main() -> int
     win.set_menu_item_checked(mi_light, theme.name == "Light")
     win.set_menu_item_checked(mi_monokai, theme.name == "Monokai")
   end
+  let apply_ide_theme = fn()
+    if theme.name == "Light"
+      win.set_dark_mode(false)
+      win.set_theme_colors("#F1F5F9", "#FFFFFF", "#1E293B", "#CBD5E1")
+    elif theme.name == "Monokai"
+      win.set_dark_mode(true)
+      win.set_theme_colors("#1E1F1C", "#272822", "#F8F8F2", "#3E3D32")
+    else
+      win.set_dark_mode(true)
+      win.set_theme_colors("#131822", "#19202C", "#D8E1EC", "#283244")
+    end
+    win.set_flat_borders(true)
+  end
+
   mi_dark = win.add_menu_item(m_view, "Theme: Dark Slate", fn()
     theme = syn.theme_dark()
     sync_theme_checks()
+    apply_ide_theme()
     persist_settings()
     render()
   end, checked: theme.name == "Dark Slate")
   mi_light = win.add_menu_item(m_view, "Theme: Light", fn()
     theme = syn.theme_light()
     sync_theme_checks()
+    apply_ide_theme()
     persist_settings()
     render()
   end, checked: theme.name == "Light")
   mi_monokai = win.add_menu_item(m_view, "Theme: Monokai", fn()
     theme = syn.theme_monokai()
     sync_theme_checks()
+    apply_ide_theme()
     persist_settings()
     render()
   end, checked: theme.name == "Monokai")
@@ -2230,6 +2524,29 @@ def main() -> int
     let m = get_metrics()
     let total_lines = gb.line_count()
 
+    if debug_active
+      let db = calc_dbg_bar(m, SCROLLBAR_W, dbg_bar_x_offset)
+      let hit = hit_test_dbg_bar(db, mx, my)
+      if hit >= 0
+        if hit == 0
+          dbg_bar_dragging = true
+          dbg_bar_drag_off = mx - db.x
+          ed.set_capture()
+        elif hit == 1 and debug_paused
+          do_debug_start_or_continue()
+        elif hit == 2 and debug_paused
+          do_debug_step("n", "Stepping over...")
+        elif hit == 3 and debug_paused
+          do_debug_step("s", "Stepping into...")
+        elif hit == 4 and debug_paused
+          do_debug_step("o", "Stepping out...")
+        elif hit == 5
+          stop_debugging(false)
+        end
+        return
+      end
+    end
+
     if mx >= m.w - SCROLLBAR_W
       if m.max_sc > 0
         let tg = calc_thumb(m.h, total_lines, m.vis, m.max_sc, scroll_y)
@@ -2270,6 +2587,11 @@ def main() -> int
       clicked_line = total_lines - 1
     end
 
+    if debug_active and debug_paused and gui.is_ctrl_down() and current_path.len() > 0
+      do_debug_run_to_line(clicked_line)
+      return
+    end
+
     let clicked_vcol = scroll_x + ((mx - m.code_x + (m.cw / 2)) / m.cw)
     if clicked_vcol < 0
       clicked_vcol = 0
@@ -2290,6 +2612,24 @@ def main() -> int
     let mx = gui.lparam_x(lp)
     let my = gui.lparam_y(lp)
     let m = get_metrics()
+    if debug_active
+      let db = calc_dbg_bar(m, SCROLLBAR_W, dbg_bar_x_offset)
+      let hit = hit_test_dbg_bar(db, mx, my)
+      if hit >= 0
+        if hit == 1 and debug_paused
+          do_debug_start_or_continue()
+        elif hit == 2 and debug_paused
+          do_debug_step("n", "Stepping over...")
+        elif hit == 3 and debug_paused
+          do_debug_step("s", "Stepping into...")
+        elif hit == 4 and debug_paused
+          do_debug_step("o", "Stepping out...")
+        elif hit == 5
+          stop_debugging(false)
+        end
+        return
+      end
+    end
     if mx >= m.gutter_w and mx < m.w - SCROLLBAR_W
       let total_lines = gb.line_count()
       let clicked_line = scroll_y + (my / m.lh)
@@ -2314,6 +2654,34 @@ def main() -> int
     let mx = gui.lparam_x(lp)
     let my = gui.lparam_y(lp)
     let m = get_metrics()
+    if dbg_bar_dragging
+      ed.set_cursor("sizewe")
+      let db = calc_dbg_bar(m, SCROLLBAR_W, mx - dbg_bar_drag_off)
+      if db.x != dbg_bar_x_offset
+        dbg_bar_x_offset = db.x
+        render()
+      end
+      return
+    end
+    if debug_active and not dragging_sb and not dragging_sel
+      let db = calc_dbg_bar(m, SCROLLBAR_W, dbg_bar_x_offset)
+      let hit = hit_test_dbg_bar(db, mx, my)
+      if hit >= 0
+        if hit == 0
+          ed.set_cursor("sizewe")
+        else
+          ed.set_cursor("arrow")
+        end
+        if hit != dbg_bar_hover
+          dbg_bar_hover = hit
+          render()
+        end
+        return
+      elif dbg_bar_hover >= 0
+        dbg_bar_hover = -1
+        render()
+      end
+    end
     if dragging_sb or mx >= m.w - SCROLLBAR_W or (m.gutter_w > 0 and mx < m.gutter_w)
       ed.set_cursor("arrow")
     else
@@ -2362,6 +2730,12 @@ def main() -> int
   end)
 
   win.on_msg(ed, gui.WM_LBUTTONUP, fn(wp: i64, lp: i64)
+    if dbg_bar_dragging
+      dbg_bar_dragging = false
+      gui.release_capture()
+      render()
+      return
+    end
     if dragging_sb or dragging_sel
       dragging_sb = false
       dragging_sel = false
@@ -3185,6 +3559,7 @@ def main() -> int
   end
   rebuild_recent_menus()
 
+  apply_ide_theme()
   apply_dock_layout()
   ed.focus()
   render()

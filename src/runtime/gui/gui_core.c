@@ -292,6 +292,12 @@ typedef struct {
   void* overlay_cmds;
   int32_t overlay_len;
   int32_t overlay_cap;
+  int32_t has_theme_colors;
+  int32_t flat_borders;
+  uint32_t theme_bg_rgb;
+  uint32_t theme_surface_rgb;
+  uint32_t theme_text_rgb;
+  uint32_t theme_border_rgb;
 #ifdef _WIN32
   HWND hwnd;
   HWND overlay_hwnd;
@@ -304,6 +310,8 @@ typedef struct {
   HFONT font;
   int font_owned;
   UINT dpi;
+  HBRUSH theme_bg_brush;
+  HBRUSH theme_surface_brush;
 #endif
 } MylangGuiWindow;
 

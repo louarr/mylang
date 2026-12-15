@@ -34,6 +34,8 @@ extern def raw_win_is_minimized as "mylang_gui_window_is_minimized"(win: ptr) ->
 extern def raw_win_set_topmost as "mylang_gui_window_set_topmost"(win: ptr, enabled: bool) -> void
 extern def raw_win_is_topmost as "mylang_gui_window_is_topmost"(win: ptr) -> bool
 extern def raw_win_set_dark_mode as "mylang_gui_window_set_dark_mode"(win: ptr, enabled: bool) -> void
+extern def raw_win_set_theme_colors as "mylang_gui_window_set_theme_colors"(win: ptr, bg: str, surface: str, text: str, border: str) -> void
+extern def raw_win_set_flat_borders as "mylang_gui_window_set_flat_borders"(win: ptr, enabled: bool) -> void
 extern def raw_win_is_dark_mode as "mylang_gui_window_is_dark_mode"(win: ptr) -> bool
 extern def raw_poll_event as "mylang_gui_poll_event"(win: ptr) -> int
 extern def raw_last_event_kind as "mylang_gui_last_event_kind"(win: ptr) -> int
@@ -983,6 +985,20 @@ end
 
 def Window.is_dark_mode(self) -> bool
   return raw_win_is_dark_mode(self.handle)
+end
+
+def Window.set_theme_colors(
+  self,
+  bg: str,
+  surface: str,
+  text: str,
+  border: str = "",
+) -> void
+  raw_win_set_theme_colors(self.handle, bg, surface, text, border)
+end
+
+def Window.set_flat_borders(self, enabled: bool = true) -> void
+  raw_win_set_flat_borders(self.handle, enabled)
 end
 
 def Window.set_padding(self, pad: int = 16, gap: int = 10) -> void

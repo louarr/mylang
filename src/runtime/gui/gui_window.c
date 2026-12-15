@@ -336,6 +336,45 @@ int32_t mylang_gui_window_is_topmost(void* wp) {
   return win ? win->topmost : 0;
 }
 
+static void gui_apply_window_theme(MylangGuiWindow* win) {
+  if (!win) return;
+#ifdef _WIN32
+  if (!win->hwnd) return;
+  gui_load_uxtheme();
+  const wchar_t* ux_name = win->dark_mode ? L"DarkMode_Explorer" : L"Explorer";
+  COLORREF surface_cr =
+      RGB((win->theme_surface_rgb >> 16) & 0xFF,
+          (win->theme_surface_rgb >> 8) & 0xFF, win->theme_surface_rgb & 0xFF);
+  COLORREF text_cr =
+      RGB((win->theme_text_rgb >> 16) & 0xFF,
+          (win->theme_text_rgb >> 8) & 0xFF, win->theme_text_rgb & 0xFF);
+  COLORREF border_cr =
+      RGB((win->theme_border_rgb >> 16) & 0xFF,
+          (win->theme_border_rgb >> 8) & 0xFF, win->theme_border_rgb & 0xFF);
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* gw = &win->widgets[i];
+    if (!gw->hwnd) continue;
+    if (gw->kind == GUI_W_TREEVIEW) {
+      if (g_pfn_set_window_theme) {
+        g_pfn_set_window_theme(gw->hwnd, ux_name, NULL);
+      }
+      if (win->has_theme_colors) {
+        SendMessageW(gw->hwnd, TVM_SETBKCOLOR, 0, (LPARAM)surface_cr);
+        SendMessageW(gw->hwnd, TVM_SETTEXTCOLOR, 0, (LPARAM)text_cr);
+        SendMessageW(gw->hwnd, TVM_SETLINECOLOR, 0, (LPARAM)border_cr);
+      }
+    } else if (gw->kind == GUI_W_TEXTAREA || gw->kind == GUI_W_LISTBOX ||
+               gw->kind == GUI_W_INPUT || gw->kind == GUI_W_BUTTON) {
+      if (g_pfn_set_window_theme) {
+        g_pfn_set_window_theme(gw->hwnd, ux_name, NULL);
+      }
+    }
+  }
+  RedrawWindow(win->hwnd, NULL, NULL,
+               RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+#endif
+}
+
 void mylang_gui_window_set_dark_mode(void* wp, int32_t enabled) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   if (!win) return;
@@ -360,6 +399,79 @@ void mylang_gui_window_set_dark_mode(void* wp, int32_t enabled) {
       if (pfn(win->hwnd, 20, &val, sizeof(val)) != S_OK) {
         (void)pfn(win->hwnd, 19, &val, sizeof(val));
       }
+    }
+    if (win->has_theme_colors) {
+      gui_apply_window_theme(win);
+    }
+  }
+#endif
+}
+
+void mylang_gui_window_set_theme_colors(void* wp, const char* bg,
+                                        const char* surface, const char* text,
+                                        const char* border) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+  uint32_t bg_rgb = 0x131822u;
+  uint32_t surf_rgb = 0x19202Cu;
+  uint32_t txt_rgb = 0xD8E1ECu;
+  uint32_t brd_rgb = 0x283244u;
+  if (bg && bg[0]) (void)gui_parse_color(bg, &bg_rgb);
+  if (surface && surface[0]) (void)gui_parse_color(surface, &surf_rgb);
+  if (text && text[0]) (void)gui_parse_color(text, &txt_rgb);
+  if (border && border[0]) (void)gui_parse_color(border, &brd_rgb);
+  win->theme_bg_rgb = bg_rgb;
+  win->theme_surface_rgb = surf_rgb;
+  win->theme_text_rgb = txt_rgb;
+  win->theme_border_rgb = brd_rgb;
+  win->has_theme_colors = 1;
+#ifdef _WIN32
+  if (win->theme_bg_brush) {
+    DeleteObject(win->theme_bg_brush);
+    win->theme_bg_brush = NULL;
+  }
+  if (win->theme_surface_brush) {
+    DeleteObject(win->theme_surface_brush);
+    win->theme_surface_brush = NULL;
+  }
+  win->theme_bg_brush = CreateSolidBrush(
+      RGB((bg_rgb >> 16) & 0xFF, (bg_rgb >> 8) & 0xFF, bg_rgb & 0xFF));
+  win->theme_surface_brush = CreateSolidBrush(
+      RGB((surf_rgb >> 16) & 0xFF, (surf_rgb >> 8) & 0xFF, surf_rgb & 0xFF));
+  gui_apply_window_theme(win);
+#endif
+}
+
+void mylang_gui_window_set_flat_borders(void* wp, int32_t enabled) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+  win->flat_borders = enabled ? 1 : 0;
+#ifdef _WIN32
+  for (int32_t i = 0; i < win->w_len; ++i) {
+    GuiWidget* gw = &win->widgets[i];
+    if (!gw->hwnd) continue;
+    if (gw->kind == GUI_W_TREEVIEW || gw->kind == GUI_W_TEXTAREA ||
+        gw->kind == GUI_W_LISTBOX || gw->kind == GUI_W_INPUT) {
+      LONG_PTR ex = GetWindowLongPtrW(gw->hwnd, GWL_EXSTYLE);
+      LONG_PTR st = GetWindowLongPtrW(gw->hwnd, GWL_STYLE);
+      if (win->flat_borders) {
+        ex &= ~(LONG_PTR)WS_EX_CLIENTEDGE;
+        if (gw->kind == GUI_W_INPUT) {
+          st |= (LONG_PTR)WS_BORDER;
+        } else {
+          st &= ~(LONG_PTR)WS_BORDER;
+        }
+      } else {
+        ex |= (LONG_PTR)WS_EX_CLIENTEDGE;
+        if (gw->kind == GUI_W_INPUT) {
+          st &= ~(LONG_PTR)WS_BORDER;
+        }
+      }
+      SetWindowLongPtrW(gw->hwnd, GWL_EXSTYLE, ex);
+      SetWindowLongPtrW(gw->hwnd, GWL_STYLE, st);
+      SetWindowPos(gw->hwnd, NULL, 0, 0, 0, 0,
+                   SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                       SWP_NOACTIVATE);
     }
   }
 #endif
