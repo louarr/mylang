@@ -169,6 +169,7 @@ ProjectManifest find_and_load_manifest(const fs::path& start_path) {
     else if (key == "output") m.output = unquote_toml_str(val);
     else if (key == "gui") m.gui = (trim_ascii(val) == "true");
     else if (key == "debug") m.debug = (trim_ascii(val) == "true");
+    else if (key == "dynamic_crt") m.dynamic_crt = (trim_ascii(val) == "true");
     else if (key == "lib_paths") m.lib_paths = parse_toml_str_array(val);
   };
 
@@ -1084,6 +1085,132 @@ static std::string unique_temp_stem(const char* kind) {
          std::to_string(seq);
 }
 
+static uint64_t fnv1a_update(uint64_t h, const void* data, size_t len) {
+  const auto* p = static_cast<const unsigned char*>(data);
+  for (size_t i = 0; i < len; ++i) {
+    h ^= static_cast<uint64_t>(p[i]);
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
+
+static uint64_t fnv1a_str(uint64_t h, const std::string& s) {
+  h = fnv1a_update(h, s.data(), s.size());
+  unsigned char sep = 0xFF;
+  return fnv1a_update(h, &sep, 1);
+}
+
+static std::string runtime_cache_key(const fs::path& rt_file,
+                                     const std::string& clang,
+                                     const std::string& opt_flag,
+                                     bool is_mingw, bool dynamic_crt) {
+  uint64_t h = 14695981039346656037ULL;
+  h = fnv1a_str(h, "v1");
+  h = fnv1a_str(h, rt_file.string());
+  h = fnv1a_str(h, clang);
+  h = fnv1a_str(h, opt_flag);
+  h = fnv1a_str(h, is_mingw ? "mingw" : "native");
+  h = fnv1a_str(h, dynamic_crt ? "dll_crt" : "static_crt");
+
+  std::error_code ec;
+  fs::path clang_p(clang);
+  if (fs::exists(clang_p, ec) && fs::is_regular_file(clang_p, ec)) {
+    uint64_t csz = static_cast<uint64_t>(fs::file_size(clang_p, ec));
+    auto cmt = fs::last_write_time(clang_p, ec).time_since_epoch().count();
+    h = fnv1a_update(h, &csz, sizeof(csz));
+    h = fnv1a_update(h, &cmt, sizeof(cmt));
+  }
+
+  struct FileStamp {
+    std::string rel;
+    uint64_t size;
+    int64_t mtime;
+  };
+  std::vector<FileStamp> stamps;
+  fs::path rt_dir = rt_file.parent_path();
+  for (auto it = fs::recursive_directory_iterator(
+           rt_dir, fs::directory_options::skip_permission_denied, ec);
+       !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+    std::error_code fec;
+    if (!it->is_regular_file(fec) || fec) continue;
+    fs::path rel = fs::relative(it->path(), rt_dir, fec);
+    uint64_t sz = static_cast<uint64_t>(it->file_size(fec));
+    int64_t mt = static_cast<int64_t>(
+        it->last_write_time(fec).time_since_epoch().count());
+    stamps.push_back({rel.generic_string(), sz, mt});
+  }
+  std::sort(stamps.begin(), stamps.end(),
+            [](const FileStamp& a, const FileStamp& b) {
+              return a.rel < b.rel;
+            });
+  for (const auto& st : stamps) {
+    h = fnv1a_str(h, st.rel);
+    h = fnv1a_update(h, &st.size, sizeof(st.size));
+    h = fnv1a_update(h, &st.mtime, sizeof(st.mtime));
+  }
+
+  static const char* kHex = "0123456789abcdef";
+  std::string out(16, '0');
+  for (int i = 15; i >= 0; --i) {
+    out[static_cast<size_t>(i)] = kHex[h & 0xF];
+    h >>= 4;
+  }
+  return out;
+}
+
+static fs::path ensure_cached_runtime_object(const fs::path& tmp_dir,
+                                             const fs::path& rt_file,
+                                             const std::string& clang,
+                                             const std::string& opt_flag,
+                                             bool is_mingw, bool dynamic_crt) {
+  fs::path cache_dir = tmp_dir / "rt_cache";
+  std::error_code ec;
+  fs::create_directories(cache_dir, ec);
+#ifdef _WIN32
+  const char* obj_ext = is_mingw ? ".o" : ".obj";
+#else
+  const char* obj_ext = ".o";
+#endif
+  std::string key =
+      runtime_cache_key(rt_file, clang, opt_flag, is_mingw, dynamic_crt);
+  fs::path cached_obj = cache_dir / ("mylang_rt_" + key + obj_ext);
+  if (fs::exists(cached_obj, ec) && !ec && fs::file_size(cached_obj, ec) > 0 &&
+      !ec) {
+    return cached_obj;
+  }
+
+  fs::path tmp_obj = cache_dir / (unique_temp_stem("rt") + obj_ext);
+  std::vector<std::string> compile_args = {opt_flag, "-ffunction-sections",
+                                           "-fdata-sections"};
+#ifdef _WIN32
+  if (!is_mingw && dynamic_crt) {
+    compile_args.push_back("-fms-runtime-lib=dll");
+  }
+#else
+  (void)dynamic_crt;
+#endif
+  compile_args.push_back("-c");
+  compile_args.push_back(rt_file.string());
+  compile_args.push_back("-o");
+  compile_args.push_back(tmp_obj.string());
+  int rc = run_process(clang, compile_args);
+  if (rc != 0) {
+    fs::remove(tmp_obj, ec);
+    diag::fail(0, 0, "clang failed while compiling runtime (exit " +
+                         std::to_string(rc) + ")");
+  }
+  fs::rename(tmp_obj, cached_obj, ec);
+  if (ec) {
+    if (fs::exists(cached_obj, ec) && !ec &&
+        fs::file_size(cached_obj, ec) > 0 && !ec) {
+      fs::remove(tmp_obj, ec);
+      return cached_obj;
+    }
+    return tmp_obj;
+  }
+  return cached_obj;
+}
+
 #ifdef _WIN32
 static bool program_uses_gui(const Program& p) {
   for (const auto& fn : p.funcs) {
@@ -1163,7 +1290,7 @@ static void write_manifest_res_file(const fs::path& path, const char* xml) {
 
 void build_executable_from_file(const fs::path& entry, const fs::path& output,
                                 const fs::path* emit_ir, bool gui_subsystem,
-                                bool debug_trace) {
+                                bool debug_trace, bool dynamic_crt) {
   Program program = load_program(entry);
 #ifdef _WIN32
   const bool uses_gui = program_uses_gui(program);
@@ -1183,13 +1310,28 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
   }
 
   std::string clang = find_clang();
+  const std::string opt_flag = debug_trace ? "-O0" : "-O2";
+#ifdef _WIN32
+  const bool is_mingw = clang_is_mingw_target(clang);
+#else
+  const bool is_mingw = false;
+#endif
   std::vector<std::string> link_args = {ll_path.string(),
-                                        debug_trace ? "-O0" : "-O2",
-                                        "-Wno-override-module"};
+                                        opt_flag,
+                                        "-Wno-override-module",
+                                        "-ffunction-sections",
+                                        "-fdata-sections"};
   for (const auto& lib : dedupe_links(program.links)) link_args.push_back(lib);
   for (const auto& arg : extra_link_args()) link_args.push_back(arg);
   fs::path rt_file = runtime_c_file();
-  link_args.push_back(rt_file.string());
+  const bool use_rt_cache = (std::getenv("MYLANG_NO_RT_CACHE") == nullptr);
+  if (use_rt_cache) {
+    fs::path rt_obj = ensure_cached_runtime_object(
+        tmp_dir, rt_file, clang, opt_flag, is_mingw, dynamic_crt);
+    link_args.push_back(rt_obj.string());
+  } else {
+    link_args.push_back(rt_file.string());
+  }
   if (debug_trace) {
     fs::path dbg_file = rt_file.parent_path() / "mylang_debug.c";
     if (!fs::exists(dbg_file)) {
@@ -1198,8 +1340,21 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
     link_args.push_back(dbg_file.string());
   }
 #ifdef _WIN32
-  const bool is_mingw = clang_is_mingw_target(clang);
-  if (!is_mingw) {
+  if (is_mingw) {
+    link_args.push_back("-Wl,--gc-sections");
+    if (!debug_trace) link_args.push_back("-Wl,-s");
+  } else {
+    if (dynamic_crt) {
+      link_args.push_back("-fms-runtime-lib=dll");
+      link_args.push_back("-Wl,/NODEFAULTLIB:libcmt");
+      link_args.push_back("-Wl,/NODEFAULTLIB:libucrt");
+      link_args.push_back("-Wl,/NODEFAULTLIB:libvcruntime");
+      link_args.push_back("-lmsvcrt");
+      link_args.push_back("-lucrt");
+      link_args.push_back("-lvcruntime");
+    }
+    link_args.push_back("-Wl,/OPT:REF");
+    if (!debug_trace) link_args.push_back("-Wl,/OPT:ICF");
     link_args.push_back("-llegacy_stdio_definitions");
   }
   link_args.push_back("-lws2_32");
@@ -1225,6 +1380,12 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
   }
 #else
   (void)gui_subsystem;
+#ifdef __APPLE__
+  link_args.push_back("-Wl,-dead_strip");
+#else
+  link_args.push_back("-Wl,--gc-sections");
+  if (!debug_trace) link_args.push_back("-Wl,-s");
+#endif
   link_args.push_back("-ldl");
   link_args.push_back("-lm");
   link_args.push_back("-lpthread");

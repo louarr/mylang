@@ -12,7 +12,7 @@ namespace fs = std::filesystem;
 static void usage() {
   std::cerr
       << "mylangc — mylang compiler (C++)\n"
-      << "  mylangc build [<input.myl>] [-o <out.exe>] [-I <dir>] [--emit-ir <out.ll>] [--gui] [--debug]\n"
+      << "  mylangc build [<input.myl>] [-o <out.exe>] [-I <dir>] [--emit-ir <out.ll>] [--gui] [--debug] [--dynamic-crt]\n"
       << "  mylangc ir [<input.myl>] [-o <out.ll>] [-I <dir>]\n"
       << "  mylangc run [-I <dir>] [<input.myl>] [-- args...]\n"
       << "  mylangc check [-I <dir>] [<input.myl>]\n"
@@ -84,6 +84,7 @@ int main(int argc, char** argv) {
       bool have_emit = false;
       bool gui_subsystem = false;
       bool debug_trace = false;
+      bool dynamic_crt = false;
       for (size_t i = 1; i < args.size(); ++i) {
         if (args[i] == "-o" && i + 1 < args.size())
           output = args[++i];
@@ -96,6 +97,8 @@ int main(int argc, char** argv) {
           gui_subsystem = true;
         } else if (args[i] == "--debug") {
           debug_trace = true;
+        } else if (args[i] == "--dynamic-crt") {
+          dynamic_crt = true;
         } else if (input.empty())
           input = args[i];
         else
@@ -107,6 +110,7 @@ int main(int argc, char** argv) {
         if (output.empty()) output = resolve_manifest_output(m);
         if (m.gui) gui_subsystem = true;
         if (m.debug) debug_trace = true;
+        if (m.dynamic_crt) dynamic_crt = true;
       }
       if (input.empty() || output.empty()) {
         usage();
@@ -115,7 +119,7 @@ int main(int argc, char** argv) {
       if (output.has_parent_path())
         fs::create_directories(output.parent_path());
       build_executable_from_file(input, output, have_emit ? &emit_ir : nullptr,
-                                 gui_subsystem, debug_trace);
+                                 gui_subsystem, debug_trace, dynamic_crt);
       std::cout << "wrote " << output.string() << "\n";
       return 0;
     }
