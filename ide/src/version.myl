@@ -2,7 +2,7 @@
 # Bump IDE_VERSION here for new IDE builds/releases.
 
 const IDE_NAME = "Mylang IDE"
-const IDE_VERSION = "0.8.0"
+const IDE_VERSION = "0.8.1"
 
 def window_title(folder_name: str = "") -> str
   if folder_name.len() > 0

@@ -38,6 +38,11 @@ struct EditorMetrics
   gutter_w: int
   code_x: int
   mark_w: int
+  content_h: int
+  hsb_h: int
+  vis_cols: int
+  max_cols: int
+  max_sc_x: int
 end
 
 struct ThumbGeom
@@ -531,6 +536,7 @@ def main() -> int
 
   # --- Editor, Tabs & Workspace State ---
   let SCROLLBAR_W = 14
+  let SCROLLBAR_H = 14
   let open_tabs: [tabs.TabDoc] = []
   open_tabs.push(tabs.make_untitled_tab(1, default_welcome_code(), true))
   let active_tab = 0
@@ -550,8 +556,11 @@ def main() -> int
   let has_focus = false
   let dragging_sb = false
   let hover_sb = 0
+  let dragging_hsb = false
+  let hover_hsb = 0
   let dragging_sel = false
   let drag_thumb_offset = 0
+  let drag_hthumb_offset = 0
   let breakpoints = open_tabs[0].breakpoints
   let diag_line = open_tabs[0].diag_line
   let node_paths: {int: str} = {}
@@ -1710,15 +1719,7 @@ def main() -> int
     if lh <= 0
       lh = 18
     end
-    let vis = h / lh
-    if vis < 1
-      vis = 1
-    end
     let total_lines = gb.line_count()
-    let max_sc = total_lines - vis
-    if max_sc < 0
-      max_sc = 0
-    end
     let mark_w = 0
     if cfg.show_markers
       mark_w = 18
@@ -1729,7 +1730,51 @@ def main() -> int
     end
     let gutter_w = mark_w + num_w
     let code_x = gutter_w + 8
-    return EditorMetrics(w, h, cw, lh, vis, max_sc, gutter_w, code_x, mark_w)
+    let vis_cols = (w - SCROLLBAR_W - code_x) / cw
+    if vis_cols < 4
+      vis_cols = 4
+    end
+    let tw = cfg.tab_width
+    if tw < 1
+      tw = 2
+    end
+    let max_line_cols = 0
+    let li_m = 0
+    while li_m < total_lines
+      let ln_s = gb.line_text(li_m)
+      if (ln_s.len() * tw) > max_line_cols
+        let vc = syn.visual_col(ln_s, ln_s.len(), tw)
+        if vc > max_line_cols
+          max_line_cols = vc
+        end
+      end
+      li_m += 1
+    end
+    let max_cols = max_line_cols
+    if max_cols > 0
+      max_cols += 4
+    end
+    let max_sc_x = max_cols - vis_cols
+    if max_sc_x < 0
+      max_sc_x = 0
+    end
+    let hsb_h = 0
+    if max_sc_x > 0
+      hsb_h = SCROLLBAR_H
+    end
+    let content_h = h - hsb_h
+    if content_h < lh
+      content_h = lh
+    end
+    let vis = content_h / lh
+    if vis < 1
+      vis = 1
+    end
+    let max_sc = total_lines - vis
+    if max_sc < 0
+      max_sc = 0
+    end
+    return EditorMetrics(w, h, cw, lh, vis, max_sc, gutter_w, code_x, mark_w, content_h, hsb_h, vis_cols, max_cols, max_sc_x)
   end
 
   let render = fn()
@@ -1741,6 +1786,9 @@ def main() -> int
     end
     if scroll_y < 0
       scroll_y = 0
+    end
+    if scroll_x > m.max_sc_x
+      scroll_x = m.max_sc_x
     end
     if scroll_x < 0
       scroll_x = 0
@@ -1993,8 +2041,8 @@ def main() -> int
     end
 
     # Modern thin vertical scrollbar (expands & brightens on hover/drag)
-    ed.frame_fill_rect(sb_x, 0, SCROLLBAR_W, m.h, theme.sb_bg)
-    let tg = calc_thumb(m.h, total_lines, m.vis, m.max_sc, scroll_y)
+    ed.frame_fill_rect(sb_x, 0, SCROLLBAR_W, m.content_h, theme.sb_bg)
+    let tg = calc_thumb(m.content_h, total_lines, m.vis, m.max_sc, scroll_y)
     let thumb_color = theme.sb_thumb
     let thumb_pad = 4
     if dragging_sb or hover_sb != 0
@@ -2002,6 +2050,32 @@ def main() -> int
       thumb_pad = 3
     end
     ed.frame_fill_rect(sb_x + thumb_pad, tg.y + 2, SCROLLBAR_W - (thumb_pad * 2), tg.h - 4, thumb_color)
+
+    # Modern thin horizontal scrollbar (shown automatically when lines exceed viewport width)
+    if m.hsb_h > 0
+      let hsb_x = m.gutter_w
+      let hsb_y = m.content_h
+      let hsb_w = sb_x - hsb_x
+      if hsb_w < 0
+        hsb_w = 0
+      end
+      if m.gutter_w > 0
+        ed.frame_fill_rect(0, hsb_y, m.gutter_w, m.hsb_h, theme.gutter_bg)
+        ed.frame_draw_line(m.gutter_w - 1, hsb_y, m.gutter_w - 1, m.h, theme.gutter_border, 1)
+      end
+      ed.frame_fill_rect(hsb_x, hsb_y, hsb_w, m.hsb_h, theme.sb_bg)
+      ed.frame_fill_rect(sb_x, hsb_y, SCROLLBAR_W, m.hsb_h, theme.sb_bg)
+      if hsb_w > 8 and m.max_sc_x > 0
+        let htg = calc_thumb(hsb_w, m.max_cols, m.vis_cols, m.max_sc_x, scroll_x)
+        let hthumb_color = theme.sb_thumb
+        let hthumb_pad = 4
+        if dragging_hsb or hover_hsb != 0
+          hthumb_color = theme.sb_thumb_drag
+          hthumb_pad = 3
+        end
+        ed.frame_fill_rect(hsb_x + htg.y + 2, hsb_y + hthumb_pad, htg.h - 4, m.hsb_h - (hthumb_pad * 2), hthumb_color)
+      end
+    end
 
     # Floating debug control bar (top-right of editor while debugging)
     if debug_active
@@ -2226,7 +2300,7 @@ def main() -> int
         bx = m.gutter_w + 4
       end
       let by = hover_my + 18
-      if by + box_h > m.h - 6
+      if by + box_h > m.content_h - 6
         by = hover_my - box_h - 8
       end
       if by < 4
@@ -2356,7 +2430,7 @@ def main() -> int
         comp_x = m.gutter_w + 4
       end
       comp_y = caret_y + m.lh + 2
-      if comp_y + comp_h > m.h - 4
+      if comp_y + comp_h > m.content_h - 4
         comp_y = caret_y - comp_h - 2
       end
       if comp_y < 4
@@ -2425,7 +2499,7 @@ def main() -> int
     if has_focus
       let cy = (cur_line - scroll_y) * m.lh
       let cx = m.code_x + ((cur_vcol - scroll_x) * m.cw)
-      if cy >= 0 and cy < m.h and cx >= m.gutter_w and cx < content_right
+      if cy >= 0 and cy + m.lh <= m.content_h and cx >= m.gutter_w and cx < content_right
         ed.set_caret_pos(cx, cy)
         ed.show_caret(true)
       else
@@ -4555,14 +4629,14 @@ def main() -> int
       end
     end
 
-    if mx >= m.w - SCROLLBAR_W
+    if mx >= m.w - SCROLLBAR_W and my < m.content_h
       if m.max_sc > 0
-        let tg = calc_thumb(m.h, total_lines, m.vis, m.max_sc, scroll_y)
+        let tg = calc_thumb(m.content_h, total_lines, m.vis, m.max_sc, scroll_y)
         if my >= tg.y and my <= tg.y + tg.h
           drag_thumb_offset = my - tg.y
         else
           drag_thumb_offset = tg.h / 2
-          let track_avail = m.h - tg.h
+          let track_avail = m.content_h - tg.h
           if track_avail > 0
             let new_ty = my - drag_thumb_offset
             if new_ty < 0
@@ -4574,6 +4648,33 @@ def main() -> int
           end
         end
         dragging_sb = true
+        ed.set_capture()
+        render()
+      end
+      return
+    end
+
+    if m.hsb_h > 0 and my >= m.content_h
+      if mx >= m.gutter_w and mx < m.w - SCROLLBAR_W and m.max_sc_x > 0
+        let hsb_w = (m.w - SCROLLBAR_W) - m.gutter_w
+        let htg = calc_thumb(hsb_w, m.max_cols, m.vis_cols, m.max_sc_x, scroll_x)
+        let rel_x = mx - m.gutter_w
+        if rel_x >= htg.y and rel_x <= htg.y + htg.h
+          drag_hthumb_offset = rel_x - htg.y
+        else
+          drag_hthumb_offset = htg.h / 2
+          let track_avail = hsb_w - htg.h
+          if track_avail > 0
+            let new_tx = rel_x - drag_hthumb_offset
+            if new_tx < 0
+              new_tx = 0
+            elif new_tx > track_avail
+              new_tx = track_avail
+            end
+            scroll_x = (new_tx * m.max_sc_x) / track_avail
+          end
+        end
+        dragging_hsb = true
         ed.set_capture()
         render()
       end
@@ -4647,7 +4748,7 @@ def main() -> int
         return
       end
     end
-    if mx >= m.gutter_w and mx < m.w - SCROLLBAR_W
+    if mx >= m.gutter_w and mx < m.w - SCROLLBAR_W and my < m.content_h
       let total_lines = gb.line_count()
       let clicked_line = scroll_y + (my / m.lh)
       if clicked_line < 0
@@ -4685,7 +4786,7 @@ def main() -> int
       end
       return
     end
-    if debug_active and not dragging_sb and not dragging_sel
+    if debug_active and not dragging_sb and not dragging_hsb and not dragging_sel
       let db = calc_dbg_bar(m, SCROLLBAR_W, dbg_bar_x_offset)
       let hit = hit_test_dbg_bar(db, mx, my)
       if hit >= 0
@@ -4705,14 +4806,19 @@ def main() -> int
       end
     end
     let next_sb_hov = 0
-    if mx >= m.w - SCROLLBAR_W
+    if mx >= m.w - SCROLLBAR_W and my < m.content_h
       next_sb_hov = 1
     end
-    if next_sb_hov != hover_sb
+    let next_hsb_hov = 0
+    if m.hsb_h > 0 and my >= m.content_h and mx >= m.gutter_w and mx < m.w - SCROLLBAR_W
+      next_hsb_hov = 1
+    end
+    if next_sb_hov != hover_sb or next_hsb_hov != hover_hsb
       hover_sb = next_sb_hov
+      hover_hsb = next_hsb_hov
       render()
     end
-    if dragging_sb or mx >= m.w - SCROLLBAR_W or (m.gutter_w > 0 and mx < m.gutter_w)
+    if dragging_sb or dragging_hsb or mx >= m.w - SCROLLBAR_W or (m.hsb_h > 0 and my >= m.content_h) or (m.gutter_w > 0 and mx < m.gutter_w)
       ed.set_cursor("arrow")
     else
       ed.set_cursor("ibeam")
@@ -4720,8 +4826,8 @@ def main() -> int
     if dragging_sb
       let total_lines = gb.line_count()
       if m.max_sc > 0
-        let tg = calc_thumb(m.h, total_lines, m.vis, m.max_sc, scroll_y)
-        let track_avail = m.h - tg.h
+        let tg = calc_thumb(m.content_h, total_lines, m.vis, m.max_sc, scroll_y)
+        let track_avail = m.content_h - tg.h
         if track_avail > 0
           let new_ty = my - drag_thumb_offset
           if new_ty < 0
@@ -4732,6 +4838,27 @@ def main() -> int
           let next_scroll = (new_ty * m.max_sc) / track_avail
           if next_scroll != scroll_y
             scroll_y = next_scroll
+            render()
+          end
+        end
+      end
+      return
+    end
+    if dragging_hsb
+      if m.max_sc_x > 0
+        let hsb_w = (m.w - SCROLLBAR_W) - m.gutter_w
+        let htg = calc_thumb(hsb_w, m.max_cols, m.vis_cols, m.max_sc_x, scroll_x)
+        let track_avail = hsb_w - htg.h
+        if track_avail > 0
+          let new_tx = (mx - m.gutter_w) - drag_hthumb_offset
+          if new_tx < 0
+            new_tx = 0
+          elif new_tx > track_avail
+            new_tx = track_avail
+          end
+          let next_scroll_x = (new_tx * m.max_sc_x) / track_avail
+          if next_scroll_x != scroll_x
+            scroll_x = next_scroll_x
             render()
           end
         end
@@ -4758,7 +4885,7 @@ def main() -> int
       end
       return
     end
-    if mx >= m.code_x and mx < m.w - SCROLLBAR_W
+    if mx >= m.code_x and mx < m.w - SCROLLBAR_W and my < m.content_h
       let total_lines = gb.line_count()
       let hln = scroll_y + (my / m.lh)
       if hln >= 0 and hln < total_lines
@@ -4804,8 +4931,9 @@ def main() -> int
       render()
       return
     end
-    if dragging_sb or dragging_sel
+    if dragging_sb or dragging_hsb or dragging_sel
       dragging_sb = false
+      dragging_hsb = false
       dragging_sel = false
       if sel_anchor == cur_pos
         sel_anchor = -1
@@ -4825,6 +4953,15 @@ def main() -> int
         cfg.font_size -= 2
         apply_font()
       end
+      return
+    end
+    if gui.is_shift_down()
+      if delta > 0
+        scroll_x -= 6
+      elif delta < 0
+        scroll_x += 6
+      end
+      render()
       return
     end
     if delta > 0
