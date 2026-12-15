@@ -1,0 +1,128 @@
+# Interactive Terminal / ANSI / TUI showcase for lib/term.
+# Run:  ./build-cpp/mylangc.exe run examples/term_showcase.myl
+# Build: ./build-cpp/mylangc.exe build examples/term_showcase.myl --dynamic-crt -o term_showcase.exe
+
+import lib.term as term
+import lib.time as time
+import lib.str as str
+
+def main() -> int
+  term.init()
+  term.set_title("Mylang lib/term Showcase")
+
+  let sz = term.size()
+  let banner_title = term.style().bold().fg_hex("#38bdf8").paint("Mylang lib/term Showcase")
+  let banner_body = term.bold("Terminal:") + f" {sz.cols}x{sz.rows}  |  " + term.bold("Docs:") + " " + term.hyperlink("https://github.com/louarr/mylang", term.cyan("github.com/louarr/mylang"))
+  term.writeln("")
+  term.writeln(term.box(banner_body, banner_title, 2))
+  term.writeln("")
+
+  # 1. Composable styles, badges, Truecolor gradient, & ANSI-aware truncate
+  term.writeln(term.rule(term.bold("1. Colors, Styles & Truecolor"), 64))
+  term.writeln("  Nested:   " + term.bold(term.green("Green") + " inside outer bold + " + term.underline(term.yellow("underline"))))
+  term.writeln("  Builder:  " + term.style().bold().fg_hex("#f8fafc").bg_hex("#0ea5e9").paint(" SKY BADGE ") + " " + term.style().italic().fg_hex("#c084fc").paint("Truecolor #c084fc"))
+  term.writeln("  Badges:   " + term.ok("Passed") + "  " + term.warn("Warning") + "  " + term.err("Failed") + "  " + term.info("Info"))
+  term.writeln("  Truncate: " + term.truncate(term.cyan("This very long colored string is truncated cleanly"), 28))
+
+  # 24-bit RGB gradient bar
+  let grad = "  Gradient: "
+  let g = 0
+  while g < 36
+    let r = 255 - (g * 7)
+    let gr = 80 + (g * 4)
+    let b = 60 + (g * 5)
+    grad = grad + term.bg_rgb(r, gr, b, " ")
+    g += 1
+  end
+  term.writeln(grad)
+  term.writeln("")
+
+  # 2. Aligned Table (ANSI + CJK wide-char aware)
+  term.writeln(term.rule(term.bold("2. Aligned Table (ANSI & CJK-aware)"), 64))
+  let headers = [term.bold("Module"), term.bold("Status"), term.bold("Note"), term.bold("Size")]
+  let aligns = ["l", "c", "l", "r"]
+  let rows: [[str]] = []
+  rows.push([term.cyan("lib/sqlite"), term.green("ready"), "winsqlite3.dll dynamic", "41.5 KB"])
+  rows.push([term.cyan("lib/http_server"), term.green("ready"), "Express-style router", "110.5 KB"])
+  rows.push([term.cyan("lib/md"), term.green("ready"), "GFM + WebView2 viewer", "52.5 KB"])
+  rows.push([term.cyan("lib/term"), term.yellow("new"), "日本語 OK 🚀", "35.5 KB"])
+  term.writeln(term.table_aligned(headers, rows, aligns, true))
+  term.writeln("")
+
+  # 3. Live Spinner & Progress Bar
+  term.writeln(term.rule(term.bold("3. Live Spinner & Progress Bar"), 64))
+  let sp = term.Spinner.new("Warming up runtime...")
+  let step = 0
+  while step < 12
+    sp.render(step)
+    time.sleep_ms(i64(45))
+    step += 1
+  end
+  sp.done("Runtime ready")
+
+  let p = 0
+  while p <= 20
+    term.clear_line()
+    term.write("  " + term.progress_bar(p, 20, 28, f"{p}/20 tasks"))
+    term.flush()
+    time.sleep_ms(i64(30))
+    p += 1
+  end
+  term.writeln("")
+  term.writeln("")
+
+  # 4. Interactive Prompts (only when attached to an interactive TTY)
+  if not term.is_stdin_tty()
+    term.writeln(term.info("Non-interactive stdin detected; skipping arrow-key menus."))
+    return 0
+  end
+
+  term.writeln(term.rule(term.bold("4. Interactive Controls"), 64))
+  let themes = ["Dark Slate", "Nordic Frost", "Solarized Light", "Tokyo Night"]
+  let theme_idx = term.select("Pick a color theme:", themes)
+  if theme_idx >= 0
+    term.writeln(term.ok("Selected theme: " + term.cyan(themes[theme_idx])))
+  else
+    term.writeln(term.warn("Theme selection cancelled"))
+  end
+
+  term.writeln("")
+  let feats = ["Live Reload", "Table of Contents", "Truecolor Gradients", "Key Inspector"]
+  let picked = term.multi_select("Toggle features to enable:", feats)
+  if picked.len() > 0
+    let names = ""
+    let i = 0
+    while i < picked.len()
+      if i > 0
+        names = names + ", "
+      end
+      names = names + feats[picked[i]]
+      i += 1
+    end
+    term.writeln(term.ok("Enabled: " + term.green(names)))
+  else
+    term.writeln(term.info("No features selected"))
+  end
+
+  term.writeln("")
+  if term.confirm("Launch 5-second key inspector?", false)
+    term.writeln(term.dim("Press any key (Esc or 'q' to exit, auto-exits after 5s idle)..."))
+    term.set_raw(true)
+    defer term.set_raw(false)
+    while true
+      let k = term.read_key_timeout(5000)
+      if k.len() == 0
+        term.writeln(term.warn("Timed out (5s idle)."))
+        break
+      end
+      term.writeln("  key => " + term.bold(term.cyan(k)))
+      if k == "q" or k == "esc" or k == "ctrl+c"
+        break
+      end
+    end
+  end
+
+  term.writeln("")
+  term.writeln(term.ok("Showcase complete!"))
+  return 0
+end

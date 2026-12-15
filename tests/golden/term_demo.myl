@@ -1,0 +1,95 @@
+import term
+import str
+import sys
+
+def assert_true(cond: bool, msg: str) -> void
+  if not cond
+    print("FAIL: " + msg)
+    sys.exit(1)
+  end
+end
+
+def main() -> int
+  assert_true(term.init(), "term.init")
+
+  let sz = term.size()
+  assert_true(sz.cols > 0 and sz.rows > 0, "term.size positive")
+  assert_true(term.cols() == sz.cols and term.rows() == sz.rows, "cols/rows match size")
+
+  # Nested styles compose cleanly with targeted SGR reset codes
+  let nested = term.bold(term.green("hi") + " there")
+  assert_true(nested == "\x1b[1m\x1b[32mhi\x1b[39m there\x1b[22m", "targeted SGR reset preserves outer bold")
+  assert_true(term.strip_ansi(nested) == "hi there", "strip_ansi nested")
+  assert_true(term.visible_len(nested) == 8, "visible_len ANSI")
+
+  # Chainable Style builder
+  let st = term.style().bold().fg_hex("#38bdf8").bg_blue().paint("Mylang")
+  assert_true(st == "\x1b[1;38;2;56;189;248;44mMylang\x1b[0m", "Style builder single combined SGR")
+
+  # 256-color, RGB, and hex
+  let c256 = term.fg256(208, "Orange")
+  assert_true(str.contains(c256, "\x1b[38;5;208m"), "fg256")
+  let crgb = term.rgb(56, 189, 248, "Sky")
+  let chex = term.hex("#38bdf8", "Sky")
+  assert_true(chex == crgb, "hex matches rgb")
+
+  # Color toggle (set_color(false) strips styling cleanly)
+  term.set_color(false)
+  assert_true(not term.color_enabled(), "color disabled")
+  assert_true(term.green("plain") == "plain", "no ANSI when color disabled")
+  assert_true(term.style().bold().red().paint("plain") == "plain", "Style plain when color disabled")
+  term.set_color(true)
+  assert_true(term.color_enabled(), "color re-enabled")
+
+  # Wide-character (CJK / emoji) display width
+  assert_true(term.visible_len("日本語") == 6, "CJK width = 2 cols per char")
+  assert_true(term.visible_len("Hi 日本") == 7, "mixed ASCII + CJK width")
+  assert_true(term.visible_len("🚀") == 2, "emoji width = 2")
+
+  # ANSI-aware truncate
+  let long_colored = term.green("Hello, world!")
+  let trunc = term.truncate(long_colored, 6)
+  assert_true(term.strip_ansi(trunc) == "Hello…", "truncate visible text")
+  assert_true(str.contains(trunc, "\x1b[32m") and str.ends_with(trunc, "\x1b[0m"), "truncate preserves ANSI and resets")
+
+  # OSC 8 hyperlink stripping
+  let hl = term.hyperlink("https://mylang.dev", "Mylang")
+  assert_true(term.strip_ansi(hl) == "Mylang", "strip_ansi OSC 8")
+  assert_true(term.visible_len(hl) == 6, "visible_len OSC 8")
+
+  # Status badges & horizontal rule
+  assert_true(term.strip_ansi(term.ok("Done")) == "✔ Done", "ok badge")
+  assert_true(term.strip_ansi(term.err("Failed")) == "✖ Failed", "err badge")
+  let r = term.strip_ansi(term.rule("Build", 20))
+  assert_true(term.visible_len(r) == 20 and str.contains(r, "── Build ──"), "rule width and title")
+
+  # Box with ANSI-colored content & title
+  let bx = term.box(term.green("Line 1") + "\nLonger line two", "Status")
+  let bx_plain = term.strip_ansi(bx)
+  assert_true(str.contains(bx_plain, "╭─Status"), "box title")
+  assert_true(str.contains(bx_plain, "│ Line 1          │"), "box ANSI padding alignment")
+
+  # Aligned table (left / center / right) with colored cells
+  let headers = ["Name", "State", "Size"]
+  let aligns = ["l", "c", "r"]
+  let rows: [[str]] = []
+  rows.push(["sqlite", term.green("ok"), "41 KB"])
+  rows.push(["http_server", term.yellow("warn"), "110 KB"])
+  let tbl = term.table_aligned(headers, rows, aligns, true)
+  let tbl_plain = term.strip_ansi(tbl)
+  assert_true(str.contains(tbl_plain, "│ sqlite      │  ok   │  41 KB │"), "table left/center/right alignment")
+  assert_true(str.contains(tbl_plain, "│ http_server │ warn  │ 110 KB │"), "table row 2 aligned")
+
+  # Non-blocking read_key_timeout(0) returns "" when no key queued
+  assert_true(term.read_key_timeout(0) == "", "read_key_timeout(0) non-blocking")
+
+  # Progress bar & Spinner
+  let pb = term.progress_bar(2, 4, 10, "Building")
+  assert_true(str.contains(term.strip_ansi(pb), "[█████░░░░░] 50% Building"), "progress bar 50%")
+
+  let sp = term.Spinner.new("Compiling")
+  assert_true(term.strip_ansi(sp.frame(0)) == "⠋ Compiling", "spinner frame 0")
+
+  print("term_demo: ok")
+  return 0
+end

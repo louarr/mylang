@@ -1,0 +1,1243 @@
+# Cross-platform Terminal / ANSI / TUI standard library module.
+# Import qualified: import term -> term.init(), term.green("ok"), term.style().bold().cyan().paint("hi"), term.table_aligned(...), term.select(...).
+
+import str
+import os
+import sys
+
+extern def raw_term_enable_ansi as "mylang_term_enable_ansi"() -> bool
+extern def raw_term_is_tty as "mylang_term_is_tty"(fd: int) -> bool
+extern def raw_term_cols as "mylang_term_cols"() -> int
+extern def raw_term_rows as "mylang_term_rows"() -> int
+extern def raw_term_set_raw as "mylang_term_set_raw"(enable: int) -> bool
+extern def raw_term_key_available as "mylang_term_key_available"() -> bool
+extern def raw_term_read_key as "mylang_term_read_key"() -> str
+extern def raw_term_read_key_timeout as "mylang_term_read_key_timeout"(timeout_ms: int) -> str
+extern def raw_term_read_password as "mylang_term_read_password"(prompt: str) -> str
+extern def raw_term_color_enabled_get as "mylang_term_color_enabled_get"() -> bool
+extern def raw_term_color_enabled_set as "mylang_term_color_enabled_set"(enabled: int) -> void
+
+struct Size
+  cols: int
+  rows: int
+end
+
+struct Style
+  codes: str
+end
+
+struct Spinner
+  label: str
+  frames: [str]
+end
+
+# ---- Terminal initialization & capabilities ----
+
+def init() -> bool
+  return raw_term_enable_ansi()
+end
+
+def is_stdin_tty() -> bool
+  return raw_term_is_tty(0)
+end
+
+def is_tty() -> bool
+  return raw_term_is_tty(1)
+end
+
+def is_stderr_tty() -> bool
+  return raw_term_is_tty(2)
+end
+
+def supports_color() -> bool
+  return os.supports_color()
+end
+
+def color_enabled() -> bool
+  return raw_term_color_enabled_get()
+end
+
+def set_color(enabled: bool) -> void
+  if enabled
+    raw_term_color_enabled_set(1)
+  else
+    raw_term_color_enabled_set(0)
+  end
+end
+
+def auto_color() -> bool
+  let ok_c = supports_color()
+  set_color(ok_c)
+  return ok_c
+end
+
+def cols() -> int
+  return raw_term_cols()
+end
+
+def rows() -> int
+  return raw_term_rows()
+end
+
+def size() -> Size
+  return Size(raw_term_cols(), raw_term_rows())
+end
+
+def set_raw(enable: bool) -> bool
+  if enable
+    return raw_term_set_raw(1)
+  end
+  return raw_term_set_raw(0)
+end
+
+def key_available() -> bool
+  return raw_term_key_available()
+end
+
+def read_key() -> str
+  return raw_term_read_key()
+end
+
+def read_key_timeout(timeout_ms: int) -> str
+  return raw_term_read_key_timeout(timeout_ms)
+end
+
+def write(s: str) -> void
+  sys.write(s)
+end
+
+def writeln(s: str) -> void
+  sys.write(s + "\n")
+end
+
+def flush() -> void
+  sys.flush()
+end
+
+# ---- ANSI Escape Sequences & Screen Control ----
+
+def esc(code: str) -> str
+  return "\x1b[" + code
+end
+
+def reset() -> str
+  return "\x1b[0m"
+end
+
+def clear() -> void
+  sys.write("\x1b[2J\x1b[H")
+  sys.flush()
+end
+
+def clear_line() -> void
+  sys.write("\r\x1b[2K")
+  sys.flush()
+end
+
+def move_to(row: int, col: int) -> void
+  sys.write(f"\x1b[{row};{col}H")
+end
+
+def move_up(n: int = 1) -> void
+  if n > 0
+    sys.write(f"\x1b[{n}A")
+  end
+end
+
+def move_down(n: int = 1) -> void
+  if n > 0
+    sys.write(f"\x1b[{n}B")
+  end
+end
+
+def move_right(n: int = 1) -> void
+  if n > 0
+    sys.write(f"\x1b[{n}C")
+  end
+end
+
+def move_left(n: int = 1) -> void
+  if n > 0
+    sys.write(f"\x1b[{n}D")
+  end
+end
+
+def hide_cursor() -> void
+  sys.write("\x1b[?25l")
+  sys.flush()
+end
+
+def show_cursor() -> void
+  sys.write("\x1b[?25h")
+  sys.flush()
+end
+
+def alt_screen(enable: bool) -> void
+  if enable
+    sys.write("\x1b[?1049h")
+  else
+    sys.write("\x1b[?1049l")
+  end
+  sys.flush()
+end
+
+def set_title(title: str) -> void
+  sys.write("\x1b]0;" + title + "\x07")
+  sys.flush()
+end
+
+def hyperlink(url: str, label: str = "") -> str
+  let text = label
+  if text.len() == 0
+    text = url
+  end
+  if not color_enabled()
+    return text
+  end
+  return "\x1b]8;;" + url + "\x1b\\" + text + "\x1b]8;;\x1b\\"
+end
+
+# ---- Styling & Colors (targeted closing SGR so nested styles compose cleanly) ----
+
+private def wrap_sgr_pair(open_code: str, close_code: str, s: str) -> str
+  if not color_enabled()
+    return s
+  end
+  return "\x1b[" + open_code + "m" + s + "\x1b[" + close_code + "m"
+end
+
+def bold(s: str) -> str
+  return wrap_sgr_pair("1", "22", s)
+end
+
+def dim(s: str) -> str
+  return wrap_sgr_pair("2", "22", s)
+end
+
+def italic(s: str) -> str
+  return wrap_sgr_pair("3", "23", s)
+end
+
+def underline(s: str) -> str
+  return wrap_sgr_pair("4", "24", s)
+end
+
+def inverse(s: str) -> str
+  return wrap_sgr_pair("7", "27", s)
+end
+
+def strike(s: str) -> str
+  return wrap_sgr_pair("9", "29", s)
+end
+
+def black(s: str) -> str
+  return wrap_sgr_pair("30", "39", s)
+end
+
+def red(s: str) -> str
+  return wrap_sgr_pair("31", "39", s)
+end
+
+def green(s: str) -> str
+  return wrap_sgr_pair("32", "39", s)
+end
+
+def yellow(s: str) -> str
+  return wrap_sgr_pair("33", "39", s)
+end
+
+def blue(s: str) -> str
+  return wrap_sgr_pair("34", "39", s)
+end
+
+def magenta(s: str) -> str
+  return wrap_sgr_pair("35", "39", s)
+end
+
+def cyan(s: str) -> str
+  return wrap_sgr_pair("36", "39", s)
+end
+
+def white(s: str) -> str
+  return wrap_sgr_pair("37", "39", s)
+end
+
+def gray(s: str) -> str
+  return wrap_sgr_pair("90", "39", s)
+end
+
+def bright_red(s: str) -> str
+  return wrap_sgr_pair("91", "39", s)
+end
+
+def bright_green(s: str) -> str
+  return wrap_sgr_pair("92", "39", s)
+end
+
+def bright_yellow(s: str) -> str
+  return wrap_sgr_pair("93", "39", s)
+end
+
+def bright_blue(s: str) -> str
+  return wrap_sgr_pair("94", "39", s)
+end
+
+def bright_magenta(s: str) -> str
+  return wrap_sgr_pair("95", "39", s)
+end
+
+def bright_cyan(s: str) -> str
+  return wrap_sgr_pair("96", "39", s)
+end
+
+def bg_red(s: str) -> str
+  return wrap_sgr_pair("41", "49", s)
+end
+
+def bg_green(s: str) -> str
+  return wrap_sgr_pair("42", "49", s)
+end
+
+def bg_yellow(s: str) -> str
+  return wrap_sgr_pair("43", "49", s)
+end
+
+def bg_blue(s: str) -> str
+  return wrap_sgr_pair("44", "49", s)
+end
+
+def bg_magenta(s: str) -> str
+  return wrap_sgr_pair("45", "49", s)
+end
+
+def bg_cyan(s: str) -> str
+  return wrap_sgr_pair("46", "49", s)
+end
+
+def fg256(code: int, s: str) -> str
+  return wrap_sgr_pair(f"38;5;{code}", "39", s)
+end
+
+def bg256(code: int, s: str) -> str
+  return wrap_sgr_pair(f"48;5;{code}", "49", s)
+end
+
+def rgb(r: int, g: int, b: int, s: str) -> str
+  return wrap_sgr_pair(f"38;2;{r};{g};{b}", "39", s)
+end
+
+def bg_rgb(r: int, g: int, b: int, s: str) -> str
+  return wrap_sgr_pair(f"48;2;{r};{g};{b}", "49", s)
+end
+
+private def hex_nibble(b: u8) -> int
+  let v = int(b)
+  if v >= 48 and v <= 57
+    return v - 48
+  elif v >= 65 and v <= 70
+    return v - 55
+  elif v >= 97 and v <= 102
+    return v - 87
+  end
+  return -1
+end
+
+private def hex_to_rgb_sgr(prefix: str, hex_color: str) -> str
+  let h = str.trim(hex_color)
+  if str.starts_with(h, "#")
+    h = h[1..]
+  end
+  if h.len() != 6
+    return ""
+  end
+  let r1 = hex_nibble(h[0])
+  let r2 = hex_nibble(h[1])
+  let g1 = hex_nibble(h[2])
+  let g2 = hex_nibble(h[3])
+  let b1 = hex_nibble(h[4])
+  let b2 = hex_nibble(h[5])
+  if r1 < 0 or r2 < 0 or g1 < 0 or g2 < 0 or b1 < 0 or b2 < 0
+    return ""
+  end
+  let r = r1 * 16 + r2
+  let g = g1 * 16 + g2
+  let b = b1 * 16 + b2
+  return f"{prefix};{r};{g};{b}"
+end
+
+def hex(hex_color: str, s: str) -> str
+  let code = hex_to_rgb_sgr("38;2", hex_color)
+  if code.len() == 0
+    return s
+  end
+  return wrap_sgr_pair(code, "39", s)
+end
+
+def bg_hex(hex_color: str, s: str) -> str
+  let code = hex_to_rgb_sgr("48;2", hex_color)
+  if code.len() == 0
+    return s
+  end
+  return wrap_sgr_pair(code, "49", s)
+end
+
+# ---- Chainable Style Builder ----
+
+def style() -> Style
+  return Style("")
+end
+
+private def style_add(st: Style, code: str) -> Style
+  if code.len() == 0
+    return st
+  end
+  if st.codes.len() == 0
+    return Style(code)
+  end
+  return Style(st.codes + ";" + code)
+end
+
+impl Style
+  def bold(self) -> Style
+    return style_add(self, "1")
+  end
+  def dim(self) -> Style
+    return style_add(self, "2")
+  end
+  def italic(self) -> Style
+    return style_add(self, "3")
+  end
+  def underline(self) -> Style
+    return style_add(self, "4")
+  end
+  def inverse(self) -> Style
+    return style_add(self, "7")
+  end
+  def strike(self) -> Style
+    return style_add(self, "9")
+  end
+  def red(self) -> Style
+    return style_add(self, "31")
+  end
+  def green(self) -> Style
+    return style_add(self, "32")
+  end
+  def yellow(self) -> Style
+    return style_add(self, "33")
+  end
+  def blue(self) -> Style
+    return style_add(self, "34")
+  end
+  def magenta(self) -> Style
+    return style_add(self, "35")
+  end
+  def cyan(self) -> Style
+    return style_add(self, "36")
+  end
+  def white(self) -> Style
+    return style_add(self, "37")
+  end
+  def gray(self) -> Style
+    return style_add(self, "90")
+  end
+  def bg_red(self) -> Style
+    return style_add(self, "41")
+  end
+  def bg_green(self) -> Style
+    return style_add(self, "42")
+  end
+  def bg_yellow(self) -> Style
+    return style_add(self, "43")
+  end
+  def bg_blue(self) -> Style
+    return style_add(self, "44")
+  end
+  def bg_magenta(self) -> Style
+    return style_add(self, "45")
+  end
+  def bg_cyan(self) -> Style
+    return style_add(self, "46")
+  end
+  def fg256(self, code: int) -> Style
+    return style_add(self, f"38;5;{code}")
+  end
+  def bg256(self, code: int) -> Style
+    return style_add(self, f"48;5;{code}")
+  end
+  def fg_rgb(self, r: int, g: int, b: int) -> Style
+    return style_add(self, f"38;2;{r};{g};{b}")
+  end
+  def bg_rgb(self, r: int, g: int, b: int) -> Style
+    return style_add(self, f"48;2;{r};{g};{b}")
+  end
+  def fg_hex(self, hex_color: str) -> Style
+    return style_add(self, hex_to_rgb_sgr("38;2", hex_color))
+  end
+  def bg_hex(self, hex_color: str) -> Style
+    return style_add(self, hex_to_rgb_sgr("48;2", hex_color))
+  end
+  def paint(self, s: str) -> str
+    if not color_enabled() or self.codes.len() == 0
+      return s
+    end
+    return "\x1b[" + self.codes + "m" + s + "\x1b[0m"
+  end
+end
+
+# ---- ANSI Stripping, UTF-8 Wide-Char Display Width & Truncation ----
+
+private def skip_ansi_at(s: str, i: int) -> int
+  let n = s.len()
+  if i + 1 >= n or s[i] != u8(27)
+    return i
+  end
+  let next = s[i + 1]
+  if next == u8(91)  # CSI: ESC [ ... <0x40..0x7E>
+    let j = i + 2
+    while j < n
+      let v = int(s[j])
+      j += 1
+      if v >= 64 and v <= 126
+        break
+      end
+    end
+    return j
+  elif next == u8(93)  # OSC: ESC ] ... (BEL or ESC \)
+    let j = i + 2
+    while j < n
+      if s[j] == u8(7)
+        return j + 1
+      elif s[j] == u8(27) and j + 1 < n and s[j + 1] == u8(92)
+        return j + 2
+      end
+      j += 1
+    end
+    return j
+  end
+  return i
+end
+
+def strip_ansi(s: str) -> str
+  let n = s.len()
+  let sb = str.raw_sb_new(n)
+  defer str.raw_sb_free(sb)
+  let i = 0
+  while i < n
+    if s[i] == u8(27)
+      let next_i = skip_ansi_at(s, i)
+      if next_i > i
+        i = next_i
+        continue
+      end
+    end
+    str.raw_sb_append_byte(sb, s[i])
+    i += 1
+  end
+  return str.raw_sb_to_str(sb)
+end
+
+private def utf8_char_len(b0: int) -> int
+  if b0 < 128
+    return 1
+  elif b0 >= 192 and b0 < 224
+    return 2
+  elif b0 >= 224 and b0 < 240
+    return 3
+  elif b0 >= 240 and b0 < 248
+    return 4
+  end
+  return 1
+end
+
+private def decode_utf8_cp(s: str, i: int) -> int
+  let n = s.len()
+  let b0 = int(s[i])
+  if b0 < 128
+    return b0
+  elif b0 >= 192 and b0 < 224 and i + 1 < n
+    let b1 = int(s[i + 1])
+    return ((b0 - 192) * 64) + (b1 - 128)
+  elif b0 >= 224 and b0 < 240 and i + 2 < n
+    let b1 = int(s[i + 1])
+    let b2 = int(s[i + 2])
+    return ((b0 - 224) * 4096) + ((b1 - 128) * 64) + (b2 - 128)
+  elif b0 >= 240 and b0 < 248 and i + 3 < n
+    let b1 = int(s[i + 1])
+    let b2 = int(s[i + 2])
+    let b3 = int(s[i + 3])
+    return ((b0 - 240) * 262144) + ((b1 - 128) * 4096) + ((b2 - 128) * 64) + (b3 - 128)
+  end
+  return b0
+end
+
+private def cp_display_width(cp: int) -> int
+  # Combining marks & variation selectors
+  if (cp >= 768 and cp <= 879) or cp == 8205 or (cp >= 65024 and cp <= 65039)
+    return 0
+  end
+  # East Asian Wide / CJK / Hiragana / Katakana / Hangul / Fullwidth / Emoji
+  if (cp >= 4352 and cp <= 4447) or (cp >= 11904 and cp <= 42191) or (cp >= 44032 and cp <= 55203) or (cp >= 63744 and cp <= 64255) or (cp >= 65040 and cp <= 65135) or (cp >= 65281 and cp <= 65376) or (cp >= 65504 and cp <= 65510) or (cp >= 127744 and cp <= 129791) or (cp >= 131072 and cp <= 196605)
+    return 2
+  end
+  return 1
+end
+
+# Display column width of a string (ignores ANSI CSI/OSC, counts CJK/emoji as width 2).
+def visible_len(s: str) -> int
+  let clean = strip_ansi(s)
+  let n = clean.len()
+  let width = 0
+  let i = 0
+  while i < n
+    let clen = utf8_char_len(int(clean[i]))
+    let cp = decode_utf8_cp(clean, i)
+    width += cp_display_width(cp)
+    i += clen
+  end
+  return width
+end
+
+# ANSI-aware truncation to max_cols display columns.
+def truncate(s: str, max_cols: int, ellipsis: str = "…") -> str
+  if max_cols <= 0
+    return ""
+  end
+  if visible_len(s) <= max_cols
+    return s
+  end
+  let ell_w = visible_len(ellipsis)
+  let limit = max_cols - ell_w
+  if limit < 0
+    limit = 0
+  end
+  let n = s.len()
+  let sb = str.raw_sb_new(n + 16)
+  defer str.raw_sb_free(sb)
+  let cur_w = 0
+  let had_ansi = false
+  let i = 0
+  while i < n
+    if s[i] == u8(27)
+      let next_i = skip_ansi_at(s, i)
+      if next_i > i
+        str.raw_sb_append(sb, s[i..next_i])
+        had_ansi = true
+        i = next_i
+        continue
+      end
+    end
+    let clen = utf8_char_len(int(s[i]))
+    if i + clen > n
+      clen = n - i
+    end
+    let cw = cp_display_width(decode_utf8_cp(s, i))
+    if cur_w + cw > limit
+      break
+    end
+    str.raw_sb_append(sb, s[i..i + clen])
+    cur_w += cw
+    i += clen
+  end
+  str.raw_sb_append(sb, ellipsis)
+  if had_ansi and color_enabled()
+    str.raw_sb_append(sb, "\x1b[0m")
+  end
+  return str.raw_sb_to_str(sb)
+end
+
+private def repeat_str(s: str, count: int) -> str
+  if count <= 0
+    return ""
+  end
+  let sb = str.raw_sb_new(s.len() * count + 4)
+  defer str.raw_sb_free(sb)
+  let i = 0
+  while i < count
+    str.raw_sb_append(sb, s)
+    i += 1
+  end
+  return str.raw_sb_to_str(sb)
+end
+
+private def pad_aligned_visible(s: str, target_w: int, align: str) -> str
+  let vl = visible_len(s)
+  if vl >= target_w
+    return s
+  end
+  let diff = target_w - vl
+  if align == "r" or align == "right"
+    return repeat_str(" ", diff) + s
+  elif align == "c" or align == "center"
+    let left_p = diff / 2
+    let right_p = diff - left_p
+    return repeat_str(" ", left_p) + s + repeat_str(" ", right_p)
+  end
+  return s + repeat_str(" ", diff)
+end
+
+# ---- Semantic Status Badges & Horizontal Rule ----
+
+def ok(msg: str) -> str
+  return green("✔") + " " + msg
+end
+
+def warn(msg: str) -> str
+  return yellow("⚠") + " " + msg
+end
+
+def err(msg: str) -> str
+  return red("✖") + " " + msg
+end
+
+def info(msg: str) -> str
+  return cyan("ℹ") + " " + msg
+end
+
+def rule(title: str = "", width: int = 0) -> str
+  let w = width
+  if w <= 0
+    w = cols()
+  end
+  if w < 4
+    w = 4
+  end
+  let tw = visible_len(title)
+  if tw == 0
+    return dim(repeat_str("─", w))
+  end
+  let left_len = 2
+  let rem = w - left_len - tw - 2
+  if rem < 1
+    rem = 1
+  end
+  return dim(repeat_str("─", left_len)) + " " + title + " " + dim(repeat_str("─", rem))
+end
+
+# ---- Box / Panel Component ----
+
+def box(text: str, title: str = "", padding: int = 1) -> str
+  let norm = str.replace(text, "\r\n", "\n")
+  let lines = str.split(norm, "\n")
+  let max_w = 0
+  let i = 0
+  while i < lines.len()
+    let w = visible_len(lines[i])
+    if w > max_w
+      max_w = w
+    end
+    i += 1
+  end
+  let title_w = visible_len(title)
+  if title_w > 0 and title_w + 2 > max_w
+    max_w = title_w + 2
+  end
+  let pad = padding
+  if pad < 0
+    pad = 0
+  end
+  let inner_w = max_w + pad * 2
+  let sb = str.raw_sb_new((inner_w + 8) * (lines.len() + 3))
+  defer str.raw_sb_free(sb)
+
+  if title_w > 0
+    let rem = inner_w - title_w - 2
+    if rem < 0
+      rem = 0
+    end
+    str.raw_sb_append(sb, "╭─")
+    str.raw_sb_append(sb, title)
+    str.raw_sb_append(sb, repeat_str("─", rem + 1))
+    str.raw_sb_append(sb, "╮\n")
+  else
+    str.raw_sb_append(sb, "╭")
+    str.raw_sb_append(sb, repeat_str("─", inner_w))
+    str.raw_sb_append(sb, "╮\n")
+  end
+
+  let pad_s = repeat_str(" ", pad)
+  let j = 0
+  while j < lines.len()
+    str.raw_sb_append(sb, "│")
+    str.raw_sb_append(sb, pad_s)
+    str.raw_sb_append(sb, pad_aligned_visible(lines[j], max_w, "l"))
+    str.raw_sb_append(sb, pad_s)
+    str.raw_sb_append(sb, "│\n")
+    j += 1
+  end
+
+  str.raw_sb_append(sb, "╰")
+  str.raw_sb_append(sb, repeat_str("─", inner_w))
+  str.raw_sb_append(sb, "╯")
+  return str.raw_sb_to_str(sb)
+end
+
+# ---- ANSI-Aware Table Component (with column alignment) ----
+
+def table_aligned(headers: [str], rows: [[str]], aligns: [str], border: bool = true) -> str
+  let ncols = headers.len()
+  let r = 0
+  while r < rows.len()
+    if rows[r].len() > ncols
+      ncols = rows[r].len()
+    end
+    r += 1
+  end
+  if ncols == 0
+    return ""
+  end
+
+  let widths: [int] = []
+  let c = 0
+  while c < ncols
+    let w = 0
+    if c < headers.len()
+      w = visible_len(headers[c])
+    end
+    widths.push(w)
+    c += 1
+  end
+
+  let ri = 0
+  while ri < rows.len()
+    let row = rows[ri]
+    let ci = 0
+    while ci < row.len()
+      let w = visible_len(row[ci])
+      if w > widths[ci]
+        widths[ci] = w
+      end
+      ci += 1
+    end
+    ri += 1
+  end
+
+  let sb = str.raw_sb_new(512)
+  defer str.raw_sb_free(sb)
+
+  if border
+    str.raw_sb_append(sb, "┌")
+    let ci = 0
+    while ci < ncols
+      if ci > 0
+        str.raw_sb_append(sb, "┬")
+      end
+      str.raw_sb_append(sb, repeat_str("─", widths[ci] + 2))
+      ci += 1
+    end
+    str.raw_sb_append(sb, "┐\n")
+
+    if headers.len() > 0
+      str.raw_sb_append(sb, "│")
+      let hi = 0
+      while hi < ncols
+        let cell = ""
+        if hi < headers.len()
+          cell = headers[hi]
+        end
+        let al = "l"
+        if hi < aligns.len()
+          al = aligns[hi]
+        end
+        str.raw_sb_append(sb, " ")
+        str.raw_sb_append(sb, pad_aligned_visible(cell, widths[hi], al))
+        str.raw_sb_append(sb, " │")
+        hi += 1
+      end
+      str.raw_sb_append(sb, "\n├")
+      let si = 0
+      while si < ncols
+        if si > 0
+          str.raw_sb_append(sb, "┼")
+        end
+        str.raw_sb_append(sb, repeat_str("─", widths[si] + 2))
+        si += 1
+      end
+      str.raw_sb_append(sb, "┤\n")
+    end
+
+    let di = 0
+    while di < rows.len()
+      let row = rows[di]
+      str.raw_sb_append(sb, "│")
+      let ci = 0
+      while ci < ncols
+        let cell = ""
+        if ci < row.len()
+          cell = row[ci]
+        end
+        let al = "l"
+        if ci < aligns.len()
+          al = aligns[ci]
+        end
+        str.raw_sb_append(sb, " ")
+        str.raw_sb_append(sb, pad_aligned_visible(cell, widths[ci], al))
+        str.raw_sb_append(sb, " │")
+        ci += 1
+      end
+      str.raw_sb_append(sb, "\n")
+      di += 1
+    end
+
+    str.raw_sb_append(sb, "└")
+    let bi = 0
+    while bi < ncols
+      if bi > 0
+        str.raw_sb_append(sb, "┴")
+      end
+      str.raw_sb_append(sb, repeat_str("─", widths[bi] + 2))
+      bi += 1
+    end
+    str.raw_sb_append(sb, "┘")
+  else
+    if headers.len() > 0
+      let hi = 0
+      while hi < ncols
+        if hi > 0
+          str.raw_sb_append(sb, "  ")
+        end
+        let cell = ""
+        if hi < headers.len()
+          cell = headers[hi]
+        end
+        let al = "l"
+        if hi < aligns.len()
+          al = aligns[hi]
+        end
+        str.raw_sb_append(sb, pad_aligned_visible(cell, widths[hi], al))
+        hi += 1
+      end
+      str.raw_sb_append(sb, "\n")
+      let si = 0
+      while si < ncols
+        if si > 0
+          str.raw_sb_append(sb, "  ")
+        end
+        str.raw_sb_append(sb, repeat_str("─", widths[si]))
+        si += 1
+      end
+      str.raw_sb_append(sb, "\n")
+    end
+    let di = 0
+    while di < rows.len()
+      let row = rows[di]
+      let ci = 0
+      while ci < ncols
+        if ci > 0
+          str.raw_sb_append(sb, "  ")
+        end
+        let cell = ""
+        if ci < row.len()
+          cell = row[ci]
+        end
+        let al = "l"
+        if ci < aligns.len()
+          al = aligns[ci]
+        end
+        str.raw_sb_append(sb, pad_aligned_visible(cell, widths[ci], al))
+        ci += 1
+      end
+      if di + 1 < rows.len()
+        str.raw_sb_append(sb, "\n")
+      end
+      di += 1
+    end
+  end
+  return str.raw_sb_to_str(sb)
+end
+
+def table(headers: [str], rows: [[str]], border: bool = true) -> str
+  let empty: [str] = []
+  return table_aligned(headers, rows, empty, border)
+end
+
+# ---- Progress Bar & Spinner ----
+
+def progress_bar(current: int, total: int, width: int = 30, label: str = "") -> str
+  let t = total
+  if t <= 0
+    t = 1
+  end
+  let cur = current
+  if cur < 0
+    cur = 0
+  end
+  if cur > t
+    cur = t
+  end
+  let w = width
+  if w < 1
+    w = 1
+  end
+  let filled = (cur * w) / t
+  let empty = w - filled
+  let pct = (cur * 100) / t
+  let bar = "[" + green(repeat_str("█", filled)) + dim(repeat_str("░", empty)) + f"] {pct}%"
+  if label.len() > 0
+    return bar + " " + label
+  end
+  return bar
+end
+
+impl Spinner
+  def new(label: str) -> Spinner
+    let fs: [str] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+    return Spinner(label, fs)
+  end
+
+  def frame(self, step: int) -> str
+    let n = self.frames.len()
+    if n == 0
+      return self.label
+    end
+    let idx = step % n
+    if idx < 0
+      idx = -idx
+    end
+    return cyan(self.frames[idx]) + " " + self.label
+  end
+
+  def render(self, step: int) -> void
+    sys.write("\r\x1b[2K" + self.frame(step))
+    sys.flush()
+  end
+
+  def done(self, msg: str = "") -> void
+    let text = msg
+    if text.len() == 0
+      text = self.label
+    end
+    sys.write("\r\x1b[2K" + ok(text) + "\n")
+    sys.flush()
+  end
+end
+
+# ---- Interactive Prompts ----
+
+def prompt(msg: str, default_val: str = "") -> str
+  let p = msg
+  if default_val.len() > 0
+    p = f"{msg} [{default_val}]: "
+  else
+    p = f"{msg}: "
+  end
+  let res = os.prompt(p)
+  match res
+    case os.LineResult.Ok(val):
+      let trimmed = str.trim(val)
+      if trimmed.len() == 0
+        return default_val
+      end
+      return trimmed
+    case os.LineResult.Eof:
+      return default_val
+  end
+end
+
+def confirm(msg: str, default_yes: bool = true) -> bool
+  let hint = "[Y/n]"
+  if not default_yes
+    hint = "[y/N]"
+  end
+  let res = os.prompt(f"{msg} {hint} ")
+  match res
+    case os.LineResult.Ok(val):
+      let low = str.to_lower(str.trim(val))
+      if low.len() == 0
+        return default_yes
+      end
+      return low == "y" or low == "yes"
+    case os.LineResult.Eof:
+      return default_yes
+  end
+end
+
+def password(msg: str = "Password: ") -> str
+  return raw_term_read_password(msg)
+end
+
+# Interactive scrollable arrow-key selector. Returns 0-based index, or -1 if cancelled.
+def select(title: str, options: [str], max_visible: int = 12) -> int
+  let n = options.len()
+  if n == 0
+    return -1
+  end
+  init()
+  let vis = max_visible
+  let term_h = rows() - 3
+  if term_h > 0 and term_h < vis
+    vis = term_h
+  end
+  if vis > n
+    vis = n
+  end
+  if vis < 1
+    vis = 1
+  end
+
+  let sel = 0
+  let scroll = 0
+  hide_cursor()
+  set_raw(true)
+  defer set_raw(false)
+  defer show_cursor()
+
+  if title.len() > 0
+    writeln(bold(title))
+  end
+
+  let draw = fn(first: bool) -> void
+    if not first
+      move_up(vis)
+    end
+    let row = 0
+    while row < vis
+      let idx = scroll + row
+      sys.write("\r\x1b[2K")
+      if idx == sel
+        sys.write(cyan("❯ ") + bold(options[idx]) + "\n")
+      else
+        sys.write("  " + dim(options[idx]) + "\n")
+      end
+      row += 1
+    end
+    sys.flush()
+  end
+
+  draw(true)
+  while true
+    let k = read_key()
+    if k == "up" or k == "k"
+      sel = (sel - 1 + n) % n
+      if sel < scroll
+        scroll = sel
+      elif sel >= scroll + vis
+        scroll = sel - vis + 1
+      end
+      draw(false)
+    elif k == "down" or k == "j"
+      sel = (sel + 1) % n
+      if sel < scroll
+        scroll = sel
+      elif sel >= scroll + vis
+        scroll = sel - vis + 1
+      end
+      draw(false)
+    elif k == "enter" or k == "space"
+      return sel
+    elif k == "esc" or k == "ctrl+c" or k == "q"
+      return -1
+    end
+  end
+  return -1
+end
+
+# Interactive multi-select checkbox menu (Space toggles, 'a' toggles all, Enter confirms, Esc cancels).
+def multi_select(title: str, options: [str], max_visible: int = 12) -> [int]
+  let empty: [int] = []
+  let n = options.len()
+  if n == 0
+    return empty
+  end
+  init()
+  let vis = max_visible
+  let term_h = rows() - 4
+  if term_h > 0 and term_h < vis
+    vis = term_h
+  end
+  if vis > n
+    vis = n
+  end
+  if vis < 1
+    vis = 1
+  end
+
+  let checked: {int: bool} = {}
+  let sel = 0
+  let scroll = 0
+  hide_cursor()
+  set_raw(true)
+  defer set_raw(false)
+  defer show_cursor()
+
+  if title.len() > 0
+    writeln(bold(title) + " " + dim("(space: toggle, a: all, enter: done)"))
+  end
+
+  let draw = fn(first: bool) -> void
+    if not first
+      move_up(vis)
+    end
+    let row = 0
+    while row < vis
+      let idx = scroll + row
+      let is_on = checked.has(idx) and checked[idx]
+      let box_ch = "[ ]"
+      if is_on
+        box_ch = green("[x]")
+      end
+      sys.write("\r\x1b[2K")
+      if idx == sel
+        sys.write(cyan("❯ ") + box_ch + " " + bold(options[idx]) + "\n")
+      else
+        sys.write("  " + box_ch + " " + options[idx] + "\n")
+      end
+      row += 1
+    end
+    sys.flush()
+  end
+
+  draw(true)
+  while true
+    let k = read_key()
+    if k == "up" or k == "k"
+      sel = (sel - 1 + n) % n
+      if sel < scroll
+        scroll = sel
+      elif sel >= scroll + vis
+        scroll = sel - vis + 1
+      end
+      draw(false)
+    elif k == "down" or k == "j"
+      sel = (sel + 1) % n
+      if sel < scroll
+        scroll = sel
+      elif sel >= scroll + vis
+        scroll = sel - vis + 1
+      end
+      draw(false)
+    elif k == "space"
+      let cur = checked.has(sel) and checked[sel]
+      checked[sel] = not cur
+      draw(false)
+    elif k == "a"
+      let all_on = true
+      let i = 0
+      while i < n
+        if not (checked.has(i) and checked[i])
+          all_on = false
+          break
+        end
+        i += 1
+      end
+      let j = 0
+      while j < n
+        checked[j] = not all_on
+        j += 1
+      end
+      draw(false)
+    elif k == "enter"
+      let out: [int] = []
+      let i = 0
+      while i < n
+        if checked.has(i) and checked[i]
+          out.push(i)
+        end
+        i += 1
+      end
+      return out
+    elif k == "esc" or k == "ctrl+c" or k == "q"
+      return empty
+    end
+  end
+  return empty
+end
