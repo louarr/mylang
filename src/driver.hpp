@@ -1,8 +1,17 @@
 #pragma once
 #include "ast.hpp"
 #include <filesystem>
+#include <map>
 #include <string>
+#include <utility>
 #include <vector>
+
+struct LoadedImportInfo {
+  std::map<std::string, std::string> mod_aliases;  // local_alias -> canonical_mod
+  std::map<std::string, std::pair<std::string, std::string>> selective;  // local_name -> {target_mod, target_sym}
+  std::map<std::string, std::map<std::string, std::pair<std::string, std::string>>>
+      mod_member_rewrites;
+};
 
 struct ProjectManifest {
   bool found = false;
@@ -19,7 +28,8 @@ struct ProjectManifest {
 
 ProjectManifest find_and_load_manifest(const std::filesystem::path& start_path);
 
-Program load_program(const std::filesystem::path& entry);
+Program load_program(const std::filesystem::path& entry,
+                     LoadedImportInfo* out_imports = nullptr);
 std::string compile_program(Program& program, bool debug_trace = false);
 void check_program(const std::filesystem::path& entry);
 void check_program_lsp(const std::filesystem::path& entry);

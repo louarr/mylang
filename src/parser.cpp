@@ -31,8 +31,56 @@ class Parser {
           skip_nl();
           continue;
         }
-        diag::fail(cur().line, cur().col,
-                   "expected 'import' or 'from' after 'pub'");
+        if (check(TokKind::Struct))
+          p.structs.push_back(parse_struct());
+        else if (check(TokKind::Enum))
+          p.enums.push_back(parse_enum());
+        else if (check(TokKind::Ident) && cur().value == "interface")
+          p.interfaces.push_back(parse_interface());
+        else if (check(TokKind::Const))
+          p.consts.push_back(parse_const());
+        else if (check(TokKind::Extern))
+          p.funcs.push_back(parse_extern_func());
+        else if (check(TokKind::Def))
+          p.funcs.push_back(parse_func());
+        else
+          diag::fail(cur().line, cur().col,
+                     "expected 'import', 'from', 'def', 'extern', 'struct', 'enum', 'interface', or 'const' after 'pub'");
+        skip_nl();
+        continue;
+      }
+      if (check(TokKind::Ident) && cur().value == "private") {
+        advance();
+        if (check(TokKind::Struct)) {
+          auto s = parse_struct();
+          s.is_private = true;
+          p.structs.push_back(std::move(s));
+        } else if (check(TokKind::Enum)) {
+          auto e = parse_enum();
+          e.is_private = true;
+          p.enums.push_back(std::move(e));
+        } else if (check(TokKind::Ident) && cur().value == "interface") {
+          auto id = parse_interface();
+          id.is_private = true;
+          p.interfaces.push_back(std::move(id));
+        } else if (check(TokKind::Const)) {
+          auto c = parse_const();
+          c.is_private = true;
+          p.consts.push_back(std::move(c));
+        } else if (check(TokKind::Extern)) {
+          auto fn = parse_extern_func();
+          fn.is_private = true;
+          p.funcs.push_back(std::move(fn));
+        } else if (check(TokKind::Def)) {
+          auto fn = parse_func();
+          fn.is_private = true;
+          p.funcs.push_back(std::move(fn));
+        } else {
+          diag::fail(cur().line, cur().col,
+                     "expected 'def', 'extern', 'struct', 'enum', 'interface', or 'const' after 'private'");
+        }
+        skip_nl();
+        continue;
       }
       if (check(TokKind::Import)) {
         p.imports.push_back(parse_import_decl());

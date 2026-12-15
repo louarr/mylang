@@ -567,8 +567,44 @@ struct LspDoc {
   std::string text;
   std::unique_ptr<Program> ast;
   std::unique_ptr<TypedProgram> typed;
+  LoadedImportInfo import_info;
   std::vector<SavedDiag> last_diags;
 };
+
+static bool is_visible_in_doc(const LspDoc& doc, bool is_private,
+                              const std::string& source_file) {
+  if (!is_private) return true;
+  if (source_file.empty()) return true;
+  return norm_path_key(source_file) == norm_path_key(doc.path);
+}
+
+static std::string resolve_module_prefix(const LspDoc& doc, const std::string& qual) {
+  auto it = doc.import_info.mod_aliases.find(qual);
+  if (it != doc.import_info.mod_aliases.end()) return it->second;
+  return qual;
+}
+
+static std::string resolve_qualified_sym(const LspDoc& doc, const std::string& qual,
+                                         const std::string& word) {
+  auto mit = doc.import_info.mod_member_rewrites.find(qual);
+  if (mit != doc.import_info.mod_member_rewrites.end()) {
+    auto sit = mit->second.find(word);
+    if (sit != mit->second.end()) {
+      if (sit->second.first.empty()) return sit->second.second;
+      return sit->second.first + "." + sit->second.second;
+    }
+  }
+  return resolve_module_prefix(doc, qual) + "." + word;
+}
+
+static std::string resolve_unqualified_sym(const LspDoc& doc, const std::string& word) {
+  auto sit = doc.import_info.selective.find(word);
+  if (sit != doc.import_info.selective.end()) {
+    if (sit->second.first.empty()) return sit->second.second;
+    return sit->second.first + "." + sit->second.second;
+  }
+  return word;
+}
 
 static std::string format_type_ann(const TypeAnn* t) {
   if (!t) return "void";
@@ -607,7 +643,8 @@ static std::string short_sym_name(const std::string& full) {
 }
 
 static std::string format_func_sig(const FunctionDef& f, const TypePtr& resolved_type) {
-  std::string out = f.is_extern ? "extern def " : "def ";
+  std::string out = f.is_private ? "private " : "";
+  out += f.is_extern ? "extern def " : "def ";
   if (!f.recv_type.empty()) {
     out += f.recv_type + "." + short_sym_name(f.name);
   } else {
@@ -649,7 +686,7 @@ static std::string format_func_sig(const FunctionDef& f, const TypePtr& resolved
 }
 
 static std::string format_struct_hover(const StructDef& s) {
-  std::string out = "struct " + s.name;
+  std::string out = std::string(s.is_private ? "private " : "") + "struct " + s.name;
   if (!s.type_params.empty()) {
     out += "[";
     for (size_t i = 0; i < s.type_params.size(); ++i) {
@@ -672,7 +709,7 @@ static std::string format_struct_hover(const StructDef& s) {
 }
 
 static std::string format_enum_hover(const EnumDef& e) {
-  std::string out = "enum " + e.name;
+  std::string out = std::string(e.is_private ? "private " : "") + "enum " + e.name;
   if (e.variants.empty()) return out;
   out += "\n";
   size_t limit = std::min<size_t>(e.variants.size(), 10);
@@ -696,7 +733,7 @@ static std::string format_enum_hover(const EnumDef& e) {
 }
 
 static std::string format_const_hover(const ConstDef& c, const TypePtr& t) {
-  std::string out = "const " + c.name + ": ";
+  std::string out = std::string(c.is_private ? "private " : "") + "const " + c.name + ": ";
   if (c.ann) out += format_type_ann(c.ann.get());
   else if (t) out += type_str(t);
   else out += "any";
@@ -1065,29 +1102,33 @@ static std::string resolve_hover_text(const LspDoc& doc, int line0, int col0,
   int line1 = line0 + 1;
 
   if (ast) {
-    // 1. Qualified lookup (module.sym or receiver.member)
+    // 1. Qualified lookup (module.sym, aliased/re-exported module.sym, or receiver.member)
     if (!id.qualifier.empty()) {
-      std::string qname = id.qualifier + "." + id.word;
+      std::string qname = resolve_qualified_sym(doc, id.qualifier, id.word);
       for (const auto& f : ast->funcs) {
-        if (f.name == qname) {
+        if (f.name == qname && is_visible_in_doc(doc, f.is_private, f.source_file)) {
           return format_func_sig(f, find_typed_func(tp, f.name));
         }
       }
       for (const auto& s : ast->structs) {
-        if (s.name == qname) return format_struct_hover(s);
+        if (s.name == qname && is_visible_in_doc(doc, s.is_private, s.source_file))
+          return format_struct_hover(s);
       }
       for (const auto& e : ast->enums) {
-        if (e.name == qname) return format_enum_hover(e);
+        if (e.name == qname && is_visible_in_doc(doc, e.is_private, e.source_file))
+          return format_enum_hover(e);
       }
       for (const auto& c : ast->consts) {
-        if (c.name == qname) {
+        if (c.name == qname && is_visible_in_doc(doc, c.is_private, c.source_file)) {
           TypePtr ct = (tp && tp->const_types.count(c.name)) ? tp->const_types.at(c.name) : nullptr;
           return format_const_hover(c, ct);
         }
       }
       // Check enum variant: Enum.Variant
+      std::string resolved_enum = resolve_unqualified_sym(doc, id.qualifier);
       for (const auto& e : ast->enums) {
-        if (e.name == id.qualifier || short_sym_name(e.name) == id.qualifier) {
+        if (e.name == id.qualifier || e.name == resolved_enum ||
+            short_sym_name(e.name) == id.qualifier) {
           for (const auto& v : e.variants) {
             if (v.name == id.word) {
               std::string out = "enum variant " + e.name + "." + v.name;
@@ -1104,33 +1145,11 @@ static std::string resolve_hover_text(const LspDoc& doc, int line0, int col0,
           }
         }
       }
-      // Check method or field on a struct (via enclosing local/param type or direct struct match)
-      std::string recv_hint;
-      if (const FunctionDef* ef = find_enclosing_func(*ast, doc.path, line1)) {
-        if (id.qualifier == "self" && !ef->recv_type.empty()) {
-          recv_hint = ef->recv_type;
-        } else {
-          for (const auto& pm : ef->params) {
-            if (pm.name == id.qualifier && pm.ann) {
-              recv_hint = format_type_ann(pm.ann.get());
-              break;
-            }
-          }
-          if (recv_hint.empty()) {
-            std::vector<LocalBinding> locs;
-            collect_func_locals(ast, tp, ef, line1, locs);
-            for (auto it = locs.rbegin(); it != locs.rend(); ++it) {
-              if (it->name == id.qualifier && !it->type_hint.empty()) {
-                recv_hint = it->type_hint;
-                break;
-              }
-            }
-          }
-        }
-      }
+      // Check method or field on a struct (via recursive receiver type resolution)
+      std::string recv_hint = resolve_var_type(ast, tp, doc.path, line1, id.qualifier);
       if (!recv_hint.empty()) {
         for (const auto& s : ast->structs) {
-          if (s.name == recv_hint || short_sym_name(s.name) == recv_hint) {
+          if (s.name == recv_hint || short_sym_name(s.name) == short_sym_name(recv_hint)) {
             for (const auto& fd : s.fields) {
               if (fd.name == id.word) {
                 return "(field) " + s.name + "." + fd.name + ": " +
@@ -1141,7 +1160,7 @@ static std::string resolve_hover_text(const LspDoc& doc, int line0, int col0,
         }
         for (const auto& f : ast->funcs) {
           if (!f.recv_type.empty() &&
-              (f.recv_type == recv_hint || short_sym_name(f.recv_type) == recv_hint) &&
+              (f.recv_type == recv_hint || short_sym_name(f.recv_type) == short_sym_name(recv_hint)) &&
               short_sym_name(f.name) == id.word) {
             return format_func_sig(f, find_typed_func(tp, f.name));
           }
@@ -1180,29 +1199,41 @@ static std::string resolve_hover_text(const LspDoc& doc, int line0, int col0,
       }
     }
 
-    // 3. Top-level function, struct, enum, interface, const
+    // 3. Top-level function, struct, enum, interface, const (including selective imports)
+    std::string resolved_word = resolve_unqualified_sym(doc, id.word);
     for (const auto& f : ast->funcs) {
-      if (f.name == id.word || (f.recv_type.empty() && short_sym_name(f.name) == id.word)) {
+      if (f.name == resolved_word || f.name == id.word ||
+          (f.recv_type.empty() && short_sym_name(f.name) == id.word &&
+           is_visible_in_doc(doc, f.is_private, f.source_file))) {
         return format_func_sig(f, find_typed_func(tp, f.name));
       }
     }
     for (const auto& s : ast->structs) {
-      if (s.name == id.word || short_sym_name(s.name) == id.word) {
+      if (s.name == resolved_word || s.name == id.word ||
+          (short_sym_name(s.name) == id.word &&
+           is_visible_in_doc(doc, s.is_private, s.source_file))) {
         return format_struct_hover(s);
       }
     }
     for (const auto& e : ast->enums) {
-      if (e.name == id.word || short_sym_name(e.name) == id.word) {
+      if (e.name == resolved_word || e.name == id.word ||
+          (short_sym_name(e.name) == id.word &&
+           is_visible_in_doc(doc, e.is_private, e.source_file))) {
         return format_enum_hover(e);
       }
     }
     for (const auto& iface : ast->interfaces) {
-      if (iface.name == id.word || short_sym_name(iface.name) == id.word) {
-        return "interface " + iface.name + " (" + std::to_string(iface.methods.size()) + " methods)";
+      if (iface.name == resolved_word || iface.name == id.word ||
+          (short_sym_name(iface.name) == id.word &&
+           is_visible_in_doc(doc, iface.is_private, iface.source_file))) {
+        std::string pfx = iface.is_private ? "private interface " : "interface ";
+        return pfx + iface.name + " (" + std::to_string(iface.methods.size()) + " methods)";
       }
     }
     for (const auto& c : ast->consts) {
-      if (c.name == id.word || short_sym_name(c.name) == id.word) {
+      if (c.name == resolved_word || c.name == id.word ||
+          (short_sym_name(c.name) == id.word &&
+           is_visible_in_doc(doc, c.is_private, c.source_file))) {
         TypePtr ct = (tp && tp->const_types.count(c.name)) ? tp->const_types.at(c.name) : nullptr;
         return format_const_hover(c, ct);
       }
@@ -1239,38 +1270,80 @@ static bool resolve_definition(const LspDoc& doc, int line0, int col0,
     return sf.empty() ? doc.path : fs::path(sf);
   };
 
-  // 1. Qualified lookup (module.sym or receiver.member)
+  // 1. Qualified lookup (module.sym, aliased/re-exported module.sym, enum variant, or receiver.member)
   if (!id.qualifier.empty()) {
-    std::string qname = id.qualifier + "." + id.word;
+    std::string qname = resolve_qualified_sym(doc, id.qualifier, id.word);
     for (const auto& f : ast.funcs) {
-      if (f.name == qname) {
+      if (f.name == qname && is_visible_in_doc(doc, f.is_private, f.source_file)) {
         out_file = pick_file(f.source_file);
         out_line1 = f.line > 0 ? f.line : 1;
         return true;
       }
     }
     for (const auto& s : ast.structs) {
-      if (s.name == qname) {
+      if (s.name == qname && is_visible_in_doc(doc, s.is_private, s.source_file)) {
         out_file = pick_file(s.source_file);
         out_line1 = s.line > 0 ? s.line : 1;
         return true;
       }
     }
     for (const auto& e : ast.enums) {
-      if (e.name == qname) {
+      if (e.name == qname && is_visible_in_doc(doc, e.is_private, e.source_file)) {
         out_file = pick_file(e.source_file);
         out_line1 = e.line > 0 ? e.line : 1;
         return true;
       }
     }
     for (const auto& c : ast.consts) {
-      if (c.name == qname) {
+      if (c.name == qname && is_visible_in_doc(doc, c.is_private, c.source_file)) {
         out_file = pick_file(c.source_file);
         out_line1 = c.line > 0 ? c.line : 1;
         return true;
       }
     }
-    // Method lookup
+    // Enum variant lookup: Enum.Variant
+    std::string resolved_enum = resolve_unqualified_sym(doc, id.qualifier);
+    for (const auto& e : ast.enums) {
+      if (e.name == id.qualifier || e.name == resolved_enum ||
+          short_sym_name(e.name) == id.qualifier) {
+        for (const auto& v : e.variants) {
+          if (v.name == id.word) {
+            out_file = pick_file(e.source_file);
+            out_line1 = v.line > 0 ? v.line : (e.line > 0 ? e.line : 1);
+            return true;
+          }
+        }
+      }
+    }
+    // Receiver-typed struct field & method lookup
+    std::string recv_hint = resolve_var_type(&ast, doc.typed.get(), doc.path, line1, id.qualifier);
+    if (!recv_hint.empty()) {
+      for (int pass = 0; pass < 2; ++pass) {
+        for (const auto& s : ast.structs) {
+          bool sm = (pass == 0) ? (s.name == recv_hint)
+                                : (short_sym_name(s.name) == short_sym_name(recv_hint));
+          if (!sm) continue;
+          for (const auto& fd : s.fields) {
+            if (fd.name == id.word) {
+              out_file = pick_file(s.source_file);
+              out_line1 = fd.line > 0 ? fd.line : (s.line > 0 ? s.line : 1);
+              return true;
+            }
+          }
+        }
+        for (const auto& f : ast.funcs) {
+          if (f.recv_type.empty() || short_sym_name(f.name) != id.word) continue;
+          bool fm = (pass == 0) ? (f.recv_type == recv_hint)
+                                : (short_sym_name(f.recv_type) == short_sym_name(recv_hint));
+          if (fm) {
+            out_file = pick_file(f.source_file);
+            out_line1 = f.line > 0 ? f.line : 1;
+            return true;
+          }
+        }
+      }
+    }
+    // Fallback method lookup
     for (const auto& f : ast.funcs) {
       if (!f.recv_type.empty() && short_sym_name(f.name) == id.word) {
         out_file = pick_file(f.source_file);
@@ -1300,37 +1373,38 @@ static bool resolve_definition(const LspDoc& doc, int line0, int col0,
     }
   }
 
-  // 3. Top-level symbols (exact match first, then short name)
+  // 3. Top-level symbols (selective import or exact match first, then short name)
+  std::string resolved_word = resolve_unqualified_sym(doc, id.word);
   for (const auto& f : ast.funcs) {
-    if (f.name == id.word) {
+    if (f.name == resolved_word || f.name == id.word) {
       out_file = pick_file(f.source_file);
       out_line1 = f.line > 0 ? f.line : 1;
       return true;
     }
   }
   for (const auto& s : ast.structs) {
-    if (s.name == id.word) {
+    if (s.name == resolved_word || s.name == id.word) {
       out_file = pick_file(s.source_file);
       out_line1 = s.line > 0 ? s.line : 1;
       return true;
     }
   }
   for (const auto& e : ast.enums) {
-    if (e.name == id.word) {
+    if (e.name == resolved_word || e.name == id.word) {
       out_file = pick_file(e.source_file);
       out_line1 = e.line > 0 ? e.line : 1;
       return true;
     }
   }
   for (const auto& iface : ast.interfaces) {
-    if (iface.name == id.word) {
+    if (iface.name == resolved_word || iface.name == id.word) {
       out_file = pick_file(iface.source_file);
       out_line1 = iface.line > 0 ? iface.line : 1;
       return true;
     }
   }
   for (const auto& c : ast.consts) {
-    if (c.name == id.word) {
+    if (c.name == resolved_word || c.name == id.word) {
       out_file = pick_file(c.source_file);
       out_line1 = c.line > 0 ? c.line : 1;
       return true;
@@ -1385,6 +1459,7 @@ static JsonVal build_document_symbols(const LspDoc& doc) {
   for (const auto& c : ast.consts) {
     if (!is_local(c.source_file)) continue;
     std::string det = c.ann ? format_type_ann(c.ann.get()) : "";
+    if (c.is_private) det = det.empty() ? "private" : ("private " + det);
     entries.push_back({c.line, make_doc_symbol(c.name, det, 14, c.line)});
   }
   for (const auto& s : ast.structs) {
@@ -1397,12 +1472,12 @@ static JsonVal build_document_symbols(const LspDoc& doc) {
     for (const auto& f : ast.funcs) {
       if (!is_local(f.source_file)) continue;
       if (f.recv_type == s.name) {
-        kids.arr.push_back(make_doc_symbol(short_sym_name(f.name),
-                                           f.ret_ann ? format_type_ann(f.ret_ann.get()) : "void",
-                                           6, f.line));
+        std::string mdet = f.ret_ann ? format_type_ann(f.ret_ann.get()) : "void";
+        if (f.is_private) mdet = "private " + mdet;
+        kids.arr.push_back(make_doc_symbol(short_sym_name(f.name), mdet, 6, f.line));
       }
     }
-    entries.push_back({s.line, make_doc_symbol(s.name, "", 23, s.line, std::move(kids))});
+    entries.push_back({s.line, make_doc_symbol(s.name, s.is_private ? "private" : "", 23, s.line, std::move(kids))});
   }
   for (const auto& e : ast.enums) {
     if (!is_local(e.source_file)) continue;
@@ -1410,7 +1485,7 @@ static JsonVal build_document_symbols(const LspDoc& doc) {
     for (const auto& v : e.variants) {
       kids.arr.push_back(make_doc_symbol(v.name, "", 22, v.line > 0 ? v.line : e.line));
     }
-    entries.push_back({e.line, make_doc_symbol(e.name, "", 10, e.line, std::move(kids))});
+    entries.push_back({e.line, make_doc_symbol(e.name, e.is_private ? "private" : "", 10, e.line, std::move(kids))});
   }
   for (const auto& iface : ast.interfaces) {
     if (!is_local(iface.source_file)) continue;
@@ -1420,12 +1495,13 @@ static JsonVal build_document_symbols(const LspDoc& doc) {
                                          m.ret_ann ? format_type_ann(m.ret_ann.get()) : "void",
                                          6, m.line > 0 ? m.line : iface.line));
     }
-    entries.push_back({iface.line, make_doc_symbol(iface.name, "", 11, iface.line, std::move(kids))});
+    entries.push_back({iface.line, make_doc_symbol(iface.name, iface.is_private ? "private" : "", 11, iface.line, std::move(kids))});
   }
   for (const auto& f : ast.funcs) {
     if (!is_local(f.source_file)) continue;
     if (!f.recv_type.empty()) continue;  // attached under struct above
     std::string det = f.ret_ann ? format_type_ann(f.ret_ann.get()) : "";
+    if (f.is_private) det = det.empty() ? "private" : ("private " + det);
     entries.push_back({f.line, make_doc_symbol(f.name, det, 12, f.line)});
   }
 
@@ -1504,26 +1580,75 @@ static JsonVal build_completions(const LspDoc& doc, int line0, int col0) {
 
   if (!qual.empty()) {
     if (ast) {
-      std::string qpre = qual + ".";
-      // 1. Qualified module exports
+      std::string canonical_mod = resolve_module_prefix(doc, qual);
+      std::string qpre = canonical_mod + ".";
+      // 1. Qualified module exports (visibility-filtered, alias-aware)
       for (const auto& f : ast->funcs) {
-        if (f.name.rfind(qpre, 0) == 0 && f.recv_type.empty()) {
+        if (f.name.rfind(qpre, 0) == 0 && f.recv_type.empty() &&
+            is_visible_in_doc(doc, f.is_private, f.source_file)) {
           add(1, f.name.substr(qpre.size()), format_func_sig(f, find_typed_func(tp, f.name)), 3);
         }
       }
       for (const auto& s : ast->structs) {
-        if (s.name.rfind(qpre, 0) == 0) {
+        if (s.name.rfind(qpre, 0) == 0 &&
+            is_visible_in_doc(doc, s.is_private, s.source_file)) {
           add(2, s.name.substr(qpre.size()), "struct " + s.name, 22);
         }
       }
       for (const auto& e : ast->enums) {
-        if (e.name.rfind(qpre, 0) == 0) {
+        if (e.name.rfind(qpre, 0) == 0 &&
+            is_visible_in_doc(doc, e.is_private, e.source_file)) {
           add(2, e.name.substr(qpre.size()), "enum " + e.name, 13);
         }
       }
       for (const auto& c : ast->consts) {
-        if (c.name.rfind(qpre, 0) == 0) {
+        if (c.name.rfind(qpre, 0) == 0 &&
+            is_visible_in_doc(doc, c.is_private, c.source_file)) {
           add(2, c.name.substr(qpre.size()), c.ann ? format_type_ann(c.ann.get()) : "const", 21);
+        }
+      }
+      // 1b. Re-exported symbols on this module alias
+      auto rmit = doc.import_info.mod_member_rewrites.find(qual);
+      if (rmit != doc.import_info.mod_member_rewrites.end()) {
+        for (const auto& kv : rmit->second) {
+          const std::string& exp_name = kv.first;
+          std::string target_full = kv.second.first.empty()
+                                        ? kv.second.second
+                                        : (kv.second.first + "." + kv.second.second);
+          bool matched = false;
+          for (const auto& f : ast->funcs) {
+            if (f.name == target_full && f.recv_type.empty()) {
+              add(1, exp_name, format_func_sig(f, find_typed_func(tp, f.name)), 3);
+              matched = true;
+              break;
+            }
+          }
+          if (!matched) {
+            for (const auto& s : ast->structs) {
+              if (s.name == target_full) {
+                add(2, exp_name, "struct " + s.name, 22);
+                matched = true;
+                break;
+              }
+            }
+          }
+          if (!matched) {
+            for (const auto& e : ast->enums) {
+              if (e.name == target_full) {
+                add(2, exp_name, "enum " + e.name, 13);
+                matched = true;
+                break;
+              }
+            }
+          }
+          if (!matched) {
+            for (const auto& c : ast->consts) {
+              if (c.name == target_full) {
+                add(2, exp_name, c.ann ? format_type_ann(c.ann.get()) : "const", 21);
+                break;
+              }
+            }
+          }
         }
       }
       // 2. Enum variants
@@ -1634,6 +1759,16 @@ static JsonVal build_completions(const LspDoc& doc, int line0, int col0) {
           add(3, c.name.substr(0, dot), "module", 9);
         }
       }
+      // 2b. Local module aliases and selective imports
+      for (const auto& kv : doc.import_info.mod_aliases) {
+        add(2, kv.first, "module " + kv.second, 9);
+      }
+      for (const auto& kv : doc.import_info.selective) {
+        std::string target_full = kv.second.first.empty()
+                                      ? kv.second.second
+                                      : (kv.second.first + "." + kv.second.second);
+        add(2, kv.first, "imported " + target_full, 3);
+      }
       (void)doc_key;
     }
     // 3. Builtins & keywords
@@ -1645,8 +1780,8 @@ static JsonVal build_completions(const LspDoc& doc, int line0, int col0) {
     static const char* kKeywords[] = {
         "def", "let", "mut", "if", "elif", "else", "while", "for", "in",
         "match", "case", "return", "break", "continue", "struct", "enum",
-        "interface", "impl", "const", "import", "from", "as", "extern",
-        "defer", "true", "false", "end", "and", "or", "not"};
+        "interface", "impl", "const", "import", "from", "as", "pub", "private",
+        "extern", "defer", "true", "false", "end", "and", "or", "not"};
     for (const char* kw : kKeywords) add(5, kw, "keyword", 14);
   }
 
@@ -1734,9 +1869,9 @@ static JsonVal build_signature_help(const LspDoc& doc, int line0, int col0) {
 
   const FunctionDef* matched_fn = nullptr;
   if (!qual.empty()) {
-    std::string qname = qual + "." + callee;
+    std::string qname = resolve_qualified_sym(doc, qual, callee);
     for (const auto& f : ast.funcs) {
-      if (f.name == qname) {
+      if (f.name == qname && is_visible_in_doc(doc, f.is_private, f.source_file)) {
         matched_fn = &f;
         break;
       }
@@ -1766,8 +1901,9 @@ static JsonVal build_signature_help(const LspDoc& doc, int line0, int col0) {
       }
     }
   } else {
+    std::string resolved_callee = resolve_unqualified_sym(doc, callee);
     for (const auto& f : ast.funcs) {
-      if (f.name == callee) {
+      if (f.name == resolved_callee || f.name == callee) {
         matched_fn = &f;
         break;
       }
@@ -1786,9 +1922,11 @@ static JsonVal build_signature_help(const LspDoc& doc, int line0, int col0) {
     }
   } else {
     // Check struct constructor
-    std::string qstruct = qual.empty() ? callee : (qual + "." + callee);
+    std::string qstruct = qual.empty() ? resolve_unqualified_sym(doc, callee)
+                                       : resolve_qualified_sym(doc, qual, callee);
     for (const auto& s : ast.structs) {
-      if (s.name == qstruct || (qual.empty() && short_sym_name(s.name) == callee)) {
+      if ((s.name == qstruct || (qual.empty() && short_sym_name(s.name) == callee)) &&
+          is_visible_in_doc(doc, s.is_private, s.source_file)) {
         sig_label = s.name + "(";
         for (size_t i = 0; i < s.fields.size(); ++i) {
           if (i > 0) sig_label += ", ";
@@ -2248,7 +2386,8 @@ static int find_import_insert_line0(const std::string& text) {
     size_t ts = pos;
     while (ts < le && (text[ts] == ' ' || text[ts] == '\t')) ++ts;
     std::string tr = text.substr(ts, le - ts);
-    if (tr.rfind("import ", 0) == 0 || tr.rfind("from ", 0) == 0) {
+    if (tr.rfind("import ", 0) == 0 || tr.rfind("from ", 0) == 0 ||
+        tr.rfind("pub import ", 0) == 0 || tr.rfind("pub from ", 0) == 0) {
       insert_at = line0 + 1;
     } else if (!tr.empty() && tr[0] != '#' && tr[0] != '\r') {
       break;
@@ -2341,8 +2480,10 @@ static void analyze_and_publish(LspDoc& doc) {
   JsonVal diags = JsonVal::make_arr();
   doc.last_diags.clear();
   try {
-    auto prog = std::make_unique<Program>(load_program(doc.path));
+    LoadedImportInfo imp_info;
+    auto prog = std::make_unique<Program>(load_program(doc.path, &imp_info));
     doc.ast = std::move(prog);
+    doc.import_info = std::move(imp_info);
     doc.typed.reset();
     monomorphize(*doc.ast);
     doc.typed = std::make_unique<TypedProgram>(typecheck(*doc.ast, false));
@@ -2452,7 +2593,7 @@ int run_lsp_server() {
       caps.obj["signatureHelpProvider"] = std::move(sig_opts);
       JsonVal info = JsonVal::make_obj();
       info.obj["name"] = JsonVal::make_str("mylang-lsp");
-      info.obj["version"] = JsonVal::make_str("0.5.0");
+      info.obj["version"] = JsonVal::make_str("0.6.0");
       JsonVal res = JsonVal::make_obj();
       res.obj["capabilities"] = std::move(caps);
       res.obj["serverInfo"] = std::move(info);

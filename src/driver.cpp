@@ -546,9 +546,12 @@ static Program parse_file(const fs::path& canon) {
 }
 
 struct ImportLoaderState {
+  fs::path entry_canon;
+  LoadedImportInfo entry_imports;
   std::set<fs::path> visiting;
   std::map<fs::path, std::string> loaded_mod;  // canon -> canonical prefix ("" if flat)
   std::map<fs::path, std::set<std::string>> module_exports;
+  std::map<fs::path, std::set<std::string>> module_privates;
   std::map<fs::path, std::map<std::string, std::pair<std::string, std::string>>>
       module_reexports;  // canon -> { exported_name -> { target_mod, target_sym } }
 };
@@ -559,12 +562,18 @@ struct ImportRewriter {
   const std::map<std::string,
                  std::map<std::string, std::pair<std::string, std::string>>>&
       mod_member_rewrites;
+  const std::map<std::string, std::set<std::string>>& mod_privates;
 
-  std::string rewrite_type_name(const std::string& name) const {
+  std::string rewrite_type_name(const std::string& name, int line = 0) const {
     auto dot = name.find('.');
     if (dot != std::string::npos) {
       std::string head = name.substr(0, dot);
       std::string tail = name.substr(dot + 1);
+      auto pit = mod_privates.find(head);
+      if (pit != mod_privates.end() && pit->second.count(tail)) {
+        diag::fail(line, 0, "cannot access private symbol '" + tail +
+                                "' of module '" + head + "'");
+      }
       auto mit = mod_member_rewrites.find(head);
       if (mit != mod_member_rewrites.end()) {
         auto sit = mit->second.find(tail);
@@ -585,15 +594,15 @@ struct ImportRewriter {
     return name;
   }
 
-  void rewrite_type_ann(TypeAnn* t) const {
+  void rewrite_type_ann(TypeAnn* t, int line = 0) const {
     if (!t) return;
-    if (!t->name.empty()) t->name = rewrite_type_name(t->name);
-    for (auto& a : t->type_args) rewrite_type_ann(a.get());
-    rewrite_type_ann(t->elem.get());
-    rewrite_type_ann(t->key.get());
-    rewrite_type_ann(t->val.get());
-    for (auto& p : t->fn_params) rewrite_type_ann(p.get());
-    rewrite_type_ann(t->fn_ret.get());
+    if (!t->name.empty()) t->name = rewrite_type_name(t->name, line);
+    for (auto& a : t->type_args) rewrite_type_ann(a.get(), line);
+    rewrite_type_ann(t->elem.get(), line);
+    rewrite_type_ann(t->key.get(), line);
+    rewrite_type_ann(t->val.get(), line);
+    for (auto& p : t->fn_params) rewrite_type_ann(p.get(), line);
+    rewrite_type_ann(t->fn_ret.get(), line);
   }
 
   void rewrite_expr(ExprPtr& ep, const std::set<std::string>& shadowed) const {
@@ -622,6 +631,12 @@ struct ImportRewriter {
     if (auto* fg = dynamic_cast<FieldGet*>(e)) {
       if (auto* bnm = dynamic_cast<Name*>(fg->base.get())) {
         if (!shadowed.count(bnm->id)) {
+          auto pit = mod_privates.find(bnm->id);
+          if (pit != mod_privates.end() && pit->second.count(fg->field)) {
+            diag::fail(fg->line, 0, "cannot access private symbol '" +
+                                        fg->field + "' of module '" + bnm->id +
+                                        "'");
+          }
           auto mit = mod_member_rewrites.find(bnm->id);
           if (mit != mod_member_rewrites.end()) {
             auto sit = mit->second.find(fg->field);
@@ -751,49 +766,50 @@ struct ImportRewriter {
   }
 
   void rewrite_program(Program& p) const {
-    if (mod_aliases.empty() && selective.empty() && mod_member_rewrites.empty())
+    if (mod_aliases.empty() && selective.empty() && mod_member_rewrites.empty() &&
+        mod_privates.empty())
       return;
     std::set<std::string> empty_shadow;
     for (auto& s : p.structs) {
       for (auto& bs : s.type_bounds)
-        for (auto& b : bs) b = rewrite_type_name(b);
+        for (auto& b : bs) b = rewrite_type_name(b, s.line);
       for (auto& f : s.fields) {
-        rewrite_type_ann(f.ann.get());
+        rewrite_type_ann(f.ann.get(), f.line > 0 ? f.line : s.line);
         rewrite_expr(f.default_val, empty_shadow);
       }
     }
     for (auto& e : p.enums) {
       for (auto& bs : e.type_bounds)
-        for (auto& b : bs) b = rewrite_type_name(b);
+        for (auto& b : bs) b = rewrite_type_name(b, e.line);
       for (auto& v : e.variants) {
-        for (auto& ft : v.fields) rewrite_type_ann(ft.get());
+        for (auto& ft : v.fields) rewrite_type_ann(ft.get(), e.line);
       }
     }
     for (auto& id : p.interfaces) {
       for (auto& ms : id.methods) {
-        for (auto& pr : ms.params) rewrite_type_ann(pr.ann.get());
-        rewrite_type_ann(ms.ret_ann.get());
+        for (auto& pr : ms.params) rewrite_type_ann(pr.ann.get(), ms.line);
+        rewrite_type_ann(ms.ret_ann.get(), ms.line);
       }
     }
     for (auto& ic : p.impl_checks) {
-      ic.iface_name = rewrite_type_name(ic.iface_name);
-      ic.target_type = rewrite_type_name(ic.target_type);
+      ic.iface_name = rewrite_type_name(ic.iface_name, ic.line);
+      ic.target_type = rewrite_type_name(ic.target_type, ic.line);
     }
     for (auto& c : p.consts) {
-      rewrite_type_ann(c.ann.get());
+      rewrite_type_ann(c.ann.get(), c.line);
       rewrite_expr(c.value, empty_shadow);
     }
     for (auto& fn : p.funcs) {
       for (auto& bs : fn.type_bounds)
-        for (auto& b : bs) b = rewrite_type_name(b);
-      if (!fn.recv_type.empty()) fn.recv_type = rewrite_type_name(fn.recv_type);
+        for (auto& b : bs) b = rewrite_type_name(b, fn.line);
+      if (!fn.recv_type.empty()) fn.recv_type = rewrite_type_name(fn.recv_type, fn.line);
       std::set<std::string> shadowed;
       for (auto& pr : fn.params) {
-        rewrite_type_ann(pr.ann.get());
+        rewrite_type_ann(pr.ann.get(), fn.line);
         rewrite_expr(pr.default_val, shadowed);
         shadowed.insert(pr.name);
       }
-      rewrite_type_ann(fn.ret_ann.get());
+      rewrite_type_ann(fn.ret_ann.get(), fn.line);
       rewrite_block(fn.body, shadowed);
     }
   }
@@ -801,14 +817,26 @@ struct ImportRewriter {
 
 static std::set<std::string> collect_exports(const Program& p) {
   std::set<std::string> ex;
-  for (const auto& s : p.structs) ex.insert(s.name);
-  for (const auto& e : p.enums) ex.insert(e.name);
-  for (const auto& id : p.interfaces) ex.insert(id.name);
-  for (const auto& c : p.consts) ex.insert(c.name);
+  for (const auto& s : p.structs) if (!s.is_private) ex.insert(s.name);
+  for (const auto& e : p.enums) if (!e.is_private) ex.insert(e.name);
+  for (const auto& id : p.interfaces) if (!id.is_private) ex.insert(id.name);
+  for (const auto& c : p.consts) if (!c.is_private) ex.insert(c.name);
   for (const auto& f : p.funcs) {
-    if (f.recv_type.empty()) ex.insert(f.name);
+    if (f.recv_type.empty() && !f.is_private) ex.insert(f.name);
   }
   return ex;
+}
+
+static std::set<std::string> collect_privates(const Program& p) {
+  std::set<std::string> priv;
+  for (const auto& s : p.structs) if (s.is_private) priv.insert(s.name);
+  for (const auto& e : p.enums) if (e.is_private) priv.insert(e.name);
+  for (const auto& id : p.interfaces) if (id.is_private) priv.insert(id.name);
+  for (const auto& c : p.consts) if (c.is_private) priv.insert(c.name);
+  for (const auto& f : p.funcs) {
+    if (f.recv_type.empty() && f.is_private) priv.insert(f.name);
+  }
+  return priv;
 }
 
 static void process_imports(Program& local, const fs::path& cur_canon,
@@ -842,6 +870,7 @@ static std::string load_qualified_module(const fs::path& file,
     for (const auto& kv : reit->second) exports.insert(kv.first);
   }
   st.module_exports[canon] = std::move(exports);
+  st.module_privates[canon] = collect_privates(local);
   st.visiting.erase(canon);
   const std::string mod = path_literal ? module_name_from_path_literal(canon)
                                        : module_name_from_spec(spec);
@@ -881,19 +910,27 @@ static void process_imports(Program& local, const fs::path& cur_canon,
                             const fs::path& base, Program& flat_target,
                             Program& out, ImportLoaderState& st) {
   std::map<std::string, std::string> mod_aliases;
+  std::map<std::string, std::string> entry_mod_map;
   std::map<std::string, std::pair<std::string, std::string>> selective;
   std::map<std::string,
            std::map<std::string, std::pair<std::string, std::string>>>
       mod_member_rewrites;
+  std::map<std::string, std::set<std::string>> mod_privates;
   for (const auto& imp : local.imports) {
     fs::path child = resolve_import(base, imp);
     fs::path canon = fs::weakly_canonical(child);
-    if (imp.mode == ImportMode::Qualified) {
+    if (imp.mode == ImportMode::Qualified ||
+        (imp.mode == ImportMode::Flat && imp.is_pub)) {
       std::string mod =
           load_qualified_module(child, imp.spec, imp.path_literal, out, st);
       std::string local_mod = imp.alias.empty() ? mod : imp.alias;
+      entry_mod_map[local_mod] = mod;
       if (!imp.alias.empty() && imp.alias != mod) {
         mod_aliases[imp.alias] = mod;
+      }
+      auto pit = st.module_privates.find(canon);
+      if (pit != st.module_privates.end() && !pit->second.empty()) {
+        mod_privates[local_mod] = pit->second;
       }
       auto reit = st.module_reexports.find(canon);
       if (reit != st.module_reexports.end() && !reit->second.empty()) {
@@ -913,8 +950,14 @@ static void process_imports(Program& local, const fs::path& cur_canon,
       std::string mod =
           load_qualified_module(child, imp.spec, imp.path_literal, out, st);
       const auto& ex = st.module_exports[canon];
+      const auto& priv = st.module_privates[canon];
       for (const auto& item : imp.selective) {
         if (!ex.count(item.orig)) {
+          diag::switch_source(cur_canon);
+          if (priv.count(item.orig)) {
+            diag::fail(0, 0, "symbol '" + item.orig + "' in module '" +
+                                 imp.spec + "' is private");
+          }
           diag::fail(0, 0, "module '" + imp.spec + "' has no symbol '" +
                                item.orig + "'");
         }
@@ -929,7 +972,13 @@ static void process_imports(Program& local, const fs::path& cur_canon,
       load_flat(child, flat_target, out, st);
     }
   }
-  ImportRewriter rw{mod_aliases, selective, mod_member_rewrites};
+  if (cur_canon == st.entry_canon) {
+    st.entry_imports.mod_aliases = entry_mod_map;
+    st.entry_imports.selective = selective;
+    st.entry_imports.mod_member_rewrites = mod_member_rewrites;
+  }
+  diag::switch_source(cur_canon);
+  ImportRewriter rw{mod_aliases, selective, mod_member_rewrites, mod_privates};
   rw.rewrite_program(local);
 }
 
@@ -938,7 +987,7 @@ static void load_entry(const fs::path& file, Program& out,
   load_flat(file, out, out, st);
 }
 
-Program load_program(const fs::path& entry) {
+Program load_program(const fs::path& entry, LoadedImportInfo* out_imports) {
   std::vector<fs::path> prev_manifest_paths = g_manifest_lib_paths;
   struct ManifestGuard {
     std::vector<fs::path>& prev;
@@ -957,7 +1006,9 @@ Program load_program(const fs::path& entry) {
 
   Program out;
   ImportLoaderState st;
+  st.entry_canon = fs::weakly_canonical(entry);
   load_entry(entry, out, st);
+  if (out_imports) *out_imports = std::move(st.entry_imports);
   return out;
 }
 

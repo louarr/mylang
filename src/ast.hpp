@@ -200,6 +200,7 @@ struct EnumDef {
   std::vector<std::vector<std::string>> type_bounds;  // parallel to type_params
   std::vector<VariantDef> variants;
   int line = 0;
+  bool is_private = false;
   std::string source_file;
 };
 
@@ -216,6 +217,7 @@ struct StructDef {
   std::vector<std::vector<std::string>> type_bounds;  // parallel to type_params
   std::vector<FieldDef> fields;
   int line = 0;
+  bool is_private = false;
   std::string source_file;
 };
 
@@ -230,6 +232,7 @@ struct InterfaceDef {
   std::string name;
   std::vector<InterfaceMethodSig> methods;
   int line = 0;
+  bool is_private = false;
   std::string source_file;
 };
 
@@ -253,6 +256,7 @@ struct FunctionDef {
   bool is_extern = false;
   bool is_dyn = false;
   bool is_variadic = false;
+  bool is_private = false;
   std::string abi_name;  // C/LLVM symbol; if empty, use name
   std::string source_file;
 };
@@ -278,6 +282,7 @@ struct ConstDef {
   TypeAnnPtr ann;
   ExprPtr value;
   int line = 0;
+  bool is_private = false;
   std::string source_file;
 };
 
