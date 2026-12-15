@@ -4,6 +4,21 @@
 #include <string>
 #include <vector>
 
+struct ProjectManifest {
+  bool found = false;
+  std::filesystem::path manifest_path;
+  std::filesystem::path root_dir;
+  std::string name;
+  std::string version;
+  std::string entry;
+  std::string output;
+  bool gui = false;
+  bool debug = false;
+  std::vector<std::string> lib_paths;
+};
+
+ProjectManifest find_and_load_manifest(const std::filesystem::path& start_path);
+
 Program load_program(const std::filesystem::path& entry);
 std::string compile_program(Program& program, bool debug_trace = false);
 void check_program(const std::filesystem::path& entry);

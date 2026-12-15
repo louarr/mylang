@@ -3,6 +3,7 @@
 import fs
 import path
 import str
+import "manifest.myl" as manif
 
 const TMPL_CONSOLE: int = 0
 const TMPL_GUI: int = 1
@@ -234,7 +235,13 @@ def create_project(parent_dir: str, project_name: str, template_idx: int) -> Pro
     if err2.len() > 0
       return ProjectResult(false, proj_dir, entry, err2, empty_files)
     end
+    let mpath = path.join(proj_dir, "mylang.toml")
+    let err_m = write_file_checked(mpath, manif.generate_manifest_toml(clean_name, "src/main.myl", f"out/{clean_name}.exe", true))
+    if err_m.len() > 0
+      return ProjectResult(false, proj_dir, entry, err_m, empty_files)
+    end
     files.push(entry)
+    files.push(mpath)
     files.push(readme)
   elif template_idx == TMPL_LIBRARY
     entry = path.join(proj_dir, "src/lib.myl")
@@ -255,8 +262,14 @@ def create_project(parent_dir: str, project_name: str, template_idx: int) -> Pro
     if err3.len() > 0
       return ProjectResult(false, proj_dir, entry, err3, empty_files)
     end
+    let mpath = path.join(proj_dir, "mylang.toml")
+    let err_m = write_file_checked(mpath, manif.generate_manifest_toml(clean_name, "tests/lib_test.myl", f"out/{clean_name}_test.exe", false))
+    if err_m.len() > 0
+      return ProjectResult(false, proj_dir, entry, err_m, empty_files)
+    end
     files.push(entry)
     files.push(tfile)
+    files.push(mpath)
     files.push(readme)
   else
     entry = path.join(proj_dir, "src/main.myl")
@@ -277,8 +290,14 @@ def create_project(parent_dir: str, project_name: str, template_idx: int) -> Pro
     if err3.len() > 0
       return ProjectResult(false, proj_dir, entry, err3, empty_files)
     end
+    let mpath = path.join(proj_dir, "mylang.toml")
+    let err_m = write_file_checked(mpath, manif.generate_manifest_toml(clean_name, "src/main.myl", f"out/{clean_name}.exe", false))
+    if err_m.len() > 0
+      return ProjectResult(false, proj_dir, entry, err_m, empty_files)
+    end
     files.push(entry)
     files.push(tfile)
+    files.push(mpath)
     files.push(readme)
   end
 

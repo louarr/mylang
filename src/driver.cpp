@@ -47,6 +47,160 @@ static fs::path runtime_c_file() {
 
 static std::unordered_map<std::string, std::string> g_source_overlays;
 static std::vector<fs::path> g_extra_lib_paths;
+static std::vector<fs::path> g_manifest_lib_paths;
+
+static std::string trim_ascii(const std::string& s) {
+  size_t a = 0;
+  while (a < s.size() && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+  size_t b = s.size();
+  while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+  return s.substr(a, b - a);
+}
+
+static std::string strip_toml_comment(const std::string& line) {
+  bool in_str = false;
+  bool esc = false;
+  for (size_t i = 0; i < line.size(); ++i) {
+    char c = line[i];
+    if (in_str) {
+      if (esc) {
+        esc = false;
+      } else if (c == '\\') {
+        esc = true;
+      } else if (c == '"') {
+        in_str = false;
+      }
+    } else {
+      if (c == '"') {
+        in_str = true;
+      } else if (c == '#') {
+        return line.substr(0, i);
+      }
+    }
+  }
+  return line;
+}
+
+static std::string unquote_toml_str(const std::string& raw) {
+  std::string s = trim_ascii(raw);
+  if (s.size() >= 2 && s.front() == '"' && s.back() == '"') {
+    std::string out;
+    for (size_t i = 1; i + 1 < s.size(); ++i) {
+      if (s[i] == '\\' && i + 2 < s.size()) {
+        char nx = s[++i];
+        if (nx == 'n') out.push_back('\n');
+        else if (nx == 'r') out.push_back('\r');
+        else if (nx == 't') out.push_back('\t');
+        else out.push_back(nx);
+      } else {
+        out.push_back(s[i]);
+      }
+    }
+    return out;
+  }
+  if (s.size() >= 2 && s.front() == '\'' && s.back() == '\'') {
+    return s.substr(1, s.size() - 2);
+  }
+  return s;
+}
+
+static std::vector<std::string> parse_toml_str_array(const std::string& raw) {
+  std::vector<std::string> out;
+  size_t i = 0;
+  while (i < raw.size()) {
+    while (i < raw.size() && raw[i] != '"' && raw[i] != '\'') ++i;
+    if (i >= raw.size()) break;
+    char q = raw[i++];
+    std::string item;
+    while (i < raw.size()) {
+      char c = raw[i++];
+      if (q == '"' && c == '\\' && i < raw.size()) {
+        item.push_back(raw[i++]);
+      } else if (c == q) {
+        break;
+      } else {
+        item.push_back(c);
+      }
+    }
+    if (!item.empty()) out.push_back(std::move(item));
+  }
+  return out;
+}
+
+ProjectManifest find_and_load_manifest(const fs::path& start_path) {
+  ProjectManifest m;
+  std::error_code ec;
+  fs::path dir = start_path.empty() ? fs::current_path(ec) : start_path;
+  if (!dir.empty() && !fs::is_directory(dir, ec)) {
+    dir = dir.parent_path();
+  }
+  if (dir.empty()) return m;
+  dir = fs::weakly_canonical(dir, ec);
+
+  fs::path found_file;
+  for (int depth = 0; depth < 16 && !dir.empty(); ++depth) {
+    fs::path cand = dir / "mylang.toml";
+    if (fs::exists(cand, ec) && !fs::is_directory(cand, ec)) {
+      found_file = cand;
+      break;
+    }
+    fs::path parent = dir.parent_path();
+    if (parent.empty() || parent == dir) break;
+    dir = parent;
+  }
+  if (found_file.empty()) return m;
+
+  std::ifstream in(found_file, std::ios::binary);
+  if (!in) return m;
+
+  m.found = true;
+  m.manifest_path = found_file;
+  m.root_dir = found_file.parent_path();
+
+  std::string section;
+  std::string line;
+  std::string pending_key;
+  std::string pending_val;
+  auto apply_kv = [&](const std::string& key, const std::string& val) {
+    if (!section.empty() && section != "project" && section != "build") return;
+    if (key == "name") m.name = unquote_toml_str(val);
+    else if (key == "version") m.version = unquote_toml_str(val);
+    else if (key == "entry") m.entry = unquote_toml_str(val);
+    else if (key == "output") m.output = unquote_toml_str(val);
+    else if (key == "gui") m.gui = (trim_ascii(val) == "true");
+    else if (key == "debug") m.debug = (trim_ascii(val) == "true");
+    else if (key == "lib_paths") m.lib_paths = parse_toml_str_array(val);
+  };
+
+  while (std::getline(in, line)) {
+    std::string clean = trim_ascii(strip_toml_comment(line));
+    if (clean.empty()) continue;
+    if (!pending_key.empty()) {
+      pending_val += " " + clean;
+      if (clean.find(']') != std::string::npos) {
+        apply_kv(pending_key, pending_val);
+        pending_key.clear();
+        pending_val.clear();
+      }
+      continue;
+    }
+    if (clean.front() == '[' && clean.back() == ']') {
+      section = trim_ascii(clean.substr(1, clean.size() - 2));
+      continue;
+    }
+    auto eq = clean.find('=');
+    if (eq == std::string::npos) continue;
+    std::string key = trim_ascii(clean.substr(0, eq));
+    std::string val = trim_ascii(clean.substr(eq + 1));
+    if (!val.empty() && val.front() == '[' && val.find(']') == std::string::npos) {
+      pending_key = key;
+      pending_val = val;
+      continue;
+    }
+    apply_kv(key, val);
+  }
+  return m;
+}
 
 void add_lib_search_path(const fs::path& dir) {
   if (!dir.empty()) g_extra_lib_paths.push_back(dir);
@@ -81,6 +235,7 @@ static fs::path executable_dir();
 static std::vector<fs::path> collect_lib_roots() {
   std::vector<fs::path> roots;
   for (const auto& p : g_extra_lib_paths) roots.push_back(p);
+  for (const auto& p : g_manifest_lib_paths) roots.push_back(p);
   append_env_paths(roots, "MYLANG_PATH");
   append_env_paths(roots, "MYLANG_LIB_DIR");
   if (MYLANG_LIB_DIR[0] != '\0') roots.emplace_back(MYLANG_LIB_DIR);
@@ -784,6 +939,22 @@ static void load_entry(const fs::path& file, Program& out,
 }
 
 Program load_program(const fs::path& entry) {
+  std::vector<fs::path> prev_manifest_paths = g_manifest_lib_paths;
+  struct ManifestGuard {
+    std::vector<fs::path>& prev;
+    ~ManifestGuard() { g_manifest_lib_paths = std::move(prev); }
+  } guard{prev_manifest_paths};
+
+  g_manifest_lib_paths.clear();
+  ProjectManifest pm = find_and_load_manifest(entry);
+  if (pm.found) {
+    for (const auto& lp : pm.lib_paths) {
+      fs::path p(lp);
+      if (p.is_relative()) p = pm.root_dir / p;
+      g_manifest_lib_paths.push_back(fs::weakly_canonical(p));
+    }
+  }
+
   Program out;
   ImportLoaderState st;
   load_entry(entry, out, st);

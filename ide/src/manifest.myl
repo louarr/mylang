@@ -1,0 +1,230 @@
+# Project manifest (mylang.toml) discovery, parsing, and path resolution for Mylang IDE.
+
+import fs
+import os
+import path
+import str
+
+struct ProjectManifest
+  found: bool
+  manifest_path: str
+  root_dir: str
+  name: str
+  version: str
+  entry: str
+  output: str
+  gui: bool
+  debug: bool
+  lib_paths: [str]
+end
+
+def empty_manifest() -> ProjectManifest
+  let empty_lp: [str] = []
+  return ProjectManifest(false, "", "", "", "", "", "", false, false, empty_lp)
+end
+
+def find_manifest(start_path: str) -> str
+  if start_path.len() == 0
+    return ""
+  end
+  let dir = start_path
+  if not path.is_dir(dir)
+    dir = path.dirname(dir)
+  end
+  let depth = 0
+  while depth < 16 and dir.len() > 0
+    let cand = path.join(dir, "mylang.toml")
+    if fs.exists(cand)
+      return path.to_native(path.clean(cand))
+    end
+    let parent = path.dirname(dir)
+    if parent.len() == 0 or parent == dir
+      break
+    end
+    dir = parent
+    depth += 1
+  end
+  return ""
+end
+
+def parse_lib_paths_from_text(raw: str) -> [str]
+  let out: [str] = []
+  let lines = str.split(raw, "\n")
+  let i = 0
+  let collecting = false
+  let buf = ""
+  while i < lines.len()
+    let ln = str.trim(lines[i])
+    if not str.starts_with(ln, "#")
+      if collecting
+        buf = buf + " " + ln
+        if str.contains(ln, "]")
+          collecting = false
+        end
+      elif str.starts_with(ln, "lib_paths")
+        let eq = str.find(ln, "=")
+        if eq >= 0
+          buf = str.trim(ln[eq + 1..ln.len()])
+          if str.contains(buf, "[") and not str.contains(buf, "]")
+            collecting = true
+          end
+        end
+      end
+    end
+    i += 1
+  end
+  if buf.len() == 0
+    return out
+  end
+  let pos = 0
+  while pos < buf.len()
+    let q1 = str.find_from(buf, "\"", pos)
+    if q1 < 0
+      break
+    end
+    let q2 = str.find_from(buf, "\"", q1 + 1)
+    if q2 < 0
+      break
+    end
+    let item = str.trim(buf[q1 + 1..q2])
+    if item.len() > 0
+      out.push(item)
+    end
+    pos = q2 + 1
+  end
+  return out
+end
+
+def unquote_toml_str(raw: str) -> str
+  let s = str.trim(raw)
+  if s.len() >= 2 and str.starts_with(s, "\"") and str.ends_with(s, "\"")
+    return s[1..s.len() - 1]
+  end
+  if s.len() >= 2 and str.starts_with(s, "'") and str.ends_with(s, "'")
+    return s[1..s.len() - 1]
+  end
+  return s
+end
+
+def strip_comment(line: str) -> str
+  let in_q = false
+  let i = 0
+  while i < line.len()
+    let b = line[i]
+    if b == u8(34)
+      in_q = not in_q
+    elif b == u8(35) and not in_q
+      return line[0..i]
+    end
+    i += 1
+  end
+  return line
+end
+
+def load_manifest(start_path: str) -> ProjectManifest
+  let mpath = find_manifest(start_path)
+  if mpath.len() == 0
+    return empty_manifest()
+  end
+  let root = path.dirname(mpath)
+  let name = path.basename(root)
+  let version = "0.1.0"
+  let entry = "src/main.myl"
+  let output = ""
+  let gui_flag = false
+  let debug_flag = false
+
+  let raw = fs.read_text_or(mpath, "")
+  let section = ""
+  let lines = str.split(raw, "\n")
+  let i = 0
+  while i < lines.len()
+    let clean = str.trim(strip_comment(lines[i]))
+    if clean.len() > 0
+      if str.starts_with(clean, "[") and str.ends_with(clean, "]")
+        section = str.trim(clean[1..clean.len() - 1])
+      else
+        let eq = str.find(clean, "=")
+        if eq > 0 and (section.len() == 0 or section == "project" or section == "build")
+          let key = str.trim(clean[0..eq])
+          let val = str.trim(clean[eq + 1..clean.len()])
+          if key == "name"
+            let v = unquote_toml_str(val)
+            if v.len() > 0
+              name = v
+            end
+          elif key == "version"
+            let v = unquote_toml_str(val)
+            if v.len() > 0
+              version = v
+            end
+          elif key == "entry"
+            let v = unquote_toml_str(val)
+            if v.len() > 0
+              entry = v
+            end
+          elif key == "output"
+            output = unquote_toml_str(val)
+          elif key == "gui"
+            gui_flag = (val == "true")
+          elif key == "debug"
+            debug_flag = (val == "true")
+          end
+        end
+      end
+    end
+    i += 1
+  end
+
+  let lps = parse_lib_paths_from_text(raw)
+  return ProjectManifest(true, mpath, root, name, version, entry, output, gui_flag, debug_flag, lps)
+end
+
+def resolve_entry_path(m: ProjectManifest) -> str
+  if not m.found
+    return ""
+  end
+  let ent = m.entry
+  if ent.len() == 0
+    ent = "src/main.myl"
+  end
+  if path.is_abs(ent)
+    return path.to_native(path.clean(ent))
+  end
+  return path.to_native(path.clean(path.join(m.root_dir, ent)))
+end
+
+def resolve_output_path(m: ProjectManifest) -> str
+  if not m.found
+    return ""
+  end
+  if m.output.len() > 0
+    if path.is_abs(m.output)
+      return path.to_native(path.clean(m.output))
+    end
+    return path.to_native(path.clean(path.join(m.root_dir, m.output)))
+  end
+  let base = m.name
+  if base.len() == 0
+    base = "app"
+  end
+  if os.is_windows()
+    base = base + ".exe"
+  end
+  return path.to_native(path.clean(path.join(m.root_dir, path.join("out", base))))
+end
+
+def generate_manifest_toml(name: str, entry: str, output: str, gui_app: bool) -> str
+  let gui_s = "false"
+  if gui_app
+    gui_s = "true"
+  end
+  return f"""[project]
+name = "{name}"
+version = "0.1.0"
+entry = "{entry}"
+output = "{output}"
+gui = {gui_s}
+lib_paths = ["src"]
+"""
+end

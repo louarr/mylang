@@ -12,11 +12,33 @@ namespace fs = std::filesystem;
 static void usage() {
   std::cerr
       << "mylangc — mylang compiler (C++)\n"
-      << "  mylangc build <input.myl> -o <out.exe> [-I <dir>] [--emit-ir <out.ll>] [--gui] [--debug]\n"
-      << "  mylangc ir <input.myl> [-o <out.ll>] [-I <dir>]\n"
-      << "  mylangc run [-I <dir>] <input.myl> [-- args...]\n"
-      << "  mylangc check [-I <dir>] <input.myl>\n"
-      << "  mylangc lsp [-I <dir>]\n";
+      << "  mylangc build [<input.myl>] [-o <out.exe>] [-I <dir>] [--emit-ir <out.ll>] [--gui] [--debug]\n"
+      << "  mylangc ir [<input.myl>] [-o <out.ll>] [-I <dir>]\n"
+      << "  mylangc run [-I <dir>] [<input.myl>] [-- args...]\n"
+      << "  mylangc check [-I <dir>] [<input.myl>]\n"
+      << "  mylangc lsp [-I <dir>]\n"
+      << "  (omit <input.myl> to use mylang.toml in the current or parent directory)\n";
+}
+
+static fs::path resolve_manifest_entry(const ProjectManifest& m) {
+  if (!m.found)
+    throw std::runtime_error("no input file given and no mylang.toml found");
+  std::string ent = m.entry.empty() ? "src/main.myl" : m.entry;
+  fs::path p(ent);
+  if (p.is_relative()) p = m.root_dir / p;
+  return p;
+}
+
+static fs::path resolve_manifest_output(const ProjectManifest& m) {
+  if (!m.output.empty()) {
+    fs::path p(m.output);
+    return p.is_relative() ? (m.root_dir / p) : p;
+  }
+  std::string base = m.name.empty() ? "app" : m.name;
+#ifdef _WIN32
+  base += ".exe";
+#endif
+  return m.root_dir / "out" / base;
 }
 
 int main(int argc, char** argv) {
@@ -49,8 +71,7 @@ int main(int argc, char** argv) {
         }
       }
       if (input.empty()) {
-        usage();
-        return 1;
+        input = resolve_manifest_entry(find_and_load_manifest(fs::current_path()));
       }
       check_program(input);
       std::cout << "ok\n";
@@ -80,6 +101,13 @@ int main(int argc, char** argv) {
         else
           throw std::runtime_error("unexpected argument: " + args[i]);
       }
+      if (input.empty()) {
+        ProjectManifest m = find_and_load_manifest(fs::current_path());
+        input = resolve_manifest_entry(m);
+        if (output.empty()) output = resolve_manifest_output(m);
+        if (m.gui) gui_subsystem = true;
+        if (m.debug) debug_trace = true;
+      }
       if (input.empty() || output.empty()) {
         usage();
         return 1;
@@ -105,8 +133,7 @@ int main(int argc, char** argv) {
           throw std::runtime_error("unexpected argument: " + args[i]);
       }
       if (input.empty()) {
-        usage();
-        return 1;
+        input = resolve_manifest_entry(find_and_load_manifest(fs::current_path()));
       }
       auto ll = compile_to_llir_file(input);
       if (!output.empty()) {
@@ -126,14 +153,15 @@ int main(int argc, char** argv) {
       for (; i < args.size(); ++i) {
         if ((args[i] == "-I" || args[i] == "--lib-path") && i + 1 < args.size()) {
           add_lib_search_path(args[++i]);
+        } else if (args[i] == "--") {
+          break;
         } else {
           input = args[i++];
           break;
         }
       }
       if (input.empty()) {
-        usage();
-        return 1;
+        input = resolve_manifest_entry(find_and_load_manifest(fs::current_path()));
       }
       if (i < args.size() && args[i] == "--") ++i;
       for (; i < args.size(); ++i) prog_args.push_back(args[i]);

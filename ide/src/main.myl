@@ -17,6 +17,7 @@ import "debugger.myl" as dbg
 import "dock.myl" as dock
 import "formatter.myl" as fmt
 import "lsp.myl" as lsp
+import "manifest.myl" as manif
 import "runner.myl" as runner
 import "search.myl" as srch
 import "symbols.myl" as sym
@@ -362,6 +363,7 @@ def main() -> int
     project_root = os.cwd()
   end
   let compiler_path = runner.find_compiler(ide_cfg.compiler_path, project_root)
+  let active_manifest = manif.load_manifest(project_root)
 
   assert(gui.register_class(
     "MylangIdeEditor",
@@ -1048,6 +1050,9 @@ def main() -> int
       if modified
         left_txt = left_txt + " *"
       end
+    end
+    if active_manifest.found and active_manifest.name.len() > 0
+      left_txt = f"[{active_manifest.name}] {left_txt}"
     end
     statusbar.frame_text_at(left_txt, badge_w + 12, 4, sb_fg)
 
@@ -2995,6 +3000,7 @@ def main() -> int
     node_is_dir.clear()
     node_loaded.clear()
     project_root = root_dir
+    active_manifest = manif.load_manifest(root_dir)
     ide_cfg.recent_folders = cfgmod.push_recent(ide_cfg.recent_folders, root_dir, 10)
     rebuild_recent_menus()
     compiler_path = runner.find_compiler(ide_cfg.compiler_path, project_root)
@@ -3297,10 +3303,20 @@ def main() -> int
     if not ensure_saved_for_compiler()
       return
     end
+    active_manifest = manif.load_manifest(project_root)
+    let target = current_path
+    let run_cwd = project_root
+    if active_manifest.found and not str.contains(gb.to_str(), "def main(")
+      let ent = manif.resolve_entry_path(active_manifest)
+      if ent.len() > 0 and fs.exists(ent)
+        target = ent
+        run_cwd = active_manifest.root_dir
+      end
+    end
     dock_st.activate_panel(dock.PANEL_OUTPUT)
     apply_dock_layout()
-    out_box.set_text(f"Running {current_path}...")
-    let res = runner.run_file(compiler_path, current_path, project_root)
+    out_box.set_text(f"Running {target}...")
+    let res = runner.run_file(compiler_path, target, run_cwd)
     show_run_result(res)
     ed.focus()
   end
@@ -3309,12 +3325,64 @@ def main() -> int
     if not ensure_saved_for_compiler()
       return
     end
+    active_manifest = manif.load_manifest(project_root)
+    let target = current_path
+    let out_exe = path.join(project_root, f"out/{path.stem(current_path)}.exe")
+    let gui_app = false
+    let bld_cwd = project_root
+    if active_manifest.found
+      let ent = manif.resolve_entry_path(active_manifest)
+      let is_entry = ent.len() > 0 and str.to_lower(path.clean(current_path)) == str.to_lower(path.clean(ent))
+      if is_entry or not str.contains(gb.to_str(), "def main(")
+        if ent.len() > 0 and fs.exists(ent)
+          target = ent
+          out_exe = manif.resolve_output_path(active_manifest)
+          gui_app = active_manifest.gui
+          bld_cwd = active_manifest.root_dir
+        end
+      end
+    end
     dock_st.activate_panel(dock.PANEL_OUTPUT)
     apply_dock_layout()
-    let stem = path.stem(current_path)
-    let out_exe = path.join(project_root, f"out/{stem}.exe")
-    out_box.set_text(f"Building {current_path} -> {out_exe}...")
-    let res = runner.run_build(compiler_path, current_path, out_exe, false, project_root)
+    out_box.set_text(f"Building {target} -> {out_exe}...")
+    let res = runner.run_build(compiler_path, target, out_exe, gui_app, bld_cwd)
+    show_run_result(res)
+    ed.focus()
+  end
+
+  let do_run_project = fn()
+    if not ensure_saved_for_compiler()
+      return
+    end
+    active_manifest = manif.load_manifest(project_root)
+    if not active_manifest.found
+      do_run()
+      return
+    end
+    let ent = manif.resolve_entry_path(active_manifest)
+    dock_st.activate_panel(dock.PANEL_OUTPUT)
+    apply_dock_layout()
+    out_box.set_text(f"Running project {active_manifest.name} ({ent})...")
+    let res = runner.run_file(compiler_path, ent, active_manifest.root_dir)
+    show_run_result(res)
+    ed.focus()
+  end
+
+  let do_build_project = fn()
+    if not ensure_saved_for_compiler()
+      return
+    end
+    active_manifest = manif.load_manifest(project_root)
+    if not active_manifest.found
+      do_build()
+      return
+    end
+    let ent = manif.resolve_entry_path(active_manifest)
+    let out_exe = manif.resolve_output_path(active_manifest)
+    dock_st.activate_panel(dock.PANEL_OUTPUT)
+    apply_dock_layout()
+    out_box.set_text(f"Building project {active_manifest.name} -> {out_exe}...")
+    let res = runner.run_build(compiler_path, ent, out_exe, active_manifest.gui, active_manifest.root_dir)
     show_run_result(res)
     ed.focus()
   end
@@ -3778,6 +3846,9 @@ def main() -> int
   let _mi_chk = win.add_menu_item(m_build, "Check Syntax & Types (F7)", fn() do_check() end)
   let _mi_run = win.add_menu_item(m_build, "Run Current File (F5)", fn() do_run() end)
   let _mi_bld = win.add_menu_item(m_build, "Build Executable (F6)", fn() do_build() end)
+  win.add_menu_separator(m_build)
+  let _mi_run_proj = win.add_menu_item(m_build, "Run Project (mylang.toml)", fn() do_run_project() end)
+  let _mi_bld_proj = win.add_menu_item(m_build, "Build Project (mylang.toml)", fn() do_build_project() end)
 
   let m_debug = win.add_menu("Debug")
   let _mi_dbg_go = win.add_menu_item(m_debug, "Start / Continue (F9)", fn() do_debug_start_or_continue() end)

@@ -1,0 +1,7 @@
+[project]
+name = "mylang_ide"
+version = "0.6.0"
+entry = "src/main.myl"
+output = "out/mylang_ide.exe"
+gui = true
+lib_paths = ["src"]

@@ -6,6 +6,7 @@ import "../src/debugger.myl" as dbg
 import "../src/dock.myl" as dock
 import "../src/formatter.myl" as fmt
 import "../src/lsp.myl" as lsp
+import "../src/manifest.myl" as manif
 import "../src/runner.myl" as runner
 import "../src/search.myl" as srch
 import "../src/symbols.myl" as sym
@@ -592,6 +593,15 @@ def main() -> int
   let _rm1 = fs.remove(f1)
   let _rm2 = fs.remove(f2)
   let _rm3 = fs.remove(f3)
+
+  # Project Manifest (mylang.toml) tests
+  let ide_man = manif.load_manifest("ide/src")
+  assert(ide_man.found)
+  assert(ide_man.name == "mylang_ide")
+  assert(ide_man.gui)
+  assert(ide_man.lib_paths.len() == 1 and ide_man.lib_paths[0] == "src")
+  assert(str.ends_with(str.replace(manif.resolve_entry_path(ide_man), "\\", "/"), "ide/src/main.myl"))
+  assert(str.ends_with(str.replace(manif.resolve_output_path(ide_man), "\\", "/"), "ide/out/mylang_ide.exe"))
 
   print("ide_core_test: ok")
   return 0
