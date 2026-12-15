@@ -18,6 +18,7 @@ struct IdeConfig
   show_markers: bool
   highlight_current_line: bool
   highlight_brackets: bool
+  show_indent_guides: bool
   ligatures: bool
   compiler_path: str
   last_folder: str
@@ -118,6 +119,7 @@ def default_config() -> IdeConfig
     true,
     true,
     true,
+    true,
     "",
     "",
     "",
@@ -190,6 +192,7 @@ def load_config(path: str) -> IdeConfig
   cfg.show_markers = doc.get_bool("show_markers", cfg.show_markers)
   cfg.highlight_current_line = doc.get_bool("highlight_current_line", cfg.highlight_current_line)
   cfg.highlight_brackets = doc.get_bool("highlight_brackets", cfg.highlight_brackets)
+  cfg.show_indent_guides = doc.get_bool("show_indent_guides", cfg.show_indent_guides)
   cfg.ligatures = doc.get_bool("ligatures", cfg.ligatures)
   cfg.compiler_path = doc.get_str("compiler_path", cfg.compiler_path)
   cfg.last_folder = doc.get_str("last_folder", cfg.last_folder)
@@ -221,6 +224,7 @@ def save_config(path: str, cfg: IdeConfig) -> bool
   t.set_bool("show_markers", cfg.show_markers)
   t.set_bool("highlight_current_line", cfg.highlight_current_line)
   t.set_bool("highlight_brackets", cfg.highlight_brackets)
+  t.set_bool("show_indent_guides", cfg.show_indent_guides)
   t.set_bool("ligatures", cfg.ligatures)
   t.set_str("compiler_path", cfg.compiler_path)
   t.set_str("last_folder", cfg.last_folder)

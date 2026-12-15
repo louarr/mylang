@@ -24,6 +24,7 @@ def main() -> int
   assert(c.tab_width == 2)
   assert(c.auto_indent)
   assert(c.auto_deindent_end)
+  assert(c.show_indent_guides)
 
   let ec = cfgmod.to_editor_config(c)
   assert(ec.tab_width == 2)
@@ -41,6 +42,7 @@ def main() -> int
   c.use_spaces = false
   c.tab_width = 4
   c.auto_deindent_end = false
+  c.show_indent_guides = false
   c.last_folder = "examples"
   c.format_on_save = true
   c.recent_files = cfgmod.push_recent(c.recent_files, "src/a.myl", 10)
@@ -58,6 +60,7 @@ def main() -> int
   assert(not reloaded.use_spaces)
   assert(reloaded.tab_width == 4)
   assert(not reloaded.auto_deindent_end)
+  assert(not reloaded.show_indent_guides)
   assert(reloaded.last_folder == "examples")
   assert(reloaded.format_on_save)
   assert(reloaded.recent_files.len() == 2 and reloaded.recent_files[1] == "src/b.myl")

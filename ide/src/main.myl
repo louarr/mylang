@@ -442,6 +442,7 @@ def main() -> int
   let sash_bottom = win.add_custom("MylangDockSashH", x: 252, y: 575, width: 920, height: 5)
 
   let tree = win.treeview(x: 6, y: 64, width: 240, height: 640)
+  tree.enable_file_icons()
   let sym_tree = win.treeview(x: 960, y: 64, width: 240, height: 640)
   let debug_tree = win.treeview(x: 960, y: 64, width: 240, height: 640)
   let _dbg_init = debug_tree.add_node("(not debugging — press F9)", 0)
@@ -500,6 +501,7 @@ def main() -> int
   let scroll_x = open_tabs[0].scroll_x
   let has_focus = false
   let dragging_sb = false
+  let hover_sb = 0
   let dragging_sel = false
   let drag_thumb_offset = 0
   let breakpoints = open_tabs[0].breakpoints
@@ -1138,7 +1140,7 @@ def main() -> int
       if is_act
         tabbar.frame_fill_rect(r.x, 0, r.w, 2, theme.token_color(syn.TOK_KEYWORD))
       end
-      let lbl = tabs.tab_label(open_tabs[i])
+      let lbl = open_tabs[i].title
       let max_chars = (r.w - 30) / tcw
       if max_chars < 4
         max_chars = 4
@@ -1152,15 +1154,30 @@ def main() -> int
       end
       tabbar.frame_text_at(lbl, r.x + 10, 7, fg_col)
 
-      # Close 'x' glyph
-      let x_col = theme.line_num
+      # Close 'x' glyph (or VS Code style dirty dot when modified and not hovered)
+      let is_light_tab = theme.name == "Light"
       if i == hover_close
-        tabbar.frame_fill_rect(r.close_x, 6, r.close_w, 18, "#4C1D24")
-        x_col = "#F87171"
-      elif is_act
-        x_col = theme.line_num_active
+        let close_bg = "#4C1D24"
+        let close_fg = "#F87171"
+        if is_light_tab
+          close_bg = "#FEE2E2"
+          close_fg = "#DC2626"
+        end
+        tabbar.frame_fill_rect(r.close_x, 6, r.close_w, 18, close_bg)
+        tabbar.frame_text_at("x", r.close_x + 5, 6, close_fg)
+      elif open_tabs[i].modified
+        let dot_col = "#38BDF8"
+        if is_light_tab
+          dot_col = "#2563EB"
+        end
+        tabbar.frame_fill_circle(r.close_x + 8, 15, 3, dot_col)
+      else
+        let x_col = theme.line_num
+        if is_act
+          x_col = theme.line_num_active
+        end
+        tabbar.frame_text_at("x", r.close_x + 5, 6, x_col)
       end
-      tabbar.frame_text_at("x", r.close_x + 5, 6, x_col)
       i += 1
     end
 
@@ -1315,26 +1332,46 @@ def main() -> int
       let line_start_pos = gb.line_col_to_pos(li, 0)
       let line_len = line_str.len()
 
+      let is_light_ed = theme.name == "Light"
       let is_debug_here = debug_paused and debug_line == li and (debug_file.len() == 0 or str.to_lower(path.basename(debug_file)) == str.to_lower(path.basename(current_path)))
       if is_debug_here
-        ed.frame_fill_rect(m.gutter_w, y, content_right - m.gutter_w, m.lh, "#423815")
+        let dbg_line_bg = "#423815"
+        if is_light_ed
+          dbg_line_bg = "#FEF3C7"
+        end
+        ed.frame_fill_rect(m.gutter_w, y, content_right - m.gutter_w, m.lh, dbg_line_bg)
       elif li == diag_line
-        ed.frame_fill_rect(m.gutter_w, y, content_right - m.gutter_w, m.lh, "#4C1D24")
+        let err_line_bg = "#4C1D24"
+        if is_light_ed
+          err_line_bg = "#FEE2E2"
+        end
+        ed.frame_fill_rect(m.gutter_w, y, content_right - m.gutter_w, m.lh, err_line_bg)
       elif cfg.highlight_current_line and li == cur_line and not sel.has_sel
         ed.frame_fill_rect(m.gutter_w, y, content_right - m.gutter_w, m.lh, theme.active_line)
       end
 
       if m.gutter_w > 0
         if cfg.show_markers
+          let mid_y = y + (m.lh / 2)
           let is_bp = breakpoints.has(li) and breakpoints[li]
           if is_bp
-            ed.frame_fill_circle(9, y + (m.lh / 2), 4, theme.bp_dot)
+            ed.frame_fill_circle(9, mid_y, 4, theme.bp_dot)
           end
           if li == diag_line
-            ed.frame_fill_circle(9, y + (m.lh / 2), 3, "#F87171")
+            ed.frame_fill_circle(9, mid_y, 3, "#F87171")
           end
           if is_debug_here
-            ed.frame_text_at(">", 4, y, "#FACC15")
+            let arr_col = "#FACC15"
+            if is_light_ed
+              arr_col = "#D97706"
+            end
+            let ac = 0
+            while ac < 5
+              let hh = 4 - ac
+              ed.frame_fill_rect(6 + ac, mid_y - hh, 1, (hh * 2) + 1, arr_col)
+              ac += 1
+            end
+            ed.frame_fill_rect(11, mid_y, 1, 1, arr_col)
           end
         end
         if cfg.show_line_numbers
@@ -1347,6 +1384,39 @@ def main() -> int
       end
 
       ed.frame_clip(m.gutter_w, y, content_right - m.gutter_w, m.lh)
+
+      # Subtle 1px vertical indent guides in leading whitespace
+      if ide_cfg.show_indent_guides and line_len > 0 and cfg.tab_width > 0
+        let lead_vc = 0
+        let wi = 0
+        while wi < line_len
+          let wb = int(line_str[wi])
+          if wb == 32
+            lead_vc += 1
+          elif wb == 9
+            lead_vc += cfg.tab_width - (lead_vc % cfg.tab_width)
+          else
+            break
+          end
+          wi += 1
+        end
+        if lead_vc >= cfg.tab_width
+          let guide_col = "#38445A"
+          if is_light_ed
+            guide_col = "#CBD5E1"
+          elif theme.name == "Monokai"
+            guide_col = "#525347"
+          end
+          let gcol = cfg.tab_width
+          while gcol <= lead_vc
+            let gx = m.code_x + ((gcol - scroll_x) * m.cw)
+            if gx > m.gutter_w and gx < content_right
+              ed.frame_draw_line(gx, y, gx, y + m.lh, guide_col, 1)
+            end
+            gcol += cfg.tab_width
+          end
+        end
+      end
 
       if sel.has_sel and li >= sel_start_line and li <= sel_end_line
         let sc0 = 0
@@ -1395,14 +1465,16 @@ def main() -> int
       li += 1
     end
 
-    # Vertical scrollbar
+    # Modern thin vertical scrollbar (expands & brightens on hover/drag)
     ed.frame_fill_rect(sb_x, 0, SCROLLBAR_W, m.h, theme.sb_bg)
     let tg = calc_thumb(m.h, total_lines, m.vis, m.max_sc, scroll_y)
     let thumb_color = theme.sb_thumb
-    if dragging_sb
+    let thumb_pad = 4
+    if dragging_sb or hover_sb != 0
       thumb_color = theme.sb_thumb_drag
+      thumb_pad = 3
     end
-    ed.frame_fill_rect(sb_x + 2, tg.y + 1, SCROLLBAR_W - 4, tg.h - 2, thumb_color)
+    ed.frame_fill_rect(sb_x + thumb_pad, tg.y + 2, SCROLLBAR_W - (thumb_pad * 2), tg.h - 4, thumb_color)
 
     # Floating debug control bar (top-right of editor while debugging)
     if debug_active
@@ -1932,6 +2004,21 @@ def main() -> int
     return true
   end
 
+  let explorer_icon_for = fn(name: str, is_dir: bool) -> int
+    if is_dir
+      return 0
+    end
+    let low = str.to_lower(name)
+    if str.ends_with(low, ".myl")
+      return 1
+    elif str.ends_with(low, ".toml") or str.ends_with(low, ".json") or str.ends_with(low, ".yml") or str.ends_with(low, ".yaml")
+      return 2
+    elif str.ends_with(low, ".md") or str.ends_with(low, ".txt")
+      return 3
+    end
+    return 4
+  end
+
   let load_dir_children = fn(parent_nid: int, dir_path: str)
     if node_loaded.has(parent_nid) and node_loaded[parent_nid]
       return
@@ -1941,11 +2028,8 @@ def main() -> int
     let j = 0
     while j < sub.len()
       let se = sub[j]
-      let lbl = se.name
-      if se.is_dir
-        lbl = f"[{se.name}]"
-      end
-      let cnode = tree.add_node(lbl, parent_nid)
+      let cnode = tree.add_node(se.name, parent_nid)
+      tree.set_node_icon(cnode, explorer_icon_for(se.name, se.is_dir))
       node_paths[cnode] = se.full_path
       node_is_dir[cnode] = se.is_dir
       node_loaded[cnode] = not se.is_dir
@@ -1969,13 +2053,15 @@ def main() -> int
     while i < entries.len()
       let e = entries[i]
       if e.is_dir
-        let dnode = tree.add_node(f"[{e.name}]", 0)
+        let dnode = tree.add_node(e.name, 0)
+        tree.set_node_icon(dnode, 0)
         node_paths[dnode] = e.full_path
         node_is_dir[dnode] = true
         node_loaded[dnode] = false
         load_dir_children(dnode, e.full_path)
       else
         let fnode = tree.add_node(e.name, 0)
+        tree.set_node_icon(fnode, explorer_icon_for(e.name, false))
         node_paths[fnode] = e.full_path
         node_is_dir[fnode] = false
         node_loaded[fnode] = true
@@ -2653,6 +2739,13 @@ def main() -> int
     persist_settings()
     render()
   end, checked: cfg.highlight_brackets)
+  let mi_guides = 0
+  mi_guides = win.add_menu_item(m_view, "Show Indent Guides", fn()
+    ide_cfg.show_indent_guides = not ide_cfg.show_indent_guides
+    win.set_menu_item_checked(mi_guides, ide_cfg.show_indent_guides)
+    persist_settings()
+    render()
+  end, checked: ide_cfg.show_indent_guides)
   let _mi_reset_dock = win.add_menu_item(m_view, "Reset Panel Layout", fn()
     dock_st = dock.default_dock_state()
     apply_dock_layout()
@@ -2988,6 +3081,14 @@ def main() -> int
         dbg_bar_hover = -1
         render()
       end
+    end
+    let next_sb_hov = 0
+    if mx >= m.w - SCROLLBAR_W
+      next_sb_hov = 1
+    end
+    if next_sb_hov != hover_sb
+      hover_sb = next_sb_hov
+      render()
     end
     if dragging_sb or mx >= m.w - SCROLLBAR_W or (m.gutter_w > 0 and mx < m.gutter_w)
       ed.set_cursor("arrow")

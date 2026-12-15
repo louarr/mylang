@@ -822,6 +822,10 @@ void mylang_gui_window_free(void* wp) {
       DestroyMenu(gw->hctx_menu);
       gw->hctx_menu = NULL;
     }
+    if (gw->tree_imagelist) {
+      ImageList_Destroy(gw->tree_imagelist);
+      gw->tree_imagelist = NULL;
+    }
 #endif
     mylang_free(gw->text);
     mylang_free(gw->font_family);

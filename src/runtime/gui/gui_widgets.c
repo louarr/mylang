@@ -322,6 +322,129 @@ int32_t mylang_gui_add_treeview(void* wp, int32_t x, int32_t y, int32_t w,
   return gw->id;
 }
 
+#ifdef _WIN32
+static void gui_icon_put_px(uint32_t* px, int32_t x, int32_t y, uint8_t r,
+                            uint8_t g, uint8_t b, uint8_t a) {
+  if (x < 0 || x >= 16 || y < 0 || y >= 16) return;
+  /* Top-down 32-bit BGRA premultiplied alpha for ILC_COLOR32 ImageList */
+  uint32_t pr = ((uint32_t)r * a) / 255u;
+  uint32_t pg = ((uint32_t)g * a) / 255u;
+  uint32_t pb = ((uint32_t)b * a) / 255u;
+  px[y * 16 + x] = ((uint32_t)a << 24) | (pr << 16) | (pg << 8) | pb;
+}
+
+static void gui_icon_fill_rect(uint32_t* px, int32_t x0, int32_t y0, int32_t w,
+                               int32_t h, uint8_t r, uint8_t g, uint8_t b,
+                               uint8_t a) {
+  for (int32_t y = y0; y < y0 + h; ++y) {
+    for (int32_t x = x0; x < x0 + w; ++x) {
+      gui_icon_put_px(px, x, y, r, g, b, a);
+    }
+  }
+}
+
+static void gui_icon_add_bitmap(HIMAGELIST himl, int32_t kind) {
+  BITMAPINFO bi;
+  memset(&bi, 0, sizeof(bi));
+  bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bi.bmiHeader.biWidth = 16;
+  bi.bmiHeader.biHeight = -16; /* top-down */
+  bi.bmiHeader.biPlanes = 1;
+  bi.bmiHeader.biBitCount = 32;
+  bi.bmiHeader.biCompression = BI_RGB;
+  void* bits = NULL;
+  HDC hdc = GetDC(NULL);
+  HBITMAP hbm = CreateDIBSection(hdc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+  ReleaseDC(NULL, hdc);
+  if (!hbm || !bits) {
+    if (hbm) DeleteObject(hbm);
+    return;
+  }
+  uint32_t* px = (uint32_t*)bits;
+  memset(px, 0, 16 * 16 * sizeof(uint32_t));
+
+  if (kind == 0) {
+    /* Golden-amber folder icon */
+    gui_icon_fill_rect(px, 1, 3, 6, 2, 217, 119, 6, 255);
+    gui_icon_fill_rect(px, 1, 5, 14, 9, 217, 119, 6, 255);
+    gui_icon_fill_rect(px, 2, 6, 12, 7, 251, 191, 36, 255);
+    gui_icon_fill_rect(px, 2, 4, 4, 2, 251, 191, 36, 255);
+    /* Subtle top highlight inside folder */
+    gui_icon_fill_rect(px, 2, 6, 12, 1, 253, 224, 71, 255);
+  } else {
+    /* Crisp document page icon with folded corner + accent color by file type */
+    uint8_t ar = 148, ag = 163, ab = 184; /* slate generic */
+    if (kind == 1) {
+      ar = 56; ag = 189; ab = 248; /* sky-blue .myl */
+    } else if (kind == 2) {
+      ar = 52; ag = 211; ab = 153; /* emerald .toml/.json/.yaml */
+    } else if (kind == 3) {
+      ar = 167; ag = 139; ab = 250; /* violet .md/.txt */
+    }
+    /* Outer page frame */
+    gui_icon_fill_rect(px, 3, 1, 7, 1, ar, ag, ab, 255);
+    gui_icon_fill_rect(px, 3, 14, 10, 1, ar, ag, ab, 255);
+    gui_icon_fill_rect(px, 3, 1, 1, 14, ar, ag, ab, 255);
+    gui_icon_fill_rect(px, 12, 4, 1, 11, ar, ag, ab, 255);
+    /* Folded top-right corner */
+    gui_icon_fill_rect(px, 9, 2, 1, 3, ar, ag, ab, 255);
+    gui_icon_fill_rect(px, 9, 4, 3, 1, ar, ag, ab, 255);
+    gui_icon_put_px(px, 10, 2, ar, ag, ab, 255);
+    gui_icon_put_px(px, 11, 3, ar, ag, ab, 255);
+    /* Subtle translucent fill inside page */
+    gui_icon_fill_rect(px, 4, 2, 5, 12, ar, ag, ab, 40);
+    gui_icon_fill_rect(px, 9, 5, 3, 9, ar, ag, ab, 40);
+    /* Crisp inner code/text lines */
+    gui_icon_fill_rect(px, 5, 7, 6, 1, ar, ag, ab, 220);
+    gui_icon_fill_rect(px, 5, 9, 4, 1, ar, ag, ab, 220);
+    gui_icon_fill_rect(px, 5, 11, 6, 1, ar, ag, ab, 220);
+  }
+
+  ImageList_Add(himl, hbm, NULL);
+  DeleteObject(hbm);
+}
+#endif
+
+void mylang_gui_tree_enable_file_icons(void* wp, int32_t id) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* w = gui_find_widget(win, id);
+  if (!w || w->kind != GUI_W_TREEVIEW) return;
+#ifdef _WIN32
+  if (!w->hwnd) return;
+  if (w->tree_imagelist) {
+    ImageList_Destroy(w->tree_imagelist);
+    w->tree_imagelist = NULL;
+  }
+  HIMAGELIST himl = ImageList_Create(16, 16, ILC_COLOR32 | ILC_MASK, 5, 1);
+  if (!himl) return;
+  for (int32_t k = 0; k < 5; ++k) {
+    gui_icon_add_bitmap(himl, k);
+  }
+  w->tree_imagelist = himl;
+  SendMessageW(w->hwnd, TVM_SETIMAGELIST, TVSIL_NORMAL, (LPARAM)himl);
+#endif
+}
+
+void mylang_gui_tree_set_node_icon(void* wp, int32_t id, int32_t node_id,
+                                   int32_t icon_idx) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  GuiWidget* w = gui_find_widget(win, id);
+  if (!w || w->kind != GUI_W_TREEVIEW) return;
+  GuiTreeNode* tn = gui_tree_find_node(w, node_id);
+  if (!tn) return;
+#ifdef _WIN32
+  if (w->hwnd && tn->hitem) {
+    TVITEMW tvi;
+    memset(&tvi, 0, sizeof(tvi));
+    tvi.mask = TVIF_IMAGE | TVIF_SELECTEDIMAGE;
+    tvi.hItem = tn->hitem;
+    tvi.iImage = icon_idx;
+    tvi.iSelectedImage = icon_idx;
+    SendMessageW(w->hwnd, TVM_SETITEMW, 0, (LPARAM)&tvi);
+  }
+#endif
+}
+
 int32_t mylang_gui_tree_add_node(void* wp, int32_t id, int32_t parent_id,
                                  const char* text) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;

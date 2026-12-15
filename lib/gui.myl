@@ -96,6 +96,8 @@ extern def raw_add_progress as "mylang_gui_add_progress"(win: ptr, min_v: int, m
 extern def raw_add_separator as "mylang_gui_add_separator"(win: ptr, x: int, y: int, w: int) -> int
 extern def raw_add_treeview as "mylang_gui_add_treeview"(win: ptr, x: int, y: int, w: int, h: int) -> int
 extern def raw_tree_add_node as "mylang_gui_tree_add_node"(win: ptr, id: int, parent_id: int, text: str) -> int
+extern def raw_tree_enable_file_icons as "mylang_gui_tree_enable_file_icons"(win: ptr, id: int) -> void
+extern def raw_tree_set_node_icon as "mylang_gui_tree_set_node_icon"(win: ptr, id: int, node_id: int, icon_idx: int) -> void
 extern def raw_tree_remove_node as "mylang_gui_tree_remove_node"(win: ptr, id: int, node_id: int) -> void
 extern def raw_tree_node_text as "mylang_gui_tree_node_text"(win: ptr, id: int, node_id: int) -> str
 extern def raw_tree_set_node_text as "mylang_gui_tree_set_node_text"(win: ptr, id: int, node_id: int, text: str) -> void
@@ -2253,6 +2255,14 @@ end
 
 def TreeView.add_node(self, text: str, parent: int = 0) -> int
   return raw_tree_add_node(self.win, self.id, parent, text)
+end
+
+def TreeView.enable_file_icons(self) -> void
+  raw_tree_enable_file_icons(self.win, self.id)
+end
+
+def TreeView.set_node_icon(self, node_id: int, icon_idx: int) -> void
+  raw_tree_set_node_icon(self.win, self.id, node_id, icon_idx)
 end
 
 def TreeView.remove_node(self, node_id: int) -> void

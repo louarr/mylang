@@ -214,6 +214,7 @@ typedef struct {
   HWND hwnd;
   HFONT custom_font;
   HMENU hctx_menu;
+  HIMAGELIST tree_imagelist;
 #endif
 } GuiWidget;
 

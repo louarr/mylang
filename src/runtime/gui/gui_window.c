@@ -362,6 +362,7 @@ static void gui_apply_window_theme(MylangGuiWindow* win) {
         SendMessageW(gw->hwnd, TVM_SETBKCOLOR, 0, (LPARAM)surface_cr);
         SendMessageW(gw->hwnd, TVM_SETTEXTCOLOR, 0, (LPARAM)text_cr);
         SendMessageW(gw->hwnd, TVM_SETLINECOLOR, 0, (LPARAM)border_cr);
+        SendMessageW(gw->hwnd, TVM_SETITEMHEIGHT, (WPARAM)gui_scale(win, 22), 0);
       }
     } else if (gw->kind == GUI_W_TEXTAREA || gw->kind == GUI_W_LISTBOX ||
                gw->kind == GUI_W_INPUT || gw->kind == GUI_W_BUTTON) {
