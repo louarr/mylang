@@ -765,19 +765,151 @@ static IdentAtPos extract_ident_at(const std::string& text, int line0, int col0)
   return res;
 }
 
-static std::string infer_expr_type_hint(const Expr* e) {
-  if (!e) return "";
+static TypePtr find_typed_func(const TypedProgram* tp, const std::string& name) {
+  if (!tp) return nullptr;
+  auto it = tp->globals.find(name);
+  if (it != tp->globals.end()) return it->second;
+  return nullptr;
+}
+
+static std::string qualify_type_name(const Program* ast, const std::string& raw,
+                                     const std::string& mod_prefix) {
+  if (raw.empty() || !ast || mod_prefix.empty()) return raw;
+  if (raw.find('.') != std::string::npos) return raw;
+  std::string q = mod_prefix + "." + raw;
+  for (const auto& s : ast->structs) {
+    if (s.name == q) return q;
+  }
+  for (const auto& e : ast->enums) {
+    if (e.name == q) return q;
+  }
+  return raw;
+}
+
+static std::string func_return_type_str(const Program* ast, const TypedProgram* tp,
+                                        const FunctionDef& f) {
+  std::string raw;
+  if (f.ret_ann) {
+    raw = format_type_ann(f.ret_ann.get());
+  } else if (TypePtr tf = find_typed_func(tp, f.name)) {
+    if (tf->kind == TypeKind::Func && tf->ret) raw = type_str(tf->ret);
+  }
+  if (raw.empty() || raw == "void") return "";
+  std::string mod_prefix;
+  auto dot = f.recv_type.rfind('.');
+  if (dot != std::string::npos) {
+    mod_prefix = f.recv_type.substr(0, dot);
+  } else {
+    auto fdot = f.name.rfind('.');
+    if (fdot != std::string::npos) mod_prefix = f.name.substr(0, fdot);
+  }
+  return qualify_type_name(ast, raw, mod_prefix);
+}
+
+static std::string resolve_expr_type(const Expr* e, const Program* ast, const TypedProgram* tp,
+                                     const std::unordered_map<std::string, std::string>& env,
+                                     int depth = 0) {
+  if (!e || depth > 8) return "";
   if (dynamic_cast<const IntLit*>(e)) return "int";
   if (dynamic_cast<const FloatLit*>(e)) return "float";
   if (dynamic_cast<const BoolLit*>(e)) return "bool";
   if (dynamic_cast<const StringLit*>(e)) return "str";
   if (dynamic_cast<const ArrayLit*>(e)) return "[...]";
   if (dynamic_cast<const DictLit*>(e)) return "{...}";
+  if (auto* nm = dynamic_cast<const Name*>(e)) {
+    auto it = env.find(nm->id);
+    if (it != env.end() && !it->second.empty()) return it->second;
+    if (ast) {
+      for (const auto& c : ast->consts) {
+        if (c.name == nm->id) {
+          if (c.ann) return format_type_ann(c.ann.get());
+          if (tp) {
+            auto ct = tp->const_types.find(c.name);
+            if (ct != tp->const_types.end() && ct->second) return type_str(ct->second);
+          }
+        }
+      }
+    }
+    return "";
+  }
+  if (auto* fg = dynamic_cast<const FieldGet*>(e)) {
+    if (ast) {
+      if (auto* bnm = dynamic_cast<const Name*>(fg->base.get())) {
+        std::string q = bnm->id + "." + fg->field;
+        for (const auto& c : ast->consts) {
+          if (c.name == q) {
+            if (c.ann) return format_type_ann(c.ann.get());
+            if (tp) {
+              auto ct = tp->const_types.find(c.name);
+              if (ct != tp->const_types.end() && ct->second) return type_str(ct->second);
+            }
+          }
+        }
+      }
+      std::string bt = resolve_expr_type(fg->base.get(), ast, tp, env, depth + 1);
+      if (!bt.empty()) {
+        for (int pass = 0; pass < 2; ++pass) {
+          for (const auto& s : ast->structs) {
+            bool match = (pass == 0) ? (s.name == bt)
+                                     : (short_sym_name(s.name) == short_sym_name(bt));
+            if (match) {
+              for (const auto& fd : s.fields) {
+                if (fd.name == fg->field) {
+                  std::string mod_pre;
+                  auto dot = s.name.rfind('.');
+                  if (dot != std::string::npos) mod_pre = s.name.substr(0, dot);
+                  return qualify_type_name(ast, format_type_ann(fd.ann.get()), mod_pre);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    return "";
+  }
   if (auto* call = dynamic_cast<const Call*>(e)) {
-    if (auto* nm = dynamic_cast<const Name*>(call->func.get())) return nm->id;
+    if (!ast) return "";
+    if (auto* nm = dynamic_cast<const Name*>(call->func.get())) {
+      for (const auto& s : ast->structs) {
+        if (s.name == nm->id) return s.name;
+      }
+      for (const auto& f : ast->funcs) {
+        if (f.name == nm->id && f.recv_type.empty()) {
+          return func_return_type_str(ast, tp, f);
+        }
+      }
+      return "";
+    }
     if (auto* fg = dynamic_cast<const FieldGet*>(call->func.get())) {
       if (auto* bnm = dynamic_cast<const Name*>(fg->base.get())) {
-        return bnm->id + "." + fg->field;
+        std::string q = bnm->id + "." + fg->field;
+        for (const auto& s : ast->structs) {
+          if (s.name == q) return s.name;
+        }
+        for (const auto& f : ast->funcs) {
+          if (f.name == q && f.recv_type.empty()) {
+            return func_return_type_str(ast, tp, f);
+          }
+        }
+        for (const auto& en : ast->enums) {
+          if (en.name == bnm->id || short_sym_name(en.name) == bnm->id) {
+            for (const auto& v : en.variants) {
+              if (v.name == fg->field) return en.name;
+            }
+          }
+        }
+      }
+      std::string rt = resolve_expr_type(fg->base.get(), ast, tp, env, depth + 1);
+      if (!rt.empty()) {
+        for (int pass = 0; pass < 2; ++pass) {
+          for (const auto& f : ast->funcs) {
+            if (f.recv_type.empty() || short_sym_name(f.name) != fg->field) continue;
+            bool match = (pass == 0) ? (f.recv_type == rt)
+                                     : (short_sym_name(f.recv_type) == short_sym_name(rt));
+            if (match) return func_return_type_str(ast, tp, f);
+          }
+        }
       }
     }
   }
@@ -792,29 +924,47 @@ struct LocalBinding {
 };
 
 static void collect_locals_in_stmts(const std::vector<StmtPtr>& stmts, int max_line1,
+                                    const Program* ast, const TypedProgram* tp,
+                                    std::unordered_map<std::string, std::string>& env,
                                     std::vector<LocalBinding>& out) {
   for (const auto& sp : stmts) {
     if (!sp) continue;
     if (sp->line > 0 && sp->line > max_line1) continue;
     if (auto* lt = dynamic_cast<const Let*>(sp.get())) {
       std::string th = lt->ann ? format_type_ann(lt->ann.get())
-                               : infer_expr_type_hint(lt->value.get());
+                               : resolve_expr_type(lt->value.get(), ast, tp, env);
       out.push_back({lt->name, th, lt->line, false});
+      if (!th.empty()) env[lt->name] = th;
     } else if (auto* fr = dynamic_cast<const For*>(sp.get())) {
       out.push_back({fr->var, "int", fr->line, false});
-      collect_locals_in_stmts(fr->body, max_line1, out);
+      env[fr->var] = "int";
+      collect_locals_in_stmts(fr->body, max_line1, ast, tp, env, out);
     } else if (auto* iff = dynamic_cast<const If*>(sp.get())) {
-      collect_locals_in_stmts(iff->then_body, max_line1, out);
-      for (const auto& el : iff->elifs) collect_locals_in_stmts(el.second, max_line1, out);
-      collect_locals_in_stmts(iff->else_body, max_line1, out);
+      collect_locals_in_stmts(iff->then_body, max_line1, ast, tp, env, out);
+      for (const auto& el : iff->elifs) {
+        collect_locals_in_stmts(el.second, max_line1, ast, tp, env, out);
+      }
+      collect_locals_in_stmts(iff->else_body, max_line1, ast, tp, env, out);
     } else if (auto* wh = dynamic_cast<const While*>(sp.get())) {
-      collect_locals_in_stmts(wh->body, max_line1, out);
+      collect_locals_in_stmts(wh->body, max_line1, ast, tp, env, out);
     } else if (auto* mc = dynamic_cast<const Match*>(sp.get())) {
       for (const auto& arm : mc->arms) {
-        collect_locals_in_stmts(arm.body, max_line1, out);
+        collect_locals_in_stmts(arm.body, max_line1, ast, tp, env, out);
       }
     }
   }
+}
+
+static void collect_func_locals(const Program* ast, const TypedProgram* tp,
+                                const FunctionDef* ef, int max_line1,
+                                std::vector<LocalBinding>& out) {
+  if (!ef) return;
+  std::unordered_map<std::string, std::string> env;
+  if (!ef->recv_type.empty()) env["self"] = ef->recv_type;
+  for (const auto& pm : ef->params) {
+    if (pm.ann) env[pm.name] = format_type_ann(pm.ann.get());
+  }
+  collect_locals_in_stmts(ef->body, max_line1, ast, tp, env, out);
 }
 
 static const FunctionDef* find_enclosing_func(const Program& ast, const fs::path& doc_path,
@@ -832,11 +982,37 @@ static const FunctionDef* find_enclosing_func(const Program& ast, const fs::path
   return best;
 }
 
-static TypePtr find_typed_func(const TypedProgram* tp, const std::string& name) {
-  if (!tp) return nullptr;
-  auto it = tp->globals.find(name);
-  if (it != tp->globals.end()) return it->second;
-  return nullptr;
+static std::string resolve_var_type(const Program* ast, const TypedProgram* tp,
+                                    const fs::path& doc_path, int line1,
+                                    const std::string& var_name) {
+  if (!ast || var_name.empty()) return "";
+  if (const FunctionDef* ef = find_enclosing_func(*ast, doc_path, line1)) {
+    if (var_name == "self" && !ef->recv_type.empty()) {
+      return ef->recv_type;
+    }
+    for (const auto& pm : ef->params) {
+      if (pm.name == var_name && pm.ann) {
+        return format_type_ann(pm.ann.get());
+      }
+    }
+    std::vector<LocalBinding> locs;
+    collect_func_locals(ast, tp, ef, line1, locs);
+    for (auto it = locs.rbegin(); it != locs.rend(); ++it) {
+      if (it->name == var_name && !it->type_hint.empty()) {
+        return it->type_hint;
+      }
+    }
+  }
+  for (const auto& c : ast->consts) {
+    if (c.name == var_name) {
+      if (c.ann) return format_type_ann(c.ann.get());
+      if (tp) {
+        auto ct = tp->const_types.find(c.name);
+        if (ct != tp->const_types.end() && ct->second) return type_str(ct->second);
+      }
+    }
+  }
+  return "";
 }
 
 static std::string builtin_hover(const std::string& w) {
@@ -920,7 +1096,7 @@ static std::string resolve_hover_text(const LspDoc& doc, int line0, int col0,
           }
           if (recv_hint.empty()) {
             std::vector<LocalBinding> locs;
-            collect_locals_in_stmts(ef->body, line1, locs);
+            collect_func_locals(ast, tp, ef, line1, locs);
             for (auto it = locs.rbegin(); it != locs.rend(); ++it) {
               if (it->name == id.qualifier && !it->type_hint.empty()) {
                 recv_hint = it->type_hint;
@@ -973,7 +1149,7 @@ static std::string resolve_hover_text(const LspDoc& doc, int line0, int col0,
         }
       }
       std::vector<LocalBinding> locs;
-      collect_locals_in_stmts(ef->body, line1, locs);
+      collect_func_locals(ast, tp, ef, line1, locs);
       for (auto it = locs.rbegin(); it != locs.rend(); ++it) {
         if (it->name == id.word) {
           return "(local) " + it->name +
@@ -1076,7 +1252,7 @@ static bool resolve_definition(const LspDoc& doc, int line0, int col0,
       }
     }
     std::vector<LocalBinding> locs;
-    collect_locals_in_stmts(ef->body, line1, locs);
+    collect_func_locals(&ast, doc.typed.get(), ef, line1, locs);
     for (auto it = locs.rbegin(); it != locs.rend(); ++it) {
       if (it->name == id.word) {
         out_file = doc.path;
@@ -1220,6 +1396,388 @@ static JsonVal build_document_symbols(const LspDoc& doc) {
   return out;
 }
 
+static bool starts_with_ci(const std::string& s, const std::string& prefix) {
+  if (prefix.size() > s.size()) return false;
+  for (size_t i = 0; i < prefix.size(); ++i) {
+    if (std::tolower(static_cast<unsigned char>(s[i])) !=
+        std::tolower(static_cast<unsigned char>(prefix[i]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static void extract_completion_ctx(const std::string& text, int line0, int col0,
+                                   std::string& out_qual, std::string& out_prefix) {
+  out_qual.clear();
+  out_prefix.clear();
+  if (line0 < 0 || col0 < 0) return;
+  int cur = 0;
+  size_t ls = 0;
+  while (cur < line0 && ls < text.size()) {
+    if (text[ls] == '\n') ++cur;
+    ++ls;
+  }
+  if (cur != line0) return;
+  size_t le = ls;
+  while (le < text.size() && text[le] != '\n' && text[le] != '\r') ++le;
+  int line_len = static_cast<int>(le - ls);
+  int p = std::min(col0, line_len);
+  auto is_id = [](unsigned char c) { return std::isalnum(c) != 0 || c == '_'; };
+
+  int s = p;
+  while (s > 0 && is_id(static_cast<unsigned char>(text[ls + s - 1]))) --s;
+  out_prefix = text.substr(ls + s, static_cast<size_t>(p - s));
+
+  if (s >= 1 && text[ls + s - 1] == '.') {
+    int qe = s - 1;
+    int qs = qe;
+    while (qs > 0 && is_id(static_cast<unsigned char>(text[ls + qs - 1]))) --qs;
+    if (qs < qe) {
+      out_qual = text.substr(ls + qs, static_cast<size_t>(qe - qs));
+    }
+  }
+}
+
+static JsonVal build_completions(const LspDoc& doc, int line0, int col0) {
+  std::string qual, prefix;
+  extract_completion_ctx(doc.text, line0, col0, qual, prefix);
+
+  struct CompCand {
+    int priority;
+    std::string label;
+    std::string detail;
+    int kind;
+  };
+  std::vector<CompCand> cands;
+  std::map<std::string, bool> seen;
+  auto add = [&](int prio, const std::string& label, const std::string& detail, int kind) {
+    if (label.empty()) return;
+    if (!starts_with_ci(label, prefix)) return;
+    if (seen.count(label)) return;
+    seen[label] = true;
+    cands.push_back({prio, label, detail, kind});
+  };
+
+  const Program* ast = doc.ast.get();
+  const TypedProgram* tp = doc.typed.get();
+  int line1 = line0 + 1;
+
+  if (!qual.empty()) {
+    if (ast) {
+      std::string qpre = qual + ".";
+      // 1. Qualified module exports
+      for (const auto& f : ast->funcs) {
+        if (f.name.rfind(qpre, 0) == 0 && f.recv_type.empty()) {
+          add(1, f.name.substr(qpre.size()), format_func_sig(f, find_typed_func(tp, f.name)), 3);
+        }
+      }
+      for (const auto& s : ast->structs) {
+        if (s.name.rfind(qpre, 0) == 0) {
+          add(2, s.name.substr(qpre.size()), "struct " + s.name, 22);
+        }
+      }
+      for (const auto& e : ast->enums) {
+        if (e.name.rfind(qpre, 0) == 0) {
+          add(2, e.name.substr(qpre.size()), "enum " + e.name, 13);
+        }
+      }
+      for (const auto& c : ast->consts) {
+        if (c.name.rfind(qpre, 0) == 0) {
+          add(2, c.name.substr(qpre.size()), c.ann ? format_type_ann(c.ann.get()) : "const", 21);
+        }
+      }
+      // 2. Enum variants
+      for (const auto& e : ast->enums) {
+        if (e.name == qual || short_sym_name(e.name) == qual) {
+          for (const auto& v : e.variants) {
+            add(1, v.name, e.name + "." + v.name, 20);
+          }
+        }
+      }
+      // 3. Struct fields & methods via resolved receiver type
+      std::string recv_hint = resolve_var_type(ast, tp, doc.path, line1, qual);
+      if (!recv_hint.empty()) {
+        bool matched_exact_struct = false;
+        for (const auto& s : ast->structs) {
+          if (s.name == recv_hint) {
+            matched_exact_struct = true;
+            for (const auto& fd : s.fields) {
+              add(1, fd.name, format_type_ann(fd.ann.get()), 5);
+            }
+          }
+        }
+        if (!matched_exact_struct) {
+          for (const auto& s : ast->structs) {
+            if (short_sym_name(s.name) == short_sym_name(recv_hint)) {
+              for (const auto& fd : s.fields) {
+                add(1, fd.name, format_type_ann(fd.ann.get()), 5);
+              }
+            }
+          }
+        }
+        bool matched_exact_method = false;
+        for (const auto& f : ast->funcs) {
+          if (!f.recv_type.empty() && f.recv_type == recv_hint) {
+            matched_exact_method = true;
+            add(1, short_sym_name(f.name), format_func_sig(f, find_typed_func(tp, f.name)), 2);
+          }
+        }
+        if (!matched_exact_method) {
+          for (const auto& f : ast->funcs) {
+            if (!f.recv_type.empty() &&
+                short_sym_name(f.recv_type) == short_sym_name(recv_hint)) {
+              add(1, short_sym_name(f.name), format_func_sig(f, find_typed_func(tp, f.name)), 2);
+            }
+          }
+        }
+        // Built-in methods only when receiver is actually str / list / dict
+        if (recv_hint == "str") {
+          add(2, "len", "() -> int", 2);
+        } else if (recv_hint[0] == '[') {
+          add(2, "len", "() -> int", 2);
+          add(2, "push", "(item) -> void", 2);
+          add(2, "pop", "() -> T", 2);
+          add(2, "clear", "() -> void", 2);
+        } else if (recv_hint[0] == '{') {
+          add(2, "len", "() -> int", 2);
+          add(2, "has", "(key) -> bool", 2);
+          add(2, "keys", "() -> [K]", 2);
+          add(2, "clear", "() -> void", 2);
+        }
+      }
+    }
+  } else {
+    if (ast) {
+      // 1. Enclosing function params & locals
+      if (const FunctionDef* ef = find_enclosing_func(*ast, doc.path, line1)) {
+        for (const auto& pm : ef->params) {
+          add(1, pm.name, pm.ann ? format_type_ann(pm.ann.get()) : "param", 6);
+        }
+        std::vector<LocalBinding> locs;
+        collect_func_locals(ast, tp, ef, line1, locs);
+        for (const auto& lb : locs) {
+          add(1, lb.name, lb.type_hint.empty() ? "local" : lb.type_hint, 6);
+        }
+      }
+      // 2. Top-level symbols in current file + module aliases
+      std::string doc_key = norm_path_key(doc.path);
+      for (const auto& f : ast->funcs) {
+        if (!f.recv_type.empty()) continue;
+        auto dot = f.name.find('.');
+        if (dot == std::string::npos) {
+          add(2, f.name, format_func_sig(f, find_typed_func(tp, f.name)), 3);
+        } else {
+          add(3, f.name.substr(0, dot), "module", 9);
+        }
+      }
+      for (const auto& s : ast->structs) {
+        auto dot = s.name.find('.');
+        if (dot == std::string::npos) {
+          add(2, s.name, "struct " + s.name, 22);
+        } else {
+          add(3, s.name.substr(0, dot), "module", 9);
+        }
+      }
+      for (const auto& e : ast->enums) {
+        auto dot = e.name.find('.');
+        if (dot == std::string::npos) {
+          add(2, e.name, "enum " + e.name, 13);
+        } else {
+          add(3, e.name.substr(0, dot), "module", 9);
+        }
+      }
+      for (const auto& c : ast->consts) {
+        auto dot = c.name.find('.');
+        if (dot == std::string::npos) {
+          add(2, c.name, c.ann ? format_type_ann(c.ann.get()) : "const", 21);
+        } else {
+          add(3, c.name.substr(0, dot), "module", 9);
+        }
+      }
+      (void)doc_key;
+    }
+    // 3. Builtins & keywords
+    static const char* kBuiltins[] = {
+        "print", "assert", "int", "i64", "u8", "usize", "float",
+        "bool", "str", "is_null", "int_to_ptr", "ptr_to_int"};
+    for (const char* b : kBuiltins) add(4, b, "builtin", 3);
+
+    static const char* kKeywords[] = {
+        "def", "let", "mut", "if", "elif", "else", "while", "for", "in",
+        "match", "case", "return", "break", "continue", "struct", "enum",
+        "interface", "impl", "const", "import", "from", "as", "extern",
+        "defer", "true", "false", "end", "and", "or", "not"};
+    for (const char* kw : kKeywords) add(5, kw, "keyword", 14);
+  }
+
+  std::sort(cands.begin(), cands.end(), [](const CompCand& a, const CompCand& b) {
+    if (a.priority != b.priority) return a.priority < b.priority;
+    return a.label < b.label;
+  });
+
+  JsonVal out = JsonVal::make_arr();
+  size_t limit = std::min<size_t>(cands.size(), 40);
+  for (size_t i = 0; i < limit; ++i) {
+    JsonVal it = JsonVal::make_obj();
+    it.obj["label"] = JsonVal::make_str(cands[i].label);
+    it.obj["kind"] = JsonVal::make_int(cands[i].kind);
+    if (!cands[i].detail.empty()) it.obj["detail"] = JsonVal::make_str(cands[i].detail);
+    out.arr.push_back(std::move(it));
+  }
+  return out;
+}
+
+static JsonVal build_signature_help(const LspDoc& doc, int line0, int col0) {
+  if (!doc.ast || line0 < 0 || col0 <= 0) return JsonVal::make_null();
+  int cur = 0;
+  size_t ls = 0;
+  while (cur < line0 && ls < doc.text.size()) {
+    if (doc.text[ls] == '\n') ++cur;
+    ++ls;
+  }
+  if (cur != line0) return JsonVal::make_null();
+  size_t le = ls;
+  while (le < doc.text.size() && doc.text[le] != '\n' && doc.text[le] != '\r') ++le;
+  int line_len = static_cast<int>(le - ls);
+  int p = std::min(col0, line_len);
+
+  // Scan backward from cursor to find enclosing '(' and count top-level commas.
+  int depth = 0;
+  int active_param = 0;
+  int paren_pos = -1;
+  bool in_str = false;
+  for (int i = p - 1; i >= 0; --i) {
+    char c = doc.text[ls + i];
+    if (c == '"') {
+      in_str = !in_str;
+      continue;
+    }
+    if (in_str) continue;
+    if (c == ')' || c == ']' || c == '}') {
+      ++depth;
+    } else if (c == '(' || c == '[' || c == '{') {
+      if (depth == 0) {
+        if (c == '(') paren_pos = i;
+        break;
+      }
+      --depth;
+    } else if (c == ',' && depth == 0) {
+      ++active_param;
+    }
+  }
+  if (paren_pos <= 0) return JsonVal::make_null();
+
+  // Extract callee name (and optional qualifier) immediately before '('
+  int end_id = paren_pos;
+  while (end_id > 0 && (doc.text[ls + end_id - 1] == ' ' || doc.text[ls + end_id - 1] == '\t')) {
+    --end_id;
+  }
+  auto is_id = [](unsigned char c) { return std::isalnum(c) != 0 || c == '_'; };
+  int start_id = end_id;
+  while (start_id > 0 && is_id(static_cast<unsigned char>(doc.text[ls + start_id - 1]))) {
+    --start_id;
+  }
+  if (start_id == end_id) return JsonVal::make_null();
+  std::string callee = doc.text.substr(ls + start_id, static_cast<size_t>(end_id - start_id));
+  std::string qual;
+  if (start_id >= 2 && doc.text[ls + start_id - 1] == '.') {
+    int qe = start_id - 1;
+    int qs = qe;
+    while (qs > 0 && is_id(static_cast<unsigned char>(doc.text[ls + qs - 1]))) --qs;
+    if (qs < qe) qual = doc.text.substr(ls + qs, static_cast<size_t>(qe - qs));
+  }
+
+  const Program& ast = *doc.ast;
+  const TypedProgram* tp = doc.typed.get();
+  std::string sig_label;
+  JsonVal params_arr = JsonVal::make_arr();
+
+  const FunctionDef* matched_fn = nullptr;
+  if (!qual.empty()) {
+    std::string qname = qual + "." + callee;
+    for (const auto& f : ast.funcs) {
+      if (f.name == qname) {
+        matched_fn = &f;
+        break;
+      }
+    }
+    if (!matched_fn) {
+      std::string rtype = resolve_var_type(&ast, tp, doc.path, line0 + 1, qual);
+      if (!rtype.empty()) {
+        for (int pass = 0; pass < 2 && !matched_fn; ++pass) {
+          for (const auto& f : ast.funcs) {
+            if (f.recv_type.empty() || short_sym_name(f.name) != callee) continue;
+            bool match = (pass == 0) ? (f.recv_type == rtype)
+                                     : (short_sym_name(f.recv_type) == short_sym_name(rtype));
+            if (match) {
+              matched_fn = &f;
+              break;
+            }
+          }
+        }
+      }
+    }
+    if (!matched_fn) {
+      for (const auto& f : ast.funcs) {
+        if (!f.recv_type.empty() && short_sym_name(f.name) == callee) {
+          matched_fn = &f;
+          break;
+        }
+      }
+    }
+  } else {
+    for (const auto& f : ast.funcs) {
+      if (f.name == callee) {
+        matched_fn = &f;
+        break;
+      }
+    }
+  }
+
+  if (matched_fn) {
+    sig_label = format_func_sig(*matched_fn, find_typed_func(tp, matched_fn->name));
+    for (const auto& pm : matched_fn->params) {
+      if (!matched_fn->recv_type.empty() && pm.name == "self") continue;
+      JsonVal po = JsonVal::make_obj();
+      std::string pl = (pm.is_mut ? "mut " : "") + pm.name;
+      if (pm.ann) pl += ": " + format_type_ann(pm.ann.get());
+      po.obj["label"] = JsonVal::make_str(pl);
+      params_arr.arr.push_back(std::move(po));
+    }
+  } else {
+    // Check struct constructor
+    std::string qstruct = qual.empty() ? callee : (qual + "." + callee);
+    for (const auto& s : ast.structs) {
+      if (s.name == qstruct || (qual.empty() && short_sym_name(s.name) == callee)) {
+        sig_label = s.name + "(";
+        for (size_t i = 0; i < s.fields.size(); ++i) {
+          if (i > 0) sig_label += ", ";
+          std::string fl = s.fields[i].name + ": " + format_type_ann(s.fields[i].ann.get());
+          sig_label += fl;
+          JsonVal po = JsonVal::make_obj();
+          po.obj["label"] = JsonVal::make_str(fl);
+          params_arr.arr.push_back(std::move(po));
+        }
+        sig_label += ")";
+        break;
+      }
+    }
+  }
+
+  if (sig_label.empty()) return JsonVal::make_null();
+  JsonVal sig = JsonVal::make_obj();
+  sig.obj["label"] = JsonVal::make_str(sig_label);
+  sig.obj["parameters"] = std::move(params_arr);
+  JsonVal sigs = JsonVal::make_arr();
+  sigs.arr.push_back(std::move(sig));
+  JsonVal res = JsonVal::make_obj();
+  res.obj["signatures"] = std::move(sigs);
+  res.obj["activeSignature"] = JsonVal::make_int(0);
+  res.obj["activeParameter"] = JsonVal::make_int(active_param);
+  return res;
+}
+
 static void analyze_and_publish(LspDoc& doc) {
   JsonVal diags = JsonVal::make_arr();
   try {
@@ -1312,9 +1870,20 @@ int run_lsp_server() {
       caps.obj["hoverProvider"] = JsonVal::make_bool(true);
       caps.obj["definitionProvider"] = JsonVal::make_bool(true);
       caps.obj["documentSymbolProvider"] = JsonVal::make_bool(true);
+      JsonVal comp_opts = JsonVal::make_obj();
+      JsonVal comp_trigs = JsonVal::make_arr();
+      comp_trigs.arr.push_back(JsonVal::make_str("."));
+      comp_opts.obj["triggerCharacters"] = std::move(comp_trigs);
+      caps.obj["completionProvider"] = std::move(comp_opts);
+      JsonVal sig_opts = JsonVal::make_obj();
+      JsonVal sig_trigs = JsonVal::make_arr();
+      sig_trigs.arr.push_back(JsonVal::make_str("("));
+      sig_trigs.arr.push_back(JsonVal::make_str(","));
+      sig_opts.obj["triggerCharacters"] = std::move(sig_trigs);
+      caps.obj["signatureHelpProvider"] = std::move(sig_opts);
       JsonVal info = JsonVal::make_obj();
       info.obj["name"] = JsonVal::make_str("mylang-lsp");
-      info.obj["version"] = JsonVal::make_str("0.2.0");
+      info.obj["version"] = JsonVal::make_str("0.3.0");
       JsonVal res = JsonVal::make_obj();
       res.obj["capabilities"] = std::move(caps);
       res.obj["serverInfo"] = std::move(info);
@@ -1439,6 +2008,42 @@ int run_lsp_server() {
           auto it = open_docs.find(uri_v->sval);
           if (it != open_docs.end()) {
             res = build_document_symbols(it->second);
+          }
+        }
+        send_response(*id_v, std::move(res));
+      }
+    } else if (method == "textDocument/completion") {
+      const JsonVal* td = params_v ? params_v->get("textDocument") : nullptr;
+      const JsonVal* uri_v = td ? td->get("uri") : nullptr;
+      const JsonVal* pos_v = params_v ? params_v->get("position") : nullptr;
+      if (id_v) {
+        JsonVal res = JsonVal::make_arr();
+        if (uri_v && uri_v->kind == JsonVal::Kind::String && pos_v) {
+          auto it = open_docs.find(uri_v->sval);
+          if (it != open_docs.end()) {
+            const JsonVal* lv = pos_v->get("line");
+            const JsonVal* cv = pos_v->get("character");
+            int ln0 = (lv && lv->kind == JsonVal::Kind::Int) ? static_cast<int>(lv->ival) : 0;
+            int col0 = (cv && cv->kind == JsonVal::Kind::Int) ? static_cast<int>(cv->ival) : 0;
+            res = build_completions(it->second, ln0, col0);
+          }
+        }
+        send_response(*id_v, std::move(res));
+      }
+    } else if (method == "textDocument/signatureHelp") {
+      const JsonVal* td = params_v ? params_v->get("textDocument") : nullptr;
+      const JsonVal* uri_v = td ? td->get("uri") : nullptr;
+      const JsonVal* pos_v = params_v ? params_v->get("position") : nullptr;
+      if (id_v) {
+        JsonVal res = JsonVal::make_null();
+        if (uri_v && uri_v->kind == JsonVal::Kind::String && pos_v) {
+          auto it = open_docs.find(uri_v->sval);
+          if (it != open_docs.end()) {
+            const JsonVal* lv = pos_v->get("line");
+            const JsonVal* cv = pos_v->get("character");
+            int ln0 = (lv && lv->kind == JsonVal::Kind::Int) ? static_cast<int>(lv->ival) : 0;
+            int col0 = (cv && cv->kind == JsonVal::Kind::Int) ? static_cast<int>(cv->ival) : 0;
+            res = build_signature_help(it->second, ln0, col0);
           }
         }
         send_response(*id_v, std::move(res));

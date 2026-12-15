@@ -542,6 +542,20 @@ def main() -> int
   let hover_req_id = 0
   let hover_text = ""
   let hover_is_diag = false
+  let comp_open = false
+  let comp_items: [lsp.LspCompletionItem] = []
+  let comp_sel = 0
+  let comp_scroll = 0
+  let comp_req_id = 0
+  let comp_line = 0
+  let comp_start_col = 0
+  let comp_x = 0
+  let comp_y = 0
+  let comp_w = 0
+  let comp_h = 0
+  let comp_row_h = 20
+  let sig_text = ""
+  let sig_req_id = 0
 
   let lsp_doc_path = fn() -> str
     if current_path.len() > 0
@@ -558,6 +572,53 @@ def main() -> int
       base = os.cwd()
     end
     return path.join(base, f"__untitled_{active_tab}.myl")
+  end
+
+  let is_ident_byte = fn(b: int) -> bool
+    return (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 95
+  end
+
+  let trigger_lsp_completion = fn()
+    if not lsp_client.running
+      return
+    end
+    let ldp = lsp_doc_path()
+    if not lsp.is_mylang_file(ldp)
+      return
+    end
+    if lsp_dirty
+      lsp_dirty = false
+      lsp_dirty_ticks = 0
+      lsp.did_change(lsp_client, ldp, gb.to_str())
+    end
+    let ln = gb.line_at_pos(cur_pos)
+    let col = gb.col_at_pos(cur_pos)
+    let ltxt = gb.line_text(ln)
+    let sc = col
+    while sc > 0 and is_ident_byte(int(ltxt[sc - 1]))
+      sc -= 1
+    end
+    comp_line = ln
+    comp_start_col = sc
+    comp_req_id = lsp.request_completion(lsp_client, ldp, ln, col)
+  end
+
+  let trigger_lsp_sig_help = fn()
+    if not lsp_client.running
+      return
+    end
+    let ldp = lsp_doc_path()
+    if not lsp.is_mylang_file(ldp)
+      return
+    end
+    if lsp_dirty
+      lsp_dirty = false
+      lsp_dirty_ticks = 0
+      lsp.did_change(lsp_client, ldp, gb.to_str())
+    end
+    let ln = gb.line_at_pos(cur_pos)
+    let col = gb.col_at_pos(cur_pos)
+    sig_req_id = lsp.request_signature_help(lsp_client, ldp, ln, col)
   end
 
   toolbar.set_font("Segoe UI", 12, bold: false)
@@ -1163,6 +1224,9 @@ def main() -> int
     lsp_active_diags = []
     lsp_dirty = false
     lsp_dirty_ticks = 0
+    comp_open = false
+    sig_text = ""
+    hover_text = ""
     let ldp = lsp_doc_path()
     if lsp_client.running and lsp.is_mylang_file(ldp)
       lsp.did_change(lsp_client, ldp, gb.to_str())
@@ -1870,6 +1934,155 @@ def main() -> int
       ed.frame_clear_clip()
     end
 
+    # Signature help pill above caret
+    if sig_text.len() > 0
+      let caret_x = m.code_x + ((cur_vcol - scroll_x) * m.cw)
+      let caret_y = (cur_line - scroll_y) * m.lh
+      let sw = (sig_text.len() * m.cw) + 20
+      if sw < 140
+        sw = 140
+      end
+      if sw > m.w - m.gutter_w - 24
+        sw = m.w - m.gutter_w - 24
+      end
+      let sh = m.lh + 10
+      let sx = caret_x
+      if sx + sw > sb_x - 6
+        sx = sb_x - sw - 6
+      end
+      if sx < m.gutter_w + 4
+        sx = m.gutter_w + 4
+      end
+      let sy = caret_y - sh - 4
+      if sy < 4
+        sy = caret_y + m.lh + 4
+      end
+      let s_bg = "#1E293B"
+      let s_border = "#38BDF8"
+      let s_fg = "#E2E8F0"
+      if is_light_ed
+        s_bg = "#FFFFFF"
+        s_border = "#0284C7"
+        s_fg = "#0F172A"
+      elif theme.name == "Monokai"
+        s_bg = "#272822"
+        s_border = "#66D9EF"
+        s_fg = "#F8F8F2"
+      end
+      ed.frame_fill_rect(sx + 2, sy + 2, sw, sh, "#090D16")
+      ed.frame_fill_rect(sx, sy, sw, sh, s_bg)
+      ed.frame_draw_rect(sx, sy, sw, sh, s_border, 1)
+      ed.frame_fill_rect(sx, sy, 3, sh, s_border)
+      ed.frame_clip(sx + 6, sy + 2, sw - 10, sh - 4)
+      ed.frame_text_at(sig_text, sx + 9, sy + 5, s_fg)
+      ed.frame_clear_clip()
+    end
+
+    # Autocomplete dropdown popup
+    if comp_open and comp_items.len() > 0
+      let max_vis = comp_items.len()
+      if max_vis > 8
+        max_vis = 8
+      end
+      comp_row_h = m.lh + 4
+      let max_chars = 24
+      let ci = 0
+      while ci < max_vis
+        let idx = comp_scroll + ci
+        if idx < comp_items.len()
+          let it = comp_items[idx]
+          let clen = 6 + it.label.len()
+          if it.detail.len() > 0
+            clen += 3 + it.detail.len()
+          end
+          if clen > max_chars
+            max_chars = clen
+          end
+        end
+        ci += 1
+      end
+      if max_chars > 62
+        max_chars = 62
+      end
+      comp_w = (max_chars * m.cw) + 20
+      if comp_w > m.w - m.gutter_w - 24
+        comp_w = m.w - m.gutter_w - 24
+      end
+      comp_h = (max_vis * comp_row_h) + 8
+      let caret_x = m.code_x + ((cur_vcol - scroll_x) * m.cw)
+      let caret_y = (cur_line - scroll_y) * m.lh
+      comp_x = caret_x
+      if comp_x + comp_w > sb_x - 6
+        comp_x = sb_x - comp_w - 6
+      end
+      if comp_x < m.gutter_w + 4
+        comp_x = m.gutter_w + 4
+      end
+      comp_y = caret_y + m.lh + 2
+      if comp_y + comp_h > m.h - 4
+        comp_y = caret_y - comp_h - 2
+      end
+      if comp_y < 4
+        comp_y = 4
+      end
+      let c_bg = "#161E2E"
+      let c_border = "#3B82F6"
+      let c_sel_bg = "#2563EB"
+      let c_fg = "#E2E8F0"
+      let c_det = "#94A3B8"
+      let c_tag = "#38BDF8"
+      let c_sel_fg = "#FFFFFF"
+      if is_light_ed
+        c_bg = "#FFFFFF"
+        c_border = "#94A3B8"
+        c_sel_bg = "#2563EB"
+        c_fg = "#0F172A"
+        c_det = "#64748B"
+        c_tag = "#0284C7"
+      elif theme.name == "Monokai"
+        c_bg = "#272822"
+        c_border = "#75715E"
+        c_sel_bg = "#49483E"
+        c_fg = "#F8F8F2"
+        c_det = "#A59F85"
+        c_tag = "#A6E22E"
+      end
+      ed.frame_fill_rect(comp_x + 2, comp_y + 2, comp_w, comp_h, "#090D16")
+      ed.frame_fill_rect(comp_x, comp_y, comp_w, comp_h, c_bg)
+      ed.frame_draw_rect(comp_x, comp_y, comp_w, comp_h, c_border, 1)
+      ed.frame_clip(comp_x + 2, comp_y + 2, comp_w - 4, comp_h - 4)
+      ci = 0
+      while ci < max_vis
+        let idx = comp_scroll + ci
+        if idx < comp_items.len()
+          let it = comp_items[idx]
+          let ry = comp_y + 4 + (ci * comp_row_h)
+          let is_sel = idx == comp_sel
+          if is_sel
+            ed.frame_fill_rect(comp_x + 2, ry, comp_w - 4, comp_row_h, c_sel_bg)
+          end
+          let tag = lsp.completion_kind_tag(it.kind)
+          let tx = comp_x + 8
+          let ty = ry + 2
+          if is_sel
+            ed.frame_text_at(tag, tx, ty, c_sel_fg)
+            ed.frame_text_at(it.label, tx + (4 * m.cw), ty, c_sel_fg)
+            if it.detail.len() > 0
+              ed.frame_text_at(it.detail, tx + ((5 + it.label.len()) * m.cw), ty, "#DBEAFE")
+            end
+          else
+            ed.frame_text_at(tag, tx, ty, c_tag)
+            ed.frame_text_at(it.label, tx + (4 * m.cw), ty, c_fg)
+            if it.detail.len() > 0
+              ed.frame_text_at(it.detail, tx + ((5 + it.label.len()) * m.cw), ty, c_det)
+            end
+          end
+        end
+        ci += 1
+      end
+      ed.frame_clear_clip()
+    end
+
     ed.end_frame()
 
     if has_focus
@@ -1939,6 +2152,29 @@ def main() -> int
       lsp_dirty = true
       lsp_dirty_ticks = 0
     end
+  end
+
+  let accept_completion = fn()
+    if not comp_open or comp_items.len() == 0
+      comp_open = false
+      return
+    end
+    if comp_sel < 0 or comp_sel >= comp_items.len()
+      comp_sel = 0
+    end
+    let ins = comp_items[comp_sel].label
+    let ln = gb.line_at_pos(cur_pos)
+    let col = gb.col_at_pos(cur_pos)
+    let sc = comp_start_col
+    if ln != comp_line or sc > col
+      sc = col
+    end
+    let p0 = gb.line_col_to_pos(ln, sc)
+    let p1 = gb.line_col_to_pos(ln, col)
+    comp_open = false
+    replace_range(p0, p1, ins)
+    ensure_cursor_visible()
+    render()
   end
 
   let deindent_selection_or_line = fn()
@@ -2268,6 +2504,9 @@ def main() -> int
     lsp_active_diags = []
     lsp_dirty = false
     lsp_dirty_ticks = 0
+    comp_open = false
+    sig_text = ""
+    hover_text = ""
     if compiler_path.len() > 0
       lsp_client = lsp.start(compiler_path, project_root)
       let ldp = lsp_doc_path()
@@ -3148,6 +3387,19 @@ def main() -> int
     let m = get_metrics()
     let total_lines = gb.line_count()
 
+    if comp_open and comp_items.len() > 0
+      if mx >= comp_x and mx <= comp_x + comp_w and my >= comp_y and my <= comp_y + comp_h
+        let row = comp_scroll + ((my - comp_y - 4) / comp_row_h)
+        if row >= 0 and row < comp_items.len()
+          comp_sel = row
+          accept_completion()
+        end
+        return
+      end
+      comp_open = false
+    end
+    sig_text = ""
+
     if debug_active
       let db = calc_dbg_bar(m, SCROLLBAR_W, dbg_bar_x_offset)
       let hit = hit_test_dbg_bar(db, mx, my)
@@ -3466,6 +3718,21 @@ def main() -> int
       if ch == 100 or ch == 101 or ch == 102
         maybe_auto_deindent_keyword()
       end
+      if ch == 46  # '.'
+        trigger_lsp_completion()
+      elif ch == 40 or ch == 44  # '(' or ','
+        comp_open = false
+        trigger_lsp_sig_help()
+      elif ch == 41  # ')'
+        comp_open = false
+        sig_text = ""
+      elif comp_open
+        if is_ident_byte(ch)
+          trigger_lsp_completion()
+        else
+          comp_open = false
+        end
+      end
       ensure_cursor_visible()
       render()
     end
@@ -3479,6 +3746,53 @@ def main() -> int
     let ctrl = gui.is_ctrl_down()
     let shift = gui.is_shift_down()
     let m = get_metrics()
+
+    if vk == 27  # Escape -> close LSP popups
+      if comp_open or sig_text.len() > 0
+        comp_open = false
+        sig_text = ""
+        render()
+        return
+      end
+    end
+
+    if comp_open and comp_items.len() > 0
+      if vk == 40  # Down
+        comp_sel = (comp_sel + 1) % comp_items.len()
+        if comp_sel < comp_scroll
+          comp_scroll = comp_sel
+        elif comp_sel >= comp_scroll + 8
+          comp_scroll = comp_sel - 7
+        end
+        render()
+        return
+      elif vk == 38  # Up
+        if comp_sel <= 0
+          comp_sel = comp_items.len() - 1
+        else
+          comp_sel -= 1
+        end
+        if comp_sel < comp_scroll
+          comp_scroll = comp_sel
+        elif comp_sel >= comp_scroll + 8
+          comp_scroll = comp_sel - 7
+        end
+        render()
+        return
+      elif vk == 9 or vk == 13  # Tab or Enter
+        accept_completion()
+        return
+      elif vk == 8  # Backspace
+        if gb.col_at_pos(cur_pos) <= comp_start_col
+          comp_open = false
+        end
+      end
+    end
+
+    if ctrl and vk == 32  # Ctrl+Space -> trigger autocomplete
+      trigger_lsp_completion()
+      return
+    end
 
     if vk == 114  # F3 -> Find Next
       do_find_next()
@@ -4436,6 +4750,33 @@ def main() -> int
 
     if pr.has_symbols and str.to_lower(pr.sym_uri) == cur_uri_low and pr.symbols.len() > 0
       apply_lsp_symbols(pr.symbols)
+    end
+
+    if pr.completions.len() > 0
+      let ci = 0
+      while ci < pr.completions.len()
+        let cr = pr.completions[ci]
+        if cr.req_id == comp_req_id
+          comp_items = cr.items
+          comp_sel = 0
+          comp_scroll = 0
+          comp_open = cr.items.len() > 0
+          render()
+        end
+        ci += 1
+      end
+    end
+
+    if pr.sig_helps.len() > 0
+      let si = 0
+      while si < pr.sig_helps.len()
+        let sr = pr.sig_helps[si]
+        if sr.req_id == sig_req_id
+          sig_text = sr.label
+          render()
+        end
+        si += 1
+      end
     end
   end)
   ed.focus()

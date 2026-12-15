@@ -44,6 +44,23 @@ struct LspSymbol
   parent_idx: int
 end
 
+struct LspCompletionItem
+  label: str
+  detail: str
+  kind: int
+end
+
+struct LspCompletionResult
+  req_id: int
+  items: [LspCompletionItem]
+end
+
+struct LspSigHelpResult
+  req_id: int
+  label: str
+  active_param: int
+end
+
 struct LspPollResult
   diag_batches: [LspDiagBatch]
   hovers: [LspHoverResult]
@@ -51,6 +68,8 @@ struct LspPollResult
   has_symbols: bool
   sym_uri: str
   symbols: [LspSymbol]
+  completions: [LspCompletionResult]
+  sig_helps: [LspSigHelpResult]
 end
 
 struct LspClient
@@ -337,6 +356,93 @@ def format_lsp_symbol(s: LspSymbol) -> str
   return f"{tag} {s.name}"
 end
 
+def completion_kind_tag(kind: int) -> str
+  if kind == 2
+    return "mtd"
+  elif kind == 3
+    return "fn "
+  elif kind == 5
+    return "fld"
+  elif kind == 6
+    return "var"
+  elif kind == 8
+    return "ifc"
+  elif kind == 9
+    return "mod"
+  elif kind == 13
+    return "enm"
+  elif kind == 14
+    return "kw "
+  elif kind == 20
+    return "cas"
+  elif kind == 21
+    return "cst"
+  elif kind == 22
+    return "str"
+  end
+  return "sym"
+end
+
+def request_completion(mut c: LspClient, file_path: str, line: int, col: int) -> int
+  if not c.running or not is_mylang_file(file_path)
+    return 0
+  end
+  let rid = c.next_id
+  c.next_id += 1
+  let uri = path_to_uri(file_path)
+  c.pending_reqs[rid] = "comp"
+  c.pending_uris[rid] = uri
+  let req = json.object()
+  json.set(req, "jsonrpc", json.str_val("2.0"))
+  json.set(req, "id", json.int_val(rid))
+  json.set(req, "method", json.str_val("textDocument/completion"))
+  let td = json.object()
+  json.set(td, "uri", json.str_val(uri))
+  let pos = json.object()
+  json.set(pos, "line", json.int_val(line))
+  json.set(pos, "character", json.int_val(col))
+  let params = json.object()
+  json.set(params, "textDocument", td)
+  json.set(params, "position", pos)
+  json.set(req, "params", params)
+  let payload = json.stringify(req)
+  json.free(req)
+  if send_raw(c, payload)
+    return rid
+  end
+  return 0
+end
+
+def request_signature_help(mut c: LspClient, file_path: str, line: int, col: int) -> int
+  if not c.running or not is_mylang_file(file_path)
+    return 0
+  end
+  let rid = c.next_id
+  c.next_id += 1
+  let uri = path_to_uri(file_path)
+  c.pending_reqs[rid] = "sig"
+  c.pending_uris[rid] = uri
+  let req = json.object()
+  json.set(req, "jsonrpc", json.str_val("2.0"))
+  json.set(req, "id", json.int_val(rid))
+  json.set(req, "method", json.str_val("textDocument/signatureHelp"))
+  let td = json.object()
+  json.set(td, "uri", json.str_val(uri))
+  let pos = json.object()
+  json.set(pos, "line", json.int_val(line))
+  json.set(pos, "character", json.int_val(col))
+  let params = json.object()
+  json.set(params, "textDocument", td)
+  json.set(params, "position", pos)
+  json.set(req, "params", params)
+  let payload = json.stringify(req)
+  json.free(req)
+  if send_raw(c, payload)
+    return rid
+  end
+  return 0
+end
+
 def request_hover(mut c: LspClient, file_path: str, line: int, col: int) -> int
   if not c.running or not is_mylang_file(file_path)
     return 0
@@ -453,9 +559,11 @@ def poll_all(mut c: LspClient) -> LspPollResult
   let syms: [LspSymbol] = []
   let has_syms = false
   let sym_uri = ""
+  let comps: [LspCompletionResult] = []
+  let sigs: [LspSigHelpResult] = []
 
   if not c.running or is_null(c.child.handle)
-    return LspPollResult(batches, hovers, defs, has_syms, sym_uri, syms)
+    return LspPollResult(batches, hovers, defs, has_syms, sym_uri, syms, comps, sigs)
   end
 
   let reads = 0
@@ -538,6 +646,31 @@ def poll_all(mut c: LspClient) -> LspPollResult
             syms = next_syms
             has_syms = true
             sym_uri = ruri
+          elif rkind == "comp" and res.is_array()
+            let citems: [LspCompletionItem] = []
+            let cn = res.len()
+            let ci = 0
+            while ci < cn
+              let it = res.at(ci)
+              let lbl = "" + it.get_str("label", "")
+              let det = "" + it.get_str("detail", "")
+              let knd = it.get_int("kind", 1)
+              if lbl.len() > 0
+                citems.push(LspCompletionItem(lbl, det, knd))
+              end
+              ci += 1
+            end
+            comps.push(LspCompletionResult(rid, citems))
+          elif rkind == "sig" and res.is_object()
+            let sarr = res.get("signatures")
+            if sarr.is_array() and sarr.len() > 0
+              let s0 = sarr.at(0)
+              let slbl = "" + s0.get_str("label", "")
+              let ap = res.get_int("activeParameter", 0)
+              if slbl.len() > 0
+                sigs.push(LspSigHelpResult(rid, slbl, ap))
+              end
+            end
           end
         end
       elif doc.get_str("method", "") == "textDocument/publishDiagnostics"
@@ -571,7 +704,7 @@ def poll_all(mut c: LspClient) -> LspPollResult
   if not c.child.is_running() and c.recv_buf.len() == 0
     c.running = false
   end
-  return LspPollResult(batches, hovers, defs, has_syms, sym_uri, syms)
+  return LspPollResult(batches, hovers, defs, has_syms, sym_uri, syms, comps, sigs)
 end
 
 def poll(mut c: LspClient) -> [LspDiagBatch]

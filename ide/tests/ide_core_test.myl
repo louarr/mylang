@@ -322,6 +322,75 @@ def main() -> int
     assert(got_def)
     assert(got_syms)
 
+    # Phase 3: completion & signatureHelp round-trip
+    lsp.did_change(lc, test_file, "def add_nums(a: int, b: int) -> int\n  return a + b\nend\ndef caller() -> int\n  return add_nums(1, )\nend\n")
+    let _cid = lsp.request_completion(lc, test_file, 4, 13)
+    let _shid = lsp.request_signature_help(lc, test_file, 4, 21)
+    let got_comp = false
+    let got_sig = false
+    tries = 0
+    while tries < 40 and (not got_comp or not got_sig)
+      let pr = lsp.poll_all(lc)
+      for cr in pr.completions
+        for ci in cr.items
+          if ci.label == "add_nums"
+            got_comp = true
+          end
+        end
+      end
+      for sh in pr.sig_helps
+        if str.contains(sh.label, "add_nums") and sh.active_param == 1
+          got_sig = true
+        end
+      end
+      if not got_comp or not got_sig
+        os.sleep_ms(25)
+      end
+      tries += 1
+    end
+    assert(got_comp)
+    assert(got_sig)
+
+    # Phase 3b: dot-completion resolves chained method return types & omits unrelated list/map methods
+    let src_valid = "struct Tree\n  count: int\nend\nimpl Tree\n  def expand(self) -> void\n  end\nend\nstruct Win\n  id: int\nend\nimpl Win\n  def make_tree(self) -> Tree\n    return Tree(0)\n  end\nend\ndef make_win() -> Win\n  return Win(1)\nend\ndef demo() -> void\n  let w = make_win()\n  let t = w.make_tree()\n  t.expand()\nend\n"
+    lsp.did_change(lc, test_file, src_valid)
+    os.sleep_ms(50)
+    let _drain = lsp.poll_all(lc)
+    # Now simulate typing `t.` mid-edit (temporarily invalid syntax)
+    let src_dot = "struct Tree\n  count: int\nend\nimpl Tree\n  def expand(self) -> void\n  end\nend\nstruct Win\n  id: int\nend\nimpl Win\n  def make_tree(self) -> Tree\n    return Tree(0)\n  end\nend\ndef make_win() -> Win\n  return Win(1)\nend\ndef demo() -> void\n  let w = make_win()\n  let t = w.make_tree()\n  t.\nend\n"
+    lsp.did_change(lc, test_file, src_dot)
+    let dot_cid = lsp.request_completion(lc, test_file, 21, 4)
+    let got_expand = false
+    let got_count = false
+    let got_bad_push = false
+    let got_dot_resp = false
+    tries = 0
+    while tries < 40 and not got_dot_resp
+      let pr = lsp.poll_all(lc)
+      for cr in pr.completions
+        if cr.req_id == dot_cid
+          got_dot_resp = true
+          for ci in cr.items
+            if ci.label == "expand"
+              got_expand = true
+            elif ci.label == "count"
+              got_count = true
+            elif ci.label == "push"
+              got_bad_push = true
+            end
+          end
+        end
+      end
+      if not got_dot_resp
+        os.sleep_ms(25)
+      end
+      tries += 1
+    end
+    assert(got_dot_resp)
+    assert(got_expand)
+    assert(got_count)
+    assert(not got_bad_push)
+
     lsp.stop(lc)
     assert(not lc.running)
   end
