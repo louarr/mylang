@@ -1,0 +1,654 @@
+# Native Markdown Notes & Docs Viewer powered by lib/sqlite + lib/md + lib/gui + lib/webview.
+# Usage:
+#   ./build-cpp/mylangc.exe run examples/md_notes.myl
+#   ./build-cpp/mylangc.exe run examples/md_notes.myl -- my_notes.db
+#   ./build-cpp/mylangc.exe build examples/md_notes.myl --dynamic-crt -o md_notes.exe
+
+import lib.gui as gui
+import lib.webview as wv
+import lib.sqlite as dbm
+import lib.md as md
+import lib.json as json
+import lib.fs as fs
+import lib.path as path
+import lib.os as os
+import lib.str as str
+import lib.time as time
+
+def now_stamp() -> str
+  let dt = time.local_now()
+  return dt.format_date() + " " + dt.format_time()
+end
+
+def seed_if_empty(db: dbm.Db) -> void
+  let cnt = db.query_scalar_i64("SELECT COUNT(*) FROM notes", i64(0))
+  if cnt > i64(0)
+    return
+  end
+  let ts = now_stamp()
+
+  let n1 = """# Welcome to Mylang Notes
+
+A fast, offline-first **Markdown Notes & Docs Viewer** built in pure Mylang using:
+
+- `lib/sqlite` for local persistence (`md_notes.db`)
+- `lib/md` for GitHub-Flavored Markdown, YAML frontmatter, and TOC generation
+- `lib/gui` + `lib/webview` for a native desktop window with WebView2
+
+## Quick Tips
+
+1. Switch between **Preview**, **Split**, and **Edit** modes in the top bar.
+2. Click **Import .md** to import any local Markdown file (YAML frontmatter `title:` and `tags:` are parsed automatically).
+3. Use the sidebar search bar or click any `#tag` pill to filter notes instantly.
+4. Press `Ctrl+N` for a new note or `Ctrl+S` to save immediately (edits also auto-save).
+
+> Everything lives in a single SQLite database file — zero cloud lock-in, sub-millisecond search.
+"""
+
+  let n2 = """# GFM Syntax Reference
+
+## Formatting & Links
+
+Supports **bold**, *italic*, ***both***, ~~strikethrough~~, `inline code`, [links](https://github.com/louarr/mylang "Mylang"), and <https://example.com>.
+
+## Tasks & Nested Lists
+
+- [x] Build `lib/sqlite`
+- [x] Build `lib/http_server`
+- [x] Build `lib/md` & `lib/term`
+- [ ] Write your own notes!
+  - Sub-item A
+  - Sub-item B
+
+## Tables
+
+| Library | Role | Size (`--dynamic-crt`) |
+| :--- | :---: | ---: |
+| `lib/sqlite` | Embedded SQL DB | 41.5 KB |
+| `lib/md` | GFM Renderer | 52.5 KB |
+| `lib/term` | ANSI / TUI | 35.5 KB |
+
+## Code Blocks
+
+```mylang
+import md
+
+let html = md.to_document("# Hello **Mylang**", dark: true, toc: true)
+```
+"""
+
+  let n3 = """# Architecture Notes
+
+## Data Flow
+
+The WebView UI communicates with Mylang over Promise-based RPC (`window.mylang.invoke`):
+
+- `list_notes` queries SQLite with `LIKE` filtering over title, tags, and body.
+- `save_note` writes changes to SQLite and returns freshly rendered `md.to_html` + `md.toc_html`.
+- `import_md` opens the native Win32 file picker (`gui.open_file`), parses frontmatter, and inserts a new row.
+- `export_html` opens `gui.save_file` and writes a standalone styled HTML document via `md.to_document`.
+"""
+
+  db.exec_params("INSERT INTO notes (title, tags, body, updated_at) VALUES (?, ?, ?, ?)", [dbm.s("Welcome to Mylang Notes"), dbm.s("guide,getting-started"), dbm.s(n1), dbm.s(ts)])
+  db.exec_params("INSERT INTO notes (title, tags, body, updated_at) VALUES (?, ?, ?, ?)", [dbm.s("GFM Syntax Reference"), dbm.s("docs,markdown"), dbm.s(n2), dbm.s(ts)])
+  db.exec_params("INSERT INTO notes (title, tags, body, updated_at) VALUES (?, ?, ?, ?)", [dbm.s("Architecture Notes"), dbm.s("docs,mylang"), dbm.s(n3), dbm.s(ts)])
+end
+
+def make_snippet(body: str) -> str
+  let plain = str.replace(md.to_plain_text(body), "\n", " ")
+  plain = str.trim(plain)
+  if plain.len() > 88
+    return plain[0..88] + "..."
+  end
+  return plain
+end
+
+def app_html() -> str
+  return """<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Mylang Notes</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --bg-side: #111c33;
+    --bg-card: #1e293b;
+    --bg-hover: #24334d;
+    --bg-active: #1d4ed8;
+    --fg: #e2e8f0;
+    --muted: #94a3b8;
+    --border: #28354d;
+    --accent: #38bdf8;
+    --code-bg: #1e293b;
+    --danger: #ef4444;
+  }
+  body.light {
+    --bg: #ffffff;
+    --bg-side: #f8fafc;
+    --bg-card: #f1f5f9;
+    --bg-hover: #e2e8f0;
+    --bg-active: #2563eb;
+    --fg: #1e293b;
+    --muted: #64748b;
+    --border: #cbd5e1;
+    --accent: #2563eb;
+    --code-bg: #f1f5f9;
+    --danger: #dc2626;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; font-family: system-ui, -apple-system, Segoe UI, sans-serif; background: var(--bg); color: var(--fg); }
+  .shell { display: flex; height: 100vh; }
+
+  /* Sidebar */
+  .sidebar { width: 290px; min-width: 240px; background: var(--bg-side); border-right: 1px solid var(--border); display: flex; flex-direction: column; }
+  .side-top { padding: 12px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+  .side-actions { display: flex; gap: 6px; }
+  .btn { border: 1px solid var(--border); background: var(--bg-card); color: var(--fg); padding: 6px 10px; border-radius: 6px; font-size: 12.5px; cursor: pointer; font-weight: 500; transition: background .12s; }
+  .btn:hover { background: var(--bg-hover); }
+  .btn.primary { background: var(--bg-active); border-color: var(--bg-active); color: #fff; }
+  .btn.primary:hover { filter: brightness(1.1); }
+  .btn.danger:hover { background: var(--danger); border-color: var(--danger); color: #fff; }
+  .btn.active { background: var(--bg-active); border-color: var(--bg-active); color: #fff; }
+  .search { width: 100%; padding: 7px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); font-size: 13px; outline: none; }
+  .search:focus { border-color: var(--accent); }
+  .tags-bar { display: flex; flex-wrap: wrap; gap: 5px; max-height: 62px; overflow-y: auto; }
+  .tag-pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--bg-card); color: var(--muted); border: 1px solid var(--border); cursor: pointer; }
+  .tag-pill.active, .tag-pill:hover { background: var(--bg-active); color: #fff; border-color: var(--bg-active); }
+  .note-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+  .note-item { padding: 10px 11px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; background: transparent; transition: background .12s; }
+  .note-item:hover { background: var(--bg-hover); }
+  .note-item.active { background: var(--bg-card); border-color: var(--accent); }
+  .note-title { font-weight: 600; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .note-meta { font-size: 11px; color: var(--muted); margin-top: 3px; display: flex; justify-content: space-between; gap: 6px; }
+  .note-snip { font-size: 11.5px; color: var(--muted); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* Main Area */
+  .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .topbar { padding: 10px 14px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; background: var(--bg-side); }
+  .title-in { flex: 1; min-width: 180px; background: transparent; border: 1px solid transparent; color: var(--fg); font-size: 16px; font-weight: 700; padding: 4px 8px; border-radius: 6px; outline: none; }
+  .title-in:hover, .title-in:focus { border-color: var(--border); background: var(--bg); }
+  .tags-in { width: 170px; background: var(--bg); border: 1px solid var(--border); color: var(--muted); font-size: 12px; padding: 5px 8px; border-radius: 6px; outline: none; }
+  .tags-in:focus { border-color: var(--accent); color: var(--fg); }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .seg button { border: none; border-right: 1px solid var(--border); border-radius: 0; background: var(--bg-card); color: var(--fg); padding: 5px 10px; font-size: 12px; cursor: pointer; }
+  .seg button:last-child { border-right: none; }
+  .seg button.active { background: var(--bg-active); color: #fff; }
+
+  .workspace { flex: 1; display: flex; min-height: 0; }
+  .editor-pane { flex: 1; display: flex; flex-direction: column; border-right: 1px solid var(--border); min-width: 0; }
+  .editor-pane.hidden { display: none; }
+  .editor { flex: 1; width: 100%; border: none; resize: none; padding: 18px 20px; background: var(--bg); color: var(--fg); font-family: Consolas, 'Cascadia Mono', monospace; font-size: 13.5px; line-height: 1.65; outline: none; }
+  .preview-pane { flex: 1; overflow-y: auto; padding: 24px 32px; min-width: 0; }
+  .preview-pane.hidden { display: none; }
+  .preview-inner { max-width: 780px; margin: 0 auto; line-height: 1.7; font-size: 14.5px; }
+  .toc-pane { width: 220px; border-left: 1px solid var(--border); background: var(--bg-side); overflow-y: auto; padding: 14px 12px; font-size: 12.5px; }
+  .toc-pane.hidden { display: none; }
+  .toc-head { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin-bottom: 8px; font-weight: 700; }
+
+  /* Rendered Markdown */
+  .preview-inner a { color: var(--accent); text-decoration: none; }
+  .preview-inner a:hover { text-decoration: underline; }
+  .preview-inner h1, .preview-inner h2 { border-bottom: 1px solid var(--border); padding-bottom: .25em; }
+  .preview-inner code { background: var(--code-bg); padding: .15em .35em; border-radius: 4px; font-family: Consolas, monospace; font-size: .9em; }
+  .preview-inner pre { background: var(--code-bg); padding: 1rem; border-radius: 8px; overflow-x: auto; border: 1px solid var(--border); }
+  .preview-inner pre code { background: none; padding: 0; }
+  .preview-inner blockquote { border-left: 3px solid var(--accent); margin: 1rem 0; padding: .25rem 1rem; color: var(--muted); background: var(--bg-side); border-radius: 0 6px 6px 0; }
+  .preview-inner table { border-collapse: collapse; width: 100%; margin: 1rem 0; }
+  .preview-inner th, .preview-inner td { border: 1px solid var(--border); padding: .45rem .7rem; }
+  .preview-inner th { background: var(--bg-side); }
+  .preview-inner hr { border: none; border-top: 1px solid var(--border); margin: 1.5rem 0; }
+  .preview-inner img { max-width: 100%; height: auto; border-radius: 6px; }
+  .md-toc ul { list-style: none; margin: 0; padding: 0; }
+  .md-toc li { margin: 4px 0; }
+  .md-toc a { color: var(--muted); text-decoration: none; }
+  .md-toc a:hover { color: var(--accent); }
+  .md-toc .toc-h2 { padding-left: 10px; }
+  .md-toc .toc-h3 { padding-left: 20px; }
+  .md-toc .toc-h4 { padding-left: 30px; }
+  .status-bar { padding: 4px 14px; font-size: 11.5px; color: var(--muted); border-top: 1px solid var(--border); background: var(--bg-side); display: flex; justify-content: space-between; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="side-top">
+      <div class="side-actions">
+        <button class="btn primary" id="btnNew" style="flex:1">+ New Note</button>
+        <button class="btn" id="btnImport">Import .md</button>
+      </div>
+      <input class="search" id="searchInput" placeholder="Search notes & docs...">
+      <div class="tags-bar" id="tagsBar"></div>
+    </div>
+    <div class="note-list" id="noteList"></div>
+  </aside>
+
+  <main class="main">
+    <div class="topbar">
+      <input class="title-in" id="titleInput" placeholder="Note title...">
+      <input class="tags-in" id="tagsInput" placeholder="tags, comma-separated">
+      <div class="seg">
+        <button id="modePreview">Preview</button>
+        <button id="modeSplit" class="active">Split</button>
+        <button id="modeEdit">Edit</button>
+      </div>
+      <button class="btn active" id="btnToc">TOC</button>
+      <button class="btn" id="btnTheme">Light</button>
+      <button class="btn" id="btnExport">Export</button>
+      <button class="btn danger" id="btnDelete">Delete</button>
+    </div>
+
+    <div class="workspace">
+      <div class="editor-pane" id="editorPane">
+        <textarea class="editor" id="editor" spellcheck="false" placeholder="Write Markdown here..."></textarea>
+      </div>
+      <div class="preview-pane" id="previewPane">
+        <div class="preview-inner" id="preview"></div>
+      </div>
+      <aside class="toc-pane" id="tocPane">
+        <div class="toc-head">Contents</div>
+        <div id="tocContent"></div>
+      </aside>
+    </div>
+
+    <div class="status-bar">
+      <span id="statusText">Ready</span>
+      <span id="metaText"></span>
+    </div>
+  </main>
+</div>
+
+<script>
+let notes = [];
+let activeId = -1;
+let activeTag = "";
+let viewMode = "split";
+let showToc = true;
+let saveTimer = null;
+
+const $ = id => document.getElementById(id);
+
+function setStatus(msg) { $("statusText").textContent = msg; }
+
+function applyLayout() {
+  $("editorPane").classList.toggle("hidden", viewMode === "preview");
+  $("previewPane").classList.toggle("hidden", viewMode === "edit");
+  $("tocPane").classList.toggle("hidden", !showToc || viewMode === "edit");
+  $("modePreview").classList.toggle("active", viewMode === "preview");
+  $("modeSplit").classList.toggle("active", viewMode === "split");
+  $("modeEdit").classList.toggle("active", viewMode === "edit");
+  $("btnToc").classList.toggle("active", showToc);
+}
+
+function renderTagsBar() {
+  const counts = {};
+  for (const n of notes) {
+    for (const raw of (n.tags || "").split(",")) {
+      const t = raw.trim();
+      if (t) counts[t] = (counts[t] || 0) + 1;
+    }
+  }
+  const bar = $("tagsBar");
+  bar.innerHTML = "";
+  const allPill = document.createElement("span");
+  allPill.className = "tag-pill" + (activeTag === "" ? " active" : "");
+  allPill.textContent = "All (" + notes.length + ")";
+  allPill.onclick = () => { activeTag = ""; renderNoteList(); renderTagsBar(); };
+  bar.appendChild(allPill);
+  for (const t of Object.keys(counts).sort()) {
+    const p = document.createElement("span");
+    p.className = "tag-pill" + (activeTag === t ? " active" : "");
+    p.textContent = "#" + t;
+    p.onclick = () => { activeTag = (activeTag === t ? "" : t); renderNoteList(); renderTagsBar(); };
+    bar.appendChild(p);
+  }
+}
+
+function renderNoteList() {
+  const list = $("noteList");
+  list.innerHTML = "";
+  const filtered = notes.filter(n => {
+    if (!activeTag) return true;
+    const ts = (n.tags || "").split(",").map(s => s.trim());
+    return ts.includes(activeTag);
+  });
+  for (const n of filtered) {
+    const el = document.createElement("div");
+    el.className = "note-item" + (n.id === activeId ? " active" : "");
+    el.onclick = () => openNote(n.id);
+    el.innerHTML = `
+      <div class="note-title"></div>
+      <div class="note-meta"><span></span><span></span></div>
+      <div class="note-snip"></div>
+    `;
+    el.querySelector(".note-title").textContent = n.title || "Untitled";
+    const spans = el.querySelectorAll(".note-meta span");
+    spans[0].textContent = n.tags ? "#" + n.tags.split(",").map(s => s.trim()).filter(Boolean).join(" #") : "";
+    spans[1].textContent = (n.updated_at || "").slice(0, 16);
+    el.querySelector(".note-snip").textContent = n.snippet || "";
+    list.appendChild(el);
+  }
+}
+
+async function refreshList(selectId) {
+  const q = $("searchInput").value.trim();
+  const raw = await window.mylang.invoke("list_notes", q);
+  notes = JSON.parse(raw || "[]");
+  renderTagsBar();
+  renderNoteList();
+  if (selectId && selectId > 0) {
+    await openNote(selectId);
+  } else if (activeId <= 0 && notes.length > 0) {
+    await openNote(notes[0].id);
+  }
+}
+
+async function openNote(id) {
+  const raw = await window.mylang.invoke("get_note", String(id));
+  const data = JSON.parse(raw || "{}");
+  if (!data.id) return;
+  activeId = data.id;
+  $("titleInput").value = data.title || "";
+  $("tagsInput").value = data.tags || "";
+  $("editor").value = data.body || "";
+  $("preview").innerHTML = data.html || "";
+  $("tocContent").innerHTML = data.toc || "<div style='color:var(--muted)'>No headings</div>";
+  $("metaText").textContent = "Updated: " + (data.updated_at || "");
+  renderNoteList();
+  setStatus("Loaded");
+}
+
+async function saveActive() {
+  if (activeId <= 0) return;
+  const payload = JSON.stringify({
+    id: activeId,
+    title: $("titleInput").value.trim() || "Untitled",
+    tags: $("tagsInput").value.trim(),
+    body: $("editor").value
+  });
+  setStatus("Saving...");
+  const raw = await window.mylang.invoke("save_note", payload);
+  const res = JSON.parse(raw || "{}");
+  $("preview").innerHTML = res.html || "";
+  $("tocContent").innerHTML = res.toc || "<div style='color:var(--muted)'>No headings</div>";
+  $("metaText").textContent = "Updated: " + (res.updated_at || "");
+  setStatus("Saved");
+  await refreshList();
+}
+
+function scheduleSave() {
+  setStatus("Editing...");
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveActive, 350);
+}
+
+$("editor").addEventListener("input", scheduleSave);
+$("titleInput").addEventListener("input", scheduleSave);
+$("tagsInput").addEventListener("input", scheduleSave);
+$("searchInput").addEventListener("input", () => refreshList());
+
+$("modePreview").onclick = () => { viewMode = "preview"; applyLayout(); };
+$("modeSplit").onclick = () => { viewMode = "split"; applyLayout(); };
+$("modeEdit").onclick = () => { viewMode = "edit"; applyLayout(); };
+$("btnToc").onclick = () => { showToc = !showToc; applyLayout(); };
+$("btnTheme").onclick = () => {
+  const isLight = document.body.classList.toggle("light");
+  $("btnTheme").textContent = isLight ? "Dark" : "Light";
+};
+
+$("btnNew").onclick = async () => {
+  const idStr = await window.mylang.invoke("create_note", "Untitled Note");
+  const newId = parseInt(idStr, 10);
+  await refreshList(newId);
+  $("titleInput").focus();
+  $("titleInput").select();
+};
+
+$("btnImport").onclick = async () => {
+  const idStr = await window.mylang.invoke("import_md", "");
+  const newId = parseInt(idStr, 10);
+  if (newId > 0) {
+    await refreshList(newId);
+    setStatus("Imported .md file");
+  }
+};
+
+$("btnExport").onclick = async () => {
+  if (activeId <= 0) return;
+  const dark = document.body.classList.contains("light") ? "0" : "1";
+  const msg = await window.mylang.invoke("export_html", JSON.stringify({ id: activeId, dark: dark === "1", toc: showToc }));
+  if (msg) setStatus(msg);
+};
+
+$("btnDelete").onclick = async () => {
+  if (activeId <= 0) return;
+  await window.mylang.invoke("delete_note", String(activeId));
+  activeId = -1;
+  $("titleInput").value = "";
+  $("tagsInput").value = "";
+  $("editor").value = "";
+  $("preview").innerHTML = "";
+  $("tocContent").innerHTML = "";
+  await refreshList();
+  setStatus("Deleted");
+};
+
+document.addEventListener("keydown", e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+    e.preventDefault();
+    if (saveTimer) clearTimeout(saveTimer);
+    saveActive();
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
+    e.preventDefault();
+    $("btnNew").click();
+  }
+});
+
+applyLayout();
+refreshList();
+</script>
+</body>
+</html>
+"""
+end
+
+def main() -> int
+  if not wv.WebView.is_available()
+    print("WebView2 runtime not available on this platform.")
+    return 1
+  end
+
+  let db_path = "md_notes.db"
+  let argv = os.args()
+  if argv.len() >= 2 and argv[1].len() > 0
+    db_path = argv[1]
+  end
+
+  let db_res = dbm.open(db_path)
+  let db = dbm.Db(int_to_ptr(0))
+  match db_res
+    case dbm.DbResult.Ok(opened):
+      db = opened
+    case dbm.DbResult.Err(msg):
+      print("Failed to open SQLite DB (" + db_path + "): " + msg)
+      return 1
+  end
+  defer db.close()
+
+  db.enable_wal()
+  db.exec("""CREATE TABLE IF NOT EXISTS notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    tags TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+  )""")
+  seed_if_empty(db)
+
+  let win = gui.window(title: "Mylang Notes & Docs Viewer (" + path.basename(db_path) + ")", width: 1200, height: 780)
+  let panel = win.add_webview(width: 1180, height: 760, stretch: true, stretch_h: true)
+  let view = wv.WebView.from_handle(panel.handle())
+
+  view.bind("list_notes", fn(q: str) -> str
+    let arr = json.new_array()
+    defer arr.free()
+    let rows: [dbm.Row] = []
+    let clean_q = str.trim(q)
+    if clean_q.len() > 0
+      let pat = "%" + clean_q + "%"
+      rows = db.query_params("SELECT id, title, tags, body, updated_at FROM notes WHERE title LIKE ? OR tags LIKE ? OR body LIKE ? ORDER BY updated_at DESC, id DESC", [dbm.s(pat), dbm.s(pat), dbm.s(pat)])
+    else
+      rows = db.query("SELECT id, title, tags, body, updated_at FROM notes ORDER BY updated_at DESC, id DESC")
+    end
+    let i = 0
+    while i < rows.len()
+      let r = rows[i]
+      let item = json.new_object()
+      item.set_int("id", r.get_int(0))
+      item.set_str("title", r.get(1))
+      item.set_str("tags", r.get(2))
+      item.set_str("snippet", make_snippet(r.get(3)))
+      item.set_str("updated_at", r.get(4))
+      arr.push(item)
+      i += 1
+    end
+    return arr.stringify()
+  end)
+
+  view.bind("get_note", fn(id_str: str) -> str
+    let id = str.parse_int_or(str.trim(id_str), -1)
+    let out = json.new_object()
+    defer out.free()
+    if id <= 0
+      return out.stringify()
+    end
+    let rr = db.query_one_params("SELECT id, title, tags, body, updated_at FROM notes WHERE id = ?", [dbm.i(id)])
+    match rr
+      case dbm.RowResult.Some(row):
+        let body = row.get(3)
+        out.set_int("id", row.get_int(0))
+        out.set_str("title", row.get(1))
+        out.set_str("tags", row.get(2))
+        out.set_str("body", body)
+        out.set_str("updated_at", row.get(4))
+        out.set_str("html", md.to_html(body))
+        out.set_str("toc", md.toc_html(body))
+      case _:
+        let _noop = 0
+    end
+    return out.stringify()
+  end)
+
+  view.bind("save_note", fn(payload: str) -> str
+    let req = json.loads(payload)
+    defer req.free()
+    let id = req.get_int("id", -1)
+    let title = req.get_str("title", "Untitled")
+    let tags = req.get_str("tags", "")
+    let body = req.get_str("body", "")
+    let ts = now_stamp()
+    if id > 0
+      db.exec_params("UPDATE notes SET title = ?, tags = ?, body = ?, updated_at = ? WHERE id = ?", [dbm.s(title), dbm.s(tags), dbm.s(body), dbm.s(ts), dbm.i(id)])
+    end
+    let out = json.new_object()
+    defer out.free()
+    out.set_int("id", id)
+    out.set_str("updated_at", ts)
+    out.set_str("html", md.to_html(body))
+    out.set_str("toc", md.toc_html(body))
+    return out.stringify()
+  end)
+
+  view.bind("create_note", fn(title: str) -> str
+    let ts = now_stamp()
+    let t = str.trim(title)
+    if t.len() == 0
+      t = "Untitled Note"
+    end
+    let body = "# " + t + "\n\nStart writing...\n"
+    db.exec_params("INSERT INTO notes (title, tags, body, updated_at) VALUES (?, ?, ?, ?)", [dbm.s(t), dbm.s(""), dbm.s(body), dbm.s(ts)])
+    let new_id = int(db.last_insert_rowid())
+    return f"{new_id}"
+  end)
+
+  view.bind("delete_note", fn(id_str: str) -> str
+    let id = str.parse_int_or(str.trim(id_str), -1)
+    if id > 0
+      db.exec_params("DELETE FROM notes WHERE id = ?", [dbm.i(id)])
+    end
+    return "ok"
+  end)
+
+  view.bind("import_md", fn(_unused: str) -> str
+    let picked = gui.open_file("Import Markdown File", "Markdown Files", "*.md;*.markdown;*.txt")
+    if picked.len() == 0 or not path.exists(picked)
+      return "0"
+    end
+    let raw = fs.read_text_or(picked, "")
+    let fm = md.parse_frontmatter(raw)
+    let title = ""
+    let tags = ""
+    if fm.has_frontmatter
+      if fm.meta.has("title")
+        title = fm.meta["title"]
+      end
+      if fm.meta.has("tags")
+        tags = fm.meta["tags"]
+      end
+    end
+    if title.len() == 0
+      let hs = md.extract_headings(raw)
+      if hs.len() > 0
+        title = hs[0].text
+      else
+        title = path.stem(picked)
+      end
+    end
+    let ts = now_stamp()
+    db.exec_params("INSERT INTO notes (title, tags, body, updated_at) VALUES (?, ?, ?, ?)", [dbm.s(title), dbm.s(tags), dbm.s(raw), dbm.s(ts)])
+    let new_id = int(db.last_insert_rowid())
+    return f"{new_id}"
+  end)
+
+  view.bind("export_html", fn(payload: str) -> str
+    let req = json.loads(payload)
+    defer req.free()
+    let id = req.get_int("id", -1)
+    let dark = req.get_bool("dark", true)
+    let toc = req.get_bool("toc", true)
+    if id <= 0
+      return ""
+    end
+    let rr = db.query_one_params("SELECT title, body FROM notes WHERE id = ?", [dbm.i(id)])
+    let note_title = ""
+    let note_body = ""
+    let found = false
+    match rr
+      case dbm.RowResult.Some(row):
+        note_title = row.get(0)
+        note_body = row.get(1)
+        found = true
+      case _:
+        found = false
+    end
+    if not found
+      return ""
+    end
+    let out_path = gui.save_file("Export Note as HTML", "HTML Files", "*.html")
+    if out_path.len() == 0
+      return ""
+    end
+    let html = md.to_document(note_body, note_title, dark, toc)
+    fs.write_text(out_path, html)
+    return "Exported to " + path.basename(out_path)
+  end)
+
+  view.set_html(app_html())
+
+  win.set_interval(25, fn()
+    view.pump()
+  end)
+
+  win.run()
+  return 0
+end
