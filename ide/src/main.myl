@@ -16,6 +16,7 @@ import "config.myl" as cfgmod
 import "debugger.myl" as dbg
 import "dock.myl" as dock
 import "formatter.myl" as fmt
+import "gitview.myl" as gitv
 import "lsp.myl" as lsp
 import "manifest.myl" as manif
 import "palette.myl" as pal
@@ -486,6 +487,31 @@ def main() -> int
   let search_word = false
   let search_status = "Press Enter to search"
   let search_bar_hover = -1
+  let git_branch_lbl = win.label("Branch: (none)", x: 6, y: 64, width: 220, height: 20)
+  let git_btn_refresh = win.button("Refresh", x: 6, y: 88, width: 52, height: 24)
+  let git_btn_stage = win.button("Stage", x: 62, y: 88, width: 48, height: 24)
+  let git_btn_unstage = win.button("Unstage", x: 114, y: 88, width: 56, height: 24)
+  let git_btn_diff = win.button("Diff", x: 174, y: 88, width: 48, height: 24)
+  let git_commit_in = win.input(placeholder: "Commit message...", x: 6, y: 116, width: 162, height: 24)
+  let git_btn_commit = win.button("Commit", x: 172, y: 116, width: 54, height: 24)
+  let git_status_list = win.listbox(
+    ["(click Refresh)"],
+    x: 6,
+    y: 144,
+    width: 220,
+    height: 180,
+  )
+  let git_diff_box = win.textarea(
+    text: "(select a file to view diff)",
+    x: 6,
+    y: 328,
+    width: 220,
+    height: 240,
+    readonly: true,
+    monospace: true,
+  )
+  let git_entries: [gitv.GitFileStatus] = []
+  let git_branch = ""
   let statusbar = win.add_custom("MylangIdeStatusBar", x: 0, y: 756, width: 1220, height: 24)
   let status_msg = "Ready"
   let status_line = 1
@@ -1320,6 +1346,74 @@ def main() -> int
       search_filter_in.set_visible(false)
       search_action_bar.set_visible(false)
       search_results_list.set_visible(false)
+    end
+
+    let git_z = dock.find_panel_zone(dock_st, dock.PANEL_GIT)
+    let git_active = git_z >= 0 and dock.zone_active_panel(dock_st, git_z) == dock.PANEL_GIT
+    if git_active
+      let r = dock_lay.left_body
+      if git_z == dock.ZONE_RIGHT
+        r = dock_lay.right_body
+      elif git_z == dock.ZONE_BOTTOM
+        r = dock_lay.bottom_body
+      end
+      let px = r.x + 4
+      let pw = r.w - 8
+      if pw < 80
+        pw = 80
+      end
+      let y0 = r.y + 4
+      git_branch_lbl.set_bounds(px, y0, pw, 20)
+      let bw = (pw - 12) / 4
+      if bw < 20
+        bw = 20
+      end
+      git_btn_refresh.set_bounds(px, y0 + 24, bw, 24)
+      git_btn_stage.set_bounds(px + bw + 4, y0 + 24, bw, 24)
+      git_btn_unstage.set_bounds(px + (bw + 4) * 2, y0 + 24, bw, 24)
+      git_btn_diff.set_bounds(px + (bw + 4) * 3, y0 + 24, pw - (bw + 4) * 3, 24)
+      let cw = 56
+      let in_w = pw - cw - 4
+      if in_w < 30
+        in_w = 30
+      end
+      git_commit_in.set_bounds(px, y0 + 52, in_w, 24)
+      git_btn_commit.set_bounds(px + in_w + 4, y0 + 52, cw, 24)
+      let rem_y = y0 + 82
+      let rem_h = r.y + r.h - rem_y
+      if rem_h < 60
+        rem_h = 60
+      end
+      let list_h = (rem_h * 42) / 100
+      if list_h < 30
+        list_h = 30
+      end
+      let diff_y = rem_y + list_h + 4
+      let diff_h = rem_h - list_h - 4
+      if diff_h < 30
+        diff_h = 30
+      end
+      git_status_list.set_bounds(px, rem_y, pw, list_h)
+      git_diff_box.set_bounds(px, diff_y, pw, diff_h)
+      git_branch_lbl.set_visible(true)
+      git_btn_refresh.set_visible(true)
+      git_btn_stage.set_visible(true)
+      git_btn_unstage.set_visible(true)
+      git_btn_diff.set_visible(true)
+      git_commit_in.set_visible(true)
+      git_btn_commit.set_visible(true)
+      git_status_list.set_visible(true)
+      git_diff_box.set_visible(true)
+    else
+      git_branch_lbl.set_visible(false)
+      git_btn_refresh.set_visible(false)
+      git_btn_stage.set_visible(false)
+      git_btn_unstage.set_visible(false)
+      git_btn_diff.set_visible(false)
+      git_commit_in.set_visible(false)
+      git_btn_commit.set_visible(false)
+      git_status_list.set_visible(false)
+      git_diff_box.set_visible(false)
     end
     win.end_layout_batch()
 
@@ -3810,6 +3904,105 @@ def main() -> int
     search_query_in.focus()
   end
 
+  let open_diff_modal = fn(title: str, diff_text: str)
+    let dlg = gui.window(title, 780, 520)
+    if theme.name == "Light"
+      dlg.set_dark_mode(false)
+      dlg.set_theme_colors("#F1F5F9", "#FFFFFF", "#1E293B", "#CBD5E1")
+    elif theme.name == "Monokai"
+      dlg.set_dark_mode(true)
+      dlg.set_theme_colors("#1E1F1C", "#272822", "#F8F8F2", "#3E3D32")
+    else
+      dlg.set_dark_mode(true)
+      dlg.set_theme_colors("#131822", "#19202C", "#D8E1EC", "#283244")
+    end
+    dlg.set_flat_borders(true)
+    let box = dlg.textarea(
+      text: to_crlf(diff_text),
+      x: 10,
+      y: 10,
+      width: 744,
+      height: 430,
+      readonly: true,
+      monospace: true,
+    )
+    let _b_ref = box
+    let btn_close = dlg.button("Close", x: 674, y: 448, width: 80, height: 26)
+    dlg.on_click(btn_close, fn() dlg.close() end)
+    dlg.run()
+  end
+
+  let show_git_diff_for_index = fn(idx: int, open_modal: bool)
+    if idx < 0 or idx >= git_entries.len()
+      return
+    end
+    let e = git_entries[idx]
+    let diff_txt = gitv.get_file_diff(project_root, e.rel_path, e.staged and not e.unstaged, e.untracked)
+    let stats = gitv.summarize_diff_stats(diff_txt)
+    git_diff_box.set_text(to_crlf(diff_txt))
+    status_msg = f"Diff {e.rel_path} ({stats})"
+    render_statusbar()
+    if open_modal
+      open_diff_modal(f"Git Diff — {e.rel_path} ({stats})", diff_txt)
+    end
+  end
+
+  let refresh_git_status = fn()
+    let root = project_root
+    if root.len() == 0 and current_path.len() > 0
+      root = path.dirname(current_path)
+    end
+    let st = gitv.get_status(root)
+    git_entries = st.entries
+    git_branch = st.branch
+    git_status_list.clear_items()
+    if not st.ok
+      git_branch_lbl.set_text("Git: (not a repo)")
+      git_status_list.add_item(f"({st.error})")
+      git_diff_box.set_text(to_crlf(st.error))
+      return
+    end
+    let cnt = git_entries.len()
+    git_branch_lbl.set_text(f"Branch: {git_branch} ({cnt} changed)")
+    if cnt == 0
+      git_status_list.add_item("(working tree clean)")
+      git_diff_box.set_text("(working tree clean)")
+    else
+      let i = 0
+      while i < cnt
+        git_status_list.add_item(gitv.format_status_row(git_entries[i]))
+        i += 1
+      end
+      show_git_diff_for_index(0, false)
+    end
+  end
+
+  let open_git_panel = fn()
+    dock_st.activate_panel(dock.PANEL_GIT)
+    apply_dock_layout()
+    refresh_git_status()
+  end
+
+  let diff_current_file = fn()
+    if current_path.len() == 0 or project_root.len() == 0
+      status_msg = "Open a file inside a git workspace to view diff"
+      render_statusbar()
+      return
+    end
+    let rel = current_path
+    let pfx = project_root
+    if str.starts_with(rel, pfx)
+      rel = rel[pfx.len()..rel.len()]
+      if rel.len() > 0 and (rel[0] == u8(47) or rel[0] == u8(92))
+        rel = rel[1..rel.len()]
+      end
+    end
+    let diff_txt = gitv.get_file_diff(project_root, rel, false, false)
+    let stats = gitv.summarize_diff_stats(diff_txt)
+    git_diff_box.set_text(to_crlf(diff_txt))
+    open_diff_modal(f"Git Diff — {rel} ({stats})", diff_txt)
+  end
+
   # --- Native Menu Bar ---
   let m_file = win.add_menu("File")
   let _mi_new_proj = win.add_menu_item(m_file, "New Project...", fn() do_new_project_wizard() end)
@@ -3842,6 +4035,7 @@ def main() -> int
   let _mi_dln = win.add_menu_item(m_code, "Delete Line (Ctrl+Shift+K)", fn() do_delete_lines() end)
   win.add_menu_separator(m_code)
   let _mi_ws_srch = win.add_menu_item(m_code, "Find & Replace in Files (Ctrl+Shift+H)", fn() open_workspace_search() end)
+  let _mi_git_panel = win.add_menu_item(m_code, "Git Status & Diff (Ctrl+Shift+G)", fn() open_git_panel() end)
 
   let m_build = win.add_menu("Build")
   let _mi_chk = win.add_menu_item(m_build, "Check Syntax & Types (F7)", fn() do_check() end)
@@ -3959,6 +4153,17 @@ def main() -> int
       apply_dock_layout()
     elif cmd_id == "view.panel_search"
       open_workspace_search()
+    elif cmd_id == "view.panel_git"
+      open_git_panel()
+    elif cmd_id == "git.refresh"
+      open_git_panel()
+    elif cmd_id == "git.stage_all"
+      let msg = gitv.stage_all(project_root)
+      status_msg = msg
+      refresh_git_status()
+      render_statusbar()
+    elif cmd_id == "git.diff_current"
+      diff_current_file()
     elif cmd_id == "view.panel_symbols"
       dock_st.activate_panel(dock.PANEL_SYMBOLS)
       apply_dock_layout()
@@ -4902,6 +5107,9 @@ def main() -> int
       elif vk == 190  # Ctrl+. -> Quick Fix (LSP Code Action)
         trigger_lsp_code_action()
         return
+      elif vk == 71 and shift  # Ctrl+Shift+G -> Git Status & Diff Panel
+        open_git_panel()
+        return
       elif vk == 71  # Ctrl+G -> Go to Line
         do_goto_line()
         return
@@ -5143,6 +5351,9 @@ def main() -> int
     if ti >= 0 and ti < panels.len()
       dock_st.set_zone_active_idx(zone, ti)
       apply_dock_layout()
+      if panels[ti] == dock.PANEL_GIT
+        refresh_git_status()
+      end
       dock_drag_panel = panels[ti]
       dock_drag_zone = zone
       dock_drag_start_x = win.cursor_client_x()
@@ -5608,6 +5819,75 @@ def main() -> int
     end
   end)
 
+  win.on_click(git_btn_refresh, fn()
+    refresh_git_status()
+  end)
+
+  win.on_click(git_btn_stage, fn()
+    let idx = git_status_list.selected()
+    if idx >= 0 and idx < git_entries.len()
+      let msg = gitv.stage_file(project_root, git_entries[idx].rel_path)
+      status_msg = msg
+    else
+      let msg = gitv.stage_all(project_root)
+      status_msg = msg
+    end
+    refresh_git_status()
+    render_statusbar()
+  end)
+
+  win.on_click(git_btn_unstage, fn()
+    let idx = git_status_list.selected()
+    if idx >= 0 and idx < git_entries.len()
+      let msg = gitv.unstage_file(project_root, git_entries[idx].rel_path)
+      status_msg = msg
+      refresh_git_status()
+      render_statusbar()
+    end
+  end)
+
+  win.on_click(git_btn_diff, fn()
+    let idx = git_status_list.selected()
+    if idx >= 0 and idx < git_entries.len()
+      show_git_diff_for_index(idx, true)
+    else
+      diff_current_file()
+    end
+  end)
+
+  let do_git_commit = fn()
+    let msg = git_commit_in.text()
+    let res = gitv.commit_staged(project_root, msg)
+    out_box.set_text(to_crlf(res))
+    status_msg = res
+    if not str.starts_with(res, "Git commit failed") and not str.starts_with(res, "Git commit error") and not str.starts_with(res, "Commit message")
+      git_commit_in.set_text("")
+    end
+    refresh_git_status()
+    render_statusbar()
+  end
+
+  win.on_click(git_btn_commit, fn() do_git_commit() end)
+  win.on_submit(git_commit_in, fn() do_git_commit() end)
+
+  win.on_change(git_status_list, fn()
+    let idx = git_status_list.selected()
+    if idx >= 0 and idx < git_entries.len()
+      show_git_diff_for_index(idx, false)
+    end
+  end)
+
+  win.on_double_click(git_status_list, fn()
+    let idx = git_status_list.selected()
+    if idx >= 0 and idx < git_entries.len()
+      let full = path.join(project_root, git_entries[idx].rel_path)
+      if fs.exists(full)
+        open_file_path(full)
+        ed.focus()
+      end
+    end
+  end)
+
   let hit_test_search_bar = fn(mx: int, my: int) -> int
     if my < 2 or my >= 24
       return -1
@@ -5623,10 +5903,6 @@ def main() -> int
     end
     return -1
   end
-
-  win.on_msg(search_action_bar, gui.WM_PAINT, fn(wp: i64, lp: i64)
-    render_search_bar()
-  end)
 
   win.on_msg(search_action_bar, gui.WM_MOUSEMOVE, fn(wp: i64, lp: i64)
     let mx = gui.lparam_x(lp)

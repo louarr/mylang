@@ -5,6 +5,7 @@ import "../src/config.myl" as cfgmod
 import "../src/debugger.myl" as dbg
 import "../src/dock.myl" as dock
 import "../src/formatter.myl" as fmt
+import "../src/gitview.myl" as gitv
 import "../src/lsp.myl" as lsp
 import "../src/manifest.myl" as manif
 import "../src/palette.myl" as pal
@@ -139,10 +140,11 @@ def main() -> int
   assert(dlay.bottom_tab.w == dlay.editor_tab.w)
   assert(dlay.editor_body.y + dlay.editor_body.h + dock.SASH_SIZE == dlay.bottom_tab.y)
 
-  # Move Explorer into Bottom & Search into Right -> Left collapses, Bottom becomes a 3-tab group!
+  # Move Explorer into Bottom & Search/Git into Right -> Left collapses, Bottom becomes a 3-tab group!
   assert(dst.move_panel(dock.PANEL_EXPLORER, dock.ZONE_BOTTOM))
-  assert(dst.left_panels.len() == 1)
+  assert(dst.left_panels.len() == 2)
   assert(dst.move_panel(dock.PANEL_SEARCH, dock.ZONE_RIGHT))
+  assert(dst.move_panel(dock.PANEL_GIT, dock.ZONE_RIGHT))
   assert(dst.left_panels.len() == 0)
   assert(dst.bottom_panels.len() == 3)
   assert(dock.zone_active_panel(dst, dock.ZONE_BOTTOM) == dock.PANEL_EXPLORER)
@@ -156,10 +158,10 @@ def main() -> int
   assert(dst.bottom_panels[1] == dock.PANEL_OUTPUT)
   assert(dst.bottom_panels[2] == dock.PANEL_PROBLEMS)
 
-  # Move Output to Right -> Right becomes a 4-tab group (Symbols + Debug + Search + Output) at full height
+  # Move Output to Right -> Right becomes a 5-tab group (Symbols + Debug + Search + Git + Output) at full height
   assert(dst.move_panel(dock.PANEL_OUTPUT, dock.ZONE_RIGHT))
   let dlay3 = dock.compute_layout(dst, 6, 38, 1200, 700)
-  assert(dlay3.right_visible and dst.right_panels.len() == 4 and dlay3.right_tab.h + dlay3.right_body.h == 700)
+  assert(dlay3.right_visible and dst.right_panels.len() == 5 and dlay3.right_tab.h + dlay3.right_body.h == 700)
 
   # Guide hit-testing & serialization round-trip
   let guides = dock.compute_guides(dlay3)
@@ -624,6 +626,25 @@ def main() -> int
   let sym_items = pal.build_symbol_items("struct Box\n  w: int\nend\ndef make_box() -> Box\n  return Box(1)\nend\n", "box.myl")
   let sym_hits = pal.filter_items(sym_items, "make_box", 10)
   assert(sym_hits.len() == 1 and sym_hits[0].line == 4)
+
+  # Git Status & Diff tests
+  let porc = " M ide/src/main.myl\nA  ide/src/gitview.myl\nMM src/lsp.cpp\nR  old.myl -> new.myl\n?? scratch.myl\n"
+  let gitems = gitv.parse_porcelain_v1(porc)
+  assert(gitems.len() == 5)
+  assert(gitems[0].rel_path == "ide/src/main.myl" and gitems[0].unstaged and not gitems[0].staged and gitems[0].tag == "[M]")
+  assert(gitems[1].rel_path == "ide/src/gitview.myl" and gitems[1].staged and not gitems[1].unstaged and gitems[1].tag == "[A]")
+  assert(gitems[2].rel_path == "src/lsp.cpp" and gitems[2].staged and gitems[2].unstaged and gitems[2].tag == "[S+M]")
+  assert(gitems[3].rel_path == "new.myl" and gitems[3].tag == "[R]")
+  assert(gitems[4].rel_path == "scratch.myl" and gitems[4].untracked and gitems[4].tag == "[?]")
+  assert(gitv.format_status_row(gitems[0]) == "[M] ide/src/main.myl")
+
+  let sample_diff = "--- a/foo.myl\n+++ b/foo.myl\n@@ -1,2 +1,3 @@\n def a()\n-  return 1\n+  return 2\n+  # extra\n"
+  assert(gitv.summarize_diff_stats(sample_diff) == "+2 -1")
+
+  let repo_st = gitv.get_status(".")
+  assert(repo_st.ok and repo_st.is_repo and repo_st.branch.len() > 0)
+  assert(dock.panel_title(dock.PANEL_GIT) == "Git")
+  assert(dock.panel_from_key("git") == dock.PANEL_GIT)
 
   print("ide_core_test: ok")
   return 0

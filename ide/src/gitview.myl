@@ -1,0 +1,295 @@
+# Git Status & Diff Engine (pure mylang).
+# Runs argv-safe `git` commands in the workspace directory and parses porcelain status + diffs.
+
+import fs
+import path
+import process
+import str
+
+struct GitFileStatus
+  code: str
+  rel_path: str
+  staged: bool
+  unstaged: bool
+  untracked: bool
+  tag: str
+end
+
+struct GitStatusSummary
+  ok: bool
+  is_repo: bool
+  branch: str
+  entries: [GitFileStatus]
+  error: str
+end
+
+private def badge_for_code(x: str, y: str) -> str
+  if x == "?" and y == "?"
+    return "[?]"
+  end
+  if x == "R" or y == "R"
+    return "[R]"
+  end
+  if x == "A" and y == " "
+    return "[A]"
+  end
+  if x == "D" or y == "D"
+    return "[D]"
+  end
+  if x != " " and x != "?" and y != " " and y != "?"
+    return "[S+M]"
+  end
+  if x != " " and x != "?"
+    return "[S]"
+  end
+  if y != " "
+    return "[M]"
+  end
+  return "[ ]"
+end
+
+private def strip_outer_quotes(s: str) -> str
+  let n = s.len()
+  if n >= 2 and s[0] == u8(34) and s[n - 1] == u8(34)
+    return s[1..n - 1]
+  end
+  return s
+end
+
+def parse_porcelain_v1(raw: str) -> [GitFileStatus]
+  let out: [GitFileStatus] = []
+  let lines = str.split(raw, "\n")
+  let i = 0
+  while i < lines.len()
+    let ln = lines[i]
+    let n = ln.len()
+    if n > 0 and ln[n - 1] == u8(13)
+      ln = ln[0..n - 1]
+      n = ln.len()
+    end
+    if n >= 4
+      let x = ln[0..1]
+      let y = ln[1..2]
+      let code = ln[0..2]
+      let p = ln[3..n]
+      # Handle renames: "old -> new"
+      let arrow = str.find(p, " -> ")
+      if arrow >= 0
+        p = p[arrow + 4..p.len()]
+      end
+      p = strip_outer_quotes(p)
+      let untracked = code == "??"
+      let staged = (not untracked) and x != " "
+      let unstaged = untracked or y != " "
+      let tag = badge_for_code(x, y)
+      out.push(GitFileStatus(code, p, staged, unstaged, untracked, tag))
+    end
+    i += 1
+  end
+  return out
+end
+
+def format_status_row(e: GitFileStatus) -> str
+  return f"{e.tag} {e.rel_path}"
+end
+
+def summarize_diff_stats(diff_text: str) -> str
+  let added = 0
+  let removed = 0
+  let lines = str.split(diff_text, "\n")
+  let i = 0
+  while i < lines.len()
+    let ln = lines[i]
+    if ln.len() > 0
+      if ln[0] == u8(43) and not str.starts_with(ln, "+++")
+        added += 1
+      elif ln[0] == u8(45) and not str.starts_with(ln, "---")
+        removed += 1
+      end
+    end
+    i += 1
+  end
+  return f"+{added} -{removed}"
+end
+
+private def run_git(repo_dir: str, args: [str]) -> process.OutputResult
+  let c = process.cmd("git")
+  c = c.args(args)
+  if repo_dir.len() > 0
+    c = c.cwd(repo_dir)
+  end
+  c = c.no_window(true)
+  c = c.timeout(8000)
+  return c.output()
+end
+
+def get_status(repo_dir: str) -> GitStatusSummary
+  let empty: [GitFileStatus] = []
+  if repo_dir.len() == 0
+    return GitStatusSummary(false, false, "", empty, "No workspace folder open")
+  end
+  let br_res = run_git(repo_dir, ["rev-parse", "--abbrev-ref", "HEAD"])
+  let branch = ""
+  match br_res
+    case process.OutputResult.Err(err):
+      return GitStatusSummary(false, false, "", empty, err)
+    case process.OutputResult.Ok(o):
+      if not o.ok
+        let msg = str.trim(o.stderr)
+        if msg.len() == 0
+          msg = "Not a git repository"
+        end
+        return GitStatusSummary(false, false, "", empty, msg)
+      end
+      branch = str.trim(o.stdout)
+      if branch == "HEAD"
+        let sha_res = run_git(repo_dir, ["rev-parse", "--short", "HEAD"])
+        match sha_res
+          case process.OutputResult.Ok(so):
+            if so.ok
+              branch = f"detached@{str.trim(so.stdout)}"
+            end
+          case process.OutputResult.Err(_e):
+            branch = "HEAD"
+        end
+      end
+  end
+
+  let st_res = run_git(repo_dir, ["status", "--porcelain=v1"])
+  match st_res
+    case process.OutputResult.Err(err):
+      return GitStatusSummary(false, true, branch, empty, err)
+    case process.OutputResult.Ok(o):
+      if not o.ok
+        return GitStatusSummary(false, true, branch, empty, str.trim(o.stderr))
+      end
+      let entries = parse_porcelain_v1(o.stdout)
+      return GitStatusSummary(true, true, branch, entries, "")
+  end
+end
+
+def get_file_diff(repo_dir: str, rel_path: str, staged: bool, untracked: bool) -> str
+  if repo_dir.len() == 0 or rel_path.len() == 0
+    return "(no file selected)"
+  end
+  if untracked
+    let full = path.join(repo_dir, rel_path)
+    let txt = fs.read_text_or(full, "")
+    if txt.len() == 0
+      return f"--- /dev/null\n+++ b/{rel_path}\n(empty untracked file)"
+    end
+    let lines = str.split(txt, "\n")
+    let out = f"--- /dev/null\n+++ b/{rel_path}\n@@ -0,0 +1,{lines.len()} @@\n"
+    let limit = lines.len()
+    if limit > 300
+      limit = 300
+    end
+    let i = 0
+    while i < limit
+      let ln = lines[i]
+      if ln.len() > 0 and ln[ln.len() - 1] == u8(13)
+        ln = ln[0..ln.len() - 1]
+      end
+      out = f"{out}+{ln}\n"
+      i += 1
+    end
+    if lines.len() > 300
+      out = f"{out}... ({lines.len() - 300} more lines)\n"
+    end
+    return out
+  end
+
+  if staged
+    let r = run_git(repo_dir, ["diff", "--cached", "--", rel_path])
+    match r
+      case process.OutputResult.Ok(o):
+        if o.ok and str.trim(o.stdout).len() > 0
+          return o.stdout
+        end
+      case process.OutputResult.Err(err):
+        return f"git diff error: {err}"
+    end
+  end
+
+  let r2 = run_git(repo_dir, ["diff", "--", rel_path])
+  match r2
+    case process.OutputResult.Ok(o):
+      if o.ok and str.trim(o.stdout).len() > 0
+        return o.stdout
+      end
+    case process.OutputResult.Err(err):
+      return f"git diff error: {err}"
+  end
+
+  # Fallback to staged diff if working tree has no unstaged changes
+  let r3 = run_git(repo_dir, ["diff", "--cached", "--", rel_path])
+  match r3
+    case process.OutputResult.Ok(o):
+      if o.ok and str.trim(o.stdout).len() > 0
+        return o.stdout
+      end
+    case process.OutputResult.Err(_e):
+      return "(no diff)"
+  end
+  return "(no changes)"
+end
+
+def stage_file(repo_dir: str, rel_path: str) -> str
+  let r = run_git(repo_dir, ["add", "--", rel_path])
+  match r
+    case process.OutputResult.Err(err):
+      return f"Git stage error: {err}"
+    case process.OutputResult.Ok(o):
+      if not o.ok
+        return f"Git stage failed: {str.trim(o.stderr)}"
+      end
+      return f"Staged: {rel_path}"
+  end
+end
+
+def unstage_file(repo_dir: str, rel_path: str) -> str
+  let r = run_git(repo_dir, ["reset", "HEAD", "--", rel_path])
+  match r
+    case process.OutputResult.Err(err):
+      return f"Git unstage error: {err}"
+    case process.OutputResult.Ok(o):
+      if not o.ok
+        return f"Git unstage failed: {str.trim(o.stderr)}"
+      end
+      return f"Unstaged: {rel_path}"
+  end
+end
+
+def stage_all(repo_dir: str) -> str
+  let r = run_git(repo_dir, ["add", "-A"])
+  match r
+    case process.OutputResult.Err(err):
+      return f"Git stage-all error: {err}"
+    case process.OutputResult.Ok(o):
+      if not o.ok
+        return f"Git stage-all failed: {str.trim(o.stderr)}"
+      end
+      return "Staged all changes"
+  end
+end
+
+def commit_staged(repo_dir: str, message: str) -> str
+  let msg = str.trim(message)
+  if msg.len() == 0
+    return "Commit message cannot be empty"
+  end
+  let r = run_git(repo_dir, ["commit", "-m", msg])
+  match r
+    case process.OutputResult.Err(err):
+      return f"Git commit error: {err}"
+    case process.OutputResult.Ok(o):
+      let combined = str.trim(o.stdout)
+      if combined.len() == 0
+        combined = str.trim(o.stderr)
+      end
+      if not o.ok
+        return f"Git commit failed: {combined}"
+      end
+      return combined
+  end
+end
