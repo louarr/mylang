@@ -1,0 +1,128 @@
+# WebSocket (RFC 6455) client + server echo example using lib/ws.
+# Run: mylangc run examples/ws_echo.myl
+
+import ws
+import str
+import thread
+
+def main() -> int
+  # 1. Verify RFC 6455 Section 1.3 Sec-WebSocket-Accept vector
+  let accept = ws.compute_accept_key("dGhlIHNhbXBsZSBub25jZQ==")
+  print("rfc6455_accept=" + accept)
+  if accept != "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    print("FAIL: RFC 6455 accept key mismatch")
+    return 1
+  end
+
+  # 2. Start local WebSocket echo server on an ephemeral port
+  match ws.listen("127.0.0.1", 0)
+    case ws.ListenResult.Err(e):
+      print("LISTEN_ERR: " + e)
+      return 1
+    case ws.ListenResult.Ok(srv):
+      defer srv.free()
+      let port = srv.local_port()
+      print(f"server listening on ws://127.0.0.1:{port}/echo")
+
+      let t = thread.spawn(fn() -> void
+        match srv.accept(5000)
+          case ws.ConnectResult.Err(e):
+            print("ACCEPT_ERR: " + e)
+            return
+          case ws.ConnectResult.Ok(conn):
+            defer conn.free()
+            let demo_cli = conn.header("x-demo-client")
+            print(f"[server] accepted path={conn.path} subprotocol={conn.subprotocol} client={demo_cli}")
+            let running = true
+            while running
+              match conn.recv()
+                case ws.RecvResult.Msg(msg):
+                  if msg.is_text()
+                    conn.send_text("echo: " + msg.text)
+                  elif msg.is_binary()
+                    conn.send_binary(msg.data)
+                  end
+                  msg.free()
+                case ws.RecvResult.Closed(code, reason):
+                  print(f"[server] closed code={code} reason={reason}")
+                  running = false
+                case ws.RecvResult.Timeout:
+                  running = false
+                case ws.RecvResult.Err(e):
+                  print("[server] err: " + e)
+                  running = false
+              end
+            end
+        end
+      end)
+
+      # 3. Connect client with custom header and subprotocol
+      let hdrs: {str: str} = {
+        "Sec-WebSocket-Protocol": "chat, superchat",
+        "X-Demo-Client": "mylang-ws"
+      }
+      let url = f"ws://127.0.0.1:{port}/echo?demo=1"
+      match ws.connect_with_headers(url, hdrs, 5000, true)
+        case ws.ConnectResult.Err(e):
+          print("CONNECT_ERR: " + e)
+          t.join()
+          return 1
+        case ws.ConnectResult.Ok(cli):
+          defer cli.free()
+          print(f"[client] connected subprotocol={cli.subprotocol}")
+
+          # Text message
+          cli.send_text("Hello from Mylang WebSocket!")
+          match cli.recv()
+            case ws.RecvResult.Msg(m):
+              print("[client] text <- " + m.text)
+              m.free()
+            case _:
+              print("FAIL: expected text echo")
+          end
+
+          # Medium (>126 byte) text message exercising 16-bit extended payload length
+          let medium = str.repeat("mylang-ws-", 30)
+          cli.send_text(medium)
+          match cli.recv()
+            case ws.RecvResult.Msg(m):
+              let expected_medium = "echo: " + medium
+              print(f"[client] medium_len={len(m.text)} match={m.text == expected_medium}")
+              m.free()
+            case _:
+              print("FAIL: expected medium text echo")
+          end
+
+          # Binary message with NUL and 0xFF bytes
+          let bin_in: [u8] = [u8(0), u8(42), u8(0), u8(255)]
+          defer bin_in.free()
+          cli.send_binary(bin_in)
+          match cli.recv()
+            case ws.RecvResult.Msg(m):
+              print(f"[client] binary_len={len(m.data)} bytes={int(m.data[0])},{int(m.data[1])},{int(m.data[2])},{int(m.data[3])}")
+              m.free()
+            case _:
+              print("FAIL: expected binary echo")
+          end
+
+          # Ping -> automatic server Pong round-trip
+          cli.send_ping("heartbeat-1")
+          match cli.recv()
+            case ws.RecvResult.Msg(m):
+              print(f"[client] pong={m.is_pong()} payload={m.text}")
+              m.free()
+            case _:
+              print("FAIL: expected pong")
+          end
+
+          # Clean close handshake
+          cli.close(ws.CLOSE_NORMAL, "goodbye")
+          print("[client] closed cleanly")
+      end
+
+      t.join()
+  end
+
+  print("WS_ECHO_OK")
+  return 0
+end

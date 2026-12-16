@@ -1,0 +1,1310 @@
+# Pure-Mylang RFC 6455 WebSocket client (ws:// & wss://) and server.
+# Built on top of lib/net + lib/crypto + lib/mime + lib/str.
+# Import bare: import ws -> ws.connect("ws://..."), ws.listen("127.0.0.1", 8080), etc.
+
+import net
+import crypto
+import mime
+import str
+
+# ---- RFC 6455 Opcodes ----
+
+const OP_CONT: int = 0
+const OP_TEXT: int = 1
+const OP_BINARY: int = 2
+const OP_CLOSE: int = 8
+const OP_PING: int = 9
+const OP_PONG: int = 10
+
+# ---- RFC 6455 Close Status Codes ----
+
+const CLOSE_NORMAL: int = 1000
+const CLOSE_GOING_AWAY: int = 1001
+const CLOSE_PROTOCOL_ERROR: int = 1002
+const CLOSE_UNSUPPORTED_DATA: int = 1003
+const CLOSE_INVALID_PAYLOAD: int = 1007
+const CLOSE_POLICY_VIOLATION: int = 1008
+const CLOSE_MESSAGE_TOO_BIG: int = 1009
+const CLOSE_INTERNAL_ERROR: int = 1011
+
+const WS_GUID: str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+const DEFAULT_MAX_FRAME_BYTES: int = 16777216
+
+# ---- Types ----
+
+struct Message
+  opcode: int
+  text: str
+  data: [u8]
+  close_code: int
+end
+
+struct WsConn
+  stream: net.TcpStream
+  is_client: bool
+  path: str
+  headers: {str: str}
+  subprotocol: str
+  state: {str: int}
+  frag_buf: [u8]
+end
+
+struct WsServer
+  listener: net.TcpListener
+end
+
+struct ParsedUrl
+  ok: bool
+  err: str
+  tls: bool
+  host: str
+  port: int
+  path: str
+  host_header: str
+end
+
+struct RawFrame
+  ok: bool
+  is_timeout: bool
+  is_eof: bool
+  err: str
+  fin: bool
+  opcode: int
+  masked: bool
+  payload: [u8]
+end
+
+enum ConnectResult
+  Ok(WsConn)
+  Err(str)
+end
+
+enum ListenResult
+  Ok(WsServer)
+  Err(str)
+end
+
+enum RecvResult
+  Msg(Message)
+  Closed(int, str)
+  Timeout
+  Err(str)
+end
+
+# ---- Message helpers ----
+
+def Message.is_text(self) -> bool
+  return self.opcode == OP_TEXT
+end
+
+def Message.is_binary(self) -> bool
+  return self.opcode == OP_BINARY
+end
+
+def Message.is_ping(self) -> bool
+  return self.opcode == OP_PING
+end
+
+def Message.is_pong(self) -> bool
+  return self.opcode == OP_PONG
+end
+
+def Message.is_close(self) -> bool
+  return self.opcode == OP_CLOSE
+end
+
+def Message.free(self) -> void
+  self.data.free()
+end
+
+# ---- Internal byte & crypto helpers ----
+
+private def has_ctl_or_crlf(s: str) -> bool
+  let i = 0
+  let n = len(s)
+  while i < n
+    let c = int(s[i])
+    if c == 13 or c == 10 or c == 0
+      return true
+    end
+    i = i + 1
+  end
+  return false
+end
+
+private def is_valid_utf8(b: [u8], start: int) -> bool
+  let n = len(b)
+  let i = start
+  while i < n
+    let b0 = int(b[i])
+    if b0 < 128
+      i = i + 1
+    elif b0 >= 194 and b0 <= 223
+      if i + 1 >= n
+        return false
+      end
+      let b1 = int(b[i + 1])
+      if (b1 & 192) != 128
+        return false
+      end
+      i = i + 2
+    elif b0 >= 224 and b0 <= 239
+      if i + 2 >= n
+        return false
+      end
+      let b1 = int(b[i + 1])
+      let b2 = int(b[i + 2])
+      if (b1 & 192) != 128 or (b2 & 192) != 128
+        return false
+      end
+      if b0 == 224 and b1 < 160
+        return false
+      end
+      if b0 == 237 and b1 >= 160
+        return false
+      end
+      i = i + 3
+    elif b0 >= 240 and b0 <= 244
+      if i + 3 >= n
+        return false
+      end
+      let b1 = int(b[i + 1])
+      let b2 = int(b[i + 2])
+      let b3 = int(b[i + 3])
+      if (b1 & 192) != 128 or (b2 & 192) != 128 or (b3 & 192) != 128
+        return false
+      end
+      if b0 == 240 and b1 < 144
+        return false
+      end
+      if b0 == 244 and b1 > 143
+        return false
+      end
+      i = i + 4
+    else
+      return false
+    end
+  end
+  return true
+end
+
+private def is_valid_close_code(code: int) -> bool
+  if code >= 1000 and code <= 1003
+    return true
+  end
+  if code >= 1007 and code <= 1014
+    return true
+  end
+  return code >= 3000 and code <= 4999
+end
+
+private def truncate_utf8_bytes(s: str, max_bytes: int) -> [u8]
+  let n = len(s)
+  let limit = n
+  if limit > max_bytes
+    limit = max_bytes
+    while limit > 0 and (int(s[limit]) & 192) == 128
+      limit = limit - 1
+    end
+  end
+  let out: [u8] = []
+  let i = 0
+  while i < limit
+    out.push(u8(s[i]))
+    i = i + 1
+  end
+  return out
+end
+
+private def append_header(hdrs: {str: str}, k: str, v: str) -> void
+  if hdrs.has(k) and len(hdrs[k]) > 0
+    hdrs[k] = hdrs[k] + ", " + v
+  else
+    hdrs[k] = v
+  end
+end
+
+private def str_to_u8(s: str) -> [u8]
+  let out: [u8] = []
+  let n = len(s)
+  let i = 0
+  while i < n
+    out.push(u8(s[i]))
+    i = i + 1
+  end
+  return out
+end
+
+private def u8_to_str(b: [u8]) -> str
+  let n = len(b)
+  if n == 0
+    return ""
+  end
+  let sb = str.builder(n + 1)
+  defer sb.free()
+  let i = 0
+  while i < n
+    sb.append_byte(b[i])
+    i = i + 1
+  end
+  return sb.to_str()
+end
+
+private def u8_slice_to_str(b: [u8], start: int) -> str
+  let n = len(b)
+  if start >= n
+    return ""
+  end
+  let sb = str.builder(n - start + 1)
+  defer sb.free()
+  let i = start
+  while i < n
+    sb.append_byte(b[i])
+    i = i + 1
+  end
+  return sb.to_str()
+end
+
+private def rotl32(x: i64, n: i64) -> i64
+  let m: i64 = (i64(1) << i64(32)) - i64(1)
+  let v = x & m
+  return ((v << n) | (v >> (i64(32) - n))) & m
+end
+
+# Pure-Mylang FIPS 180-4 SHA-1 returning 20 raw digest bytes (required by RFC 6455).
+def sha1_bytes(msg: str) -> [u8]
+  let m32: i64 = (i64(1) << i64(32)) - i64(1)
+  let orig_len: i64 = i64(len(msg))
+  let bit_len: i64 = orig_len * i64(8)
+
+  let buf: [u8] = []
+  defer buf.free()
+  let i = 0
+  while i < len(msg)
+    buf.push(u8(msg[i]))
+    i = i + 1
+  end
+  buf.push(u8(128))
+  while (len(buf) % 64) != 56
+    buf.push(u8(0))
+  end
+
+  # Append 64-bit big-endian bit length
+  let shift: i64 = 56
+  while shift >= i64(0)
+    buf.push(u8((bit_len >> shift) & i64(255)))
+    shift = shift - i64(8)
+  end
+
+  let h0: i64 = i64(1732584193) & m32
+  let h1: i64 = i64(4023233417) & m32
+  let h2: i64 = i64(2562383102) & m32
+  let h3: i64 = i64(271733878) & m32
+  let h4: i64 = i64(3285377520) & m32
+
+  let w: [i64] = []
+  defer w.free()
+  let wi = 0
+  while wi < 80
+    w.push(i64(0))
+    wi = wi + 1
+  end
+
+  let total = len(buf)
+  let off = 0
+  while off < total
+    let j = 0
+    while j < 16
+      let idx = off + j * 4
+      let b0 = i64(int(buf[idx]))
+      let b1 = i64(int(buf[idx + 1]))
+      let b2 = i64(int(buf[idx + 2]))
+      let b3 = i64(int(buf[idx + 3]))
+      w[j] = ((b0 << i64(24)) | (b1 << i64(16)) | (b2 << i64(8)) | b3) & m32
+      j = j + 1
+    end
+    while j < 80
+      w[j] = rotl32(w[j - 3] ^ w[j - 8] ^ w[j - 14] ^ w[j - 16], i64(1))
+      j = j + 1
+    end
+
+    let a = h0
+    let b = h1
+    let c = h2
+    let d = h3
+    let e = h4
+
+    let t = 0
+    while t < 80
+      let f: i64 = 0
+      let k: i64 = 0
+      if t < 20
+        f = ((b & c) | ((b ^ m32) & d)) & m32
+        k = i64(1518500249)
+      elif t < 40
+        f = (b ^ c ^ d) & m32
+        k = i64(1859775393)
+      elif t < 60
+        f = ((b & c) | (b & d) | (c & d)) & m32
+        k = i64(2400959708)
+      else
+        f = (b ^ c ^ d) & m32
+        k = i64(3395469782)
+      end
+      let temp = (rotl32(a, i64(5)) + f + e + k + w[t]) & m32
+      e = d
+      d = c
+      c = rotl32(b, i64(30))
+      b = a
+      a = temp
+      t = t + 1
+    end
+
+    h0 = (h0 + a) & m32
+    h1 = (h1 + b) & m32
+    h2 = (h2 + c) & m32
+    h3 = (h3 + d) & m32
+    h4 = (h4 + e) & m32
+    off = off + 64
+  end
+
+  let out: [u8] = []
+  let hs: [i64] = [h0, h1, h2, h3, h4]
+  defer hs.free()
+  let hi = 0
+  while hi < 5
+    let hv = hs[hi]
+    out.push(u8((hv >> i64(24)) & i64(255)))
+    out.push(u8((hv >> i64(16)) & i64(255)))
+    out.push(u8((hv >> i64(8)) & i64(255)))
+    out.push(u8(hv & i64(255)))
+    hi = hi + 1
+  end
+  return out
+end
+
+def compute_accept_key(client_key: str) -> str
+  let digest = sha1_bytes(str.trim(client_key) + WS_GUID)
+  defer digest.free()
+  return mime.b64_encode_bytes(digest, false)
+end
+
+private def generate_client_key() -> str
+  let b: [u8] = []
+  defer b.free()
+  let r1 = crypto.random_u64()
+  let r2 = crypto.random_u64()
+  let i = 0
+  while i < 8
+    b.push(u8((r1 >> i64(i * 8)) & i64(255)))
+    i = i + 1
+  end
+  i = 0
+  while i < 8
+    b.push(u8((r2 >> i64(i * 8)) & i64(255)))
+    i = i + 1
+  end
+  return mime.b64_encode_bytes(b, false)
+end
+
+# ---- URL parsing ----
+
+def parse_url(url: str) -> ParsedUrl
+  let u = str.trim(url)
+  if has_ctl_or_crlf(u) or str.contains(u, " ") or str.contains(u, "#")
+    return ParsedUrl(false, "invalid characters or fragment in ws URL", false, "", 0, "/", "")
+  end
+  let tls = false
+  let rest = ""
+  let default_port = 80
+  if str.starts_with_ignore_case(u, "ws://")
+    tls = false
+    default_port = 80
+    rest = u[5..]
+  elif str.starts_with_ignore_case(u, "wss://")
+    tls = true
+    default_port = 443
+    rest = u[6..]
+  else
+    return ParsedUrl(false, "ws URL must start with ws:// or wss://", false, "", 0, "/", "")
+  end
+
+  let slash = str.find(rest, "/")
+  let qmark = str.find(rest, "?")
+  let split_pos = -1
+  if slash >= 0 and qmark >= 0
+    if slash < qmark
+      split_pos = slash
+    else
+      split_pos = qmark
+    end
+  elif slash >= 0
+    split_pos = slash
+  elif qmark >= 0
+    split_pos = qmark
+  end
+
+  let authority = rest
+  let req_path = "/"
+  if split_pos >= 0
+    authority = rest[0..split_pos]
+    req_path = rest[split_pos..]
+    if str.starts_with(req_path, "?")
+      req_path = "/" + req_path
+    end
+  end
+
+  if len(authority) == 0
+    return ParsedUrl(false, "missing host in ws URL", tls, "", 0, "/", "")
+  end
+
+  let host = authority
+  let port = default_port
+  if str.starts_with(authority, "[")
+    let rb = str.find(authority, "]")
+    if rb < 0
+      return ParsedUrl(false, "unterminated IPv6 host in ws URL", tls, "", 0, "/", "")
+    end
+    host = authority[1..rb]
+    if rb + 1 < len(authority)
+      if int(authority[rb + 1]) != 58
+        return ParsedUrl(false, "invalid character after IPv6 host in ws URL", tls, "", 0, "/", "")
+      end
+      let ps = authority[rb + 2..]
+      match str.parse_int(ps)
+        case str.IntResult.Ok(p):
+          port = p
+        case str.IntResult.Err(_):
+          return ParsedUrl(false, "invalid port in ws URL", tls, "", 0, "/", "")
+      end
+    end
+  else
+    let colon = str.rfind(authority, ":")
+    if colon >= 0
+      host = authority[0..colon]
+      let ps = authority[colon + 1..]
+      match str.parse_int(ps)
+        case str.IntResult.Ok(p):
+          port = p
+        case str.IntResult.Err(_):
+          return ParsedUrl(false, "invalid port in ws URL", tls, "", 0, "/", "")
+      end
+    end
+  end
+
+  if len(host) == 0 or port <= 0 or port > 65535
+    return ParsedUrl(false, "invalid host or port in ws URL", tls, "", 0, "/", "")
+  end
+
+  let host_hdr = host
+  if str.contains(host, ":")
+    host_hdr = "[" + host + "]"
+  end
+  if port != default_port
+    host_hdr = f"{host_hdr}:{port}"
+  end
+
+  return ParsedUrl(true, "", tls, host, port, req_path, host_hdr)
+end
+
+private def make_conn(stream: net.TcpStream, is_client: bool, req_path: str, headers: {str: str}, subprotocol: str) -> WsConn
+  let st: {str: int} = {
+    "closed": 0,
+    "auto_pong": 1,
+    "max_frame_bytes": DEFAULT_MAX_FRAME_BYTES,
+    "frag_op": -1
+  }
+  let fbuf: [u8] = []
+  return WsConn(stream, is_client, req_path, headers, subprotocol, st, fbuf)
+end
+
+private def header_has_token(val: str, token: str) -> bool
+  let parts = str.split(val, ",")
+  defer parts.free()
+  let i = 0
+  while i < len(parts)
+    if str.eq_ignore_case(str.trim(parts[i]), token)
+      return true
+    end
+    i = i + 1
+  end
+  return false
+end
+
+# ---- Client handshake ----
+
+def connect_with_headers(url: str, extra_headers: {str: str}, timeout_ms: int = 10000, verify_tls: bool = true) -> ConnectResult
+  let pu = parse_url(url)
+  if not pu.ok
+    return ConnectResult.Err(pu.err)
+  end
+
+  let sr = net.StreamResult.Err("uninitialized")
+  if pu.tls
+    if verify_tls
+      sr = net.tls_connect(pu.host, pu.port, timeout_ms)
+    else
+      sr = net.tls_connect_insecure(pu.host, pu.port, timeout_ms)
+    end
+  else
+    sr = net.tcp_connect(pu.host, pu.port, timeout_ms)
+  end
+
+  match sr
+    case net.StreamResult.Err(e):
+      return ConnectResult.Err(e)
+    case net.StreamResult.Ok(s):
+      s.set_nodelay(true)
+      s.set_timeout(timeout_ms)
+      let key = generate_client_key()
+
+      let sb = str.builder(256)
+      defer sb.free()
+      sb.append(f"GET {pu.path} HTTP/1.1\r\n")
+      sb.append(f"Host: {pu.host_header}\r\n")
+      sb.append("Upgrade: websocket\r\n")
+      sb.append("Connection: Upgrade\r\n")
+      sb.append(f"Sec-WebSocket-Key: {key}\r\n")
+      sb.append("Sec-WebSocket-Version: 13\r\n")
+      let hk = extra_headers.keys()
+      defer hk.free()
+      let hi = 0
+      while hi < len(hk)
+        let k = hk[hi]
+        let v = extra_headers[k]
+        if len(k) == 0 or has_ctl_or_crlf(k) or str.contains(k, ":") or str.contains(k, " ") or has_ctl_or_crlf(v)
+          s.free()
+          return ConnectResult.Err("invalid WebSocket request header")
+        end
+        sb.append(f"{k}: {v}\r\n")
+        hi = hi + 1
+      end
+      sb.append("\r\n")
+
+      let req_str = sb.to_str()
+      if s.write(req_str) < 0
+        s.free()
+        return ConnectResult.Err("failed to write WebSocket handshake request")
+      end
+
+      let status_line = ""
+      match s.try_read_line(8192)
+        case net.ReadResult.Ok(line):
+          status_line = line
+        case net.ReadResult.Timeout:
+          s.free()
+          return ConnectResult.Err("handshake timed out waiting for status line")
+        case net.ReadResult.Eof:
+          s.free()
+          return ConnectResult.Err("connection closed during WebSocket handshake")
+        case net.ReadResult.Err(e):
+          s.free()
+          return ConnectResult.Err("handshake read error: " + e)
+      end
+
+      if status_line != "HTTP/1.1 101" and not str.starts_with(status_line, "HTTP/1.1 101 ")
+        s.free()
+        return ConnectResult.Err("WebSocket handshake rejected: " + status_line)
+      end
+
+      let resp_headers: {str: str} = {}
+      let done = false
+      let hdr_count = 0
+      while not done and hdr_count < 128
+        match s.try_read_line(8192)
+          case net.ReadResult.Ok(line):
+            if len(line) == 0
+              done = true
+            else
+              let col = str.find(line, ":")
+              if col > 0
+                let k = str.to_lower(str.trim(line[0..col]))
+                let v = str.trim(line[col + 1..])
+                append_header(resp_headers, k, v)
+              end
+              hdr_count = hdr_count + 1
+            end
+          case net.ReadResult.Timeout:
+            s.free()
+            return ConnectResult.Err("handshake timed out reading response headers")
+          case net.ReadResult.Eof:
+            s.free()
+            return ConnectResult.Err("unexpected EOF reading handshake headers")
+          case net.ReadResult.Err(e):
+            s.free()
+            return ConnectResult.Err("handshake header error: " + e)
+        end
+      end
+      if not done
+        s.free()
+        return ConnectResult.Err("too many WebSocket handshake response headers")
+      end
+
+      let upg = ""
+      if resp_headers.has("upgrade")
+        upg = resp_headers["upgrade"]
+      end
+      let conn_h = ""
+      if resp_headers.has("connection")
+        conn_h = resp_headers["connection"]
+      end
+      let accept_h = ""
+      if resp_headers.has("sec-websocket-accept")
+        accept_h = resp_headers["sec-websocket-accept"]
+      end
+
+      if not str.eq_ignore_case(upg, "websocket")
+        s.free()
+        return ConnectResult.Err("missing or invalid Upgrade header: " + upg)
+      end
+      if not header_has_token(conn_h, "upgrade")
+        s.free()
+        return ConnectResult.Err("missing or invalid Connection header: " + conn_h)
+      end
+
+      let expected = compute_accept_key(key)
+      if not crypto.constant_time_eq(accept_h, expected)
+        s.free()
+        return ConnectResult.Err("Sec-WebSocket-Accept mismatch")
+      end
+
+      let subp = ""
+      if resp_headers.has("sec-websocket-protocol")
+        subp = resp_headers["sec-websocket-protocol"]
+      end
+
+      return ConnectResult.Ok(make_conn(s, true, pu.path, resp_headers, subp))
+  end
+  return ConnectResult.Err("unreachable")
+end
+
+def connect(url: str, timeout_ms: int = 10000) -> ConnectResult
+  let empty: {str: str} = {}
+  return connect_with_headers(url, empty, timeout_ms, true)
+end
+
+# ---- Server handshake ----
+
+def accept_stream(s: net.TcpStream, timeout_ms: int = 10000) -> ConnectResult
+  s.set_nodelay(true)
+  s.set_timeout(timeout_ms)
+
+  let req_line = ""
+  match s.try_read_line(8192)
+    case net.ReadResult.Ok(line):
+      req_line = line
+    case net.ReadResult.Timeout:
+      s.free()
+      return ConnectResult.Err("server handshake timed out")
+    case net.ReadResult.Eof:
+      s.free()
+      return ConnectResult.Err("client closed before handshake")
+    case net.ReadResult.Err(e):
+      s.free()
+      return ConnectResult.Err("server handshake read error: " + e)
+  end
+
+  let parts = str.split(req_line, " ")
+  defer parts.free()
+  if len(parts) < 3 or parts[0] != "GET" or parts[2] != "HTTP/1.1"
+    s.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+    s.free()
+    return ConnectResult.Err("invalid WebSocket request line: " + req_line)
+  end
+  let req_path = parts[1]
+
+  let req_headers: {str: str} = {}
+  let done = false
+  let hdr_count = 0
+  while not done and hdr_count < 128
+    match s.try_read_line(8192)
+      case net.ReadResult.Ok(line):
+        if len(line) == 0
+          done = true
+        else
+          let col = str.find(line, ":")
+          if col > 0
+            let k = str.to_lower(str.trim(line[0..col]))
+            let v = str.trim(line[col + 1..])
+            append_header(req_headers, k, v)
+          end
+          hdr_count = hdr_count + 1
+        end
+      case net.ReadResult.Timeout:
+        s.free()
+        return ConnectResult.Err("server handshake timed out reading headers")
+      case net.ReadResult.Eof:
+        s.free()
+        return ConnectResult.Err("unexpected EOF reading client handshake headers")
+      case net.ReadResult.Err(e):
+        s.free()
+        return ConnectResult.Err("server handshake header error: " + e)
+    end
+  end
+  if not done
+    s.write("HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n")
+    s.free()
+    return ConnectResult.Err("too many client handshake headers")
+  end
+
+  let host_h = ""
+  if req_headers.has("host")
+    host_h = req_headers["host"]
+  end
+  let upg = ""
+  if req_headers.has("upgrade")
+    upg = req_headers["upgrade"]
+  end
+  let conn_h = ""
+  if req_headers.has("connection")
+    conn_h = req_headers["connection"]
+  end
+  let key = ""
+  if req_headers.has("sec-websocket-key")
+    key = req_headers["sec-websocket-key"]
+  end
+  let ver = ""
+  if req_headers.has("sec-websocket-version")
+    ver = req_headers["sec-websocket-version"]
+  end
+
+  let key_bytes = mime.b64_decode_bytes(str.trim(key))
+  let key_ok = len(key_bytes) == 16
+  key_bytes.free()
+  if len(host_h) == 0 or not str.eq_ignore_case(upg, "websocket") or not header_has_token(conn_h, "upgrade") or not key_ok or ver != "13"
+    s.write("HTTP/1.1 400 Bad Request\r\nSec-WebSocket-Version: 13\r\nConnection: close\r\n\r\n")
+    s.free()
+    return ConnectResult.Err("invalid WebSocket upgrade headers")
+  end
+
+  let accept_val = compute_accept_key(key)
+  let subp = ""
+  if req_headers.has("sec-websocket-protocol")
+    let sp_list = str.split(req_headers["sec-websocket-protocol"], ",")
+    defer sp_list.free()
+    if len(sp_list) > 0
+      let cand = str.trim(sp_list[0])
+      if not has_ctl_or_crlf(cand)
+        subp = cand
+      end
+    end
+  end
+
+  let sb = str.builder(256)
+  defer sb.free()
+  sb.append("HTTP/1.1 101 Switching Protocols\r\n")
+  sb.append("Upgrade: websocket\r\n")
+  sb.append("Connection: Upgrade\r\n")
+  sb.append(f"Sec-WebSocket-Accept: {accept_val}\r\n")
+  if len(subp) > 0
+    sb.append(f"Sec-WebSocket-Protocol: {subp}\r\n")
+  end
+  sb.append("\r\n")
+
+  if s.write(sb.to_str()) < 0
+    s.free()
+    return ConnectResult.Err("failed to write WebSocket 101 response")
+  end
+
+  return ConnectResult.Ok(make_conn(s, false, req_path, req_headers, subp))
+end
+
+def listen(host: str, port: int) -> ListenResult
+  match net.tcp_listen(host, port)
+    case net.ListenerResult.Err(e):
+      return ListenResult.Err(e)
+    case net.ListenerResult.Ok(ln):
+      return ListenResult.Ok(WsServer(ln))
+  end
+  return ListenResult.Err("unreachable")
+end
+
+def WsServer.local_port(self) -> int
+  return self.listener.local_port()
+end
+
+def WsServer.accept(self, timeout_ms: int = 0, handshake_timeout_ms: int = 10000) -> ConnectResult
+  match self.listener.accept(timeout_ms)
+    case net.StreamResult.Err(e):
+      return ConnectResult.Err(e)
+    case net.StreamResult.Ok(s):
+      return accept_stream(s, handshake_timeout_ms)
+  end
+  return ConnectResult.Err("unreachable")
+end
+
+def WsServer.close(self) -> void
+  self.listener.close()
+end
+
+def WsServer.free(self) -> void
+  self.listener.free()
+end
+
+# ---- Frame writing (RFC 6455 Section 5.2) ----
+
+private def write_frame(s: net.TcpStream, opcode: int, payload: [u8], mask_payload: bool, fin: bool = true) -> bool
+  let plen = len(payload)
+  let frame: [u8] = []
+  defer frame.free()
+
+  let b0 = opcode & 15
+  if fin
+    b0 = b0 | 128
+  end
+  frame.push(u8(b0))
+
+  let mask_bit = 0
+  if mask_payload
+    mask_bit = 128
+  end
+
+  if plen < 126
+    frame.push(u8(mask_bit | plen))
+  elif plen <= 65535
+    frame.push(u8(mask_bit | 126))
+    frame.push(u8((plen >> 8) & 255))
+    frame.push(u8(plen & 255))
+  else
+    frame.push(u8(mask_bit | 127))
+    let plen64: i64 = i64(plen)
+    let sh: i64 = 56
+    while sh >= i64(0)
+      frame.push(u8((plen64 >> sh) & i64(255)))
+      sh = sh - i64(8)
+    end
+  end
+
+  if mask_payload
+    let rv = crypto.random_u64()
+    let m0 = int(rv & i64(255))
+    let m1 = int((rv >> i64(8)) & i64(255))
+    let m2 = int((rv >> i64(16)) & i64(255))
+    let m3 = int((rv >> i64(24)) & i64(255))
+    let mask_bytes: [int] = [m0, m1, m2, m3]
+    defer mask_bytes.free()
+    frame.push(u8(m0))
+    frame.push(u8(m1))
+    frame.push(u8(m2))
+    frame.push(u8(m3))
+    let i = 0
+    while i < plen
+      frame.push(u8(int(payload[i]) ^ mask_bytes[i % 4]))
+      i = i + 1
+    end
+  else
+    let i = 0
+    while i < plen
+      frame.push(payload[i])
+      i = i + 1
+    end
+  end
+
+  let written = s.write_bytes(frame)
+  return written == len(frame)
+end
+
+# ---- Frame reading (RFC 6455 Section 5.2) ----
+
+private def read_raw_frame(s: net.TcpStream, max_frame_bytes: int) -> RawFrame
+  let empty: [u8] = []
+  let hdr = s.read_exact_bytes(2)
+  if len(hdr) < 2
+    let got_hdr = len(hdr)
+    hdr.free()
+    if s.timed_out()
+      if got_hdr == 0
+        return RawFrame(false, true, false, "timeout", false, 0, false, empty)
+      end
+      return RawFrame(false, false, false, "mid-frame timeout reading header", false, 0, false, empty)
+    end
+    if s.eof()
+      return RawFrame(false, false, true, "eof", false, 0, false, empty)
+    end
+    return RawFrame(false, false, false, "read error: " + net.last_error(), false, 0, false, empty)
+  end
+
+  let b0 = int(hdr[0])
+  let b1 = int(hdr[1])
+  hdr.free()
+
+  let fin = (b0 & 128) != 0
+  let rsv = b0 & 112
+  if rsv != 0
+    return RawFrame(false, false, false, "non-zero RSV bits in WebSocket frame", false, 0, false, empty)
+  end
+  let opcode = b0 & 15
+  let masked = (b1 & 128) != 0
+  let len7 = b1 & 127
+
+  let plen: i64 = i64(len7)
+  if len7 == 126
+    let ext2 = s.read_exact_bytes(2)
+    if len(ext2) < 2
+      ext2.free()
+      return RawFrame(false, false, s.eof(), "truncated 16-bit frame length", false, 0, false, empty)
+    end
+    plen = (i64(int(ext2[0])) << i64(8)) | i64(int(ext2[1]))
+    ext2.free()
+    if plen < i64(126)
+      return RawFrame(false, false, false, "non-minimal 16-bit frame length", false, 0, false, empty)
+    end
+  elif len7 == 127
+    let ext8 = s.read_exact_bytes(8)
+    if len(ext8) < 8
+      ext8.free()
+      return RawFrame(false, false, s.eof(), "truncated 64-bit frame length", false, 0, false, empty)
+    end
+    if (int(ext8[0]) & 128) != 0
+      ext8.free()
+      return RawFrame(false, false, false, "invalid 64-bit frame length MSB", false, 0, false, empty)
+    end
+    plen = i64(0)
+    let j = 0
+    while j < 8
+      plen = (plen << i64(8)) | i64(int(ext8[j]))
+      j = j + 1
+    end
+    ext8.free()
+    if plen <= i64(65535)
+      return RawFrame(false, false, false, "non-minimal 64-bit frame length", false, 0, false, empty)
+    end
+  end
+
+  if plen > i64(max_frame_bytes)
+    return RawFrame(false, false, false, f"frame payload {plen} exceeds max {max_frame_bytes}", false, 0, false, empty)
+  end
+
+  let m0 = 0
+  let m1 = 0
+  let m2 = 0
+  let m3 = 0
+  if masked
+    let mk = s.read_exact_bytes(4)
+    if len(mk) < 4
+      mk.free()
+      return RawFrame(false, false, s.eof(), "truncated masking key", false, 0, false, empty)
+    end
+    m0 = int(mk[0])
+    m1 = int(mk[1])
+    m2 = int(mk[2])
+    m3 = int(mk[3])
+    mk.free()
+  end
+
+  let payload: [u8] = []
+  let plen_int = int(plen)
+  if plen_int > 0
+    let raw_p = s.read_exact_bytes(plen_int)
+    if len(raw_p) < plen_int
+      raw_p.free()
+      payload.free()
+      return RawFrame(false, false, s.eof(), "truncated frame payload", false, 0, false, empty)
+    end
+    if masked
+      let mask_bytes: [int] = [m0, m1, m2, m3]
+      defer mask_bytes.free()
+      let i = 0
+      while i < plen_int
+        payload.push(u8(int(raw_p[i]) ^ mask_bytes[i % 4]))
+        i = i + 1
+      end
+      raw_p.free()
+    else
+      payload.free()
+      payload = raw_p
+    end
+  end
+
+  empty.free()
+  return RawFrame(true, false, false, "", fin, opcode, masked, payload)
+end
+
+# ---- WsConn public methods ----
+
+def WsConn.send_text(self, text: str) -> bool
+  if self.state["closed"] != 0
+    return false
+  end
+  let b = str_to_u8(text)
+  defer b.free()
+  return write_frame(self.stream, OP_TEXT, b, self.is_client, true)
+end
+
+def WsConn.send_binary(self, data: [u8]) -> bool
+  if self.state["closed"] != 0
+    return false
+  end
+  return write_frame(self.stream, OP_BINARY, data, self.is_client, true)
+end
+
+def WsConn.send_ping(self, payload: str = "") -> bool
+  if self.state["closed"] != 0 or len(payload) > 125
+    return false
+  end
+  let b = str_to_u8(payload)
+  defer b.free()
+  return write_frame(self.stream, OP_PING, b, self.is_client, true)
+end
+
+def WsConn.send_pong(self, payload: str = "") -> bool
+  if self.state["closed"] != 0 or len(payload) > 125
+    return false
+  end
+  let b = str_to_u8(payload)
+  defer b.free()
+  return write_frame(self.stream, OP_PONG, b, self.is_client, true)
+end
+
+def WsConn.close(self, code: int = 1000, reason: str = "") -> void
+  if self.state["closed"] == 0
+    self.state["closed"] = 1
+    let b: [u8] = []
+    defer b.free()
+    b.push(u8((code >> 8) & 255))
+    b.push(u8(code & 255))
+    let rb = truncate_utf8_bytes(reason, 123)
+    defer rb.free()
+    let i = 0
+    while i < len(rb)
+      b.push(rb[i])
+      i = i + 1
+    end
+    write_frame(self.stream, OP_CLOSE, b, self.is_client, true)
+  end
+  self.stream.close()
+end
+
+def WsConn.recv(self) -> RecvResult
+  if self.state["closed"] != 0
+    return RecvResult.Closed(CLOSE_NORMAL, "connection closed")
+  end
+  let max_bytes = self.state["max_frame_bytes"]
+  let auto_pong = self.state["auto_pong"] != 0
+
+  while true
+    let fr = read_raw_frame(self.stream, max_bytes)
+    if not fr.ok
+      fr.payload.free()
+      if fr.is_timeout
+        return RecvResult.Timeout
+      end
+      self.frag_buf.clear()
+      self.state["frag_op"] = -1
+      if fr.is_eof
+        self.state["closed"] = 1
+        return RecvResult.Closed(CLOSE_GOING_AWAY, "connection closed")
+      end
+      self.state["closed"] = 1
+      self.stream.close()
+      return RecvResult.Err(fr.err)
+    end
+
+    if not self.is_client and not fr.masked
+      fr.payload.free()
+      self.frag_buf.clear()
+      self.state["frag_op"] = -1
+      self.close(CLOSE_PROTOCOL_ERROR, "unmasked client frame")
+      return RecvResult.Err("protocol error: client frame must be masked")
+    end
+    if self.is_client and fr.masked
+      fr.payload.free()
+      self.frag_buf.clear()
+      self.state["frag_op"] = -1
+      self.close(CLOSE_PROTOCOL_ERROR, "masked server frame")
+      return RecvResult.Err("protocol error: server frame must not be masked")
+    end
+
+    if fr.opcode >= 8
+      if not fr.fin or len(fr.payload) > 125
+        fr.payload.free()
+        self.frag_buf.clear()
+        self.state["frag_op"] = -1
+        self.close(CLOSE_PROTOCOL_ERROR, "invalid control frame")
+        return RecvResult.Err("protocol error: control frame must not be fragmented or exceed 125 bytes")
+      end
+      if fr.opcode == OP_PING
+        if auto_pong
+          write_frame(self.stream, OP_PONG, fr.payload, self.is_client, true)
+          fr.payload.free()
+          continue
+        end
+        let txt = u8_to_str(fr.payload)
+        return RecvResult.Msg(Message(OP_PING, txt, fr.payload, 0))
+      elif fr.opcode == OP_PONG
+        if self.state["frag_op"] >= 0
+          fr.payload.free()
+          continue
+        end
+        let txt = u8_to_str(fr.payload)
+        return RecvResult.Msg(Message(OP_PONG, txt, fr.payload, 0))
+      elif fr.opcode == OP_CLOSE
+        let plen = len(fr.payload)
+        if plen == 1
+          fr.payload.free()
+          self.frag_buf.clear()
+          self.state["frag_op"] = -1
+          self.close(CLOSE_PROTOCOL_ERROR, "invalid close payload length")
+          return RecvResult.Err("protocol error: invalid close payload length")
+        end
+        let code = CLOSE_NORMAL
+        let reason = ""
+        if plen >= 2
+          code = (int(fr.payload[0]) << 8) | int(fr.payload[1])
+          if not is_valid_close_code(code)
+            fr.payload.free()
+            self.frag_buf.clear()
+            self.state["frag_op"] = -1
+            self.close(CLOSE_PROTOCOL_ERROR, "invalid close status code")
+            return RecvResult.Err("protocol error: invalid close status code")
+          end
+          if not is_valid_utf8(fr.payload, 2)
+            fr.payload.free()
+            self.frag_buf.clear()
+            self.state["frag_op"] = -1
+            self.close(CLOSE_INVALID_PAYLOAD, "invalid UTF-8 in close reason")
+            return RecvResult.Err("protocol error: invalid UTF-8 in close reason")
+          end
+          reason = u8_slice_to_str(fr.payload, 2)
+        end
+        fr.payload.free()
+        self.frag_buf.clear()
+        self.state["frag_op"] = -1
+        if self.state["closed"] == 0
+          self.close(code, reason)
+        end
+        return RecvResult.Closed(code, reason)
+      else
+        fr.payload.free()
+        self.frag_buf.clear()
+        self.state["frag_op"] = -1
+        self.close(CLOSE_PROTOCOL_ERROR, "unknown opcode")
+        return RecvResult.Err(f"protocol error: unknown opcode {fr.opcode}")
+      end
+    end
+
+    if fr.opcode == OP_TEXT or fr.opcode == OP_BINARY
+      if self.state["frag_op"] >= 0
+        fr.payload.free()
+        self.frag_buf.clear()
+        self.state["frag_op"] = -1
+        self.close(CLOSE_PROTOCOL_ERROR, "unexpected new data frame during fragmentation")
+        return RecvResult.Err("protocol error: unexpected data frame during fragmentation")
+      end
+      if fr.fin
+        if fr.opcode == OP_TEXT
+          if not is_valid_utf8(fr.payload, 0)
+            fr.payload.free()
+            self.close(CLOSE_INVALID_PAYLOAD, "invalid UTF-8 in text frame")
+            return RecvResult.Err("protocol error: invalid UTF-8 in text frame")
+          end
+          let txt = u8_to_str(fr.payload)
+          return RecvResult.Msg(Message(OP_TEXT, txt, fr.payload, 0))
+        end
+        return RecvResult.Msg(Message(OP_BINARY, "", fr.payload, 0))
+      end
+      self.state["frag_op"] = fr.opcode
+      let k = 0
+      while k < len(fr.payload)
+        self.frag_buf.push(fr.payload[k])
+        k = k + 1
+      end
+      fr.payload.free()
+    elif fr.opcode == OP_CONT
+      let fop = self.state["frag_op"]
+      if fop < 0
+        fr.payload.free()
+        self.frag_buf.clear()
+        self.close(CLOSE_PROTOCOL_ERROR, "unexpected continuation frame")
+        return RecvResult.Err("protocol error: unexpected continuation frame")
+      end
+      let k = 0
+      while k < len(fr.payload)
+        self.frag_buf.push(fr.payload[k])
+        k = k + 1
+      end
+      fr.payload.free()
+      if len(self.frag_buf) > max_bytes
+        self.frag_buf.clear()
+        self.state["frag_op"] = -1
+        self.close(CLOSE_MESSAGE_TOO_BIG, "fragmented message too large")
+        return RecvResult.Err("fragmented message exceeds max_frame_bytes")
+      end
+      if fr.fin
+        let out: [u8] = []
+        let oi = 0
+        while oi < len(self.frag_buf)
+          out.push(self.frag_buf[oi])
+          oi = oi + 1
+        end
+        self.frag_buf.clear()
+        self.state["frag_op"] = -1
+        if fop == OP_TEXT
+          if not is_valid_utf8(out, 0)
+            out.free()
+            self.close(CLOSE_INVALID_PAYLOAD, "invalid UTF-8 in text frame")
+            return RecvResult.Err("protocol error: invalid UTF-8 in text frame")
+          end
+          let txt = u8_to_str(out)
+          return RecvResult.Msg(Message(OP_TEXT, txt, out, 0))
+        end
+        return RecvResult.Msg(Message(OP_BINARY, "", out, 0))
+      end
+    else
+      fr.payload.free()
+      self.frag_buf.clear()
+      self.state["frag_op"] = -1
+      self.close(CLOSE_PROTOCOL_ERROR, "unknown opcode")
+      return RecvResult.Err(f"protocol error: unknown opcode {fr.opcode}")
+    end
+  end
+
+  return RecvResult.Err("unreachable")
+end
+
+def WsConn.set_timeout(self, timeout_ms: int) -> void
+  self.stream.set_timeout(timeout_ms)
+end
+
+def WsConn.set_auto_pong(self, enabled: bool) -> void
+  if enabled
+    self.state["auto_pong"] = 1
+  else
+    self.state["auto_pong"] = 0
+  end
+end
+
+def WsConn.set_max_frame_bytes(self, max_bytes: int) -> void
+  if max_bytes > 0
+    self.state["max_frame_bytes"] = max_bytes
+  end
+end
+
+def WsConn.wait_readable(self, timeout_ms: int) -> bool
+  return self.stream.wait_readable(timeout_ms)
+end
+
+def WsConn.is_closed(self) -> bool
+  return self.state["closed"] != 0
+end
+
+def WsConn.peer_addr(self) -> str
+  return self.stream.peer_addr()
+end
+
+def WsConn.peer_port(self) -> int
+  return self.stream.peer_port()
+end
+
+def WsConn.header(self, name: str) -> str
+  let k = str.to_lower(str.trim(name))
+  if self.headers.has(k)
+    return self.headers[k]
+  end
+  return ""
+end
+
+def WsConn.free(self) -> void
+  self.frag_buf.free()
+  self.stream.free()
+end

@@ -1,0 +1,13 @@
+accept=s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+u1=1:0:example.com:80:/chat?room=1
+u2=1:1:secure.example.com:8443:/live
+u3=1:0:::1:9000:/v6
+u4=0
+u_bad=0:0:0
+subprotocol=chat
+text=echo:hello
+med=305:1
+bin=4:0,65,0,255
+pong=1:ping-1
+ping_big=0
+closed=1:1

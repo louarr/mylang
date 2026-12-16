@@ -1,0 +1,129 @@
+import ws
+import str
+import thread
+
+def main() -> int
+  # 1. RFC 6455 accept key test vector
+  print("accept=" + ws.compute_accept_key("dGhlIHNhbXBsZSBub25jZQ=="))
+
+  # 2. URL parsing
+  let u1 = ws.parse_url("ws://example.com/chat?room=1")
+  print(f"u1={u1.ok}:{u1.tls}:{u1.host}:{u1.port}:{u1.path}")
+  let u2 = ws.parse_url("wss://secure.example.com:8443/live")
+  print(f"u2={u2.ok}:{u2.tls}:{u2.host}:{u2.port}:{u2.path}")
+  let u3 = ws.parse_url("ws://[::1]:9000/v6")
+  print(f"u3={u3.ok}:{u3.tls}:{u3.host}:{u3.port}:{u3.path}")
+  let u4 = ws.parse_url("http://nope.example.com")
+  print(f"u4={u4.ok}")
+  let u5 = ws.parse_url("ws://[::1]garbage/v6")
+  let u6 = ws.parse_url("ws://example.com/chat#frag")
+  let u7 = ws.parse_url("ws://example.com/a\r\nX-Injected: 1")
+  print(f"u_bad={u5.ok}:{u6.ok}:{u7.ok}")
+
+  # 3. Client + server round-trip
+  match ws.listen("127.0.0.1", 0)
+    case ws.ListenResult.Err(e):
+      print("LISTEN_ERR: " + e)
+      return 1
+    case ws.ListenResult.Ok(srv):
+      defer srv.free()
+      let port = srv.local_port()
+
+      let t = thread.spawn(fn() -> void
+        match srv.accept(5000)
+          case ws.ConnectResult.Err(_):
+            return
+          case ws.ConnectResult.Ok(conn):
+            defer conn.free()
+            let running = true
+            while running
+              match conn.recv()
+                case ws.RecvResult.Msg(msg):
+                  if msg.is_text()
+                    conn.send_text("echo:" + msg.text)
+                  elif msg.is_binary()
+                    conn.send_binary(msg.data)
+                  end
+                  msg.free()
+                case ws.RecvResult.Closed(_, _):
+                  running = false
+                case _:
+                  running = false
+              end
+            end
+        end
+      end)
+
+      let hdrs: {str: str} = {
+        "Sec-WebSocket-Protocol": "chat, superchat",
+        "X-Test": "ok"
+      }
+      let url = f"ws://127.0.0.1:{port}/room?id=7"
+      match ws.connect_with_headers(url, hdrs, 5000, true)
+        case ws.ConnectResult.Err(e):
+          print("CONNECT_ERR: " + e)
+          t.join()
+          return 1
+        case ws.ConnectResult.Ok(cli):
+          defer cli.free()
+          print("subprotocol=" + cli.subprotocol)
+
+          cli.send_text("hello")
+          match cli.recv()
+            case ws.RecvResult.Msg(m):
+              print("text=" + m.text)
+              m.free()
+            case _:
+              print("text=FAIL")
+          end
+
+          let med = str.repeat("ab", 150)
+          cli.send_text(med)
+          match cli.recv()
+            case ws.RecvResult.Msg(m):
+              let exp = "echo:" + med
+              print(f"med={len(m.text)}:{m.text == exp}")
+              m.free()
+            case _:
+              print("med=FAIL")
+          end
+
+          let bin_in: [u8] = [u8(0), u8(65), u8(0), u8(255)]
+          defer bin_in.free()
+          cli.send_binary(bin_in)
+          match cli.recv()
+            case ws.RecvResult.Msg(m):
+              print(f"bin={len(m.data)}:{int(m.data[0])},{int(m.data[1])},{int(m.data[2])},{int(m.data[3])}")
+              m.free()
+            case _:
+              print("bin=FAIL")
+          end
+
+          cli.send_ping("ping-1")
+          match cli.recv()
+            case ws.RecvResult.Msg(m):
+              print(f"pong={m.is_pong()}:{m.text}")
+              m.free()
+            case _:
+              print("pong=FAIL")
+          end
+
+          let ping_too_big = cli.send_ping(str.repeat("x", 126))
+          print(f"ping_big={ping_too_big}")
+
+          cli.close(ws.CLOSE_NORMAL, "bye")
+          let closed_recv_ok = false
+          match cli.recv()
+            case ws.RecvResult.Closed(_, _):
+              closed_recv_ok = true
+            case _:
+              closed_recv_ok = false
+          end
+          print(f"closed={cli.is_closed()}:{closed_recv_ok}")
+      end
+
+      t.join()
+  end
+
+  return 0
+end
