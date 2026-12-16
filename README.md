@@ -25,7 +25,7 @@ cmake --build build-cpp
 - `examples/` — curated example programs (`hello`, `factorial`, `features`, `gui_counter`, Win32 demos)
 - `tests/golden/` — positive golden tests (`.myl` + `.out`)
 - `tests/fail/` — negative compile-fail tests (`bad_*.myl`)
-- `docs/` — language specification (`docs/LANGUAGE.md`) and project manifest reference (`docs/MANIFEST.md`)
+- `docs/` — language specification (`docs/LANGUAGE.md`), standard library reference (`docs/STDLIB.md`), and project manifest reference (`docs/MANIFEST.md`)
 
 ## Compile a program
 
@@ -65,4 +65,4 @@ def main()
 end
 ```
 
-See [`docs/LANGUAGE.md`](docs/LANGUAGE.md) for full syntax, types, builtins, and changelog, and [`docs/MANIFEST.md`](docs/MANIFEST.md) for `mylang.toml` project manifests.
+See [`docs/LANGUAGE.md`](docs/LANGUAGE.md) for full syntax, types, builtins, and changelog, [`docs/STDLIB.md`](docs/STDLIB.md) for all standard library modules, and [`docs/MANIFEST.md`](docs/MANIFEST.md) for `mylang.toml` project manifests.

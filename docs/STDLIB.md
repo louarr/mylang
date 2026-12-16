@@ -1,0 +1,601 @@
+# Mylang Standard Library Reference (`lib/`)
+
+All 35 standard library modules live in `lib/` and are resolved globally from any directory using bare imports:
+
+```mylang
+import str
+import path
+import json
+import gui
+```
+
+Any module can also be aliased with `as` (for example, `import mylang_syntax as syn` or `import webview as wv`).
+
+## Module Index
+
+| Category | Modules |
+| :--- | :--- |
+| **Core, Collections & Text** | [`str`](#str), [`regex`](#regex), [`iter`](#iter), [`result`](#result), [`math`](#math) |
+| **Filesystem, OS & CLI** | [`fs`](#fs), [`path`](#path), [`os`](#os), [`sys`](#sys), [`process`](#process), [`args`](#args), [`time`](#time), [`log`](#log) |
+| **Data Formats & Documents** | [`json`](#json), [`toml`](#toml), [`csv`](#csv), [`xlsx`](#xlsx), [`md`](#md), [`soup`](#soup), [`zip`](#zip), [`sqlite`](#sqlite), [`crypto`](#crypto) |
+| **Networking & Web** | [`http`](#http), [`http_server`](#http_server) |
+| **GUI, Graphics & Terminal** | [`gui`](#gui), [`webview`](#webview), [`plot`](#plot), [`term`](#term), [`mylang_syntax`](#mylang_syntax) |
+| **Concurrency & Testing** | [`thread`](#thread), [`test`](#test) |
+| **Memory & Low-Level FFI** | [`mem`](#mem), [`ffi`](#ffi), [`c_rt`](#c_rt), [`user32`](#user32) |
+
+## Core, Collections & Text
+
+### `str`
+Portable string utilities, UTF-8 helpers, numeric parsing, and `StringBuilder` (`lib/str.myl`).
+
+- **Types:** `StringBuilder`, `I64Result`, `IntResult`, `FloatResult`
+- **API:** `trim`, `trim_left`, `trim_right`, `trim_chars`, `to_upper`, `to_lower`, `starts_with`, `ends_with`, `contains`, `find`, `find_from`, `rfind`, `count`, `eq_ignore_case`, `replace`, `replace_n`, `split`, `lines`, `join`, `repeat`, `reverse`, `char_len`, `is_valid_utf8`, `char_slice`, `levenshtein`, `parse_i64`, `parse_int`, `parse_int_or`, `parse_float`, `builder()`
+
+```mylang
+import str
+
+let parts = str.split(str.trim("  alpha,beta,gamma  "), ",")
+let joined = str.join(parts, " | ")
+let count = str.parse_int_or("42", 0)
+print(f"{joined} ({count})")
+```
+
+### `regex`
+Linear-time PikeVM regular expression engine (`lib/regex.myl`).
+
+- **Types:** `Regex`, `Match`, `CompileResult`, `MatchResult`
+- **API:** `compile`, `Regex.is_match`, `full_match`, `find`, `find_from`, `find_all`, `replace`, `replace_all`, `split`, `free`; `Match.start`, `end_pos`, `text`, `group_count`, `group`, `free`; one-shot `is_match`, `full_match`, `find_str`, `find_all`, `replace`, `replace_all`, `split`
+
+```mylang
+import regex
+
+if regex.is_match("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "2026-12-16")
+  let clean = regex.replace_all("[0-9]", "Order #42", "X")
+  print(clean)
+end
+```
+
+### `iter`
+Generic higher-order collection helpers (`lib/iter.myl`).
+
+- **API:** `map[A, B](xs, f)`, `filter[T](xs, pred)`, `reduce[A, B](xs, init, f)`, `any[T](xs, pred)`, `all[T](xs, pred)`
+
+```mylang
+import iter
+
+let nums = [1, 2, 3, 4, 5]
+let evens = iter.filter(nums, fn(x: int) -> bool return x % 2 == 0 end)
+let total = iter.reduce(evens, 0, fn(acc: int, x: int) -> int return acc + x end)
+print(total)
+```
+
+### `result`
+Generic `Option[T]` and `Result[T, E]` sum types (`lib/result.myl`).
+
+- **Types:** `Option[T]` (`Some(T)`, `None`), `Result[T, E]` (`Ok(T)`, `Err(E)`)
+- **Methods:** `Option.is_some`, `Option.unwrap_or`, `Result.is_ok`, `Result.unwrap_or`
+
+```mylang
+import result
+
+let maybe = result.Option[int].Some(42)
+print(maybe.unwrap_or(0))
+
+let ok = result.Result[int, str].Ok(100)
+print(ok.is_ok())
+```
+
+### `math`
+Numeric constants and small integer helpers (`lib/math.myl`).
+
+- **Constants & API:** `PI`, `FLAG_MASK`, `square(n)`, `cube(n)`
+
+```mylang
+import math
+
+print(math.PI)
+print(math.square(6))
+print(math.cube(3))
+```
+
+## Filesystem, OS & CLI
+
+### `fs`
+Portable text, binary, atomic, and streaming file I/O (`lib/fs.myl`).
+
+- **Types:** `File`, `IoResult`, `TextResult`, `BytesResult`, `FileResult`, `LinesResult`, `LineResult`, `OpenResult`
+- **API:** `read_text`, `read_text_or`, `try_read_text`, `write_text`, `append_text`, `read_bytes`, `try_read_u8`, `write_bytes`, `exists`, `remove`, `copy`, `rename`, `touch`, `truncate`, `same_content`, `file_size`, `open`/`File` (`read_line`, `read_bytes`, `read_all`, `write_str`, `write_line`, `seek`, `tell`, `flush`, `close`)
+
+```mylang
+import fs
+
+fs.write_text("hello.txt", "line 1\nline 2\n")
+let body = fs.read_text_or("hello.txt", "")
+let sz = fs.file_size("hello.txt")
+print(f"size={sz}, len={body.len()}")
+fs.remove("hello.txt")
+```
+
+### `path`
+Lexical path manipulation, tilde/environment-variable expansion, globbing, and directory walking (`lib/path.myl`).
+
+- **Types:** `Path` (fluent wrapper via `path.of(p)` and `path.home()`)
+- **API:**
+  - Lexical: `sep`, `to_posix`, `to_native`, `is_abs`, `clean`, `join`, `join_all`, `dirname`, `basename`, `ext`, `stem`, `has_ext`, `with_ext`, `with_name`, `with_stem`, `split`, `relative`, `is_subpath`, `common_prefix`, `matches`
+  - Tilde & env vars: `home_dir`, `is_tilde`, `expand_tilde`, `expand_tilde_with`, `expand_user`, `contract_tilde`, `contract_tilde_with`, `contract_user`, `expand_vars`, `expand_vars_with`, `expand`, `expand_with`
+  - Filesystem: `abs`, `resolve`, `exists`, `is_file`, `is_dir`, `is_symlink`, `size`, `mtime_ms`, `mkdir`, `mkdir_all`, `rmdir`, `rm_all`, `is_empty_dir`, `list_dir`, `list_dir_full`, `list_files`, `list_dirs`, `walk`, `walk_filter`, `glob`, `make_temp_dir`
+
+```mylang
+import path
+
+let cfg = path.expand("~/$APP_NAME/settings.toml")
+let disp = path.contract_tilde(cfg)
+let files = path.glob("examples", "*.myl")
+print(f"{disp} ({files.len()} examples)")
+```
+
+### `os`
+OS environment, CLI arguments, host info, timing, and shell execution (`lib/os.myl`).
+
+- **Types:** `ExecResult`, `EnvResult`, `LineResult`
+- **API:** `argc`, `argv`, `args`, `has_env`, `env`, `env_or`, `set_env`, `unset_env`, `cwd`, `chdir`, `temp_dir`, `home_dir`, `config_dir`, `cache_dir`, `platform`, `hostname`, `username`, `cpu_count`, `total_memory_mb`, `avail_memory_mb`, `pid`, `is_tty`, `sleep_ms`, `clock_ms`, `clock_us`, `clock_ns`, `time_ms`, `exec`, `exec_capture`, `exit`
+
+```mylang
+import os
+
+let user = os.env_or("USERNAME", os.username())
+print(f"host={os.hostname()} user={user} cpus={os.cpu_count()}")
+print(f"cwd={os.cwd()}")
+```
+
+### `sys`
+Runtime introspection, standard streams, terminal size, and memory counters (`lib/sys.myl`).
+
+- **Types:** `VersionInfo`, `TermSize`, `MemStats`, `ExitBox`
+- **API:** `os`, `arch`, `pointer_size`, `endian`, `executable`, `version`, `uptime_ms`, `write`, `writeln`, `ewrite`, `eprint`, `flush`, `read_line`, `read_all_stdin`, `is_tty_stdout`, `is_tty_stdin`, `is_tty_stderr`, `term_cols`, `term_rows`, `enable_ansi`, `live_allocs`, `live_bytes`, `total_allocs`, `exit`, `panic`, `abort`
+
+```mylang
+import sys
+
+sys.writeln(f"{sys.os()}/{sys.arch()} ({sys.pointer_size() * 8}-bit)")
+sys.eprint(f"live_bytes={sys.live_bytes()}")
+```
+
+### `process`
+Argv-safe child process spawning with piped stdin/stdout/stderr and timeouts (`lib/process.myl`).
+
+- **Types:** `Command`, `Child`, `Output`, `OutputResult`, `SpawnResult`
+- **API:** `which`, `cmd` → `Command` (`arg`, `args`, `cwd`, `env`, `env_remove`, `env_clear`, `stdin_str`, `inherit_stdio`, `no_window`, `timeout`, `run`, `spawn`), `Child` (`pid`, `write_stdin`, `close_stdin`, `read_stdout`, `read_stderr`, `read_stdout_line`, `poll`, `wait`, `wait_timeout`, `is_running`, `kill`, `free`)
+
+```mylang
+import process
+
+match process.cmd("git").args(["rev-parse", "--short", "HEAD"]).run()
+  case process.OutputResult.Ok(out):
+    print(f"exit={out.exit_code} commit={out.stdout}")
+  case process.OutputResult.Err(err):
+    print("failed: " + err)
+end
+```
+
+### `args`
+Declarative CLI argument parser with flags, typed options, subcommands, and aligned help text (`lib/args.myl`).
+
+- **Types:** `Parser`, `Parsed`, `FlagSpec`, `PosSpec`, `SubcmdSpec`
+- **API:** `new_parser` → `Parser` (`version`, `flag`, `option`, `required_option`, `multi_option`, `env_option`, `option_choices`, `positional`, `subcommand`, `usage`, `parse`, `parse_os`, `parse_or_exit`, `parse_os_or_exit`, `free`), `Parsed` (`flag`, `is_set`, `count`, `get`, `get_or`, `get_all`, `get_bool`, `get_int`, `get_i64`, `get_float`)
+
+```mylang
+import args
+
+let p = args.new_parser("myapp", "Demo CLI")
+  .flag("verbose", "v", "Enable verbose output")
+  .option("port", "p", "8080", "Listen port")
+defer p.free()
+
+let parsed = p.parse_os_or_exit()
+let port = parsed.get_int("port", 8080)
+let verb = parsed.flag("verbose")
+print(f"port={port} verbose={verb}")
+```
+
+### `time`
+Clocks, monotonic `Instant`, `Duration`, and calendar `DateTime` (`lib/time.myl`).
+
+- **Types:** `Duration`, `Instant`, `DateTime`, `TimeResult`
+- **API:** `now_ms`, `now_ns`, `monotonic_ms`, `monotonic_ns`, `sleep_ms`, `instant()` (`elapsed_ms`, `elapsed_ns`, `elapsed`), `from_ms`, `from_secs`, `from_mins`, `from_hours`, `utc_now`, `local_now`, `make`, `make_tz`, `from_unix_ms`, `local_from_unix_ms`, `parse_iso`, `is_leap_year`, `days_in_month`, `DateTime.to_unix_ms`, `to_utc`, `to_offset`, `add_ms`, `format_date`, `format_time`
+
+```mylang
+import time
+
+let t0 = time.instant()
+let now = time.local_now()
+print(f"{now.format_date()} {now.format_time()} (elapsed {t0.elapsed_ms()} ms)")
+```
+
+### `log`
+Structured leveled logger with Text and JSON output, timestamps, and file sinks (`lib/log.myl`).
+
+- **Types:** `Logger`, `Level` (`Debug`, `Info`, `Warn`, `Error`), `Format` (`Text`, `Json`)
+- **API:** top-level `debug`, `info`, `warn`, `error`, `*_kv`; `new_logger()`, `named(name)` → `Logger` (`level`, `format`, `with_timestamp`, `to_stdout`, `to_stderr`, `to_file`, `debug`/`info`/`warn`/`error`, `*_kv`)
+
+```mylang
+import log
+
+let lg = log.named("server").level(log.Level.Info).format(log.Format.Json)
+lg.info_kv("started", {"port": "8080", "env": "prod"})
+```
+
+## Data Formats & Documents
+
+### `json`
+RFC 8259 JSON parser, mutable DOM, and serializer (`lib/json.myl`).
+
+- **Types:** `Json`, `JsonKind`, `JsonResult`, `DocResult`
+- **API:** `parse`, `parse_file`, `stringify`, `stringify_pretty`, `save_file`, `kind`, `as_bool`, `as_int`, `as_float`, `as_str`, `len`, `at`, `get`, `has`, `key_at`, `null_val`, `bool_val`, `int_val`, `float_val`, `str_val`, `array`, `object`, `push`, `set`, `remove`, `merge`, `clone`, `equals`, `free`
+
+```mylang
+import json
+
+match json.parse("{\"name\": \"mylang\", \"stars\": 42}")
+  case json.JsonResult.Ok(doc):
+    let name = doc.get("name").as_str()
+    let stars = doc.get("stars").as_int()
+    print(f"{name} ({stars})")
+    doc.free()
+  case json.JsonResult.Err(err):
+    print(err)
+end
+```
+
+### `toml`
+TOML v1.0 parser, DOM, dotted-path lookup, and serializer (`lib/toml.myl`).
+
+- **Types:** `Toml`, `TomlKind`, `TomlResult`, `DocResult`
+- **API:** `parse`, `parse_file`, `save_file`, `stringify`, `kind`, `get`, `get_path`, `has`, `len`, `at`, `key_at`, `as_bool`, `as_int`, `as_i64`, `as_float`, `as_str`, `table`, `array`, `set`, `push`, `remove`, `merge`, `clone`, `equals`, `free`
+
+```mylang
+import toml
+
+match toml.parse_file("ide/mylang.toml")
+  case toml.DocResult.Ok(doc):
+    print(doc.get_path("project.name").as_str())
+    doc.free()
+  case toml.DocResult.Err(err):
+    print(err)
+end
+```
+
+### `csv`
+RFC 4180 CSV/TSV parser with delimiter sniffing, header-mapped queries, and serializer (`lib/csv.myl`).
+
+- **Types:** `CsvDoc`, `CsvResult`
+- **API:** `parse`, `parse_tsv`, `parse_auto`, `parse_with`, `parse_file`, `parse_tsv_file`, `parse_file_auto`, `new_doc`, `sniff_delimiter`; `CsvDoc.rows`, `data_rows`, `cols`, `col_index`, `has_column`, `get`, `get_by`, `get_int`, `get_i64`, `get_float`, `get_bool`, `row_map`, `add_row`, `stringify`, `save_file`, `free`
+
+```mylang
+import csv
+
+match csv.parse("item,qty\napple,4\npear,7\n")
+  case csv.CsvResult.Ok(doc):
+    let qty = doc.get_by(1, "qty")
+    print(f"rows={doc.data_rows()} apples={qty}")
+    doc.free()
+  case csv.CsvResult.Err(err):
+    print(err)
+end
+```
+
+### `xlsx`
+Pure-Mylang OOXML (`.xlsx`) workbook reader & writer built on `zip` + `str` (`lib/xlsx.myl`).
+
+- **Types:** `Workbook`, `XlsxSheet`, `CellPos`, `XlsxResult`, `SaveResult`
+- **API:** `open`, `new_workbook`, `Workbook.add_sheet`, `sheet_count`, `sheet`, `sheet_by_name`, `save`; `XlsxSheet.name`, `set_name`, `set_str`, `set_num`, `set_bool`, `set_formula`, `set_err`, `set_raw`, `get`, `get_cached`, `kind`, `has`, `set_col_width`, `col_width`, `max_row`, `max_col`, `populated_count`
+
+```mylang
+import xlsx
+
+let wb = xlsx.new_workbook()
+let sh = wb.add_sheet("Sales")
+sh.set_str(0, 0, "Item")
+sh.set_num(1, 0, 120.5)
+sh.set_formula(2, 0, "=SUM(A2:A2)", "120.5")
+let _saved = wb.save("report.xlsx")
+```
+
+### `md`
+Pure-Mylang GitHub-Flavored Markdown renderer, YAML frontmatter parser, TOC builder, and plain-text converter (`lib/md.myl`).
+
+- **Types:** `Heading`, `Frontmatter`
+- **API:** `to_html`, `to_document(src, title, dark, toc, extra_css)`, `render_file`, `render_file_document`, `render_inline`, `parse_frontmatter`, `extract_headings`, `toc_html`, `to_plain_text`, `slugify`, `escape_html`
+
+```mylang
+import md
+
+let html = md.to_document("# Guide\n\nBuilt with **Mylang**.", title: "Guide", dark: true, toc: true)
+print(html.len())
+```
+
+### `soup`
+BeautifulSoup-inspired HTML/XML DOM parser, CSS selector engine, mutator, and serializer (`lib/soup.myl`).
+
+- **Types:** `Soup`, `Tag`, `SoupResult`
+- **API:** `parse`, `parse_xml`, `parse_file`, `parse_xml_file`, `select`, `select_one`, `find`, `find_all`, `Tag.name`, `id`, `attr`, `has_attr`, `attrs`, `classes`, `has_class`, `text`, `text_clean`, `get_text`, `stripped_strings`, `set_name`, `set_attr`, `remove_attr`, `add_class`, `remove_class`, `toggle_class`
+
+```mylang
+import soup
+
+match soup.parse("<html><body><a class=\"btn\" href=\"/docs\">Docs</a></body></html>")
+  case soup.SoupResult.Ok(doc):
+    let link = doc.select_one("a.btn")
+    let href = link.attr("href")
+    print(f"{link.text_clean()} -> {href}")
+    doc.free()
+  case soup.SoupResult.Err(err):
+    print(err)
+end
+```
+
+### `zip`
+Zero-dependency ZIP reader/writer, DEFLATE/INFLATE, and GZIP (`lib/zip.myl`).
+
+- **Types:** `ZipArchive`, `ZipWriter`, `ZipEntry`, `ZipResult`, `EntryResult`, `TextResult`, `BytesResult`, `LinesResult`, `NamesResult`, `IntResult`, `BoolResult`
+- **API:** `open`, `from_bytes`, `is_zip`, `writer`, `pack_dir`, `ZipArchive.count`, `has`, `stat`, `names`, `files`, `entries`, `read_bytes`, `read_text`, `read_lines`, `extract_entry`, `extract_all`, `extract_matching`, `verify`, `free`; `deflate`, `inflate`, `gzip`, `gunzip`, `gzip_text`, `gunzip_text`, `crc32`
+
+```mylang
+import zip
+
+let gz = zip.gzip_text("hello compressed world")
+match zip.gunzip_text(gz)
+  case zip.TextResult.Ok(s):
+    print(s)
+  case zip.TextResult.Err(err):
+    print(err)
+end
+```
+
+### `sqlite`
+SQLite 3 database wrapper (dynamically loads `winsqlite3.dll` on Windows or `libsqlite3` on POSIX) (`lib/sqlite.myl`).
+
+- **Types:** `Db`, `Stmt`, `Row`, `Value`, `DbResult`, `StmtResult`, `StepStatus`, `QueryResult`, `RowResult`
+- **API:** `open`, `open_memory`, `open_readonly`, `open_flags`, `Db.exec`, `exec_params`, `query_params`, `query_params_checked`, `query_scalar_i64`, `prepare`, `begin`, `commit`, `rollback`, `close`; values `null`, `i`, `i64v`, `f`, `s`, `blob`; `Row.get_str`, `get_int`, `get_i64`, `get_float`, `get_by`
+
+```mylang
+import sqlite
+
+match sqlite.open_memory()
+  case sqlite.DbResult.Ok(db):
+    db.exec("CREATE TABLE items (name TEXT, qty INT)")
+    db.exec_params("INSERT INTO items VALUES (?, ?)", [sqlite.s("widget"), sqlite.i(5)])
+    print(db.query_scalar_i64("SELECT SUM(qty) FROM items", i64(0)))
+    db.close()
+  case sqlite.DbResult.Err(err):
+    print(err)
+end
+```
+
+### `crypto`
+Cryptographic hashing, HMAC, checksums, Hex/Base64/Base64URL, CSPRNG, and UUID v4 (`lib/crypto.myl`).
+
+- **Types:** `CryptoResult`
+- **API:** `sha256`, `sha256_file`, `hmac_sha256`, `crc32`, `fnv1a64`, `constant_time_eq`, `hex_encode`, `hex_decode`, `base64_encode`, `base64_decode`, `base64url_encode`, `base64url_decode`, `random_hex`, `random_token`, `random_u64`, `uuid_v4`, `last_error`
+
+```mylang
+import crypto
+
+print(crypto.sha256("hello"))
+print(crypto.base64_encode("mylang"))
+print(crypto.uuid_v4())
+```
+
+## Networking & Web
+
+### `http`
+Portable HTTP/1.1 + HTTPS client, low-level server, URL parser, and query helpers (`lib/http.myl`).
+
+- **Types:** `Url`, `Request`, `Response`, `PendingResponse`, `IncomingRequest`, `Server`, `UrlResult`, `HttpResult`, `DownloadResult`, `PendingResult`, `IncomingResult`, `ServerResult`
+- **API:** `get`, `post`, `put`, `delete`, `head`, `download`, `new_request`, `parse_url`, `url_encode`, `url_decode`, `build_query`, `parse_query`, `listen`
+
+```mylang
+import http
+
+match http.get("https://example.com")
+  case http.HttpResult.Ok(resp):
+    print(f"status={resp.status()} bytes={resp.body_len()}")
+    resp.free()
+  case http.HttpResult.Err(err):
+    print(err)
+end
+```
+
+### `http_server`
+High-level HTTP/1.1 router, middleware, route groups, cookies, and static file server built on `http` (`lib/http_server.myl`).
+
+- **Types:** `App`, `Context`, `Route`, `RouteGroup`, `StaticMount`, `RouteMatch`
+- **API:** `new_app()`, `App.use`, `get`, `post`, `put`, `delete`, `route`, `group`, `static_dir`, `listen`, `listen_threaded`, `mime_type`; `Context.param`, `query_param`, `json_body`, `header`, `cookie`, `set_header`, `set_cookie`, `text`, `html`, `json`, `file`, `redirect`, `not_found`, `bad_request`, `error`
+
+```mylang
+import http_server
+
+let app = http_server.new_app()
+app.get("/hello/:name", fn(ctx: http_server.Context) -> void
+  ctx.text("Hello, " + ctx.param("name") + "!")
+end)
+app.listen("127.0.0.1", 8080)
+```
+
+## GUI, Graphics & Terminal
+
+### `gui`
+Native Win32 GUI toolkit with Common Controls v6, PerMonitorV2 DPI scaling, dark mode, menus, dialogs, `Canvas`, `HtmlView`, and custom GDI controls (`lib/gui.myl`).
+
+- **Types:** `Window`, `Widget`, `Canvas`, `TreeView`, `DataGrid`, `Tabs`, `ScrollPane`, `Splitter`, `HtmlView`, `WebViewPanel`, `CustomControl`, `PaintContext`, `FontChoice`
+- **API:** `window`, `set_dark_mode`, `begin_row`/`end_row`, `begin_pane`/`end_pane`, `add_menu`, `add_menu_item`, `add_shortcut`, `set_status`, `label`, `button`, `input`, `textarea`, `checkbox`, `select`, `treeview`, `grid`, `splitter`, `canvas`, `html_view`, `add_webview`, `add_custom`, `register_class`, `alert`, `confirm`, `open_file`, `save_file`, `pick_font`, `clipboard_set`, `clipboard_get`
+
+```mylang
+import gui
+
+let win = gui.window(title: "Counter", width: 320, height: 140)
+let count = 0
+let lbl = win.label("Count: 0", width: 200)
+let btn = win.button("Increment", width: 120)
+win.on_click(btn, fn() -> void
+  count += 1
+  lbl.set_text(f"Count: {count}")
+end)
+win.run()
+win.free()
+```
+
+### `webview`
+Dynamically loaded Microsoft Edge WebView2 panel (zero SDK / zero bundled DLL) (`lib/webview.myl`).
+
+- **Types:** `WebView`
+- **API:** `WebView.is_available`, `runtime_version`, `create`, `from_handle`, `attach`, `navigate`, `set_html`, `reload`, `go_back`, `go_forward`, `eval`, `eval_async`, `add_init_script`, `post_message`, `on_ready`, `on_message`, `on_title_changed`, `bind`, `set_bounds`, `set_zoom`, `set_devtools`, `destroy`
+
+```mylang
+import webview as wv
+
+if wv.WebView.is_available()
+  let view = wv.WebView.create("Mylang WebView", 900, 600)
+  view.set_html("<h1>Hello from WebView2</h1>")
+  view.run()
+  view.destroy()
+end
+```
+
+### `plot`
+2D charting library (line, area, scatter, bar, histogram, reference lines) rendering to `gui.Canvas` or headless SVG (`lib/plot.myl`).
+
+- **Types:** `Chart`, `PlotBounds`
+- **API:** `chart(title)`, `Chart.add_line`, `add_line_y`, `add_area`, `add_scatter`, `add_bar`, `add_bar_named`, `add_histogram`, `add_hline`, `add_vline`, `set_x_lim`, `set_y_lim`, `set_dark`, `set_subtitle`, `show_values`, `set_x_labels`, `draw_canvas`, `to_svg`, `save_svg`, `free`
+
+```mylang
+import plot
+
+let ch = plot.chart(title: "Quarterly Sales")
+ch.add_bar_named("Revenue", ["Q1", "Q2", "Q3", "Q4"], [12.0, 18.5, 15.0, 24.0])
+ch.save_svg("sales.svg", 640, 360)
+ch.free()
+```
+
+### `term`
+Cross-platform Terminal, ANSI styling, raw keyboard input, tables, spinners, and interactive prompts (`lib/term.myl`).
+
+- **Types:** `Size`, `Style`, `Spinner`
+- **API:** `init`, `is_tty`, `supports_color`, `cols`, `rows`, `size`, `set_raw`, `key_available`, `read_key`, `clear`, `move_to`, `hide_cursor`, `show_cursor`, `style()` (`bold`, `dim`, `italic`, `fg`, `bg`, `paint`), `red`, `green`, `yellow`, `blue`, `cyan`, `table`, `table_aligned`, `box`, `progress_bar`, `confirm`, `prompt`, `select`, `Spinner`
+
+```mylang
+import term
+
+term.init()
+let badge = term.style().bold().cyan().paint("MYLANG")
+term.writeln(f"{badge} " + term.green("ready"))
+```
+
+### `mylang_syntax`
+GapBuffer, $O(\log N)$ line index, incremental `.myl` syntax tokenizer, undo stack, and editor themes (`lib/mylang_syntax.myl`).
+
+- **Types:** `GapBuffer`, `UndoStack`, `UndoOp`, `TokenSpan`, `LineTokens`, `EditorTheme`, `EditorConfig`
+- **API:** `gap_buffer_new`, `undo_stack_new`, `tokenize_line`, `scan_line_end_state`, `token_color`, `theme_dark`, `theme_light`, `theme_monokai`, `editor_config_default`, `visual_col`, `byte_col_from_visual`, `expand_tabs_segment`
+
+```mylang
+import mylang_syntax as syn
+
+let gb = syn.gap_buffer_new("def main() -> int\n  return 0\nend\n")
+let lt = syn.tokenize_line(gb.line_text(0), syn.STATE_NORMAL)
+print(f"lines={gb.line_count()} tokens_on_line0={lt.spans.len()}")
+```
+
+## Concurrency & Testing
+
+### `thread`
+Portable multithreading, synchronization primitives, thread pool, and channels (`lib/thread.myl`).
+
+- **Types:** `Thread`, `TaskBox`, `Mutex`, `RwLock`, `AtomicInt`, `AtomicBool`, `WaitGroup`, `Event`, `Semaphore`, `Once`, `ThreadPool`, `Channel`, `RecvResult`, `RecvIntResult`, `RecvPtrResult`
+- **API:** `spawn`, `sleep_ms`, `yield_now`, `current_id`, `cpu_count`, `mutex`, `rwlock`, `atomic_int`, `atomic_bool`, `wait_group`, `event`, `semaphore`, `once`, `pool`, `channel`
+
+```mylang
+import thread
+
+let ctr = thread.atomic_int(0)
+let t = thread.spawn(fn() -> void
+  ctr.add(10)
+end)
+t.join()
+print(ctr.load())
+ctr.free()
+```
+
+### `test`
+Closure-driven unit test runner and assertion helpers (`lib/test.myl`).
+
+- **Types:** `Suite`, `T`
+- **API:** `suite(name)` → `Suite` (`it`, `skip`, `passed`, `failed`, `finish`), `T` (`ok`, `fail`, `eq_int`, `ne_int`, `eq_i64`, `eq_bool`, `eq_str`, `ne_str`, `near`, `contains`)
+
+```mylang
+import test
+
+let s = test.suite("arithmetic")
+s.it("adds integers", fn(t: test.T)
+  t.eq_int(2 + 2, 4)
+end)
+return s.finish()
+```
+
+## Memory & Low-Level FFI
+
+### `mem`
+Scoped bump-arena allocator and heap tracking helpers (`lib/mem.myl`).
+
+- **API:** `arena_push`, `arena_pop`, `arena_reset`, `persist_str`, `live_allocs`, `live_bytes`, `total_allocs`, `arena_used`, `arena_depth`
+
+```mylang
+import mem
+
+mem.arena_push()
+let tmp = "allocated inside arena"
+let saved = mem.persist_str(tmp)
+mem.arena_pop()
+print(f"{saved} (depth={mem.arena_depth()})")
+```
+
+### `ffi`
+Dynamic library loading (`dlopen`/`LoadLibrary`), symbol resolution, C-string & UTF-16 conversions, and raw memory helpers (`lib/ffi.myl`).
+
+- **Types:** `Lib`, `LibResult`, `PtrResult`
+- **API:** `open`, `open_self`, `Lib.is_open`, `sym`, `has`, `close`, `alloc`, `calloc`, `realloc`, `zero`, `copy`, `move`, `cmp`, `c_strlen`, `copy_str`, `copy_str_n`, `to_wide`, `from_wide`, `bytes_copy`, `free_ptr`, `last_error`
+
+```mylang
+import ffi
+
+match ffi.open("kernel32.dll")
+  case ffi.LibResult.Ok(lib):
+    let ok = lib.has("GetTickCount64")
+    print(f"has GetTickCount64={ok}")
+    lib.close()
+  case ffi.LibResult.Err(err):
+    print(err)
+end
+```
+
+### `c_rt`
+Direct FFI bindings to standard C runtime functions (`lib/c_rt.myl`).
+
+- **API:** `puts`, `malloc`, `calloc`, `realloc`, `free`, `memcpy`, `memmove`, `memset`, `memcmp`, `strlen`, `strcmp`, `strncmp`
+
+```mylang
+import c_rt
+
+c_rt.puts("Hello via C puts()")
+print(c_rt.strlen("mylang"))
+```
+
+### `user32`
+Minimal Win32 `user32.dll` binding (`lib/user32.myl`).
+
+- **API:** `MessageBoxA(hwnd: int, text: str, caption: str, flags: int) -> int`
+
+```mylang
+import user32
+
+user32.MessageBoxA(0, "Hello from Mylang!", "Win32 FFI", 0)
+```

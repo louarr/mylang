@@ -1,22 +1,20 @@
-# Mylang Native Multi-Tab Notepad — Pure Win32 GDI Code Editor + Live Markdown Preview.
-# Zero WebView2 overhead: uses lib/mylang_syntax + lib/md + lib/gui (CustomControl + HtmlView).
+# Mylang Native Multi-Tab Notepad — Pure Win32 GDI Code & Text Editor.
+# Uses lib/mylang_syntax + lib/gui (CustomControl) for instant startup and minimal footprint.
 # Features:
 #   - Multi-tab editing (+ new, x close, middle-click close, unsaved * marker, Ctrl+T/N/W/PgUp/PgDn)
-#   - Syntax coloring for .myl, .md, .xml/.html/.svg, .json, and .toml (+ manual Syntax menu override)
-#   - Live GFM Markdown preview via native GDI HtmlView (Editor / Split / Preview modes, Ctrl+P)
+#   - Syntax coloring for .myl, .md, .xml/.html/.svg, .json, .toml, and .bat/.cmd (+ manual Syntax menu override)
 #   - GapBuffer + viewport-only rendering, line numbers, bracket matching, Undo/Redo, Find, Drag & Drop
 #   - CLI arguments with ~ and environment variable expansion ($VAR, ${VAR}, %VAR%)
 # Usage:
 #   ./build-cpp/mylangc.exe run examples/notepad.myl -- [file1 file2 ...]
 #   ./build-cpp/mylangc.exe build examples/notepad.myl --gui --dynamic-crt --size -o notepad.exe
 
-import lib.gui as gui
-import lib.fs as fs
-import lib.path as path
-import lib.os as os
-import lib.str as str
-import lib.md as md
-import lib.mylang_syntax as syn
+import gui
+import fs
+import path
+import os
+import str
+import mylang_syntax as syn
 
 const VK_BACK = 8
 const VK_TAB = 9
@@ -46,10 +44,6 @@ const LANG_XML = 3
 const LANG_JSON = 4
 const LANG_TOML = 5
 const LANG_BAT = 6
-
-const MD_EDITOR = 0
-const MD_SPLIT = 1
-const MD_PREVIEW = 2
 
 struct EditorMetrics
   w: int
@@ -645,13 +639,6 @@ def tokenize_for_lang(lang: int, line: str, myl_state: int) -> [syn.TokenSpan]
   return out
 end
 
-def md_preview_css(is_dark: bool) -> str
-  if is_dark
-    return "body { font-family: Segoe UI; font-size: 11pt; line-height: 1.5; color: #E2E8F0; background-color: #0F172A; } h1 { color: #F8FAFC; margin-bottom: 8px; } h2 { color: #93C5FD; margin-top: 14px; } h3 { color: #CBD5E1; } code { background-color: #1E293B; color: #4ADE80; padding: 2px; } pre { background-color: #1E293B; border: 1px solid #334155; color: #E2E8F0; padding: 10px; border-radius: 6px; } blockquote { border-left: 3px solid #38BDF8; padding-left: 10px; color: #94A3B8; } table th { background-color: #1E293B; color: #F8FAFC; } table td { background-color: #0F172A; color: #E2E8F0; } a { color: #60A5FA; }"
-  end
-  return "body { font-family: Segoe UI; font-size: 11pt; line-height: 1.5; color: #0F172A; background-color: #FFFFFF; } h1 { color: #0F172A; margin-bottom: 8px; } h2 { color: #1E3A8A; margin-top: 14px; } h3 { color: #334155; } code { background-color: #F1F5F9; color: #0F172A; padding: 2px; } pre { background-color: #F8FAFC; border: 1px solid #CBD5E1; padding: 10px; border-radius: 6px; } blockquote { border-left: 3px solid #2563EB; padding-left: 10px; color: #475569; } table th { background-color: #E2E8F0; color: #0F172A; } a { color: #0067C0; }"
-end
-
 def is_block_opener(trimmed: str) -> bool
   return str.starts_with(trimmed, "def ") or str.starts_with(trimmed, "if ") or str.starts_with(trimmed, "elif ") or trimmed == "else" or str.starts_with(trimmed, "while ") or str.starts_with(trimmed, "for ") or str.starts_with(trimmed, "struct ") or str.starts_with(trimmed, "enum ") or str.starts_with(trimmed, "impl ") or str.starts_with(trimmed, "match ") or str.starts_with(trimmed, "case ")
 end
@@ -764,7 +751,6 @@ A minimal, multi-tab native Win32 editor with **zero WebView2 overhead**.
 - `Ctrl+S` — Save (`Ctrl+Shift+S` Save As)
 - `Ctrl+W` — Close tab
 - `Ctrl+PgUp` / `Ctrl+PgDn` — Switch tabs
-- `Ctrl+P` — Cycle Markdown preview (**Editor** / **Split** / **Preview**)
 - `Ctrl+F` / `F3` — Find / Find Next
 - `Ctrl+=` / `Ctrl+-` — Font size
 
@@ -773,7 +759,7 @@ A minimal, multi-tab native Win32 editor with **zero WebView2 overhead**.
 | Format | Extensions |
 | :--- | :--- |
 | Mylang | `.myl` |
-| Markdown | `.md`, `.markdown` (with live preview) |
+| Markdown | `.md`, `.markdown` |
 | XML / HTML | `.xml`, `.html`, `.svg` |
 | JSON | `.json`, `.jsonc` |
 | TOML | `.toml` |
@@ -825,7 +811,6 @@ def main() -> int
   let btn_new = win.button("New", width: 54, height: 26)
   let btn_open = win.button("Open...", width: 66, height: 26)
   let btn_save = win.button("Save", width: 56, height: 26)
-  let btn_md_mode = win.button("MD: Split", width: 88, height: 26)
   let find_box = win.input(placeholder: "Find (Ctrl+F)...", width: 200, height: 26, stretch: true)
   let btn_find = win.button("Next (F3)", width: 78, height: 26)
   win.end_row()
@@ -839,45 +824,21 @@ def main() -> int
   )
   tab_bar.set_font("Segoe UI", 13)
 
-  # Main split pane: Editor (pane 0) | Native GDI HtmlView Markdown preview (pane 1)
-  let split = win.splitter(
-    vertical: true,
-    pos: 550,
-    min_first: 0,
-    min_second: 0,
-    width: 1100,
-    height: 620,
-    stretch: true,
-    stretch_h: true,
-  )
-  win.begin_pane(split, 0)
+  # Main code/text editor
   let ed = win.add_custom(
     class_name: "MylangNotepadEditor",
-    width: 550,
+    width: 1100,
     height: 620,
     style: gui.WS_TABSTOP,
     stretch: true,
     stretch_h: true,
   )
-  win.end_pane()
-
-  win.begin_pane(split, 1)
-  let hv = win.html_view(
-    html: "",
-    width: 550,
-    height: 620,
-    bg: "#0F172A",
-    stretch: true,
-    stretch_h: true,
-  )
-  win.end_pane()
 
   let cfg = syn.editor_config_default()
   cfg.show_markers = false
   let theme = syn.theme_dark()
   let is_dark_theme = true
   ed.set_font(cfg.font_family, cfg.font_size, bold: cfg.font_bold, ligatures: cfg.ligatures)
-  hv.set_css(md_preview_css(true))
 
   # Multi-tab storage (flat parallel arrays — 1 live GapBuffer + UndoStack for active tab)
   let tab_text: [str] = []
@@ -889,7 +850,6 @@ def main() -> int
   let tab_sy: [int] = []
   let tab_sx: [int] = []
   let tab_mod: [int] = []
-  let tab_md_mode: [int] = []
   let active_tab = 0
   let untitled_seq = 1
 
@@ -901,7 +861,6 @@ def main() -> int
   let scroll_x = 0
   let modified = false
   let cur_lang = LANG_PLAIN
-  let cur_md_mode = MD_EDITOR
   let has_focus = false
   let dragging_sb = false
   let drag_thumb_offset = 0
@@ -956,44 +915,6 @@ def main() -> int
       max_sc = 0
     end
     return EditorMetrics(w, h, cw, lh, gutter_w, code_x, vis, vis_cols, max_sc)
-  end
-
-  let update_md_button = fn() -> void
-    if cur_md_mode == MD_SPLIT
-      btn_md_mode.set_text("MD: Split")
-    elif cur_md_mode == MD_PREVIEW
-      btn_md_mode.set_text("MD: Preview")
-    else
-      btn_md_mode.set_text("MD: Editor")
-    end
-  end
-
-  let sync_splitter = fn() -> void
-    let sw = win.width() - 16
-    if sw < 200
-      sw = 200
-    end
-    if cur_md_mode == MD_EDITOR
-      split.set_value(sw)
-    elif cur_md_mode == MD_PREVIEW
-      split.set_value(0)
-    else
-      split.set_value(sw / 2)
-    end
-    update_md_button()
-  end
-
-  let refresh_md_preview = fn() -> void
-    if cur_md_mode == MD_EDITOR
-      return
-    end
-    let fp = tab_path[active_tab]
-    if fp.len() > 0
-      hv.set_base_dir(path.dirname(fp))
-    end
-    let src = gb.to_str()
-    hv.set_css(md_preview_css(is_dark_theme))
-    hv.set_html(md.to_html(src))
   end
 
   let tab_item_width = fn(idx: int) -> int
@@ -1233,7 +1154,7 @@ def main() -> int
     ed.frame_fill_rect(sb_x + 2, tg.y + 1, SCROLLBAR_W - 4, tg.h - 2, thumb_color)
     ed.end_frame()
 
-    if has_focus and cur_md_mode != MD_PREVIEW
+    if has_focus
       let cy = (cur_line - scroll_y) * m.lh
       let cx = m.code_x + ((cur_vcol - scroll_x) * m.cw)
       if cy >= 0 and cy < m.h and cx >= m.gutter_w and cx < content_right
@@ -1263,7 +1184,6 @@ def main() -> int
       tab_sy[active_tab] = scroll_y
       tab_sx[active_tab] = scroll_x
       tab_lang[active_tab] = cur_lang
-      tab_md_mode[active_tab] = cur_md_mode
       if modified
         tab_mod[active_tab] = 1
       else
@@ -1290,10 +1210,7 @@ def main() -> int
     scroll_y = tab_sy[idx]
     scroll_x = tab_sx[idx]
     cur_lang = tab_lang[idx]
-    cur_md_mode = tab_md_mode[idx]
     modified = (tab_mod[idx] != 0)
-    sync_splitter()
-    refresh_md_preview()
     update_window_title()
     render_tabs()
     render()
@@ -1311,10 +1228,6 @@ def main() -> int
     if tab_text.len() > 0
       save_active_tab_state()
     end
-    let md_m = MD_EDITOR
-    if lang == LANG_MD
-      md_m = MD_SPLIT
-    end
     tab_text.push(content)
     tab_path.push(fp)
     tab_title.push(title)
@@ -1328,7 +1241,6 @@ def main() -> int
     else
       tab_mod.push(0)
     end
-    tab_md_mode.push(md_m)
     load_tab_at(tab_text.len() - 1)
   end
 
@@ -1371,11 +1283,6 @@ def main() -> int
       tab_sy[0] = 0
       tab_sx[0] = 0
       tab_mod[0] = 0
-      if lang == LANG_MD
-        tab_md_mode[0] = MD_SPLIT
-      else
-        tab_md_mode[0] = MD_EDITOR
-      end
       load_tab_at(0)
     else
       add_tab(ttl, fp, content, lang, false)
@@ -1456,7 +1363,6 @@ def main() -> int
       tab_sy[0] = 0
       tab_sx[0] = 0
       tab_mod[0] = 0
-      tab_md_mode[0] = MD_EDITOR
       load_tab_at(0)
       return
     end
@@ -1470,7 +1376,6 @@ def main() -> int
     let n_sy: [int] = []
     let n_sx: [int] = []
     let n_mod: [int] = []
-    let n_md: [int] = []
     let k = 0
     while k < tab_text.len()
       if k != idx
@@ -1483,7 +1388,6 @@ def main() -> int
         n_sy.push(tab_sy[k])
         n_sx.push(tab_sx[k])
         n_mod.push(tab_mod[k])
-        n_md.push(tab_md_mode[k])
       end
       k += 1
     end
@@ -1496,7 +1400,6 @@ def main() -> int
     tab_sy = n_sy
     tab_sx = n_sx
     tab_mod = n_mod
-    tab_md_mode = n_md
     let next_idx = idx
     if next_idx >= tab_text.len()
       next_idx = tab_text.len() - 1
@@ -1547,9 +1450,6 @@ def main() -> int
       tab_mod[active_tab] = 1
       update_window_title()
       render_tabs()
-    end
-    if cur_md_mode != MD_EDITOR
-      refresh_md_preview()
     end
   end
 
@@ -1724,19 +1624,6 @@ def main() -> int
     cur_pos = new_pos
   end
 
-  let set_md_mode = fn(mode: int) -> void
-    cur_md_mode = mode
-    tab_md_mode[active_tab] = mode
-    sync_splitter()
-    refresh_md_preview()
-    render()
-  end
-
-  let cycle_md_mode = fn() -> void
-    let next_m = (cur_md_mode + 1) % 3
-    set_md_mode(next_m)
-  end
-
   let set_lang = fn(lang: int) -> void
     cur_lang = lang
     tab_lang[active_tab] = lang
@@ -1747,8 +1634,6 @@ def main() -> int
     theme = t
     is_dark_theme = dark_flag
     win.set_dark_mode(dark_flag)
-    hv.set_css(md_preview_css(dark_flag))
-    refresh_md_preview()
     render_tabs()
     render()
   end
@@ -1819,10 +1704,6 @@ def main() -> int
   let _me_find = win.add_menu_item(m_edit, "Find...\tCtrl+F", fn() find_box.focus() end)
 
   let m_view = win.add_menu("View")
-  let _mv_ed = win.add_menu_item(m_view, "Markdown: Editor Only", fn() set_md_mode(MD_EDITOR) end)
-  let _mv_sp = win.add_menu_item(m_view, "Markdown: Split Preview", fn() set_md_mode(MD_SPLIT) end)
-  let _mv_pr = win.add_menu_item(m_view, "Markdown: Preview Only", fn() set_md_mode(MD_PREVIEW) end)
-  win.add_menu_separator(m_view)
   let _mv_dark = win.add_menu_item(m_view, "Theme: Dark Slate", fn() set_theme(syn.theme_dark(), true) end)
   let _mv_mon = win.add_menu_item(m_view, "Theme: Monokai", fn() set_theme(syn.theme_monokai(), true) end)
   let _mv_lit = win.add_menu_item(m_view, "Theme: Light", fn() set_theme(syn.theme_light(), false) end)
@@ -2243,10 +2124,6 @@ def main() -> int
       # Ctrl+W -> Close Tab
       close_tab_at(active_tab)
       return
-    elif ch == 16
-      # Ctrl+P -> Cycle Markdown Preview
-      cycle_md_mode()
-      return
     elif ch == 6
       find_box.focus()
       return
@@ -2431,14 +2308,10 @@ def main() -> int
   win.on_click(btn_new, fn() new_untitled_tab() end)
   win.on_click(btn_open, fn() do_open() end)
   win.on_click(btn_save, fn() save_current_tab() end)
-  win.on_click(btn_md_mode, fn() cycle_md_mode() end)
   win.on_click(btn_find, fn() do_find_next() end)
   win.on_submit(find_box, fn() do_find_next() end)
 
   win.on_resize(fn() -> void
-    if cur_md_mode != MD_SPLIT
-      sync_splitter()
-    end
     render_tabs()
     render()
   end)
