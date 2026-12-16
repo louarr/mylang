@@ -36,6 +36,123 @@ static const std::unordered_map<std::string, TokKind> kKeywords = {
     {"defer", TokKind::Defer},
 };
 
+size_t scan_fstring_expr_end(const std::string& src, size_t start_after_lbrace) {
+  struct Frame {
+    bool in_string = false;
+    char quote = 0;
+    bool is_triple = false;
+    bool is_raw = false;
+    bool is_fstr = false;
+    int brace_depth = 0;
+  };
+  auto is_ident = [](char ch) -> bool {
+    unsigned char u = static_cast<unsigned char>(ch);
+    return std::isalnum(u) || ch == '_';
+  };
+  auto is_q = [](char ch) -> bool { return ch == '"' || ch == '\''; };
+
+  std::vector<Frame> stack;
+  stack.push_back(Frame{false, 0, false, false, false, 1});
+  size_t p = start_after_lbrace;
+  const size_t n = src.size();
+
+  while (p < n && !stack.empty()) {
+    Frame& top = stack.back();
+    if (top.in_string) {
+      if (top.is_triple) {
+        if (p + 2 < n && src[p] == top.quote && src[p + 1] == top.quote &&
+            src[p + 2] == top.quote) {
+          p += 3;
+          stack.pop_back();
+          continue;
+        }
+      } else {
+        if (src[p] == top.quote) {
+          ++p;
+          stack.pop_back();
+          continue;
+        }
+      }
+      if (!top.is_raw && src[p] == '\\' && p + 1 < n) {
+        p += 2;
+        continue;
+      }
+      if (top.is_fstr) {
+        if (src[p] == '{') {
+          if (p + 1 < n && src[p + 1] == '{') {
+            p += 2;
+            continue;
+          }
+          ++p;
+          stack.push_back(Frame{false, 0, false, false, false, 1});
+          continue;
+        }
+        if (src[p] == '}' && p + 1 < n && src[p + 1] == '}') {
+          p += 2;
+          continue;
+        }
+      }
+      ++p;
+      continue;
+    }
+
+    char ch = src[p];
+    if (ch == '#') {
+      while (p < n && src[p] != '\n') ++p;
+      continue;
+    }
+
+    bool can_prefix = (p == start_after_lbrace || !is_ident(src[p - 1]));
+    bool str_start = false;
+    bool is_fstr = false;
+    bool is_raw = false;
+    size_t prefix_len = 0;
+    if (is_q(ch)) {
+      str_start = true;
+    } else if (can_prefix && (ch == 'f' || ch == 'r') && p + 1 < n &&
+               is_q(src[p + 1])) {
+      str_start = true;
+      is_fstr = (ch == 'f');
+      is_raw = (ch == 'r');
+      prefix_len = 1;
+    } else if (can_prefix &&
+               ((ch == 'r' && p + 2 < n && src[p + 1] == 'f') ||
+                (ch == 'f' && p + 2 < n && src[p + 1] == 'r')) &&
+               is_q(src[p + 2])) {
+      str_start = true;
+      is_raw = true;
+      is_fstr = true;
+      prefix_len = 2;
+    }
+
+    if (str_start) {
+      p += prefix_len;
+      char q = src[p];
+      bool triple = (p + 2 < n && src[p + 1] == q && src[p + 2] == q);
+      p += triple ? 3 : 1;
+      stack.push_back(Frame{true, q, triple, is_raw, is_fstr, 0});
+      continue;
+    }
+
+    if (ch == '{') {
+      ++top.brace_depth;
+      ++p;
+      continue;
+    }
+    if (ch == '}') {
+      --top.brace_depth;
+      if (top.brace_depth == 0) {
+        stack.pop_back();
+        if (stack.empty()) return p;
+      }
+      ++p;
+      continue;
+    }
+    ++p;
+  }
+  return std::string::npos;
+}
+
 std::vector<Token> lex(const std::string& source) {
   std::vector<Token> tokens;
   size_t i = 0;
@@ -417,44 +534,7 @@ std::vector<Token> lex(const std::string& source) {
 
       std::string buf;
       if (is_fstr) {
-        int brace_depth = 0;
-        char in_quote = 0;
-        while (i < source.size() && (!at_close() || brace_depth > 0)) {
-          if (brace_depth > 0) {
-            if (in_quote != 0) {
-              if (source[i] == '\\' && i + 1 < source.size()) {
-                buf.push_back(source[i]);
-                buf.push_back(source[i + 1]);
-                advance(2);
-                continue;
-              }
-              if (source[i] == in_quote) in_quote = 0;
-              buf.push_back(source[i]);
-              advance();
-              continue;
-            }
-            if (source[i] == '"' || source[i] == '\'') {
-              in_quote = source[i];
-              buf.push_back(source[i]);
-              advance();
-              continue;
-            }
-            if (source[i] == '{') {
-              ++brace_depth;
-              buf.push_back('{');
-              advance();
-              continue;
-            }
-            if (source[i] == '}') {
-              --brace_depth;
-              buf.push_back('}');
-              advance();
-              continue;
-            }
-            buf.push_back(source[i]);
-            advance();
-            continue;
-          }
+        while (i < source.size() && !at_close()) {
           if (!is_triple && (source[i] == '\n' || source[i] == '\r'))
             err("unterminated f-string");
           if (is_triple && source[i] == '\r') {
@@ -472,9 +552,12 @@ std::vector<Token> lex(const std::string& source) {
               advance(2);
               continue;
             }
-            ++brace_depth;
-            buf.push_back('{');
-            advance();
+            size_t end_pos = scan_fstring_expr_end(source, i + 1);
+            if (end_pos == std::string::npos)
+              err("unclosed '{' in f-string");
+            size_t span = end_pos - i + 1;
+            buf.append(source, i, span);
+            advance(span);
             continue;
           }
           if (source[i] == '}') {

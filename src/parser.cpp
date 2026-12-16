@@ -1515,30 +1515,11 @@ class Parser {
           flush_lit();
           ++k;
           size_t start = k;
-          int depth = 1;
-          char in_quote = 0;
-          while (k < raw.size() && depth > 0) {
-            char ch = raw[k];
-            if (in_quote) {
-              if (ch == '\\' && k + 1 < raw.size()) {
-                k += 2;
-                continue;
-              }
-              if (ch == in_quote) in_quote = 0;
-            } else {
-              if (ch == '"' || ch == '\'')
-                in_quote = ch;
-              else if (ch == '{')
-                ++depth;
-              else if (ch == '}')
-                --depth;
-            }
-            if (depth > 0) ++k;
-          }
-          if (depth != 0)
+          size_t end_pos = scan_fstring_expr_end(raw, start);
+          if (end_pos == std::string::npos)
             diag::fail(line, 0, "unclosed '{' in f-string");
-          std::string expr_src = raw.substr(start, k - start);
-          ++k;  // consume '}'
+          std::string expr_src = raw.substr(start, end_pos - start);
+          k = end_pos + 1;  // consume '}'
           auto sub_toks = lex(expr_src);
           for (auto& st : sub_toks) st.line = line;
           Parser sub(std::move(sub_toks));

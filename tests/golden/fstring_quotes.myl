@@ -1,0 +1,34 @@
+def echo(s: str) -> str
+  return s
+end
+
+def join2(a: str, b: str) -> str
+  return a + ":" + b
+end
+
+def main() -> int
+  # Basic single and double quotes inside {...}
+  print(f"double: {echo("hello")}")
+  print(f"single: {echo('world')}")
+  print(f'in_single: {echo("mixed")}')
+
+  # Escaped quotes and literal braces inside inner strings
+  print(f"escaped: {echo("a\"b")}")
+  print(f"braces: {echo("{not_a_brace}")}")
+  print(f"close_brace: {echo("}")}")
+
+  # Triple-quoted string containing single quotes and braces inside {...}
+  print(f"triple: {echo("""a"b}c""")}")
+
+  # Raw string inside {...}
+  print(f"raw: {echo(r"C:\tmp\file")}")
+
+  # Nested f-strings with same quotes, inner quotes, and braces
+  print(f"nested1: {f"inner {echo("ok")}"}")
+  print(f"nested2: {f"{echo("}")}"}")
+  print(f"nested3: {join2(f"{echo("k")}", f"{echo("{v}")}")}")
+
+  # Escaped outer braces alongside quoted interpolation
+  print(f"{{literal}} {echo("val")}")
+  return 0
+end

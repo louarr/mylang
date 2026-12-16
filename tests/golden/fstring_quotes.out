@@ -1,0 +1,12 @@
+double: hello
+single: world
+in_single: mixed
+escaped: a"b
+braces: {not_a_brace}
+close_brace: }
+triple: a"b}c
+raw: C:\tmp\file
+nested1: inner ok
+nested2: }
+nested3: k:{v}
+{literal} val
