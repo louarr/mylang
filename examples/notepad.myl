@@ -1,0 +1,2492 @@
+# Mylang Native Multi-Tab Notepad — Pure Win32 GDI Code Editor + Live Markdown Preview.
+# Zero WebView2 overhead: uses lib/mylang_syntax + lib/md + lib/gui (CustomControl + HtmlView).
+# Features:
+#   - Multi-tab editing (+ new, x close, middle-click close, unsaved * marker, Ctrl+T/N/W/PgUp/PgDn)
+#   - Syntax coloring for .myl, .md, .xml/.html/.svg, .json, and .toml (+ manual Syntax menu override)
+#   - Live GFM Markdown preview via native GDI HtmlView (Editor / Split / Preview modes, Ctrl+P)
+#   - GapBuffer + viewport-only rendering, line numbers, bracket matching, Undo/Redo, Find, Drag & Drop
+#   - CLI arguments with ~ and environment variable expansion ($VAR, ${VAR}, %VAR%)
+# Usage:
+#   ./build-cpp/mylangc.exe run examples/notepad.myl -- [file1 file2 ...]
+#   ./build-cpp/mylangc.exe build examples/notepad.myl --gui --dynamic-crt --size -o notepad.exe
+
+import lib.gui as gui
+import lib.fs as fs
+import lib.path as path
+import lib.os as os
+import lib.str as str
+import lib.md as md
+import lib.mylang_syntax as syn
+
+const VK_BACK = 8
+const VK_TAB = 9
+const VK_RETURN = 13
+const VK_ESCAPE = 27
+const VK_PRIOR = 33
+const VK_NEXT = 34
+const VK_END = 35
+const VK_HOME = 36
+const VK_LEFT = 37
+const VK_UP = 38
+const VK_RIGHT = 39
+const VK_DOWN = 40
+const VK_DELETE = 46
+const VK_F3 = 114
+const VK_OEM_PLUS = 187
+const VK_OEM_MINUS = 189
+const WM_MBUTTONDOWN = 519
+
+const SCROLLBAR_W = 14
+const TAB_BAR_H = 30
+
+const LANG_PLAIN = 0
+const LANG_MYL = 1
+const LANG_MD = 2
+const LANG_XML = 3
+const LANG_JSON = 4
+const LANG_TOML = 5
+const LANG_BAT = 6
+
+const MD_EDITOR = 0
+const MD_SPLIT = 1
+const MD_PREVIEW = 2
+
+struct EditorMetrics
+  w: int
+  h: int
+  cw: int
+  lh: int
+  gutter_w: int
+  code_x: int
+  vis: int
+  vis_cols: int
+  max_sc: int
+end
+
+struct ThumbGeom
+  y: int
+  h: int
+end
+
+struct SelRange
+  has_sel: bool
+  a: int
+  b: int
+end
+
+def detect_lang(file_path: str) -> int
+  if file_path.len() == 0
+    return LANG_PLAIN
+  end
+  if path.has_ext(file_path, "myl", ignore_case: true)
+    return LANG_MYL
+  elif path.has_ext(file_path, "md", ignore_case: true) or path.has_ext(file_path, "markdown", ignore_case: true)
+    return LANG_MD
+  elif path.has_ext(file_path, "xml", ignore_case: true) or path.has_ext(file_path, "html", ignore_case: true) or path.has_ext(file_path, "htm", ignore_case: true) or path.has_ext(file_path, "svg", ignore_case: true) or path.has_ext(file_path, "xaml", ignore_case: true) or path.has_ext(file_path, "csproj", ignore_case: true)
+    return LANG_XML
+  elif path.has_ext(file_path, "json", ignore_case: true) or path.has_ext(file_path, "jsonc", ignore_case: true)
+    return LANG_JSON
+  elif path.has_ext(file_path, "toml", ignore_case: true)
+    return LANG_TOML
+  elif path.has_ext(file_path, "bat", ignore_case: true) or path.has_ext(file_path, "cmd", ignore_case: true)
+    return LANG_BAT
+  end
+  return LANG_PLAIN
+end
+
+def lang_label(lang: int) -> str
+  if lang == LANG_MYL
+    return "Mylang"
+  elif lang == LANG_MD
+    return "Markdown"
+  elif lang == LANG_XML
+    return "XML"
+  elif lang == LANG_JSON
+    return "JSON"
+  elif lang == LANG_TOML
+    return "TOML"
+  elif lang == LANG_BAT
+    return "Batch"
+  end
+  return "Plain Text"
+end
+
+def is_ident_char(c: int) -> bool
+  return (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 95 or c == 45
+end
+
+def is_xml_name_char(c: int) -> bool
+  return is_ident_char(c) or c == 58 or c == 46
+end
+
+def is_num_char(c: int) -> bool
+  return (c >= 48 and c <= 57) or c == 46 or c == 95 or c == 45 or c == 43 or c == 101 or c == 69 or c == 120 or c == 88 or (c >= 97 and c <= 102) or (c >= 65 and c <= 70)
+end
+
+def tokenize_xml_line(line: str) -> [syn.TokenSpan]
+  let spans: [syn.TokenSpan] = []
+  let n = line.len()
+  let i = 0
+  while i < n
+    let c = int(line[i])
+    if c == 60
+      # '<!--' comment
+      if i + 3 < n and int(line[i + 1]) == 33 and int(line[i + 2]) == 45 and int(line[i + 3]) == 45
+        let s = i
+        i += 4
+        while i < n
+          if i + 2 < n and int(line[i]) == 45 and int(line[i + 1]) == 45 and int(line[i + 2]) == 62
+            i += 3
+            break
+          end
+          i += 1
+        end
+        spans.push(syn.TokenSpan(s, i, syn.TOK_COMMENT))
+        continue
+      end
+      # '<?...?>' or '<!...>'
+      if i + 1 < n and (int(line[i + 1]) == 63 or int(line[i + 1]) == 33)
+        let s2 = i
+        i += 2
+        while i < n and int(line[i]) != 62
+          i += 1
+        end
+        if i < n
+          i += 1
+        end
+        spans.push(syn.TokenSpan(s2, i, syn.TOK_BUILTIN))
+        continue
+      end
+      # Opening '<' or '</'
+      let open_s = i
+      i += 1
+      if i < n and int(line[i]) == 47
+        i += 1
+      end
+      spans.push(syn.TokenSpan(open_s, i, syn.TOK_OP))
+      # Tag name
+      let tag_s = i
+      while i < n and is_xml_name_char(int(line[i]))
+        i += 1
+      end
+      if i > tag_s
+        spans.push(syn.TokenSpan(tag_s, i, syn.TOK_KEYWORD))
+      end
+      # Attributes until '>'
+      while i < n
+        let ac = int(line[i])
+        if ac == 62
+          spans.push(syn.TokenSpan(i, i + 1, syn.TOK_OP))
+          i += 1
+          break
+        elif ac == 47 and i + 1 < n and int(line[i + 1]) == 62
+          spans.push(syn.TokenSpan(i, i + 2, syn.TOK_OP))
+          i += 2
+          break
+        elif ac == 34 or ac == 39
+          let qs = i
+          let qch = ac
+          i += 1
+          while i < n and int(line[i]) != qch
+            i += 1
+          end
+          if i < n
+            i += 1
+          end
+          spans.push(syn.TokenSpan(qs, i, syn.TOK_STRING))
+        elif ac == 61
+          spans.push(syn.TokenSpan(i, i + 1, syn.TOK_OP))
+          i += 1
+        elif is_xml_name_char(ac)
+          let as0 = i
+          while i < n and is_xml_name_char(int(line[i]))
+            i += 1
+          end
+          spans.push(syn.TokenSpan(as0, i, syn.TOK_TYPE))
+        else
+          let ws0 = i
+          i += 1
+          while i < n and int(line[i]) == 32 or (i < n and int(line[i]) == 9)
+            i += 1
+          end
+          spans.push(syn.TokenSpan(ws0, i, syn.TOK_PLAIN))
+        end
+      end
+    elif c == 38
+      # Entity &amp;
+      let es = i
+      i += 1
+      while i < n and int(line[i]) != 59 and int(line[i]) != 32 and int(line[i]) != 60
+        i += 1
+      end
+      if i < n and int(line[i]) == 59
+        i += 1
+        spans.push(syn.TokenSpan(es, i, syn.TOK_NUMBER))
+      else
+        spans.push(syn.TokenSpan(es, i, syn.TOK_PLAIN))
+      end
+    else
+      let ps = i
+      i += 1
+      while i < n and int(line[i]) != 60 and int(line[i]) != 38
+        i += 1
+      end
+      spans.push(syn.TokenSpan(ps, i, syn.TOK_PLAIN))
+    end
+  end
+  return spans
+end
+
+def tokenize_json_line(line: str) -> [syn.TokenSpan]
+  let spans: [syn.TokenSpan] = []
+  let n = line.len()
+  let i = 0
+  while i < n
+    let c = int(line[i])
+    if c == 47 and i + 1 < n and int(line[i + 1]) == 47
+      spans.push(syn.TokenSpan(i, n, syn.TOK_COMMENT))
+      break
+    elif c == 34
+      let s = i
+      i += 1
+      while i < n
+        let ch = int(line[i])
+        if ch == 92 and i + 1 < n
+          i += 2
+          continue
+        end
+        if ch == 34
+          i += 1
+          break
+        end
+        i += 1
+      end
+      # Peek past whitespace for ':' to distinguish object keys from string values
+      let pk = i
+      while pk < n and (int(line[pk]) == 32 or int(line[pk]) == 9)
+        pk += 1
+      end
+      if pk < n and int(line[pk]) == 58
+        spans.push(syn.TokenSpan(s, i, syn.TOK_TYPE))
+      else
+        spans.push(syn.TokenSpan(s, i, syn.TOK_STRING))
+      end
+    elif (c >= 48 and c <= 57) or (c == 45 and i + 1 < n and int(line[i + 1]) >= 48 and int(line[i + 1]) <= 57)
+      let ns = i
+      i += 1
+      while i < n and is_num_char(int(line[i]))
+        i += 1
+      end
+      spans.push(syn.TokenSpan(ns, i, syn.TOK_NUMBER))
+    elif (c >= 97 and c <= 122) or (c >= 65 and c <= 90)
+      let ws = i
+      while i < n and is_ident_char(int(line[i]))
+        i += 1
+      end
+      let w = line[ws..i]
+      if w == "true" or w == "false" or w == "null"
+        spans.push(syn.TokenSpan(ws, i, syn.TOK_KEYWORD))
+      else
+        spans.push(syn.TokenSpan(ws, i, syn.TOK_PLAIN))
+      end
+    elif c == 123 or c == 125 or c == 91 or c == 93 or c == 58 or c == 44
+      spans.push(syn.TokenSpan(i, i + 1, syn.TOK_OP))
+      i += 1
+    else
+      let ps = i
+      i += 1
+      while i < n and (int(line[i]) == 32 or int(line[i]) == 9)
+        i += 1
+      end
+      spans.push(syn.TokenSpan(ps, i, syn.TOK_PLAIN))
+    end
+  end
+  return spans
+end
+
+def tokenize_toml_line(line: str) -> [syn.TokenSpan]
+  let spans: [syn.TokenSpan] = []
+  let n = line.len()
+  let i = 0
+  # Skip leading whitespace
+  while i < n and (int(line[i]) == 32 or int(line[i]) == 9)
+    i += 1
+  end
+  if i > 0
+    spans.push(syn.TokenSpan(0, i, syn.TOK_PLAIN))
+  end
+  if i >= n
+    return spans
+  end
+  # Full-line comment
+  if int(line[i]) == 35
+    spans.push(syn.TokenSpan(i, n, syn.TOK_COMMENT))
+    return spans
+  end
+  # Section header [table] or [[array]]
+  if int(line[i]) == 91
+    let hs = i
+    while i < n and int(line[i]) != 35
+      i += 1
+    end
+    spans.push(syn.TokenSpan(hs, i, syn.TOK_KEYWORD))
+    if i < n
+      spans.push(syn.TokenSpan(i, n, syn.TOK_COMMENT))
+    end
+    return spans
+  end
+  let seen_eq = false
+  while i < n
+    let c = int(line[i])
+    if c == 35
+      spans.push(syn.TokenSpan(i, n, syn.TOK_COMMENT))
+      break
+    elif c == 34 or c == 39
+      let qs = i
+      let qch = c
+      i += 1
+      while i < n
+        let ch = int(line[i])
+        if qch == 34 and ch == 92 and i + 1 < n
+          i += 2
+          continue
+        end
+        if ch == qch
+          i += 1
+          break
+        end
+        i += 1
+      end
+      if not seen_eq
+        spans.push(syn.TokenSpan(qs, i, syn.TOK_TYPE))
+      else
+        spans.push(syn.TokenSpan(qs, i, syn.TOK_STRING))
+      end
+    elif c == 61
+      seen_eq = true
+      spans.push(syn.TokenSpan(i, i + 1, syn.TOK_OP))
+      i += 1
+    elif c == 91 or c == 93 or c == 123 or c == 125 or c == 44 or c == 46
+      spans.push(syn.TokenSpan(i, i + 1, syn.TOK_OP))
+      i += 1
+    elif seen_eq and ((c >= 48 and c <= 57) or ((c == 45 or c == 43) and i + 1 < n and int(line[i + 1]) >= 48 and int(line[i + 1]) <= 57))
+      let ns = i
+      i += 1
+      while i < n and (is_num_char(int(line[i])) or int(line[i]) == 58 or int(line[i]) == 84 or int(line[i]) == 90)
+        i += 1
+      end
+      spans.push(syn.TokenSpan(ns, i, syn.TOK_NUMBER))
+    elif is_ident_char(c)
+      let ks = i
+      while i < n and is_ident_char(int(line[i]))
+        i += 1
+      end
+      let kw = line[ks..i]
+      if not seen_eq
+        spans.push(syn.TokenSpan(ks, i, syn.TOK_TYPE))
+      elif kw == "true" or kw == "false"
+        spans.push(syn.TokenSpan(ks, i, syn.TOK_BUILTIN))
+      else
+        spans.push(syn.TokenSpan(ks, i, syn.TOK_PLAIN))
+      end
+    else
+      let ps = i
+      i += 1
+      while i < n and (int(line[i]) == 32 or int(line[i]) == 9)
+        i += 1
+      end
+      spans.push(syn.TokenSpan(ps, i, syn.TOK_PLAIN))
+    end
+  end
+  return spans
+end
+
+def tokenize_md_line(line: str) -> [syn.TokenSpan]
+  let spans: [syn.TokenSpan] = []
+  let n = line.len()
+  if n == 0
+    return spans
+  end
+  let trimmed = str.trim_left(line)
+  if str.starts_with(trimmed, "#")
+    spans.push(syn.TokenSpan(0, n, syn.TOK_KEYWORD))
+    return spans
+  elif str.starts_with(trimmed, "```") or str.starts_with(trimmed, "~~~")
+    spans.push(syn.TokenSpan(0, n, syn.TOK_STRING))
+    return spans
+  elif str.starts_with(trimmed, ">")
+    spans.push(syn.TokenSpan(0, n, syn.TOK_COMMENT))
+    return spans
+  elif trimmed == "---" or trimmed == "***" or trimmed == "___"
+    spans.push(syn.TokenSpan(0, n, syn.TOK_OP))
+    return spans
+  end
+  let i = 0
+  while i < n
+    let c = int(line[i])
+    if c == 96
+      # Inline `code`
+      let s = i
+      i += 1
+      while i < n and int(line[i]) != 96
+        i += 1
+      end
+      if i < n
+        i += 1
+      end
+      spans.push(syn.TokenSpan(s, i, syn.TOK_STRING))
+    elif c == 42 and i + 1 < n and int(line[i + 1]) == 42
+      # **bold**
+      let bs = i
+      i += 2
+      while i + 1 < n and not (int(line[i]) == 42 and int(line[i + 1]) == 42)
+        i += 1
+      end
+      if i + 1 < n
+        i += 2
+      else
+        i = n
+      end
+      spans.push(syn.TokenSpan(bs, i, syn.TOK_BUILTIN))
+    elif c == 91
+      # [link](url)
+      let ls = i
+      i += 1
+      while i < n and int(line[i]) != 93
+        i += 1
+      end
+      if i < n
+        i += 1
+      end
+      if i < n and int(line[i]) == 40
+        while i < n and int(line[i]) != 41
+          i += 1
+        end
+        if i < n
+          i += 1
+        end
+      end
+      spans.push(syn.TokenSpan(ls, i, syn.TOK_TYPE))
+    else
+      let ps = i
+      i += 1
+      while i < n and int(line[i]) != 96 and int(line[i]) != 91 and not (int(line[i]) == 42 and i + 1 < n and int(line[i + 1]) == 42)
+        i += 1
+      end
+      spans.push(syn.TokenSpan(ps, i, syn.TOK_PLAIN))
+    end
+  end
+  return spans
+end
+
+def is_bat_keyword(w: str) -> bool
+  let lo = str.to_lower(w)
+  if lo == "echo" or lo == "set" or lo == "setlocal" or lo == "endlocal" or lo == "if" or lo == "else" or lo == "for" or lo == "in" or lo == "do" or lo == "goto" or lo == "call" or lo == "exit" or lo == "shift"
+    return true
+  elif lo == "not" or lo == "exist" or lo == "defined" or lo == "errorlevel" or lo == "equ" or lo == "neq" or lo == "lss" or lo == "leq" or lo == "gtr" or lo == "geq"
+    return true
+  elif lo == "cd" or lo == "chdir" or lo == "dir" or lo == "copy" or lo == "xcopy" or lo == "robocopy" or lo == "move" or lo == "del" or lo == "erase" or lo == "rd" or lo == "rmdir" or lo == "md" or lo == "mkdir" or lo == "ren" or lo == "rename"
+    return true
+  elif lo == "type" or lo == "cls" or lo == "pause" or lo == "title" or lo == "color" or lo == "start" or lo == "pushd" or lo == "popd" or lo == "path" or lo == "ver" or lo == "nul" or lo == "off" or lo == "on"
+    return true
+  end
+  return false
+end
+
+def tokenize_bat_line(line: str) -> [syn.TokenSpan]
+  let spans: [syn.TokenSpan] = []
+  let n = line.len()
+  let i = 0
+  while i < n and (int(line[i]) == 32 or int(line[i]) == 9)
+    i += 1
+  end
+  if i > 0
+    spans.push(syn.TokenSpan(0, i, syn.TOK_PLAIN))
+  end
+  if i >= n
+    return spans
+  end
+  # '::' comment or ':label'
+  if int(line[i]) == 58
+    if i + 1 < n and int(line[i + 1]) == 58
+      spans.push(syn.TokenSpan(i, n, syn.TOK_COMMENT))
+      return spans
+    end
+    spans.push(syn.TokenSpan(i, n, syn.TOK_BUILTIN))
+    return spans
+  end
+  # Leading '@'
+  if int(line[i]) == 64
+    spans.push(syn.TokenSpan(i, i + 1, syn.TOK_OP))
+    i += 1
+  end
+  # 'rem' comment at statement start
+  if i + 3 <= n
+    let w3 = str.to_lower(line[i..i + 3])
+    if w3 == "rem" and (i + 3 == n or int(line[i + 3]) == 32 or int(line[i + 3]) == 9)
+      spans.push(syn.TokenSpan(i, n, syn.TOK_COMMENT))
+      return spans
+    end
+  end
+  while i < n
+    let c = int(line[i])
+    if c == 34
+      # Quoted string "..."
+      let qs = i
+      i += 1
+      while i < n and int(line[i]) != 34
+        i += 1
+      end
+      if i < n
+        i += 1
+      end
+      spans.push(syn.TokenSpan(qs, i, syn.TOK_STRING))
+    elif c == 37
+      # %VAR%, %%i, %~dp0, %1
+      let vs = i
+      i += 1
+      if i < n and int(line[i]) == 37
+        i += 1
+        if i < n and int(line[i]) == 126
+          i += 1
+          while i < n and is_ident_char(int(line[i]))
+            i += 1
+          end
+        elif i < n and is_ident_char(int(line[i]))
+          i += 1
+        end
+        spans.push(syn.TokenSpan(vs, i, syn.TOK_TYPE))
+      elif i < n and int(line[i]) == 126
+        i += 1
+        while i < n and is_ident_char(int(line[i]))
+          i += 1
+        end
+        spans.push(syn.TokenSpan(vs, i, syn.TOK_TYPE))
+      elif i < n and ((int(line[i]) >= 48 and int(line[i]) <= 57) or int(line[i]) == 42)
+        i += 1
+        spans.push(syn.TokenSpan(vs, i, syn.TOK_TYPE))
+      else
+        while i < n and int(line[i]) != 37 and int(line[i]) != 32 and int(line[i]) != 9
+          i += 1
+        end
+        if i < n and int(line[i]) == 37
+          i += 1
+        end
+        spans.push(syn.TokenSpan(vs, i, syn.TOK_TYPE))
+      end
+    elif c == 33
+      # Delayed expansion !VAR!
+      let ds = i
+      let j = i + 1
+      while j < n and int(line[j]) != 33 and int(line[j]) != 32 and int(line[j]) != 9
+        j += 1
+      end
+      if j > i + 1 and j < n and int(line[j]) == 33
+        i = j + 1
+        spans.push(syn.TokenSpan(ds, i, syn.TOK_TYPE))
+      else
+        spans.push(syn.TokenSpan(i, i + 1, syn.TOK_OP))
+        i += 1
+      end
+    elif c == 64 or c == 38 or c == 124 or c == 60 or c == 62 or c == 61 or c == 40 or c == 41 or c == 44
+      spans.push(syn.TokenSpan(i, i + 1, syn.TOK_OP))
+      i += 1
+    elif c >= 48 and c <= 57
+      let ns = i
+      while i < n and is_num_char(int(line[i]))
+        i += 1
+      end
+      spans.push(syn.TokenSpan(ns, i, syn.TOK_NUMBER))
+    elif (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
+      let ws = i
+      while i < n and is_ident_char(int(line[i]))
+        i += 1
+      end
+      let kw = line[ws..i]
+      if str.to_lower(kw) == "rem" and (i == n or int(line[i]) == 32 or int(line[i]) == 9)
+        spans.push(syn.TokenSpan(ws, n, syn.TOK_COMMENT))
+        break
+      elif is_bat_keyword(kw)
+        spans.push(syn.TokenSpan(ws, i, syn.TOK_KEYWORD))
+      else
+        spans.push(syn.TokenSpan(ws, i, syn.TOK_PLAIN))
+      end
+    else
+      let ps = i
+      i += 1
+      while i < n and (int(line[i]) == 32 or int(line[i]) == 9)
+        i += 1
+      end
+      spans.push(syn.TokenSpan(ps, i, syn.TOK_PLAIN))
+    end
+  end
+  return spans
+end
+
+def tokenize_for_lang(lang: int, line: str, myl_state: int) -> [syn.TokenSpan]
+  if lang == LANG_MYL
+    let lt = syn.tokenize_line(line, myl_state)
+    return lt.spans
+  elif lang == LANG_MD
+    return tokenize_md_line(line)
+  elif lang == LANG_XML
+    return tokenize_xml_line(line)
+  elif lang == LANG_JSON
+    return tokenize_json_line(line)
+  elif lang == LANG_TOML
+    return tokenize_toml_line(line)
+  elif lang == LANG_BAT
+    return tokenize_bat_line(line)
+  end
+  let out: [syn.TokenSpan] = []
+  if line.len() > 0
+    out.push(syn.TokenSpan(0, line.len(), syn.TOK_PLAIN))
+  end
+  return out
+end
+
+def md_preview_css(is_dark: bool) -> str
+  if is_dark
+    return "body { font-family: Segoe UI; font-size: 11pt; line-height: 1.5; color: #E2E8F0; background-color: #0F172A; } h1 { color: #F8FAFC; margin-bottom: 8px; } h2 { color: #93C5FD; margin-top: 14px; } h3 { color: #CBD5E1; } code { background-color: #1E293B; color: #4ADE80; padding: 2px; } pre { background-color: #1E293B; border: 1px solid #334155; color: #E2E8F0; padding: 10px; border-radius: 6px; } blockquote { border-left: 3px solid #38BDF8; padding-left: 10px; color: #94A3B8; } table th { background-color: #1E293B; color: #F8FAFC; } table td { background-color: #0F172A; color: #E2E8F0; } a { color: #60A5FA; }"
+  end
+  return "body { font-family: Segoe UI; font-size: 11pt; line-height: 1.5; color: #0F172A; background-color: #FFFFFF; } h1 { color: #0F172A; margin-bottom: 8px; } h2 { color: #1E3A8A; margin-top: 14px; } h3 { color: #334155; } code { background-color: #F1F5F9; color: #0F172A; padding: 2px; } pre { background-color: #F8FAFC; border: 1px solid #CBD5E1; padding: 10px; border-radius: 6px; } blockquote { border-left: 3px solid #2563EB; padding-left: 10px; color: #475569; } table th { background-color: #E2E8F0; color: #0F172A; } a { color: #0067C0; }"
+end
+
+def is_block_opener(trimmed: str) -> bool
+  return str.starts_with(trimmed, "def ") or str.starts_with(trimmed, "if ") or str.starts_with(trimmed, "elif ") or trimmed == "else" or str.starts_with(trimmed, "while ") or str.starts_with(trimmed, "for ") or str.starts_with(trimmed, "struct ") or str.starts_with(trimmed, "enum ") or str.starts_with(trimmed, "impl ") or str.starts_with(trimmed, "match ") or str.starts_with(trimmed, "case ")
+end
+
+def is_deindent_keyword(trimmed: str) -> bool
+  return trimmed == "end" or trimmed == "else" or trimmed == "elif"
+end
+
+def np_find_matching_bracket(gb: syn.GapBuffer, pos: int) -> int
+  let n = gb.len()
+  if pos < 0 or pos > n
+    return -1
+  end
+  let probe = -1
+  if pos < n
+    let b = gb.byte_at(pos)
+    if b == 40 or b == 41 or b == 91 or b == 93 or b == 123 or b == 125
+      probe = pos
+    end
+  end
+  if probe < 0 and pos > 0
+    let b2 = gb.byte_at(pos - 1)
+    if b2 == 40 or b2 == 41 or b2 == 91 or b2 == 93 or b2 == 123 or b2 == 125
+      probe = pos - 1
+    end
+  end
+  if probe < 0
+    return -1
+  end
+  let open_b = gb.byte_at(probe)
+  let close_b = 0
+  let dir = 1
+  if open_b == 40
+    close_b = 41
+    dir = 1
+  elif open_b == 91
+    close_b = 93
+    dir = 1
+  elif open_b == 123
+    close_b = 125
+    dir = 1
+  elif open_b == 41
+    close_b = 40
+    dir = -1
+  elif open_b == 93
+    close_b = 91
+    dir = -1
+  elif open_b == 125
+    close_b = 123
+    dir = -1
+  else
+    return -1
+  end
+  let depth = 0
+  let i = probe
+  let steps = 0
+  while i >= 0 and i < n and steps < 8000
+    let ch = gb.byte_at(i)
+    if ch == open_b
+      depth += 1
+    elif ch == close_b
+      depth -= 1
+      if depth == 0
+        return i
+      end
+    end
+    i += dir
+    steps += 1
+  end
+  return -1
+end
+
+def calc_thumb(h: int, total_lines: int, vis: int, max_sc: int, scroll_y: int) -> ThumbGeom
+  if total_lines <= vis or max_sc <= 0
+    return ThumbGeom(0, h)
+  end
+  let th = (h * vis) / total_lines
+  if th < 24
+    th = 24
+  end
+  if th > h
+    th = h
+  end
+  let avail = h - th
+  let ty = 0
+  if avail > 0
+    ty = (scroll_y * avail) / max_sc
+  end
+  return ThumbGeom(ty, th)
+end
+
+def print_usage() -> void
+  print("Mylang Native Notepad")
+  print("Usage: notepad [file1 file2 ...] [options]")
+  print("  File paths support ~ and environment variables ($VAR, ${VAR}, %VAR%).")
+  print("  Syntax coloring: .myl, .md, .xml/.html/.svg, .json, .toml, .bat/.cmd")
+  print("Options:")
+  print("  -h, --help    Show this help message and exit")
+end
+
+def welcome_md() -> str
+  return """# Mylang Notepad
+
+A minimal, multi-tab native Win32 editor with **zero WebView2 overhead**.
+
+## Shortcuts
+
+- `Ctrl+N` / `Ctrl+T` — New tab
+- `Ctrl+O` — Open file
+- `Ctrl+S` — Save (`Ctrl+Shift+S` Save As)
+- `Ctrl+W` — Close tab
+- `Ctrl+PgUp` / `Ctrl+PgDn` — Switch tabs
+- `Ctrl+P` — Cycle Markdown preview (**Editor** / **Split** / **Preview**)
+- `Ctrl+F` / `F3` — Find / Find Next
+- `Ctrl+=` / `Ctrl+-` — Font size
+
+## Supported Syntax Coloring
+
+| Format | Extensions |
+| :--- | :--- |
+| Mylang | `.myl` |
+| Markdown | `.md`, `.markdown` (with live preview) |
+| XML / HTML | `.xml`, `.html`, `.svg` |
+| JSON | `.json`, `.jsonc` |
+| TOML | `.toml` |
+| Batch | `.bat`, `.cmd` |
+
+> Tip: Drop any files onto the window or pass paths with `~` / `$VAR` on the command line.
+"""
+end
+
+def main() -> int
+  let argv = os.args()
+  let start_files: [str] = []
+  let ai = 1
+  while ai < argv.len()
+    let arg = argv[ai]
+    if arg == "-h" or arg == "--help"
+      print_usage()
+      return 0
+    elif str.starts_with(arg, "-")
+      print(f"Error: unknown option '{arg}'")
+      print_usage()
+      return 1
+    else
+      start_files.push(path.expand(arg))
+    end
+    ai += 1
+  end
+
+  assert(gui.register_class(
+    name: "MylangNotepadTabs",
+    bg_color: "none",
+    cursor: "arrow",
+    double_clicks: true,
+  ))
+  assert(gui.register_class(
+    name: "MylangNotepadEditor",
+    bg_color: "none",
+    cursor: "ibeam",
+    double_clicks: true,
+  ))
+
+  let win = gui.window(title: "Mylang Notepad", width: 1120, height: 740)
+  win.set_min_size(640, 420)
+  win.set_dark_mode(true)
+  win.set_padding(pad: 6, gap: 4)
+
+  # Compact toolbar row
+  win.begin_row(gap: 6)
+  let btn_new = win.button("New", width: 54, height: 26)
+  let btn_open = win.button("Open...", width: 66, height: 26)
+  let btn_save = win.button("Save", width: 56, height: 26)
+  let btn_md_mode = win.button("MD: Split", width: 88, height: 26)
+  let find_box = win.input(placeholder: "Find (Ctrl+F)...", width: 200, height: 26, stretch: true)
+  let btn_find = win.button("Next (F3)", width: 78, height: 26)
+  win.end_row()
+
+  # Full-width custom tab bar
+  let tab_bar = win.add_custom(
+    class_name: "MylangNotepadTabs",
+    width: 1100,
+    height: TAB_BAR_H,
+    stretch: true,
+  )
+  tab_bar.set_font("Segoe UI", 13)
+
+  # Main split pane: Editor (pane 0) | Native GDI HtmlView Markdown preview (pane 1)
+  let split = win.splitter(
+    vertical: true,
+    pos: 550,
+    min_first: 0,
+    min_second: 0,
+    width: 1100,
+    height: 620,
+    stretch: true,
+    stretch_h: true,
+  )
+  win.begin_pane(split, 0)
+  let ed = win.add_custom(
+    class_name: "MylangNotepadEditor",
+    width: 550,
+    height: 620,
+    style: gui.WS_TABSTOP,
+    stretch: true,
+    stretch_h: true,
+  )
+  win.end_pane()
+
+  win.begin_pane(split, 1)
+  let hv = win.html_view(
+    html: "",
+    width: 550,
+    height: 620,
+    bg: "#0F172A",
+    stretch: true,
+    stretch_h: true,
+  )
+  win.end_pane()
+
+  let cfg = syn.editor_config_default()
+  cfg.show_markers = false
+  let theme = syn.theme_dark()
+  let is_dark_theme = true
+  ed.set_font(cfg.font_family, cfg.font_size, bold: cfg.font_bold, ligatures: cfg.ligatures)
+  hv.set_css(md_preview_css(true))
+
+  # Multi-tab storage (flat parallel arrays — 1 live GapBuffer + UndoStack for active tab)
+  let tab_text: [str] = []
+  let tab_path: [str] = []
+  let tab_title: [str] = []
+  let tab_lang: [int] = []
+  let tab_cur: [int] = []
+  let tab_sel: [int] = []
+  let tab_sy: [int] = []
+  let tab_sx: [int] = []
+  let tab_mod: [int] = []
+  let tab_md_mode: [int] = []
+  let active_tab = 0
+  let untitled_seq = 1
+
+  let gb = syn.gap_buffer_new("")
+  let undo = syn.undo_stack_new()
+  let cur_pos = 0
+  let sel_anchor = -1
+  let scroll_y = 0
+  let scroll_x = 0
+  let modified = false
+  let cur_lang = LANG_PLAIN
+  let cur_md_mode = MD_EDITOR
+  let has_focus = false
+  let dragging_sb = false
+  let drag_thumb_offset = 0
+  let dragging_sel = false
+  let hover_tab = -1
+  let hover_close = -1
+  let hover_plus = false
+
+  let get_sel = fn() -> SelRange
+    if sel_anchor < 0 or sel_anchor == cur_pos
+      return SelRange(false, cur_pos, cur_pos)
+    elif sel_anchor < cur_pos
+      return SelRange(true, sel_anchor, cur_pos)
+    end
+    return SelRange(true, cur_pos, sel_anchor)
+  end
+
+  let get_metrics = fn() -> EditorMetrics
+    let w = ed.width()
+    let h = ed.height()
+    if w <= 0
+      w = 600
+    end
+    if h <= 0
+      h = 500
+    end
+    let cw = ed.char_width()
+    let lh = ed.line_height()
+    if cw <= 0
+      cw = 8
+    end
+    if lh <= 0
+      lh = 18
+    end
+    let gutter_w = 0
+    if cfg.show_line_numbers
+      gutter_w = 50
+    end
+    let code_x = gutter_w + 8
+    let vis = h / lh
+    if vis < 1
+      vis = 1
+    end
+    let code_w = (w - SCROLLBAR_W) - code_x
+    let vis_cols = code_w / cw
+    if vis_cols < 1
+      vis_cols = 1
+    end
+    let total_lines = gb.line_count()
+    let max_sc = total_lines - vis
+    if max_sc < 0
+      max_sc = 0
+    end
+    return EditorMetrics(w, h, cw, lh, gutter_w, code_x, vis, vis_cols, max_sc)
+  end
+
+  let update_md_button = fn() -> void
+    if cur_md_mode == MD_SPLIT
+      btn_md_mode.set_text("MD: Split")
+    elif cur_md_mode == MD_PREVIEW
+      btn_md_mode.set_text("MD: Preview")
+    else
+      btn_md_mode.set_text("MD: Editor")
+    end
+  end
+
+  let sync_splitter = fn() -> void
+    let sw = win.width() - 16
+    if sw < 200
+      sw = 200
+    end
+    if cur_md_mode == MD_EDITOR
+      split.set_value(sw)
+    elif cur_md_mode == MD_PREVIEW
+      split.set_value(0)
+    else
+      split.set_value(sw / 2)
+    end
+    update_md_button()
+  end
+
+  let refresh_md_preview = fn() -> void
+    if cur_md_mode == MD_EDITOR
+      return
+    end
+    let fp = tab_path[active_tab]
+    if fp.len() > 0
+      hv.set_base_dir(path.dirname(fp))
+    end
+    let src = gb.to_str()
+    hv.set_css(md_preview_css(is_dark_theme))
+    hv.set_html(md.to_html(src))
+  end
+
+  let tab_item_width = fn(idx: int) -> int
+    let title = tab_title[idx]
+    let extra = 34
+    if tab_mod[idx] != 0
+      extra += 10
+    end
+    let tw = title.len() * 7 + extra
+    if tw < 96
+      tw = 96
+    elif tw > 220
+      tw = 220
+    end
+    return tw
+  end
+
+  let render_tabs = fn() -> void
+    let w = tab_bar.width()
+    let h = tab_bar.height()
+    if w <= 0
+      w = 1100
+    end
+    if h <= 0
+      h = TAB_BAR_H
+    end
+    let bg_bar = "#0B1120"
+    let bg_tab = "#111827"
+    let bg_active = "#1E293B"
+    let bg_hover = "#172033"
+    let border_c = "#1E293B"
+    let fg_active = "#F8FAFC"
+    let fg_idle = "#94A3B8"
+    let accent_c = "#38BDF8"
+    if not is_dark_theme
+      bg_bar = "#E2E8F0"
+      bg_tab = "#EDF2F7"
+      bg_active = "#FFFFFF"
+      bg_hover = "#F1F5F9"
+      border_c = "#CBD5E1"
+      fg_active = "#0F172A"
+      fg_idle = "#475569"
+      accent_c = "#0067C0"
+    end
+    tab_bar.begin_frame()
+    tab_bar.frame_fill_rect(0, 0, w, h, bg_bar)
+    tab_bar.frame_draw_line(0, h - 1, w, h - 1, border_c, 1)
+    let x = 2
+    let i = 0
+    while i < tab_title.len()
+      let tw = tab_item_width(i)
+      let bg = bg_tab
+      let fg = fg_idle
+      if i == active_tab
+        bg = bg_active
+        fg = fg_active
+      elif i == hover_tab
+        bg = bg_hover
+      end
+      tab_bar.frame_fill_rect(x, 2, tw - 2, h - 3, bg)
+      tab_bar.frame_draw_line(x + tw - 2, 4, x + tw - 2, h - 4, border_c, 1)
+      if i == active_tab
+        tab_bar.frame_fill_rect(x, 2, tw - 2, 2, accent_c)
+      end
+      let lbl = tab_title[i]
+      if tab_mod[i] != 0
+        lbl = lbl + " *"
+      end
+      if lbl.len() > 22
+        lbl = lbl[0..20] + ".."
+      end
+      tab_bar.frame_text_at(lbl, x + 10, 7, fg)
+      let cx = x + tw - 22
+      let c_fg = fg_idle
+      if i == hover_close
+        tab_bar.frame_fill_rect(cx - 2, 6, 16, 16, "#EF4444")
+        c_fg = "#FFFFFF"
+      end
+      tab_bar.frame_text_at("x", cx + 3, 6, c_fg)
+      x += tw
+      i += 1
+    end
+    # '+' new tab button
+    let p_bg = bg_tab
+    if hover_plus
+      p_bg = bg_hover
+    end
+    tab_bar.frame_fill_rect(x + 2, 4, 24, h - 8, p_bg)
+    tab_bar.frame_text_at("+", x + 10, 6, fg_active)
+    tab_bar.end_frame()
+  end
+
+  let update_window_title = fn() -> void
+    let ttl = tab_title[active_tab]
+    let dm = ""
+    if modified
+      dm = " *"
+    end
+    win.set_title(f"{ttl}{dm} - Mylang Notepad")
+  end
+
+  let render = fn() -> void
+    let m = get_metrics()
+    let total_lines = gb.line_count()
+    if scroll_y > m.max_sc
+      scroll_y = m.max_sc
+    end
+    if scroll_y < 0
+      scroll_y = 0
+    end
+    if scroll_x < 0
+      scroll_x = 0
+    end
+
+    let cur_line = gb.line_at_pos(cur_pos)
+    let cur_col = gb.col_at_pos(cur_pos)
+    let cur_vcol = syn.visual_col(gb.line_text(cur_line), cur_col, cfg.tab_width)
+    let sel = get_sel()
+    let match_pos = -1
+    let match_line = -1
+    let match_vcol = -1
+    if cfg.highlight_brackets and cur_lang != LANG_PLAIN
+      match_pos = np_find_matching_bracket(gb, cur_pos)
+      if match_pos >= 0
+        match_line = gb.line_at_pos(match_pos)
+        match_vcol = syn.visual_col(gb.line_text(match_line), gb.col_at_pos(match_pos), cfg.tab_width)
+      end
+    end
+
+    let sb_x = m.w - SCROLLBAR_W
+    let content_right = sb_x
+
+    ed.begin_frame()
+    ed.frame_fill_rect(0, 0, m.w, m.h, theme.bg)
+    if m.gutter_w > 0
+      ed.frame_fill_rect(0, 0, m.gutter_w, m.h, theme.gutter_bg)
+      ed.frame_draw_line(m.gutter_w, 0, m.gutter_w, m.h, theme.gutter_border, 1)
+    end
+
+    let li = scroll_y
+    let end_li = scroll_y + m.vis + 1
+    if end_li > total_lines
+      end_li = total_lines
+    end
+
+    while li < end_li
+      let y = (li - scroll_y) * m.lh
+      let line_str = gb.line_text(li)
+      let ls_pos = gb.line_start(li)
+      let le_pos = gb.line_end(li)
+
+      if cfg.highlight_current_line and li == cur_line
+        ed.frame_fill_rect(m.gutter_w + 1, y, content_right - m.gutter_w - 1, m.lh, theme.active_line)
+      end
+
+      if cfg.show_line_numbers
+        let lnum = f"{li + 1}"
+        let lnx = m.gutter_w - 8 - (lnum.len() * m.cw)
+        if lnx < 4
+          lnx = 4
+        end
+        let ln_fg = theme.line_num
+        if li == cur_line
+          ln_fg = theme.line_num_active
+        end
+        ed.frame_text_at(lnum, lnx, y, ln_fg)
+      end
+
+      if sel.has_sel and sel.b > ls_pos and sel.a <= le_pos
+        let s_col = 0
+        if sel.a > ls_pos
+          s_col = sel.a - ls_pos
+        end
+        let e_col = line_str.len()
+        let includes_nl = false
+        if sel.b <= le_pos
+          e_col = sel.b - ls_pos
+        else
+          includes_nl = true
+        end
+        let s_vc = syn.visual_col(line_str, s_col, cfg.tab_width)
+        let e_vc = syn.visual_col(line_str, e_col, cfg.tab_width)
+        if includes_nl
+          e_vc += 1
+        end
+        let sx0 = m.code_x + ((s_vc - scroll_x) * m.cw)
+        let sx1 = m.code_x + ((e_vc - scroll_x) * m.cw)
+        if sx0 < m.gutter_w + 1
+          sx0 = m.gutter_w + 1
+        end
+        if sx1 > content_right
+          sx1 = content_right
+        end
+        if sx1 > sx0
+          ed.frame_fill_rect(sx0, y, sx1 - sx0, m.lh, theme.selection)
+        end
+      end
+
+      if match_line == li and match_vcol >= 0
+        let bx = m.code_x + ((match_vcol - scroll_x) * m.cw)
+        if bx >= m.gutter_w + 1 and bx + m.cw <= content_right
+          ed.frame_draw_rect(bx, y, m.cw, m.lh, theme.bracket_box, 1)
+        end
+      end
+
+      if line_str.len() > 0
+        ed.frame_clip(m.gutter_w + 1, y, content_right - m.gutter_w - 1, m.lh)
+        let mstate = syn.STATE_NORMAL
+        if cur_lang == LANG_MYL
+          mstate = gb.line_start_state(li)
+        end
+        let spans = tokenize_for_lang(cur_lang, line_str, mstate)
+        let cur_vc = 0
+        for sp in spans
+          let raw_seg = line_str[sp.start_col..sp.end_col]
+          let disp_seg = syn.expand_tabs_segment(raw_seg, cur_vc, cfg.tab_width)
+          let sx = m.code_x + ((cur_vc - scroll_x) * m.cw)
+          let ex = sx + (disp_seg.len() * m.cw)
+          if ex > m.gutter_w + 1 and sx < content_right
+            ed.frame_text_at(disp_seg, sx, y, theme.token_color(sp.kind))
+          end
+          cur_vc += disp_seg.len()
+        end
+        ed.frame_clear_clip()
+      end
+
+      li += 1
+    end
+
+    ed.frame_fill_rect(sb_x, 0, SCROLLBAR_W, m.h, theme.sb_bg)
+    ed.frame_draw_line(sb_x, 0, sb_x, m.h, theme.sb_border, 1)
+    let tg = calc_thumb(m.h, total_lines, m.vis, m.max_sc, scroll_y)
+    let thumb_color = theme.sb_thumb
+    if dragging_sb
+      thumb_color = theme.sb_thumb_drag
+    end
+    ed.frame_fill_rect(sb_x + 2, tg.y + 1, SCROLLBAR_W - 4, tg.h - 2, thumb_color)
+    ed.end_frame()
+
+    if has_focus and cur_md_mode != MD_PREVIEW
+      let cy = (cur_line - scroll_y) * m.lh
+      let cx = m.code_x + ((cur_vcol - scroll_x) * m.cw)
+      if cy >= 0 and cy < m.h and cx >= m.gutter_w and cx < content_right
+        ed.set_caret_pos(cx, cy)
+        ed.show_caret(true)
+      else
+        ed.show_caret(false)
+      end
+    end
+
+    let fp_disp = tab_title[active_tab]
+    if tab_path[active_tab].len() > 0
+      fp_disp = path.contract_tilde(tab_path[active_tab])
+    end
+    let dirty_mark = ""
+    if modified
+      dirty_mark = " *"
+    end
+    win.set_status(f"{fp_disp}{dirty_mark}  |  {lang_label(cur_lang)}  |  Ln {cur_line + 1}, Col {cur_col + 1}  |  {total_lines} lines  |  {cfg.font_family} {cfg.font_size}pt")
+  end
+
+  let save_active_tab_state = fn() -> void
+    if active_tab >= 0 and active_tab < tab_text.len()
+      tab_text[active_tab] = gb.to_str()
+      tab_cur[active_tab] = cur_pos
+      tab_sel[active_tab] = sel_anchor
+      tab_sy[active_tab] = scroll_y
+      tab_sx[active_tab] = scroll_x
+      tab_lang[active_tab] = cur_lang
+      tab_md_mode[active_tab] = cur_md_mode
+      if modified
+        tab_mod[active_tab] = 1
+      else
+        tab_mod[active_tab] = 0
+      end
+    end
+  end
+
+  let load_tab_at = fn(idx: int) -> void
+    if idx < 0 or idx >= tab_text.len()
+      return
+    end
+    active_tab = idx
+    gb.load(tab_text[idx])
+    undo.clear()
+    cur_pos = tab_cur[idx]
+    if cur_pos > gb.len()
+      cur_pos = gb.len()
+    end
+    sel_anchor = tab_sel[idx]
+    if sel_anchor > gb.len()
+      sel_anchor = -1
+    end
+    scroll_y = tab_sy[idx]
+    scroll_x = tab_sx[idx]
+    cur_lang = tab_lang[idx]
+    cur_md_mode = tab_md_mode[idx]
+    modified = (tab_mod[idx] != 0)
+    sync_splitter()
+    refresh_md_preview()
+    update_window_title()
+    render_tabs()
+    render()
+  end
+
+  let switch_tab = fn(idx: int) -> void
+    if idx < 0 or idx >= tab_text.len() or idx == active_tab
+      return
+    end
+    save_active_tab_state()
+    load_tab_at(idx)
+  end
+
+  let add_tab = fn(title: str, fp: str, content: str, lang: int, is_mod: bool) -> void
+    if tab_text.len() > 0
+      save_active_tab_state()
+    end
+    let md_m = MD_EDITOR
+    if lang == LANG_MD
+      md_m = MD_SPLIT
+    end
+    tab_text.push(content)
+    tab_path.push(fp)
+    tab_title.push(title)
+    tab_lang.push(lang)
+    tab_cur.push(0)
+    tab_sel.push(-1)
+    tab_sy.push(0)
+    tab_sx.push(0)
+    if is_mod
+      tab_mod.push(1)
+    else
+      tab_mod.push(0)
+    end
+    tab_md_mode.push(md_m)
+    load_tab_at(tab_text.len() - 1)
+  end
+
+  let new_untitled_tab = fn() -> void
+    let t = f"Untitled {untitled_seq}"
+    untitled_seq += 1
+    add_tab(t, "", "", LANG_PLAIN, false)
+    ed.focus()
+  end
+
+  let open_file_in_tab = fn(raw_fp: str) -> void
+    let fp = path.expand(raw_fp)
+    if fp.len() == 0
+      return
+    end
+    # Reuse already-open tab if same file
+    let i = 0
+    while i < tab_path.len()
+      if tab_path[i] == fp
+        switch_tab(i)
+        ed.focus()
+        return
+      end
+      i += 1
+    end
+    let content = ""
+    if path.exists(fp)
+      content = fs.read_text_or(fp, "")
+    end
+    let lang = detect_lang(fp)
+    let ttl = path.basename(fp)
+    # Reuse initial empty unmodified untitled tab if present
+    if tab_text.len() == 1 and tab_path[0].len() == 0 and tab_mod[0] == 0 and gb.len() == 0
+      tab_text[0] = content
+      tab_path[0] = fp
+      tab_title[0] = ttl
+      tab_lang[0] = lang
+      tab_cur[0] = 0
+      tab_sel[0] = -1
+      tab_sy[0] = 0
+      tab_sx[0] = 0
+      tab_mod[0] = 0
+      if lang == LANG_MD
+        tab_md_mode[0] = MD_SPLIT
+      else
+        tab_md_mode[0] = MD_EDITOR
+      end
+      load_tab_at(0)
+    else
+      add_tab(ttl, fp, content, lang, false)
+    end
+    ed.focus()
+  end
+
+  let save_tab_as = fn() -> bool
+    let picked = path.expand(gui.save_file(
+      "Save File",
+      "Supported (*.myl;*.md;*.xml;*.json;*.toml;*.bat;*.txt)",
+      "*.myl;*.md;*.xml;*.html;*.json;*.toml;*.bat;*.cmd;*.txt;*.*",
+    ))
+    if picked.len() == 0
+      return false
+    end
+    if not fs.write_text(picked, gb.to_str())
+      win.alert("Save Error", "Failed to write: " + picked)
+      return false
+    end
+    tab_path[active_tab] = picked
+    tab_title[active_tab] = path.basename(picked)
+    let nl = detect_lang(picked)
+    if nl != LANG_PLAIN
+      cur_lang = nl
+      tab_lang[active_tab] = nl
+    end
+    modified = false
+    tab_mod[active_tab] = 0
+    update_window_title()
+    render_tabs()
+    render()
+    return true
+  end
+
+  let save_current_tab = fn() -> bool
+    let fp = tab_path[active_tab]
+    if fp.len() == 0
+      return save_tab_as()
+    end
+    if not fs.write_text(fp, gb.to_str())
+      win.alert("Save Error", "Failed to write: " + fp)
+      return false
+    end
+    modified = false
+    tab_mod[active_tab] = 0
+    update_window_title()
+    render_tabs()
+    render()
+    return true
+  end
+
+  let close_tab_at = fn(idx: int) -> void
+    if idx < 0 or idx >= tab_text.len()
+      return
+    end
+    if idx != active_tab
+      switch_tab(idx)
+    end
+    if modified
+      let ch = win.confirm_save("Unsaved Changes", f"Save changes to {tab_title[idx]}?")
+      if ch == 1
+        if not save_current_tab()
+          return
+        end
+      elif ch != 0
+        return
+      end
+    end
+    if tab_text.len() == 1
+      tab_text[0] = ""
+      tab_path[0] = ""
+      tab_title[0] = f"Untitled {untitled_seq}"
+      untitled_seq += 1
+      tab_lang[0] = LANG_PLAIN
+      tab_cur[0] = 0
+      tab_sel[0] = -1
+      tab_sy[0] = 0
+      tab_sx[0] = 0
+      tab_mod[0] = 0
+      tab_md_mode[0] = MD_EDITOR
+      load_tab_at(0)
+      return
+    end
+    # Remove idx from parallel arrays
+    let n_text: [str] = []
+    let n_path: [str] = []
+    let n_title: [str] = []
+    let n_lang: [int] = []
+    let n_cur: [int] = []
+    let n_sel: [int] = []
+    let n_sy: [int] = []
+    let n_sx: [int] = []
+    let n_mod: [int] = []
+    let n_md: [int] = []
+    let k = 0
+    while k < tab_text.len()
+      if k != idx
+        n_text.push(tab_text[k])
+        n_path.push(tab_path[k])
+        n_title.push(tab_title[k])
+        n_lang.push(tab_lang[k])
+        n_cur.push(tab_cur[k])
+        n_sel.push(tab_sel[k])
+        n_sy.push(tab_sy[k])
+        n_sx.push(tab_sx[k])
+        n_mod.push(tab_mod[k])
+        n_md.push(tab_md_mode[k])
+      end
+      k += 1
+    end
+    tab_text = n_text
+    tab_path = n_path
+    tab_title = n_title
+    tab_lang = n_lang
+    tab_cur = n_cur
+    tab_sel = n_sel
+    tab_sy = n_sy
+    tab_sx = n_sx
+    tab_mod = n_mod
+    tab_md_mode = n_md
+    let next_idx = idx
+    if next_idx >= tab_text.len()
+      next_idx = tab_text.len() - 1
+    end
+    load_tab_at(next_idx)
+  end
+
+  let do_open = fn() -> void
+    let picked = gui.open_files(
+      "Open Files",
+      "Code & Text (*.myl;*.md;*.xml;*.json;*.toml;*.bat;*.txt)",
+      "*.myl;*.md;*.markdown;*.xml;*.html;*.svg;*.json;*.toml;*.bat;*.cmd;*.txt;*.*",
+    )
+    let i = 0
+    while i < picked.len()
+      open_file_in_tab(picked[i])
+      i += 1
+    end
+  end
+
+  let apply_font = fn() -> void
+    ed.set_font(cfg.font_family, cfg.font_size, bold: cfg.font_bold, ligatures: cfg.ligatures)
+    if has_focus
+      ed.create_caret(2, ed.line_height())
+    end
+    render()
+  end
+
+  let ensure_cursor_visible = fn() -> void
+    let m = get_metrics()
+    let cl = gb.line_at_pos(cur_pos)
+    let cc = syn.visual_col(gb.line_text(cl), gb.col_at_pos(cur_pos), cfg.tab_width)
+    if cl < scroll_y
+      scroll_y = cl
+    elif cl >= scroll_y + m.vis
+      scroll_y = cl - m.vis + 1
+    end
+    if cc < scroll_x
+      scroll_x = cc
+    elif cc >= scroll_x + m.vis_cols - 2
+      scroll_x = cc - m.vis_cols + 3
+    end
+  end
+
+  let mark_dirty = fn() -> void
+    if not modified
+      modified = true
+      tab_mod[active_tab] = 1
+      update_window_title()
+      render_tabs()
+    end
+    if cur_md_mode != MD_EDITOR
+      refresh_md_preview()
+    end
+  end
+
+  let apply_edit = fn(pos: int, del_count: int, ins_text: str, new_cursor: int) -> void
+    let deleted = ""
+    if del_count > 0
+      deleted = gb.slice_str(pos, pos + del_count)
+      gb.delete_range(pos, del_count)
+    end
+    if ins_text.len() > 0
+      gb.insert(pos, ins_text)
+    end
+    undo.record(pos, deleted, ins_text, cur_pos, new_cursor)
+    cur_pos = new_cursor
+    sel_anchor = -1
+    mark_dirty()
+  end
+
+  let replace_selection_with = fn(ins_text: str) -> void
+    let sel = get_sel()
+    if sel.has_sel
+      apply_edit(sel.a, sel.b - sel.a, ins_text, sel.a + ins_text.len())
+    else
+      apply_edit(cur_pos, 0, ins_text, cur_pos + ins_text.len())
+    end
+  end
+
+  let deindent_selection_or_line = fn() -> void
+    let sel = get_sel()
+    let start_line = gb.line_at_pos(sel.a)
+    let end_line = gb.line_at_pos(sel.b)
+    if sel.has_sel and end_line > start_line and sel.b == gb.line_start(end_line)
+      end_line -= 1
+    end
+    let block_start = gb.line_start(start_line)
+    let block_end = gb.line_end(end_line)
+    let old_block = gb.slice_str(block_start, block_end)
+    let sb = str.raw_sb_new(old_block.len() + 1)
+    let removed_first = 0
+    let total_removed = 0
+    let li = start_line
+    while li <= end_line
+      let ls = gb.line_text(li)
+      let rm = 0
+      if ls.len() > 0 and int(ls[0]) == 9
+        rm = 1
+      else
+        while rm < ls.len() and rm < cfg.tab_width and int(ls[rm]) == 32
+          rm += 1
+        end
+      end
+      if li == start_line
+        removed_first = rm
+      end
+      total_removed += rm
+      if rm < ls.len()
+        str.raw_sb_append(sb, ls[rm..ls.len()])
+      end
+      if li < end_line
+        str.raw_sb_append_byte(sb, u8(10))
+      end
+      li += 1
+    end
+    let new_block = str.raw_sb_to_str(sb)
+    str.raw_sb_free(sb)
+    if total_removed > 0
+      let next_cur = cur_pos - total_removed
+      if next_cur < block_start
+        next_cur = block_start
+      end
+      apply_edit(block_start, block_end - block_start, new_block, next_cur)
+      if sel.has_sel and end_line > start_line
+        let na = sel.a - removed_first
+        if na < block_start
+          na = block_start
+        end
+        sel_anchor = na
+        cur_pos = sel.b - total_removed
+      end
+    end
+  end
+
+  let indent_selection = fn() -> void
+    let sel = get_sel()
+    let start_line = gb.line_at_pos(sel.a)
+    let end_line = gb.line_at_pos(sel.b)
+    if end_line > start_line and sel.b == gb.line_start(end_line)
+      end_line -= 1
+    end
+    let unit = cfg.indent_unit()
+    let block_start = gb.line_start(start_line)
+    let block_end = gb.line_end(end_line)
+    let sb = str.raw_sb_new((block_end - block_start) + (end_line - start_line + 1) * unit.len() + 4)
+    let added = 0
+    let li = start_line
+    while li <= end_line
+      str.raw_sb_append(sb, unit)
+      str.raw_sb_append(sb, gb.line_text(li))
+      added += unit.len()
+      if li < end_line
+        str.raw_sb_append_byte(sb, u8(10))
+      end
+      li += 1
+    end
+    let new_block = str.raw_sb_to_str(sb)
+    str.raw_sb_free(sb)
+    apply_edit(block_start, block_end - block_start, new_block, sel.b + added)
+    sel_anchor = sel.a + unit.len()
+  end
+
+  let maybe_auto_deindent_keyword = fn() -> void
+    if cur_lang != LANG_MYL or not cfg.auto_deindent_end
+      return
+    end
+    let cl = gb.line_at_pos(cur_pos)
+    let ls = gb.line_text(cl)
+    let trimmed = str.trim(ls)
+    if not is_deindent_keyword(trimmed)
+      return
+    end
+    let lead = 0
+    while lead < ls.len() and (int(ls[lead]) == 32 or int(ls[lead]) == 9)
+      lead += 1
+    end
+    if lead == 0
+      return
+    end
+    let rm = 1
+    if int(ls[0]) == 32
+      rm = cfg.tab_width
+      if rm > lead
+        rm = lead
+      end
+    end
+    let lstart = gb.line_start(cl)
+    apply_edit(lstart, rm, "", cur_pos - rm)
+  end
+
+  let do_find_next = fn() -> void
+    let needle = find_box.text()
+    if needle.len() == 0
+      return
+    end
+    let start = cur_pos
+    let sel = get_sel()
+    if sel.has_sel
+      start = sel.b
+    end
+    let found = gb.find_from(needle, start)
+    if found < 0 and start > 0
+      found = gb.find_from(needle, 0)
+    end
+    if found >= 0
+      sel_anchor = found
+      cur_pos = found + needle.len()
+      ensure_cursor_visible()
+      ed.focus()
+      render()
+    else
+      win.set_status(f"Not found: \"{needle}\"")
+    end
+  end
+
+  let move_cursor = fn(new_pos: int, extend_sel: bool) -> void
+    if extend_sel
+      if sel_anchor < 0
+        sel_anchor = cur_pos
+      end
+    else
+      sel_anchor = -1
+    end
+    cur_pos = new_pos
+  end
+
+  let set_md_mode = fn(mode: int) -> void
+    cur_md_mode = mode
+    tab_md_mode[active_tab] = mode
+    sync_splitter()
+    refresh_md_preview()
+    render()
+  end
+
+  let cycle_md_mode = fn() -> void
+    let next_m = (cur_md_mode + 1) % 3
+    set_md_mode(next_m)
+  end
+
+  let set_lang = fn(lang: int) -> void
+    cur_lang = lang
+    tab_lang[active_tab] = lang
+    render()
+  end
+
+  let set_theme = fn(t: syn.EditorTheme, dark_flag: bool) -> void
+    theme = t
+    is_dark_theme = dark_flag
+    win.set_dark_mode(dark_flag)
+    hv.set_css(md_preview_css(dark_flag))
+    refresh_md_preview()
+    render_tabs()
+    render()
+  end
+
+  # --- Menu Bar ---
+  let m_file = win.add_menu("File")
+  let _mf_new = win.add_menu_item(m_file, "New Tab\tCtrl+N", fn() new_untitled_tab() end)
+  let _mf_open = win.add_menu_item(m_file, "Open...\tCtrl+O", fn() do_open() end)
+  let _mf_save = win.add_menu_item(m_file, "Save\tCtrl+S", fn() save_current_tab() end)
+  let _mf_saveas = win.add_menu_item(m_file, "Save As...", fn() save_tab_as() end)
+  win.add_menu_separator(m_file)
+  let _mf_close = win.add_menu_item(m_file, "Close Tab\tCtrl+W", fn() close_tab_at(active_tab) end)
+  let _mf_exit = win.add_menu_item(m_file, "Exit", fn() win.request_close() end)
+
+  let m_edit = win.add_menu("Edit")
+  let _me_undo = win.add_menu_item(m_edit, "Undo\tCtrl+Z", fn()
+    let np = undo.undo(gb)
+    if np >= 0
+      cur_pos = np
+      sel_anchor = -1
+      mark_dirty()
+      ensure_cursor_visible()
+      render()
+    end
+  end)
+  let _me_redo = win.add_menu_item(m_edit, "Redo\tCtrl+Y", fn()
+    let np = undo.redo(gb)
+    if np >= 0
+      cur_pos = np
+      sel_anchor = -1
+      mark_dirty()
+      ensure_cursor_visible()
+      render()
+    end
+  end)
+  win.add_menu_separator(m_edit)
+  let _me_cut = win.add_menu_item(m_edit, "Cut\tCtrl+X", fn()
+    let sel = get_sel()
+    if sel.has_sel
+      gui.clipboard_set(gb.slice_str(sel.a, sel.b))
+      replace_selection_with("")
+      ensure_cursor_visible()
+      render()
+    end
+  end)
+  let _me_copy = win.add_menu_item(m_edit, "Copy\tCtrl+C", fn()
+    let sel = get_sel()
+    if sel.has_sel
+      gui.clipboard_set(gb.slice_str(sel.a, sel.b))
+    else
+      gui.clipboard_set(gb.line_text(gb.line_at_pos(cur_pos)))
+    end
+  end)
+  let _me_paste = win.add_menu_item(m_edit, "Paste\tCtrl+V", fn()
+    let clip = gui.clipboard_get()
+    if clip.len() > 0
+      replace_selection_with(clip)
+      ensure_cursor_visible()
+      render()
+    end
+  end)
+  let _me_all = win.add_menu_item(m_edit, "Select All\tCtrl+A", fn()
+    sel_anchor = 0
+    cur_pos = gb.len()
+    render()
+  end)
+  win.add_menu_separator(m_edit)
+  let _me_find = win.add_menu_item(m_edit, "Find...\tCtrl+F", fn() find_box.focus() end)
+
+  let m_view = win.add_menu("View")
+  let _mv_ed = win.add_menu_item(m_view, "Markdown: Editor Only", fn() set_md_mode(MD_EDITOR) end)
+  let _mv_sp = win.add_menu_item(m_view, "Markdown: Split Preview", fn() set_md_mode(MD_SPLIT) end)
+  let _mv_pr = win.add_menu_item(m_view, "Markdown: Preview Only", fn() set_md_mode(MD_PREVIEW) end)
+  win.add_menu_separator(m_view)
+  let _mv_dark = win.add_menu_item(m_view, "Theme: Dark Slate", fn() set_theme(syn.theme_dark(), true) end)
+  let _mv_mon = win.add_menu_item(m_view, "Theme: Monokai", fn() set_theme(syn.theme_monokai(), true) end)
+  let _mv_lit = win.add_menu_item(m_view, "Theme: Light", fn() set_theme(syn.theme_light(), false) end)
+  win.add_menu_separator(m_view)
+  let mi_ln = 0
+  mi_ln = win.add_menu_item(m_view, "Show Line Numbers", fn()
+    cfg.show_line_numbers = not cfg.show_line_numbers
+    win.set_menu_item_checked(mi_ln, cfg.show_line_numbers)
+    render()
+  end, checked: true)
+
+  let m_font = win.add_menu("Font")
+  let mi_f_cons = 0
+  let mi_f_ccod = 0
+  let mi_f_casc = 0
+  let mi_f_fira = 0
+  let mi_f_jbm = 0
+  let mi_f_cour = 0
+  let mi_fbold = 0
+  let sync_font_checks = fn() -> void
+    win.set_menu_item_checked(mi_f_cons, cfg.font_family == "Consolas")
+    win.set_menu_item_checked(mi_f_ccod, cfg.font_family == "Cascadia Code")
+    win.set_menu_item_checked(mi_f_casc, cfg.font_family == "Cascadia Mono")
+    win.set_menu_item_checked(mi_f_fira, cfg.font_family == "Fira Code")
+    win.set_menu_item_checked(mi_f_jbm, cfg.font_family == "JetBrains Mono")
+    win.set_menu_item_checked(mi_f_cour, cfg.font_family == "Courier New")
+    if mi_fbold != 0
+      win.set_menu_item_checked(mi_fbold, cfg.font_bold)
+    end
+  end
+  mi_f_cons = win.add_menu_item(m_font, "Consolas", fn()
+    cfg.font_family = "Consolas"
+    sync_font_checks()
+    apply_font()
+  end, checked: true)
+  mi_f_ccod = win.add_menu_item(m_font, "Cascadia Code", fn()
+    cfg.font_family = "Cascadia Code"
+    sync_font_checks()
+    apply_font()
+  end)
+  mi_f_casc = win.add_menu_item(m_font, "Cascadia Mono", fn()
+    cfg.font_family = "Cascadia Mono"
+    sync_font_checks()
+    apply_font()
+  end)
+  mi_f_fira = win.add_menu_item(m_font, "Fira Code", fn()
+    cfg.font_family = "Fira Code"
+    sync_font_checks()
+    apply_font()
+  end)
+  mi_f_jbm = win.add_menu_item(m_font, "JetBrains Mono", fn()
+    cfg.font_family = "JetBrains Mono"
+    sync_font_checks()
+    apply_font()
+  end)
+  mi_f_cour = win.add_menu_item(m_font, "Courier New", fn()
+    cfg.font_family = "Courier New"
+    sync_font_checks()
+    apply_font()
+  end)
+  win.add_menu_separator(m_font)
+  let _mf_pick = win.add_menu_item(m_font, "Choose Font...", fn()
+    let fc = win.pick_font(size: cfg.font_size, bold: cfg.font_bold)
+    if fc.ok
+      if fc.family.len() > 0
+        cfg.font_family = fc.family
+      end
+      if fc.size >= 8 and fc.size <= 48
+        cfg.font_size = fc.size
+      end
+      cfg.font_bold = fc.bold
+      sync_font_checks()
+      apply_font()
+    end
+  end)
+  win.add_menu_separator(m_font)
+  let _mf_fup = win.add_menu_item(m_font, "Increase Size\tCtrl+=", fn()
+    if cfg.font_size < 32
+      cfg.font_size += 2
+      apply_font()
+    end
+  end)
+  let _mf_fdn = win.add_menu_item(m_font, "Decrease Size\tCtrl+-", fn()
+    if cfg.font_size > 10
+      cfg.font_size -= 2
+      apply_font()
+    end
+  end)
+  mi_fbold = win.add_menu_item(m_font, "Bold Font", fn()
+    cfg.font_bold = not cfg.font_bold
+    win.set_menu_item_checked(mi_fbold, cfg.font_bold)
+    apply_font()
+  end)
+  let mi_flig = 0
+  mi_flig = win.add_menu_item(m_font, "Enable Ligatures", fn()
+    cfg.ligatures = not cfg.ligatures
+    win.set_menu_item_checked(mi_flig, cfg.ligatures)
+    apply_font()
+  end, checked: true)
+
+  let m_syn = win.add_menu("Syntax")
+  let _ms_plain = win.add_menu_item(m_syn, "Plain Text", fn() set_lang(LANG_PLAIN) end)
+  let _ms_myl = win.add_menu_item(m_syn, "Mylang (.myl)", fn() set_lang(LANG_MYL) end)
+  let _ms_md = win.add_menu_item(m_syn, "Markdown (.md)", fn() set_lang(LANG_MD) end)
+  let _ms_xml = win.add_menu_item(m_syn, "XML / HTML (.xml)", fn() set_lang(LANG_XML) end)
+  let _ms_json = win.add_menu_item(m_syn, "JSON (.json)", fn() set_lang(LANG_JSON) end)
+  let _ms_toml = win.add_menu_item(m_syn, "TOML (.toml)", fn() set_lang(LANG_TOML) end)
+  let _ms_bat = win.add_menu_item(m_syn, "Batch (.bat)", fn() set_lang(LANG_BAT) end)
+
+  # --- Tab Bar Events ---
+  win.on_msg(tab_bar, gui.WM_SIZE, fn(wp: i64, lp: i64)
+    render_tabs()
+  end)
+
+  win.on_msg(tab_bar, gui.WM_MOUSEMOVE, fn(wp: i64, lp: i64)
+    let mx = gui.lparam_x(lp)
+    let x = 2
+    let ht = -1
+    let hc = -1
+    let i = 0
+    while i < tab_title.len()
+      let tw = tab_item_width(i)
+      if mx >= x and mx < x + tw
+        ht = i
+        if mx >= x + tw - 24 and mx <= x + tw - 4
+          hc = i
+        end
+        break
+      end
+      x += tw
+      i += 1
+    end
+    let hp = (mx >= x + 2 and mx <= x + 26)
+    if ht != hover_tab or hc != hover_close or (hp and not hover_plus) or (not hp and hover_plus)
+      hover_tab = ht
+      hover_close = hc
+      hover_plus = hp
+      render_tabs()
+    end
+  end)
+
+  win.on_msg(tab_bar, gui.WM_LBUTTONDOWN, fn(wp: i64, lp: i64)
+    let mx = gui.lparam_x(lp)
+    let x = 2
+    let i = 0
+    while i < tab_title.len()
+      let tw = tab_item_width(i)
+      if mx >= x and mx < x + tw
+        if mx >= x + tw - 24 and mx <= x + tw - 4
+          close_tab_at(i)
+        else
+          switch_tab(i)
+          ed.focus()
+        end
+        return
+      end
+      x += tw
+      i += 1
+    end
+    if mx >= x + 2 and mx <= x + 26
+      new_untitled_tab()
+    end
+  end)
+
+  win.on_msg(tab_bar, WM_MBUTTONDOWN, fn(wp: i64, lp: i64)
+    let mx = gui.lparam_x(lp)
+    let x = 2
+    let i = 0
+    while i < tab_title.len()
+      let tw = tab_item_width(i)
+      if mx >= x and mx < x + tw
+        close_tab_at(i)
+        return
+      end
+      x += tw
+      i += 1
+    end
+  end)
+
+  # --- Editor CustomControl Events ---
+  win.on_msg(ed, gui.WM_SETFOCUS, fn(wp: i64, lp: i64)
+    has_focus = true
+    let lh = ed.line_height()
+    if lh <= 0
+      lh = 18
+    end
+    ed.create_caret(2, lh)
+    render()
+  end)
+
+  win.on_msg(ed, gui.WM_KILLFOCUS, fn(wp: i64, lp: i64)
+    has_focus = false
+    ed.destroy_caret()
+  end)
+
+  win.on_msg(ed, gui.WM_SIZE, fn(wp: i64, lp: i64)
+    render()
+  end)
+
+  win.on_msg(ed, gui.WM_LBUTTONDOWN, fn(wp: i64, lp: i64)
+    ed.focus()
+    let mx = gui.lparam_x(lp)
+    let my = gui.lparam_y(lp)
+    let m = get_metrics()
+    let total_lines = gb.line_count()
+
+    if mx >= m.w - SCROLLBAR_W
+      if m.max_sc > 0
+        let tg = calc_thumb(m.h, total_lines, m.vis, m.max_sc, scroll_y)
+        if my >= tg.y and my <= tg.y + tg.h
+          drag_thumb_offset = my - tg.y
+        else
+          drag_thumb_offset = tg.h / 2
+          let track_avail = m.h - tg.h
+          if track_avail > 0
+            let new_ty = my - drag_thumb_offset
+            if new_ty < 0
+              new_ty = 0
+            elif new_ty > track_avail
+              new_ty = track_avail
+            end
+            scroll_y = (new_ty * m.max_sc) / track_avail
+          end
+        end
+        dragging_sb = true
+        ed.set_capture()
+        render()
+      end
+      return
+    end
+
+    let clicked_line = scroll_y + (my / m.lh)
+    let clicked_vcol = scroll_x + ((mx - m.code_x + (m.cw / 2)) / m.cw)
+    if clicked_vcol < 0
+      clicked_vcol = 0
+    end
+    let line_s = gb.line_text(clicked_line)
+    let clicked_col = syn.byte_col_from_visual(line_s, clicked_vcol, cfg.tab_width)
+    let next_pos = gb.line_col_to_pos(clicked_line, clicked_col)
+    move_cursor(next_pos, gui.is_shift_down())
+    if sel_anchor < 0
+      sel_anchor = cur_pos
+    end
+    dragging_sel = true
+    ed.set_capture()
+    render()
+  end)
+
+  win.on_msg(ed, gui.WM_LBUTTONDBLCLK, fn(wp: i64, lp: i64)
+    let mx = gui.lparam_x(lp)
+    let my = gui.lparam_y(lp)
+    let m = get_metrics()
+    if mx >= m.gutter_w and mx < m.w - SCROLLBAR_W
+      let clicked_line = scroll_y + (my / m.lh)
+      let clicked_vcol = scroll_x + ((mx - m.code_x) / m.cw)
+      if clicked_vcol < 0
+        clicked_vcol = 0
+      end
+      let clicked_col = syn.byte_col_from_visual(gb.line_text(clicked_line), clicked_vcol, cfg.tab_width)
+      let p = gb.line_col_to_pos(clicked_line, clicked_col)
+      sel_anchor = gb.word_start_at(p)
+      cur_pos = gb.word_end_at(p)
+      render()
+    end
+  end)
+
+  win.on_msg(ed, gui.WM_MOUSEMOVE, fn(wp: i64, lp: i64)
+    let mx = gui.lparam_x(lp)
+    let my = gui.lparam_y(lp)
+    let m = get_metrics()
+    if dragging_sb or mx >= m.w - SCROLLBAR_W or (m.gutter_w > 0 and mx < m.gutter_w)
+      ed.set_cursor("arrow")
+    else
+      ed.set_cursor("ibeam")
+    end
+    if dragging_sb
+      let total_lines = gb.line_count()
+      if m.max_sc > 0
+        let tg = calc_thumb(m.h, total_lines, m.vis, m.max_sc, scroll_y)
+        let track_avail = m.h - tg.h
+        if track_avail > 0
+          let new_ty = my - drag_thumb_offset
+          if new_ty < 0
+            new_ty = 0
+          elif new_ty > track_avail
+            new_ty = track_avail
+          end
+          let next_scroll = (new_ty * m.max_sc) / track_avail
+          if next_scroll != scroll_y
+            scroll_y = next_scroll
+            render()
+          end
+        end
+      end
+      return
+    end
+    if dragging_sel
+      let target_line = scroll_y + (my / m.lh)
+      let target_vcol = scroll_x + ((mx - m.code_x + (m.cw / 2)) / m.cw)
+      if target_vcol < 0
+        target_vcol = 0
+      end
+      let target_col = syn.byte_col_from_visual(gb.line_text(target_line), target_vcol, cfg.tab_width)
+      let next_pos = gb.line_col_to_pos(target_line, target_col)
+      if next_pos != cur_pos
+        cur_pos = next_pos
+        render()
+      end
+    end
+  end)
+
+  win.on_msg(ed, gui.WM_LBUTTONUP, fn(wp: i64, lp: i64)
+    if dragging_sb or dragging_sel
+      dragging_sb = false
+      dragging_sel = false
+      if sel_anchor == cur_pos
+        sel_anchor = -1
+      end
+      gui.release_capture()
+      render()
+    end
+  end)
+
+  win.on_msg(ed, gui.WM_MOUSEWHEEL, fn(wp: i64, lp: i64)
+    let delta = gui.wheel_delta(wp)
+    if gui.is_ctrl_down()
+      if delta > 0 and cfg.font_size < 32
+        cfg.font_size += 1
+        apply_font()
+      elif delta < 0 and cfg.font_size > 10
+        cfg.font_size -= 1
+        apply_font()
+      end
+      return
+    elif gui.is_shift_down()
+      if delta > 0
+        scroll_x -= 4
+      elif delta < 0
+        scroll_x += 4
+      end
+    else
+      if delta > 0
+        scroll_y -= 4
+      elif delta < 0
+        scroll_y += 4
+      end
+    end
+    render()
+  end)
+
+  win.on_msg(ed, gui.WM_CHAR, fn(wp: i64, lp: i64)
+    let ch = int(wp)
+    if ch == 1
+      sel_anchor = 0
+      cur_pos = gb.len()
+      render()
+      return
+    elif ch == 3
+      let sel = get_sel()
+      if sel.has_sel
+        gui.clipboard_set(gb.slice_str(sel.a, sel.b))
+      else
+        gui.clipboard_set(gb.line_text(gb.line_at_pos(cur_pos)))
+      end
+      return
+    elif ch == 24
+      let sel = get_sel()
+      if sel.has_sel
+        gui.clipboard_set(gb.slice_str(sel.a, sel.b))
+        replace_selection_with("")
+        ensure_cursor_visible()
+        render()
+      end
+      return
+    elif ch == 22
+      let clip = gui.clipboard_get()
+      if clip.len() > 0
+        replace_selection_with(clip)
+        ensure_cursor_visible()
+        render()
+      end
+      return
+    elif ch == 26
+      let np = undo.undo(gb)
+      if np >= 0
+        cur_pos = np
+        sel_anchor = -1
+        mark_dirty()
+        ensure_cursor_visible()
+        render()
+      end
+      return
+    elif ch == 25
+      let np = undo.redo(gb)
+      if np >= 0
+        cur_pos = np
+        sel_anchor = -1
+        mark_dirty()
+        ensure_cursor_visible()
+        render()
+      end
+      return
+    elif ch == 19
+      if gui.is_shift_down()
+        save_tab_as()
+      else
+        save_current_tab()
+      end
+      return
+    elif ch == 15
+      do_open()
+      return
+    elif ch == 14 or ch == 20
+      # Ctrl+N / Ctrl+T -> New Tab
+      new_untitled_tab()
+      return
+    elif ch == 23
+      # Ctrl+W -> Close Tab
+      close_tab_at(active_tab)
+      return
+    elif ch == 16
+      # Ctrl+P -> Cycle Markdown Preview
+      cycle_md_mode()
+      return
+    elif ch == 6
+      find_box.focus()
+      return
+    elif ch == 13
+      let indent = ""
+      if cfg.auto_indent
+        let cl = gb.line_at_pos(cur_pos)
+        let line_s = gb.line_text(cl)
+        let indent_len = 0
+        while indent_len < line_s.len() and (int(line_s[indent_len]) == 32 or int(line_s[indent_len]) == 9)
+          indent_len += 1
+        end
+        if indent_len > 0
+          indent = line_s[0..indent_len]
+        end
+        if cur_lang == LANG_MYL and is_block_opener(str.trim(line_s))
+          indent = indent + cfg.indent_unit()
+        end
+      end
+      replace_selection_with("\n" + indent)
+      ensure_cursor_visible()
+      render()
+      return
+    elif ch == 9
+      if gui.is_shift_down()
+        return
+      end
+      let sel = get_sel()
+      if sel.has_sel and gb.line_at_pos(sel.a) < gb.line_at_pos(sel.b)
+        indent_selection()
+      else
+        replace_selection_with(cfg.indent_unit())
+      end
+      ensure_cursor_visible()
+      render()
+      return
+    elif ch == 8
+      let sel = get_sel()
+      if sel.has_sel
+        replace_selection_with("")
+      elif gui.is_ctrl_down() and cur_pos > 0
+        let wl = gb.word_left(cur_pos)
+        apply_edit(wl, cur_pos - wl, "", wl)
+      elif cur_pos > 0
+        apply_edit(cur_pos - 1, 1, "", cur_pos - 1)
+      end
+      ensure_cursor_visible()
+      render()
+      return
+    elif ch >= 32 and ch < 127
+      let sb = str.raw_sb_new(2)
+      str.raw_sb_append_byte(sb, u8(ch))
+      let s = str.raw_sb_to_str(sb)
+      str.raw_sb_free(sb)
+      replace_selection_with(s)
+      if ch == 100 or ch == 101 or ch == 102
+        maybe_auto_deindent_keyword()
+      end
+      ensure_cursor_visible()
+      render()
+    end
+  end)
+
+  win.on_msg(ed, gui.WM_KEYDOWN, fn(wp: i64, lp: i64)
+    let vk = int(wp)
+    let shift = gui.is_shift_down()
+    let ctrl = gui.is_ctrl_down()
+    let cl = gb.line_at_pos(cur_pos)
+    let cc = gb.col_at_pos(cur_pos)
+
+    if vk == VK_TAB and shift and not ctrl
+      deindent_selection_or_line()
+      ensure_cursor_visible()
+      render()
+    elif vk == VK_PRIOR and ctrl
+      if tab_text.len() > 1
+        let prev = (active_tab - 1 + tab_text.len()) % tab_text.len()
+        switch_tab(prev)
+      end
+    elif vk == VK_NEXT and ctrl
+      if tab_text.len() > 1
+        let nxt = (active_tab + 1) % tab_text.len()
+        switch_tab(nxt)
+      end
+    elif vk == VK_LEFT
+      if ctrl
+        move_cursor(gb.word_left(cur_pos), shift)
+      elif cur_pos > 0
+        move_cursor(cur_pos - 1, shift)
+      end
+      ensure_cursor_visible()
+      render()
+    elif vk == VK_RIGHT
+      if ctrl
+        move_cursor(gb.word_right(cur_pos), shift)
+      elif cur_pos < gb.len()
+        move_cursor(cur_pos + 1, shift)
+      end
+      ensure_cursor_visible()
+      render()
+    elif vk == VK_UP
+      if cl > 0
+        move_cursor(gb.line_col_to_pos(cl - 1, cc), shift)
+      else
+        move_cursor(0, shift)
+      end
+      ensure_cursor_visible()
+      render()
+    elif vk == VK_DOWN
+      if cl + 1 < gb.line_count()
+        move_cursor(gb.line_col_to_pos(cl + 1, cc), shift)
+      else
+        move_cursor(gb.len(), shift)
+      end
+      ensure_cursor_visible()
+      render()
+    elif vk == VK_HOME
+      if ctrl
+        move_cursor(0, shift)
+      else
+        move_cursor(gb.line_start(cl), shift)
+      end
+      ensure_cursor_visible()
+      render()
+    elif vk == VK_END
+      if ctrl
+        move_cursor(gb.len(), shift)
+      else
+        move_cursor(gb.line_end(cl), shift)
+      end
+      ensure_cursor_visible()
+      render()
+    elif vk == VK_PRIOR
+      let m = get_metrics()
+      let tl = cl - m.vis
+      if tl < 0
+        tl = 0
+      end
+      move_cursor(gb.line_col_to_pos(tl, cc), shift)
+      ensure_cursor_visible()
+      render()
+    elif vk == VK_NEXT
+      let m = get_metrics()
+      let tl = cl + m.vis
+      if tl >= gb.line_count()
+        tl = gb.line_count() - 1
+      end
+      move_cursor(gb.line_col_to_pos(tl, cc), shift)
+      ensure_cursor_visible()
+      render()
+    elif vk == VK_DELETE
+      let sel = get_sel()
+      if sel.has_sel
+        replace_selection_with("")
+      elif ctrl and cur_pos < gb.len()
+        let wr = gb.word_right(cur_pos)
+        apply_edit(cur_pos, wr - cur_pos, "", cur_pos)
+      elif cur_pos < gb.len()
+        apply_edit(cur_pos, 1, "", cur_pos)
+      end
+      ensure_cursor_visible()
+      render()
+    elif vk == VK_ESCAPE
+      sel_anchor = -1
+      render()
+    elif vk == VK_F3
+      do_find_next()
+    elif vk == VK_OEM_PLUS and ctrl
+      if cfg.font_size < 32
+        cfg.font_size += 2
+        apply_font()
+      end
+    elif vk == VK_OEM_MINUS and ctrl
+      if cfg.font_size > 10
+        cfg.font_size -= 2
+        apply_font()
+      end
+    end
+  end)
+
+  # --- Toolbar & Window Events ---
+  win.on_click(btn_new, fn() new_untitled_tab() end)
+  win.on_click(btn_open, fn() do_open() end)
+  win.on_click(btn_save, fn() save_current_tab() end)
+  win.on_click(btn_md_mode, fn() cycle_md_mode() end)
+  win.on_click(btn_find, fn() do_find_next() end)
+  win.on_submit(find_box, fn() do_find_next() end)
+
+  win.on_resize(fn() -> void
+    if cur_md_mode != MD_SPLIT
+      sync_splitter()
+    end
+    render_tabs()
+    render()
+  end)
+
+  win.on_drop_files(fn(files: [str]) -> void
+    let i = 0
+    while i < files.len()
+      open_file_in_tab(files[i])
+      i += 1
+    end
+  end)
+
+  win.on_close(fn() -> bool
+    save_active_tab_state()
+    let i = 0
+    while i < tab_mod.len()
+      if tab_mod[i] != 0
+        switch_tab(i)
+        let ch = win.confirm_save("Unsaved Changes", f"Save changes to {tab_title[i]} before exiting?")
+        if ch == 1
+          if not save_current_tab()
+            return false
+          end
+        elif ch != 0
+          return false
+        end
+      end
+      i += 1
+    end
+    return true
+  end)
+
+  # Load initial CLI files or welcome Markdown tab
+  if start_files.len() > 0
+    let fi = 0
+    while fi < start_files.len()
+      open_file_in_tab(start_files[fi])
+      fi += 1
+    end
+    switch_tab(0)
+  else
+    add_tab("Welcome.md", "", welcome_md(), LANG_MD, false)
+  end
+
+  ed.focus()
+  win.run()
+  win.free()
+  gui.unregister_class("MylangNotepadTabs")
+  gui.unregister_class("MylangNotepadEditor")
+  return 0
+end

@@ -1,0 +1,1 @@
+build-cpp\mylangc.exe run "examples\%1.myl" -- %2 %3 %4 %5
