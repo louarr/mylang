@@ -1,6 +1,6 @@
 # Mylang Standard Library Reference (`lib/`)
 
-All 35 standard library modules live in `lib/` and are resolved globally from any directory using bare imports:
+All 36 standard library modules live in `lib/` and are resolved globally from any directory using bare imports:
 
 ```mylang
 import str
@@ -16,7 +16,7 @@ Any module can also be aliased with `as` (for example, `import mylang_syntax as 
 | Category | Modules |
 | :--- | :--- |
 | **Core, Collections & Text** | [`str`](#str), [`regex`](#regex), [`iter`](#iter), [`result`](#result), [`math`](#math) |
-| **Filesystem, OS & CLI** | [`fs`](#fs), [`path`](#path), [`os`](#os), [`sys`](#sys), [`process`](#process), [`args`](#args), [`time`](#time), [`log`](#log) |
+| **Filesystem, OS & CLI** | [`fs`](#fs), [`path`](#path), [`os`](#os), [`sys`](#sys), [`process`](#process), [`args`](#args), [`time`](#time), [`datetime`](#datetime), [`log`](#log) |
 | **Data Formats & Documents** | [`json`](#json), [`toml`](#toml), [`csv`](#csv), [`xlsx`](#xlsx), [`md`](#md), [`soup`](#soup), [`zip`](#zip), [`sqlite`](#sqlite), [`crypto`](#crypto) |
 | **Networking & Web** | [`http`](#http), [`http_server`](#http_server) |
 | **GUI, Graphics & Terminal** | [`gui`](#gui), [`webview`](#webview), [`plot`](#plot), [`term`](#term), [`mylang_syntax`](#mylang_syntax) |
@@ -210,6 +210,24 @@ import time
 let t0 = time.instant()
 let now = time.local_now()
 print(f"{now.format_date()} {now.format_time()} (elapsed {t0.elapsed_ms()} ms)")
+```
+
+### `datetime`
+`strftime`/`strptime`-style formatting and custom parsing, standard presets (ISO-8601, RFC 2822, HTTP date), human durations, and relative time built on top of `lib/time` (`lib/datetime.myl`).
+
+- **API:**
+  - Formatting & parsing: `format(dt, fmt)` (`%Y`/`%y`, `%m`/`%-m`, `%B`/`%b`, `%d`/`%-d`/`%e`, `%j`, `%A`/`%a`, `%w`/`%u`, `%V`, `%H`/`%-H`, `%I`/`%-I`, `%M`/`%-M`, `%S`/`%-S`, `%f`/`%L`, `%p`/`%P`, `%z`/`%:z`/`%Z`, `%s`, `%F`, `%T`, `%R`, `%r`, `%D`, `%%`), `parse(s, fmt)`
+  - Presets: `iso`, `rfc3339`, `iso_date`, `iso_time`, `rfc2822`, `http_date`, `us_date`, `eu_date`, `long_date`, `short_date`, `time_12h`, `time_12h_secs`, `time_24h`, `human`, `filename_stamp`
+  - Human durations & relative time: `format_duration`, `format_duration_ms`, `relative`, `relative_now`
+  - Helpers & constructors: `now`, `local_now`, `utc_now`, `make`, `make_tz`, `from_unix_ms`, `from_unix_ms_tz`, `local_from_unix_ms`, `parse_iso`, `weekday_short`, `month_short`, `ordinal`, `iso_weekday`, `iso_week`, `start_of_day`, `end_of_day`, `is_same_day`, `format_tz_offset`
+
+```mylang
+import datetime
+
+let dt = datetime.make_tz(2026, 7, 4, 9, 5, 8, 42, 540)
+print(datetime.format(dt, "%A, %B %-d, %Y %-I:%M %p (%:z)"))
+print(datetime.rfc2822(dt))
+print(datetime.format_duration_ms(i64(3665000)))
 ```
 
 ### `log`

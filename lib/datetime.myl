@@ -1,0 +1,1023 @@
+# DateTime formatting, custom parsing, presets, duration, and relative-time utilities built on top of lib/time.
+# Import bare: import datetime -> datetime.format(dt, "%Y-%m-%d %H:%M"), datetime.rfc2822(dt), etc.
+
+import time
+import str
+
+# ---- Constructors & Time Re-exports ----
+
+def now() -> time.DateTime
+  return time.local_now()
+end
+
+def local_now() -> time.DateTime
+  return time.local_now()
+end
+
+def utc_now() -> time.DateTime
+  return time.utc_now()
+end
+
+def make(year: int, month: int, day: int, hour: int = 0, minute: int = 0, second: int = 0) -> time.DateTime
+  return time.make(year, month, day, hour, minute, second)
+end
+
+def make_tz(year: int, month: int, day: int, hour: int, minute: int, second: int, ms: int, tz_offset_min: int) -> time.DateTime
+  return time.make_tz(year, month, day, hour, minute, second, ms, tz_offset_min)
+end
+
+def from_unix_ms(unix_ms: i64) -> time.DateTime
+  return time.from_unix_ms(unix_ms)
+end
+
+def from_unix_ms_tz(unix_ms: i64, tz_offset_min: int) -> time.DateTime
+  return time.from_unix_ms_tz(unix_ms, tz_offset_min)
+end
+
+def local_from_unix_ms(unix_ms: i64) -> time.DateTime
+  return time.local_from_unix_ms(unix_ms)
+end
+
+def parse_iso(s: str) -> time.TimeResult
+  return time.parse_iso(s)
+end
+
+# ---- Padding & Calendar Helpers ----
+
+def pad2(v: int) -> str
+  if v < 0
+    return "-" + pad2(-v)
+  end
+  if v < 10
+    return f"0{v}"
+  end
+  return f"{v}"
+end
+
+def pad3(v: int) -> str
+  if v < 0
+    return "-" + pad3(-v)
+  end
+  if v < 10
+    return f"00{v}"
+  end
+  if v < 100
+    return f"0{v}"
+  end
+  return f"{v}"
+end
+
+def pad4(v: int) -> str
+  if v < 0
+    return "-" + pad4(-v)
+  end
+  if v < 10
+    return f"000{v}"
+  end
+  if v < 100
+    return f"00{v}"
+  end
+  if v < 1000
+    return f"0{v}"
+  end
+  return f"{v}"
+end
+
+def space2(v: int) -> str
+  if v >= 0 and v < 10
+    return f" {v}"
+  end
+  return f"{v}"
+end
+
+def weekday_short(wday: int) -> str
+  match wday
+    case 0:
+      return "Sun"
+    case 1:
+      return "Mon"
+    case 2:
+      return "Tue"
+    case 3:
+      return "Wed"
+    case 4:
+      return "Thu"
+    case 5:
+      return "Fri"
+    case 6:
+      return "Sat"
+    case _:
+      return "Unk"
+  end
+end
+
+def month_short(month: int) -> str
+  match month
+    case 1:
+      return "Jan"
+    case 2:
+      return "Feb"
+    case 3:
+      return "Mar"
+    case 4:
+      return "Apr"
+    case 5:
+      return "May"
+    case 6:
+      return "Jun"
+    case 7:
+      return "Jul"
+    case 8:
+      return "Aug"
+    case 9:
+      return "Sep"
+    case 10:
+      return "Oct"
+    case 11:
+      return "Nov"
+    case 12:
+      return "Dec"
+    case _:
+      return "Unk"
+  end
+end
+
+def ordinal(n: int) -> str
+  let abs_n = n
+  if abs_n < 0
+    abs_n = -abs_n
+  end
+  let mod100 = abs_n % 100
+  if mod100 >= 11 and mod100 <= 13
+    return f"{n}th"
+  end
+  let mod10 = abs_n % 10
+  if mod10 == 1
+    return f"{n}st"
+  end
+  if mod10 == 2
+    return f"{n}nd"
+  end
+  if mod10 == 3
+    return f"{n}rd"
+  end
+  return f"{n}th"
+end
+
+def iso_weekday(dt: time.DateTime) -> int
+  if dt.weekday == 0
+    return 7
+  end
+  return dt.weekday
+end
+
+def iso_weeks_in_year(year: int) -> int
+  let jan1 = time.make(year, 1, 1, 0, 0, 0)
+  if jan1.weekday == 4
+    return 53
+  end
+  if jan1.weekday == 3 and time.is_leap_year(year)
+    return 53
+  end
+  return 52
+end
+
+def iso_week(dt: time.DateTime) -> int
+  let wd = iso_weekday(dt)
+  let w = (dt.yearday - wd + 10) / 7
+  if w < 1
+    return iso_weeks_in_year(dt.year - 1)
+  end
+  if w > iso_weeks_in_year(dt.year)
+    return 1
+  end
+  return w
+end
+
+def hour12(hour: int) -> int
+  let h = hour % 12
+  if h == 0
+    return 12
+  end
+  return h
+end
+
+def format_tz_offset(tz_offset_min: int, colon: bool) -> str
+  let sign = "+"
+  let abs_m = tz_offset_min
+  if abs_m < 0
+    sign = "-"
+    abs_m = -abs_m
+  end
+  let hh = pad2(abs_m / 60)
+  let mm = pad2(abs_m % 60)
+  if colon
+    return f"{sign}{hh}:{mm}"
+  end
+  return f"{sign}{hh}{mm}"
+end
+
+def start_of_day(dt: time.DateTime) -> time.DateTime
+  return time.make_tz(dt.year, dt.month, dt.day, 0, 0, 0, 0, dt.tz_offset_min)
+end
+
+def end_of_day(dt: time.DateTime) -> time.DateTime
+  return time.make_tz(dt.year, dt.month, dt.day, 23, 59, 59, 999, dt.tz_offset_min)
+end
+
+def is_same_day(a: time.DateTime, b: time.DateTime) -> bool
+  return a.year == b.year and a.month == b.month and a.day == b.day
+end
+
+# ---- strftime-style Formatter ----
+
+def format(dt: time.DateTime, fmt: str) -> str
+  let sb = str.builder(len(fmt) + 32)
+  defer sb.free()
+  let n = len(fmt)
+  let i = 0
+  while i < n
+    let b = fmt[i]
+    if b != u8(37) or i + 1 >= n
+      sb.append_byte(b)
+      i += 1
+      continue
+    end
+    let nxt = fmt[i + 1]
+    # Handle %- (unpadded) and %: (colon tz) modifiers
+    if nxt == u8(45) and i + 2 < n
+      let spec = fmt[i + 2]
+      if spec == u8(109) # %-m
+        sb.append_int(dt.month)
+        i += 3
+        continue
+      elif spec == u8(100) # %-d
+        sb.append_int(dt.day)
+        i += 3
+        continue
+      elif spec == u8(72) # %-H
+        sb.append_int(dt.hour)
+        i += 3
+        continue
+      elif spec == u8(73) # %-I
+        sb.append_int(hour12(dt.hour))
+        i += 3
+        continue
+      elif spec == u8(77) # %-M
+        sb.append_int(dt.minute)
+        i += 3
+        continue
+      elif spec == u8(83) # %-S
+        sb.append_int(dt.second)
+        i += 3
+        continue
+      elif spec == u8(106) # %-j
+        sb.append_int(dt.yearday)
+        i += 3
+        continue
+      end
+    elif nxt == u8(58) and i + 2 < n and fmt[i + 2] == u8(122) # %:z
+      sb.append(format_tz_offset(dt.tz_offset_min, true))
+      i += 3
+      continue
+    end
+
+    if nxt == u8(37) # %%
+      sb.append_byte(u8(37))
+    elif nxt == u8(89) # %Y
+      sb.append(pad4(dt.year))
+    elif nxt == u8(121) # %y
+      let yy = dt.year % 100
+      if yy < 0
+        yy = -yy
+      end
+      sb.append(pad2(yy))
+    elif nxt == u8(109) # %m
+      sb.append(pad2(dt.month))
+    elif nxt == u8(66) # %B
+      sb.append(dt.month_name())
+    elif nxt == u8(98) or nxt == u8(104) # %b, %h
+      sb.append(month_short(dt.month))
+    elif nxt == u8(100) # %d
+      sb.append(pad2(dt.day))
+    elif nxt == u8(101) # %e
+      sb.append(space2(dt.day))
+    elif nxt == u8(106) # %j
+      sb.append(pad3(dt.yearday))
+    elif nxt == u8(65) # %A
+      sb.append(dt.weekday_name())
+    elif nxt == u8(97) # %a
+      sb.append(weekday_short(dt.weekday))
+    elif nxt == u8(119) # %w (0=Sunday..6=Saturday)
+      sb.append_int(dt.weekday)
+    elif nxt == u8(117) # %u (1=Monday..7=Sunday)
+      sb.append_int(iso_weekday(dt))
+    elif nxt == u8(86) # %V (ISO week 01..53)
+      sb.append(pad2(iso_week(dt)))
+    elif nxt == u8(72) # %H
+      sb.append(pad2(dt.hour))
+    elif nxt == u8(73) # %I
+      sb.append(pad2(hour12(dt.hour)))
+    elif nxt == u8(77) # %M
+      sb.append(pad2(dt.minute))
+    elif nxt == u8(83) # %S
+      sb.append(pad2(dt.second))
+    elif nxt == u8(102) or nxt == u8(76) # %f, %L (3-digit ms)
+      sb.append(pad3(dt.ms))
+    elif nxt == u8(112) # %p (AM/PM)
+      if dt.hour < 12
+        sb.append("AM")
+      else
+        sb.append("PM")
+      end
+    elif nxt == u8(80) # %P (am/pm)
+      if dt.hour < 12
+        sb.append("am")
+      else
+        sb.append("pm")
+      end
+    elif nxt == u8(122) # %z (+0900)
+      sb.append(format_tz_offset(dt.tz_offset_min, false))
+    elif nxt == u8(90) # %Z (UTC or UTC+09:00)
+      if dt.tz_offset_min == 0
+        sb.append("UTC")
+      else
+        sb.append("UTC" + format_tz_offset(dt.tz_offset_min, true))
+      end
+    elif nxt == u8(115) # %s (unix seconds)
+      let ums = dt.to_unix_ms()
+      let secs = ums / i64(1000)
+      if ums < i64(0) and (ums % i64(1000)) != i64(0)
+        secs = secs - i64(1)
+      end
+      sb.append_i64(secs)
+    elif nxt == u8(70) # %F (%Y-%m-%d)
+      sb.append(pad4(dt.year))
+      sb.append_byte(u8(45))
+      sb.append(pad2(dt.month))
+      sb.append_byte(u8(45))
+      sb.append(pad2(dt.day))
+    elif nxt == u8(84) # %T (%H:%M:%S)
+      sb.append(pad2(dt.hour))
+      sb.append_byte(u8(58))
+      sb.append(pad2(dt.minute))
+      sb.append_byte(u8(58))
+      sb.append(pad2(dt.second))
+    elif nxt == u8(82) # %R (%H:%M)
+      sb.append(pad2(dt.hour))
+      sb.append_byte(u8(58))
+      sb.append(pad2(dt.minute))
+    elif nxt == u8(114) # %r (%I:%M:%S %p)
+      sb.append(pad2(hour12(dt.hour)))
+      sb.append_byte(u8(58))
+      sb.append(pad2(dt.minute))
+      sb.append_byte(u8(58))
+      sb.append(pad2(dt.second))
+      if dt.hour < 12
+        sb.append(" AM")
+      else
+        sb.append(" PM")
+      end
+    elif nxt == u8(68) # %D (%m/%d/%y)
+      let yy = dt.year % 100
+      if yy < 0
+        yy = -yy
+      end
+      sb.append(pad2(dt.month))
+      sb.append_byte(u8(47))
+      sb.append(pad2(dt.day))
+      sb.append_byte(u8(47))
+      sb.append(pad2(yy))
+    elif nxt == u8(110) # %n
+      sb.append_byte(u8(10))
+    elif nxt == u8(116) # %t
+      sb.append_byte(u8(9))
+    else
+      sb.append_byte(u8(37))
+      sb.append_byte(nxt)
+    end
+    i += 2
+  end
+  return sb.to_str()
+end
+
+# ---- Standard Format Presets ----
+
+def iso(dt: time.DateTime) -> str
+  return dt.format_iso()
+end
+
+def rfc3339(dt: time.DateTime) -> str
+  return dt.format_iso()
+end
+
+def iso_date(dt: time.DateTime) -> str
+  return dt.format_date()
+end
+
+def iso_time(dt: time.DateTime) -> str
+  return dt.format_time()
+end
+
+def rfc2822(dt: time.DateTime) -> str
+  return format(dt, "%a, %d %b %Y %H:%M:%S %z")
+end
+
+def http_date(dt: time.DateTime) -> str
+  let u = dt.to_utc()
+  return format(u, "%a, %d %b %Y %H:%M:%S GMT")
+end
+
+def us_date(dt: time.DateTime) -> str
+  return format(dt, "%m/%d/%Y")
+end
+
+def eu_date(dt: time.DateTime) -> str
+  return format(dt, "%d/%m/%Y")
+end
+
+def long_date(dt: time.DateTime) -> str
+  return format(dt, "%B %-d, %Y")
+end
+
+def short_date(dt: time.DateTime) -> str
+  return format(dt, "%b %-d, %Y")
+end
+
+def time_12h(dt: time.DateTime) -> str
+  return format(dt, "%-I:%M %p")
+end
+
+def time_12h_secs(dt: time.DateTime) -> str
+  return format(dt, "%-I:%M:%S %p")
+end
+
+def time_24h(dt: time.DateTime) -> str
+  return format(dt, "%H:%M")
+end
+
+def human(dt: time.DateTime) -> str
+  return format(dt, "%a, %b %-d, %Y %-I:%M %p")
+end
+
+def filename_stamp(dt: time.DateTime) -> str
+  return format(dt, "%Y%m%d_%H%M%S")
+end
+
+# ---- strptime-style Custom Parser ----
+
+def is_digit_byte(b: u8) -> bool
+  return b >= u8(48) and b <= u8(57)
+end
+
+def parse_digits_n(s: str, pos: int, min_d: int, max_d: int) -> [int]
+  # Returns [ok (1/0), value, new_pos]
+  let n = len(s)
+  let p = pos
+  let val = 0
+  let count = 0
+  while p < n and count < max_d and is_digit_byte(s[p])
+    val = val * 10 + int(s[p]) - 48
+    p += 1
+    count += 1
+  end
+  if count < min_d
+    return [0, 0, pos]
+  end
+  return [1, val, p]
+end
+
+def match_month_short(s: str, pos: int) -> [int]
+  # Returns [month (1..12 or 0), new_pos]
+  if pos + 3 > len(s)
+    return [0, pos]
+  end
+  let sub = s[pos..pos + 3]
+  for m in 1..13
+    if str.eq_ignore_case(sub, month_short(m))
+      return [m, pos + 3]
+    end
+  end
+  return [0, pos]
+end
+
+def match_month_full(s: str, pos: int) -> [int]
+  let rem = s[pos..]
+  for m in 1..13
+    let name = time.raw_month_name(m)
+    if str.starts_with_ignore_case(rem, name)
+      return [m, pos + len(name)]
+    end
+  end
+  return [0, pos]
+end
+
+def match_weekday_short(s: str, pos: int) -> [int]
+  if pos + 3 > len(s)
+    return [-1, pos]
+  end
+  let sub = s[pos..pos + 3]
+  for w in 0..7
+    if str.eq_ignore_case(sub, weekday_short(w))
+      return [w, pos + 3]
+    end
+  end
+  return [-1, pos]
+end
+
+def match_weekday_full(s: str, pos: int) -> [int]
+  let rem = s[pos..]
+  for w in 0..7
+    let name = time.raw_weekday_name(w)
+    if str.starts_with_ignore_case(rem, name)
+      return [w, pos + len(name)]
+    end
+  end
+  return [-1, pos]
+end
+
+def parse(s: str, fmt: str) -> time.TimeResult
+  let year = 1970
+  let month = 1
+  let day = 1
+  let hour = 0
+  let minute = 0
+  let second = 0
+  let ms = 0
+  let tz = 0
+  let has_12h = false
+  let h12 = 0
+  let ampm = 0 # 0=unset, 1=AM, 2=PM
+
+  let sn = len(s)
+  let fn_len = len(fmt)
+  let si = 0
+  let fi = 0
+
+  while fi < fn_len
+    let fb = fmt[fi]
+    if fb != u8(37)
+      if si >= sn or s[si] != fb
+        return time.TimeResult.Err(f"literal mismatch at index {si} in '{s}'")
+      end
+      si += 1
+      fi += 1
+      continue
+    end
+    if fi + 1 >= fn_len
+      return time.TimeResult.Err("dangling '%' at end of format")
+    end
+
+    let unpadded = false
+    let colon_tz = false
+    let spec = fmt[fi + 1]
+    let adv = 2
+    if spec == u8(45) and fi + 2 < fn_len
+      unpadded = true
+      spec = fmt[fi + 2]
+      adv = 3
+    elif spec == u8(58) and fi + 2 < fn_len
+      colon_tz = true
+      spec = fmt[fi + 2]
+      adv = 3
+    end
+
+    if spec == u8(37) # %%
+      if si >= sn or s[si] != u8(37)
+        return time.TimeResult.Err(f"expected '%' at index {si}")
+      end
+      si += 1
+    elif spec == u8(89) # %Y
+      let r = parse_digits_n(s, si, 4, 4)
+      defer r.free()
+      if r[0] == 0
+        return time.TimeResult.Err(f"expected 4-digit year at index {si}")
+      end
+      year = r[1]
+      si = r[2]
+    elif spec == u8(121) # %y
+      let r = parse_digits_n(s, si, 2, 2)
+      defer r.free()
+      if r[0] == 0
+        return time.TimeResult.Err(f"expected 2-digit year at index {si}")
+      end
+      if r[1] < 70
+        year = 2000 + r[1]
+      else
+        year = 1900 + r[1]
+      end
+      si = r[2]
+    elif spec == u8(109) # %m / %-m
+      let min_d = 2
+      if unpadded
+        min_d = 1
+      end
+      let r = parse_digits_n(s, si, min_d, 2)
+      defer r.free()
+      if r[0] == 0
+        return time.TimeResult.Err(f"expected month at index {si}")
+      end
+      month = r[1]
+      si = r[2]
+    elif spec == u8(98) or spec == u8(104) # %b / %h
+      let r = match_month_short(s, si)
+      defer r.free()
+      if r[0] == 0
+        return time.TimeResult.Err(f"expected abbreviated month at index {si}")
+      end
+      month = r[0]
+      si = r[1]
+    elif spec == u8(66) # %B
+      let r = match_month_full(s, si)
+      defer r.free()
+      if r[0] == 0
+        return time.TimeResult.Err(f"expected month name at index {si}")
+      end
+      month = r[0]
+      si = r[1]
+    elif spec == u8(100) # %d / %-d
+      let min_d = 2
+      if unpadded
+        min_d = 1
+      end
+      let r = parse_digits_n(s, si, min_d, 2)
+      defer r.free()
+      if r[0] == 0
+        return time.TimeResult.Err(f"expected day at index {si}")
+      end
+      day = r[1]
+      si = r[2]
+    elif spec == u8(101) # %e
+      if si < sn and s[si] == u8(32)
+        si += 1
+      end
+      let r = parse_digits_n(s, si, 1, 2)
+      defer r.free()
+      if r[0] == 0
+        return time.TimeResult.Err(f"expected day at index {si}")
+      end
+      day = r[1]
+      si = r[2]
+    elif spec == u8(97) # %a
+      let r = match_weekday_short(s, si)
+      defer r.free()
+      if r[0] < 0
+        return time.TimeResult.Err(f"expected abbreviated weekday at index {si}")
+      end
+      si = r[1]
+    elif spec == u8(65) # %A
+      let r = match_weekday_full(s, si)
+      defer r.free()
+      if r[0] < 0
+        return time.TimeResult.Err(f"expected weekday name at index {si}")
+      end
+      si = r[1]
+    elif spec == u8(72) # %H / %-H
+      let min_d = 2
+      if unpadded
+        min_d = 1
+      end
+      let r = parse_digits_n(s, si, min_d, 2)
+      defer r.free()
+      if r[0] == 0
+        return time.TimeResult.Err(f"expected hour at index {si}")
+      end
+      hour = r[1]
+      si = r[2]
+    elif spec == u8(73) # %I / %-I
+      let min_d = 2
+      if unpadded
+        min_d = 1
+      end
+      let r = parse_digits_n(s, si, min_d, 2)
+      defer r.free()
+      if r[0] == 0
+        return time.TimeResult.Err(f"expected 12-hour value at index {si}")
+      end
+      has_12h = true
+      h12 = r[1]
+      si = r[2]
+    elif spec == u8(77) # %M / %-M
+      let min_d = 2
+      if unpadded
+        min_d = 1
+      end
+      let r = parse_digits_n(s, si, min_d, 2)
+      defer r.free()
+      if r[0] == 0
+        return time.TimeResult.Err(f"expected minute at index {si}")
+      end
+      minute = r[1]
+      si = r[2]
+    elif spec == u8(83) # %S / %-S
+      let min_d = 2
+      if unpadded
+        min_d = 1
+      end
+      let r = parse_digits_n(s, si, min_d, 2)
+      defer r.free()
+      if r[0] == 0
+        return time.TimeResult.Err(f"expected second at index {si}")
+      end
+      second = r[1]
+      si = r[2]
+    elif spec == u8(102) or spec == u8(76) # %f / %L (fractional ms)
+      let start_p = si
+      let mul = 100
+      let acc = 0
+      while si < sn and is_digit_byte(s[si])
+        if mul > 0
+          acc = acc + (int(s[si]) - 48) * mul
+          mul = mul / 10
+        end
+        si += 1
+      end
+      if si == start_p
+        return time.TimeResult.Err(f"expected fractional digits at index {si}")
+      end
+      ms = acc
+    elif spec == u8(112) or spec == u8(80) # %p / %P
+      if si + 2 > sn
+        return time.TimeResult.Err(f"expected AM/PM at index {si}")
+      end
+      let ap = s[si..si + 2]
+      if str.eq_ignore_case(ap, "AM")
+        ampm = 1
+      elif str.eq_ignore_case(ap, "PM")
+        ampm = 2
+      else
+        return time.TimeResult.Err(f"expected AM/PM at index {si}")
+      end
+      si += 2
+    elif spec == u8(122) # %z / %:z
+      if si < sn and (s[si] == u8(90) or s[si] == u8(122))
+        tz = 0
+        si += 1
+      elif si < sn and (s[si] == u8(43) or s[si] == u8(45))
+        let sign = 1
+        if s[si] == u8(45)
+          sign = -1
+        end
+        si += 1
+        let rh = parse_digits_n(s, si, 2, 2)
+        defer rh.free()
+        if rh[0] == 0
+          return time.TimeResult.Err(f"invalid timezone hour at index {si}")
+        end
+        si = rh[2]
+        if colon_tz
+          if si >= sn or s[si] != u8(58)
+            return time.TimeResult.Err(f"expected ':' in timezone at index {si}")
+          end
+          si += 1
+        elif si < sn and s[si] == u8(58)
+          si += 1
+        end
+        let rm = parse_digits_n(s, si, 2, 2)
+        defer rm.free()
+        if rm[0] == 0
+          return time.TimeResult.Err(f"invalid timezone minute at index {si}")
+        end
+        si = rm[2]
+        if rh[1] > 23 or rm[1] > 59
+          return time.TimeResult.Err("timezone offset out of range")
+        end
+        tz = sign * (rh[1] * 60 + rm[1])
+      else
+        return time.TimeResult.Err(f"expected timezone offset at index {si}")
+      end
+    elif spec == u8(70) # %F (%Y-%m-%d)
+      let ry = parse_digits_n(s, si, 4, 4)
+      defer ry.free()
+      if ry[0] == 0 or ry[2] >= sn or s[ry[2]] != u8(45)
+        return time.TimeResult.Err(f"expected YYYY-MM-DD at index {si}")
+      end
+      let rm = parse_digits_n(s, ry[2] + 1, 2, 2)
+      defer rm.free()
+      if rm[0] == 0 or rm[2] >= sn or s[rm[2]] != u8(45)
+        return time.TimeResult.Err(f"expected YYYY-MM-DD at index {si}")
+      end
+      let rd = parse_digits_n(s, rm[2] + 1, 2, 2)
+      defer rd.free()
+      if rd[0] == 0
+        return time.TimeResult.Err(f"expected YYYY-MM-DD at index {si}")
+      end
+      year = ry[1]
+      month = rm[1]
+      day = rd[1]
+      si = rd[2]
+    elif spec == u8(84) # %T (%H:%M:%S)
+      let rh = parse_digits_n(s, si, 2, 2)
+      defer rh.free()
+      if rh[0] == 0 or rh[2] >= sn or s[rh[2]] != u8(58)
+        return time.TimeResult.Err(f"expected HH:MM:SS at index {si}")
+      end
+      let rm = parse_digits_n(s, rh[2] + 1, 2, 2)
+      defer rm.free()
+      if rm[0] == 0 or rm[2] >= sn or s[rm[2]] != u8(58)
+        return time.TimeResult.Err(f"expected HH:MM:SS at index {si}")
+      end
+      let rs = parse_digits_n(s, rm[2] + 1, 2, 2)
+      defer rs.free()
+      if rs[0] == 0
+        return time.TimeResult.Err(f"expected HH:MM:SS at index {si}")
+      end
+      hour = rh[1]
+      minute = rm[1]
+      second = rs[1]
+      si = rs[2]
+    elif spec == u8(82) # %R (%H:%M)
+      let rh = parse_digits_n(s, si, 2, 2)
+      defer rh.free()
+      if rh[0] == 0 or rh[2] >= sn or s[rh[2]] != u8(58)
+        return time.TimeResult.Err(f"expected HH:MM at index {si}")
+      end
+      let rm = parse_digits_n(s, rh[2] + 1, 2, 2)
+      defer rm.free()
+      if rm[0] == 0
+        return time.TimeResult.Err(f"expected HH:MM at index {si}")
+      end
+      hour = rh[1]
+      minute = rm[1]
+      si = rm[2]
+    else
+      return time.TimeResult.Err(f"unsupported parse specifier at format index {fi}")
+    end
+
+    fi += adv
+  end
+
+  if si != sn
+    return time.TimeResult.Err(f"unparsed trailing text at index {si} in '{s}'")
+  end
+
+  if has_12h
+    if h12 < 1 or h12 > 12
+      return time.TimeResult.Err(f"12-hour value out of range ({h12})")
+    end
+    if ampm == 1
+      if h12 == 12
+        hour = 0
+      else
+        hour = h12
+      end
+    elif ampm == 2
+      if h12 == 12
+        hour = 12
+      else
+        hour = h12 + 12
+      end
+    else
+      hour = h12 % 12
+    end
+  end
+
+  if month < 1 or month > 12
+    return time.TimeResult.Err(f"month out of range ({month})")
+  end
+  let max_day = time.days_in_month(year, month)
+  if day < 1 or day > max_day
+    return time.TimeResult.Err(f"day out of range ({day}) for {pad4(year)}-{pad2(month)}")
+  end
+  if hour < 0 or hour > 23 or minute < 0 or minute > 59 or second < 0 or second > 59
+    return time.TimeResult.Err(f"time out of range ({pad2(hour)}:{pad2(minute)}:{pad2(second)})")
+  end
+  if ms < 0 or ms > 999
+    return time.TimeResult.Err(f"milliseconds out of range ({ms})")
+  end
+
+  return time.TimeResult.Ok(time.make_tz(year, month, day, hour, minute, second, ms, tz))
+end
+
+# ---- Human Duration & Relative Time ----
+
+def format_duration_ms(ms: i64) -> str
+  if ms == i64(0)
+    return "0ms"
+  end
+  let neg = false
+  let v = ms
+  if v < i64(0)
+    neg = true
+    v = -v
+  end
+  let prefix = ""
+  if neg
+    prefix = "-"
+  end
+  if v < i64(1000)
+    return f"{prefix}{v}ms"
+  end
+  if v < i64(60000)
+    let secs = v / i64(1000)
+    let rem = int(v % i64(1000))
+    if rem == 0
+      return f"{prefix}{secs}s"
+    end
+    let frac = pad3(rem)
+    while len(frac) > 1 and frac[len(frac) - 1] == u8(48)
+      frac = frac[0..len(frac) - 1]
+    end
+    return f"{prefix}{secs}.{frac}s"
+  end
+  let total_s = v / i64(1000)
+  let days = total_s / i64(86400)
+  let rem_d = total_s % i64(86400)
+  let hours = rem_d / i64(3600)
+  let rem_h = rem_d % i64(3600)
+  let mins = rem_h / i64(60)
+  let secs = rem_h % i64(60)
+
+  let sb = str.builder(32)
+  defer sb.free()
+  if neg
+    sb.append("-")
+  end
+  let wrote = false
+  if days > i64(0)
+    sb.append_i64(days)
+    sb.append("d")
+    wrote = true
+  end
+  if hours > i64(0)
+    if wrote
+      sb.append(" ")
+    end
+    sb.append_i64(hours)
+    sb.append("h")
+    wrote = true
+  end
+  if mins > i64(0)
+    if wrote
+      sb.append(" ")
+    end
+    sb.append_i64(mins)
+    sb.append("m")
+    wrote = true
+  end
+  if secs > i64(0)
+    if wrote
+      sb.append(" ")
+    end
+    sb.append_i64(secs)
+    sb.append("s")
+  end
+  return sb.to_str()
+end
+
+def format_duration(d: time.Duration) -> str
+  return format_duration_ms(d.as_ms())
+end
+
+def plural_unit(n: i64, singular: str, plural: str, future: bool) -> str
+  let unit = plural
+  if n == i64(1)
+    unit = singular
+  end
+  if future
+    return f"in {n} {unit}"
+  end
+  return f"{n} {unit} ago"
+end
+
+def relative(dt: time.DateTime, reference: time.DateTime) -> str
+  let diff = dt.diff_ms(reference)
+  let future = diff > i64(0)
+  let abs_ms = diff
+  if abs_ms < i64(0)
+    abs_ms = -abs_ms
+  end
+  let abs_s = abs_ms / i64(1000)
+  if abs_s < i64(5)
+    return "just now"
+  end
+  if abs_s < i64(60)
+    return plural_unit(abs_s, "second", "seconds", future)
+  end
+  if abs_s < i64(3600)
+    return plural_unit(abs_s / i64(60), "minute", "minutes", future)
+  end
+  if abs_s < i64(86400)
+    return plural_unit(abs_s / i64(3600), "hour", "hours", future)
+  end
+  if abs_s < i64(172800)
+    if future
+      return "tomorrow"
+    end
+    return "yesterday"
+  end
+  if abs_s < i64(604800)
+    return plural_unit(abs_s / i64(86400), "day", "days", future)
+  end
+  if abs_s < i64(2592000)
+    return plural_unit(abs_s / i64(604800), "week", "weeks", future)
+  end
+  if abs_s < i64(31536000)
+    return plural_unit(abs_s / i64(2592000), "month", "months", future)
+  end
+  return plural_unit(abs_s / i64(31536000), "year", "years", future)
+end
+
+def relative_now(dt: time.DateTime) -> str
+  return relative(dt, time.utc_now())
+end

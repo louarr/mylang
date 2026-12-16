@@ -1,0 +1,69 @@
+import time
+import datetime
+
+def main() -> int
+  # 2026-07-04 09:05:08.042 +09:00 (Saturday)
+  let dt = datetime.make_tz(2026, 7, 4, 9, 5, 8, 42, 540)
+  print(datetime.format(dt, "%Y-%m-%d %H:%M:%S.%f %:z (%Z)"))
+  print(datetime.format(dt, "%A, %B %-d, %Y (%a %b %e) w=%w u=%u V=%V j=%j"))
+  print(datetime.format(dt, "%-I:%M:%S %p / %I:%M %P | %F %T %R %r %D %%"))
+
+  # Presets
+  print("iso=" + datetime.iso(dt))
+  print("rfc2822=" + datetime.rfc2822(dt))
+  print("http=" + datetime.http_date(dt))
+  print("us=" + datetime.us_date(dt) + " eu=" + datetime.eu_date(dt))
+  print("long=" + datetime.long_date(dt) + " short=" + datetime.short_date(dt))
+  print("t12=" + datetime.time_12h(dt) + " t24=" + datetime.time_24h(dt))
+  print("human=" + datetime.human(dt))
+  print("stamp=" + datetime.filename_stamp(dt))
+
+  # Midnight & noon 12-hour edge cases
+  let mid = datetime.make(2026, 1, 1, 0, 5, 0)
+  let noon = datetime.make(2026, 1, 1, 12, 30, 0)
+  print("mid=" + datetime.time_12h(mid) + " noon=" + datetime.time_12h(noon))
+
+  # Custom parsing
+  match datetime.parse("Sat, 04 Jul 2026 09:05:08 +0900", "%a, %d %b %Y %H:%M:%S %z")
+    case time.TimeResult.Ok(p):
+      print("parsed_rfc=" + datetime.iso(p))
+    case time.TimeResult.Err(e):
+      print("ERR:" + e)
+  end
+
+  match datetime.parse("July 4, 2026 12:05 AM", "%B %-d, %Y %-I:%M %p")
+    case time.TimeResult.Ok(p):
+      print("parsed_12am=" + datetime.format(p, "%Y-%m-%d %H:%M"))
+    case time.TimeResult.Err(e):
+      print("ERR:" + e)
+  end
+
+  match datetime.parse("2026-07-04 12:30:15.25 PM -05:00", "%F %-I:%M:%S.%f %p %:z")
+    case time.TimeResult.Ok(p):
+      print("parsed_12pm=" + datetime.iso(p))
+    case time.TimeResult.Err(e):
+      print("ERR:" + e)
+  end
+
+  match datetime.parse("2026-02-29", "%F")
+    case time.TimeResult.Ok(_):
+      print("UNEXPECTED_OK")
+    case time.TimeResult.Err(e):
+      print("bad_date_err=" + e)
+  end
+
+  # Duration formatting
+  print("dur=" + datetime.format_duration_ms(i64(0)) + "|" + datetime.format_duration_ms(i64(450)) + "|" + datetime.format_duration_ms(i64(1250)) + "|" + datetime.format_duration_ms(i64(5000)) + "|" + datetime.format_duration(time.from_secs(i64(3665))) + "|" + datetime.format_duration_ms(i64(-90061000)))
+
+  # Relative formatting
+  let base = datetime.make(2026, 7, 4, 12, 0, 0)
+  print("rel1=" + datetime.relative(base.add_seconds(i64(2)), base) + "|" + datetime.relative(base.add_seconds(i64(-30)), base) + "|" + datetime.relative(base.add_seconds(i64(300)), base))
+  print("rel2=" + datetime.relative(base.add_days(-1), base) + "|" + datetime.relative(base.add_days(1), base) + "|" + datetime.relative(base.add_days(-14), base) + "|" + datetime.relative(base.add_days(400), base))
+
+  # Calendar helpers
+  print("ord=" + datetime.ordinal(1) + "," + datetime.ordinal(2) + "," + datetime.ordinal(3) + "," + datetime.ordinal(11) + "," + datetime.ordinal(21))
+  let sod = datetime.start_of_day(dt)
+  let eod = datetime.end_of_day(dt)
+  print("day=" + datetime.format(sod, "%T") + ".." + datetime.format(eod, "%T.%f") + f" same={datetime.is_same_day(sod, eod)}")
+  return 0
+end
