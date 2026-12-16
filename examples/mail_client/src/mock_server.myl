@@ -1,0 +1,423 @@
+# Built-in local dev IMAP4rev1 + ESMTP loopback server for examples/mail_client.
+# Lets you run and test the entire mail client UI + sync + compose/send flow locally without credentials.
+
+import net
+import mime
+import str
+import thread
+import datetime
+
+struct DevPorts
+  imap_port: int
+  smtp_port: int
+end
+
+def build_seed_eml(from_addr: str, to_addr: str, subj: str, date_s: str, mid: str, irt: str, text_body: str, html_body: str, with_att: bool) -> str
+  let m = mime.new_message()
+  defer m.free()
+  m.set_from(from_addr)
+  m.set_to(to_addr)
+  m.set_subject(subj)
+  m.set_date(date_s)
+  m.set_message_id(mid)
+  if len(irt) > 0
+    m.set_in_reply_to(irt)
+    m.set_references(irt)
+  end
+  m.set_text(text_body)
+  if len(html_body) > 0
+    m.set_html(html_body)
+  end
+  if with_att
+    let note_txt = "Mylang Mail Client — sample attachment.\nGenerated via lib/mime.\n"
+    let raw: [u8] = []
+    defer raw.free()
+    let i = 0
+    while i < len(note_txt)
+      raw.push(u8(note_txt[i]))
+      i = i + 1
+    end
+    m.add_attachment("release-notes.txt", raw, "text/plain")
+  end
+  return m.build()
+end
+
+def extract_hdr_block(eml: str) -> str
+  let sep = str.find(eml, "\r\n\r\n")
+  if sep >= 0
+    return eml[0..sep + 4]
+  end
+  return eml
+end
+
+def start_dev_servers() -> DevPorts
+  let imap_ln = net.tcp_listen("127.0.0.1", 0)
+  let smtp_ln = net.tcp_listen("127.0.0.1", 0)
+  let iport = 0
+  let sport = 0
+
+  match imap_ln
+    case net.ListenerResult.Ok(iln):
+      iport = iln.local_port()
+      thread.spawn(fn() -> void
+        let eml1 = build_seed_eml(
+          "Alice Café <alice@mylang.local>",
+          "You <me@mylang.local>",
+          "Welcome to Mylang Mail!",
+          "Tue, 15 Dec 2026 09:15:00 +0900",
+          "<welcome-1@mylang.local>",
+          "",
+          "Welcome! This message was fetched over IMAP4rev1, parsed by lib/mime, and cached in SQLite.",
+          "<div style=\"font-family:system-ui,sans-serif;line-height:1.6\"><h2>Welcome to Mylang Mail</h2><p>This message was fetched over <b>IMAP4rev1</b> (<code>lib/imap</code>), parsed by <code>lib/mime</code>, and cached locally in <code>lib/sqlite</code>.</p><p>Try clicking <b>Compose</b> to send a message over <code>lib/smtp</code> — it will be appended to <b>Sent</b> automatically.</p></div>",
+          true
+        )
+        let eml2 = build_seed_eml(
+          "Bob Tanaka <bob@mylang.local>",
+          "You <me@mylang.local>",
+          "Re: Welcome to Mylang Mail!",
+          "Tue, 15 Dec 2026 10:42:00 +0900",
+          "<welcome-2@mylang.local>",
+          "<welcome-1@mylang.local>",
+          "Looks super clean! Threading headers (In-Reply-To / References) are wired up too.",
+          "<p>Looks super clean! Threading headers (<code>In-Reply-To</code> / <code>References</code>) are wired up too.</p>",
+          false
+        )
+        let eml3 = build_seed_eml(
+          "Build Bot <ci@mylang.local>",
+          "You <me@mylang.local>",
+          "CI Passed: lib/net + lib/mime + lib/smtp + lib/imap",
+          "Tue, 15 Dec 2026 12:05:00 +0900",
+          "<ci-42@mylang.local>",
+          "",
+          "All 4 mail stdlib modules compiled with zero warnings on MinGW and MSVC.",
+          "<div style=\"font-family:system-ui,sans-serif\"><p><span style=\"background:#16a34a;color:#fff;padding:2px 8px;border-radius:99px;font-size:12px\">PASS</span> All 4 mail stdlib modules compiled cleanly on <b>MinGW</b> and <b>MSVC</b>.</p><ul><li>lib/net (TCP + SChannel TLS + STARTTLS)</li><li>lib/mime (RFC 5322/2047/2231 + multipart/related)</li><li>lib/smtp (ESMTP + PLAIN/LOGIN/XOAUTH2)</li><li>lib/imap (IMAP4rev1 + MUTF-7 + IDLE)</li></ul></div>",
+          false
+        )
+        let sent1 = build_seed_eml(
+          "You <me@mylang.local>",
+          "Alice Café <alice@mylang.local>",
+          "Re: Architecture notes",
+          "Mon, 14 Dec 2026 18:20:00 +0900",
+          "<sent-1@mylang.local>",
+          "",
+          "Everything is local-first in SQLite with on-demand body fetch.",
+          "<p>Everything is local-first in SQLite with on-demand body fetch.</p>",
+          false
+        )
+
+        # In-memory mailbox store (shared across sequential connections)
+        let inbox_uids: [i64] = [i64(101), i64(102), i64(103)]
+        let inbox_emls: [str] = [eml1, eml2, eml3]
+        let inbox_flags: [str] = ["\\Flagged", "", "\\Seen"]
+        let sent_uids: [i64] = [i64(201)]
+        let sent_emls: [str] = [sent1]
+        let sent_flags: [str] = ["\\Seen"]
+        let arch_uids: [i64] = []
+        let arch_emls: [str] = []
+        let arch_flags: [str] = []
+        let next_uid = i64(300)
+
+        while true
+          match iln.accept(60000)
+            case net.StreamResult.Err(_):
+              continue
+            case net.StreamResult.Ok(conn):
+              conn.set_nodelay(true)
+              conn.write("* OK [CAPABILITY IMAP4rev1 IDLE UIDPLUS MOVE STARTTLS] Mylang Dev IMAP ready\r\n")
+              let cur_box = "INBOX"
+              while true
+                match conn.try_read_line(65536)
+                  case net.ReadResult.Ok(line):
+                    let sp = str.find(line, " ")
+                    if sp < 0
+                      continue
+                    end
+                    let tag = line[0..sp]
+                    let rest = line[sp + 1..len(line)]
+
+                    if str.starts_with_ignore_case(rest, "LOGIN ")
+                      conn.write(tag + " OK LOGIN completed\r\n")
+                    elif str.starts_with_ignore_case(rest, "CAPABILITY")
+                      conn.write("* CAPABILITY IMAP4rev1 IDLE UIDPLUS MOVE STARTTLS\r\n")
+                      conn.write(tag + " OK CAPABILITY completed\r\n")
+                    elif str.starts_with_ignore_case(rest, "LIST ")
+                      conn.write("* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n")
+                      conn.write("* LIST (\\HasNoChildren \\Sent) \"/\" \"Sent\"\r\n")
+                      conn.write("* LIST (\\HasNoChildren \\Archive) \"/\" \"Archive\"\r\n")
+                      conn.write(tag + " OK LIST completed\r\n")
+                    elif str.starts_with_ignore_case(rest, "STATUS ")
+                      let box = "INBOX"
+                      let cnt = len(inbox_uids)
+                      let unseen = 0
+                      if str.contains(rest, "\"Sent\"")
+                        box = "Sent"
+                        cnt = len(sent_uids)
+                      elif str.contains(rest, "\"Archive\"")
+                        box = "Archive"
+                        cnt = len(arch_uids)
+                      else
+                        let k = 0
+                        while k < len(inbox_flags)
+                          if not str.contains(inbox_flags[k], "\\Seen")
+                            unseen = unseen + 1
+                          end
+                          k = k + 1
+                        end
+                      end
+                      conn.write(f"* STATUS \"{box}\" (MESSAGES {cnt} RECENT 0 UNSEEN {unseen} UIDVALIDITY 1001 UIDNEXT {next_uid})\r\n")
+                      conn.write(tag + " OK STATUS completed\r\n")
+                    elif str.starts_with_ignore_case(rest, "SELECT ")
+                      if str.contains(rest, "\"Sent\"")
+                        cur_box = "Sent"
+                        conn.write(f"* {len(sent_uids)} EXISTS\r\n")
+                      elif str.contains(rest, "\"Archive\"")
+                        cur_box = "Archive"
+                        conn.write(f"* {len(arch_uids)} EXISTS\r\n")
+                      else
+                        cur_box = "INBOX"
+                        conn.write(f"* {len(inbox_uids)} EXISTS\r\n")
+                      end
+                      conn.write("* 0 RECENT\r\n")
+                      conn.write("* OK [UIDVALIDITY 1001] UIDs valid\r\n")
+                      conn.write(f"* OK [UIDNEXT {next_uid}] Next UID\r\n")
+                      conn.write(tag + " OK [READ-WRITE] SELECT completed\r\n")
+                    elif str.starts_with_ignore_case(rest, "UID SEARCH ")
+                      let sb = str.builder()
+                      defer sb.free()
+                      sb.append("* SEARCH")
+                      if cur_box == "Sent"
+                        let k = 0
+                        while k < len(sent_uids)
+                          sb.append(f" {sent_uids[k]}")
+                          k = k + 1
+                        end
+                      elif cur_box == "Archive"
+                        let k = 0
+                        while k < len(arch_uids)
+                          sb.append(f" {arch_uids[k]}")
+                          k = k + 1
+                        end
+                      else
+                        let k = 0
+                        while k < len(inbox_uids)
+                          sb.append(f" {inbox_uids[k]}")
+                          k = k + 1
+                        end
+                      end
+                      sb.append("\r\n")
+                      conn.write(sb.to_str())
+                      conn.write(tag + " OK UID SEARCH completed\r\n")
+                    elif str.starts_with_ignore_case(rest, "UID FETCH ")
+                      if str.contains(rest, "BODY.PEEK[HEADER.FIELDS")
+                        let k = 0
+                        let total = len(inbox_uids)
+                        if cur_box == "Sent"
+                          total = len(sent_uids)
+                        elif cur_box == "Archive"
+                          total = len(arch_uids)
+                        end
+                        while k < total
+                          let u = i64(0)
+                          let fl = ""
+                          let em = ""
+                          if cur_box == "Sent"
+                            u = sent_uids[k]
+                            fl = sent_flags[k]
+                            em = sent_emls[k]
+                          elif cur_box == "Archive"
+                            u = arch_uids[k]
+                            fl = arch_flags[k]
+                            em = arch_emls[k]
+                          else
+                            u = inbox_uids[k]
+                            fl = inbox_flags[k]
+                            em = inbox_emls[k]
+                          end
+                          let hb = extract_hdr_block(em)
+                          let seq = k + 1
+                          conn.write(f"* {seq} FETCH (UID {u} FLAGS ({fl}) RFC822.SIZE {len(em)} INTERNALDATE \"15-Dec-2026 10:00:00 +0900\" BODY[HEADER.FIELDS (DATE FROM TO SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES)] {{{len(hb)}}}\r\n")
+                          conn.write(hb)
+                          conn.write(")\r\n")
+                          k = k + 1
+                        end
+                        conn.write(tag + " OK UID FETCH completed\r\n")
+                      else
+                        # Single UID body fetch: UID FETCH <uid> (BODY.PEEK[])
+                        let after = rest[10..len(rest)]
+                        let sp2 = str.find(after, " ")
+                        let want_uid = str.parse_i64_or(after[0..sp2], i64(0))
+                        let found_em = ""
+                        let k = 0
+                        while k < len(inbox_uids)
+                          if inbox_uids[k] == want_uid
+                            found_em = inbox_emls[k]
+                          end
+                          k = k + 1
+                        end
+                        k = 0
+                        while k < len(sent_uids)
+                          if sent_uids[k] == want_uid
+                            found_em = sent_emls[k]
+                          end
+                          k = k + 1
+                        end
+                        k = 0
+                        while k < len(arch_uids)
+                          if arch_uids[k] == want_uid
+                            found_em = arch_emls[k]
+                          end
+                          k = k + 1
+                        end
+                        if len(found_em) > 0
+                          conn.write(f"* 1 FETCH (UID {want_uid} BODY[] {{{len(found_em)}}}\r\n")
+                          conn.write(found_em)
+                          conn.write(")\r\n")
+                        end
+                        conn.write(tag + " OK UID FETCH completed\r\n")
+                      end
+                    elif str.starts_with_ignore_case(rest, "UID STORE ")
+                      let after = rest[10..len(rest)]
+                      let sp2 = str.find(after, " ")
+                      let want_uid = str.parse_i64_or(after[0..sp2], i64(0))
+                      let add_seen = str.contains(rest, "+FLAGS") and str.contains(rest, "\\Seen")
+                      let rem_seen = str.contains(rest, "-FLAGS") and str.contains(rest, "\\Seen")
+                      let add_flag = str.contains(rest, "+FLAGS") and str.contains(rest, "\\Flagged")
+                      let rem_flag = str.contains(rest, "-FLAGS") and str.contains(rest, "\\Flagged")
+                      let k = 0
+                      while k < len(inbox_uids)
+                        if inbox_uids[k] == want_uid
+                          let f = inbox_flags[k]
+                          if add_seen and not str.contains(f, "\\Seen")
+                            f = str.trim(f + " \\Seen")
+                          end
+                          if rem_seen
+                            f = str.trim(str.replace(f, "\\Seen", ""))
+                          end
+                          if add_flag and not str.contains(f, "\\Flagged")
+                            f = str.trim(f + " \\Flagged")
+                          end
+                          if rem_flag
+                            f = str.trim(str.replace(f, "\\Flagged", ""))
+                          end
+                          inbox_flags[k] = f
+                        end
+                        k = k + 1
+                      end
+                      conn.write(tag + " OK UID STORE completed\r\n")
+                    elif str.starts_with_ignore_case(rest, "UID MOVE ")
+                      let after = rest[9..len(rest)]
+                      let sp2 = str.find(after, " ")
+                      let want_uid = str.parse_i64_or(after[0..sp2], i64(0))
+                      let k = 0
+                      while k < len(inbox_uids)
+                        if inbox_uids[k] == want_uid
+                          arch_uids.push(inbox_uids[k])
+                          arch_emls.push(inbox_emls[k])
+                          arch_flags.push(inbox_flags[k])
+                          inbox_uids[k] = i64(-1)
+                        end
+                        k = k + 1
+                      end
+                      # Compact inbox
+                      let nu: [i64] = []
+                      let ne: [str] = []
+                      let nf: [str] = []
+                      k = 0
+                      while k < len(inbox_uids)
+                        if inbox_uids[k] > i64(0)
+                          nu.push(inbox_uids[k])
+                          ne.push(inbox_emls[k])
+                          nf.push(inbox_flags[k])
+                        end
+                        k = k + 1
+                      end
+                      inbox_uids = nu
+                      inbox_emls = ne
+                      inbox_flags = nf
+                      conn.write(tag + " OK UID MOVE completed\r\n")
+                    elif str.starts_with_ignore_case(rest, "APPEND ")
+                      let lb = str.rfind(rest, "{")
+                      let rb = str.rfind(rest, "}")
+                      let app_n = str.parse_int_or(rest[lb + 1..rb], 0)
+                      conn.write("+ Ready\r\n")
+                      let body = ""
+                      if app_n > 0
+                        body = conn.read_exact(app_n)
+                        conn.try_read_line(1024)
+                      end
+                      let u = next_uid
+                      next_uid = next_uid + i64(1)
+                      sent_uids.push(u)
+                      sent_emls.push(body)
+                      sent_flags.push("\\Seen")
+                      conn.write(tag + f" OK [APPENDUID 1001 {u}] APPEND completed\r\n")
+                    elif str.starts_with_ignore_case(rest, "LOGOUT")
+                      conn.write("* BYE Logout\r\n")
+                      conn.write(tag + " OK LOGOUT completed\r\n")
+                      break
+                    else
+                      conn.write(tag + " OK\r\n")
+                    end
+                  case _:
+                    break
+                end
+              end
+              conn.free()
+          end
+        end
+      end)
+    case net.ListenerResult.Err(_):
+      iport = 0
+  end
+
+  match smtp_ln
+    case net.ListenerResult.Ok(sln):
+      sport = sln.local_port()
+      thread.spawn(fn() -> void
+        while true
+          match sln.accept(60000)
+            case net.StreamResult.Err(_):
+              continue
+            case net.StreamResult.Ok(conn):
+              conn.set_nodelay(true)
+              conn.write("220 mylang.local Dev ESMTP ready\r\n")
+              let in_data = false
+              while true
+                match conn.try_read_line(65536)
+                  case net.ReadResult.Ok(line):
+                    if in_data
+                      if line == "."
+                        in_data = false
+                        conn.write("250 2.0.0 Queued for delivery\r\n")
+                      end
+                    elif str.starts_with_ignore_case(line, "EHLO ")
+                      conn.write("250-mylang.local\r\n250-SIZE 26214400\r\n250-8BITMIME\r\n250 AUTH PLAIN LOGIN\r\n")
+                    elif str.starts_with_ignore_case(line, "AUTH ")
+                      conn.write("235 2.7.0 Authenticated\r\n")
+                    elif str.starts_with_ignore_case(line, "MAIL FROM:")
+                      conn.write("250 2.1.0 OK\r\n")
+                    elif str.starts_with_ignore_case(line, "RCPT TO:")
+                      conn.write("250 2.1.5 OK\r\n")
+                    elif str.eq_ignore_case(line, "DATA")
+                      in_data = true
+                      conn.write("354 Go ahead\r\n")
+                    elif str.eq_ignore_case(line, "QUIT")
+                      conn.write("221 Bye\r\n")
+                      break
+                    else
+                      conn.write("250 OK\r\n")
+                    end
+                  case _:
+                    break
+                end
+              end
+              conn.free()
+          end
+        end
+      end)
+    case net.ListenerResult.Err(_):
+      sport = 0
+  end
+
+  return DevPorts(iport, sport)
+end

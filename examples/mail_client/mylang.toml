@@ -1,0 +1,10 @@
+[project]
+name = "mail_client"
+version = "0.1.0"
+entry = "src/main.myl"
+
+[build]
+output = "out/mail_client.exe"
+gui = true
+dynamic_crt = true
+optimize_size = true

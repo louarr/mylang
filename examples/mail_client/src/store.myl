@@ -1,0 +1,260 @@
+# Local-first SQLite mail cache + MIME-to-JSON renderer for examples/mail_client.
+
+import sqlite
+import mime
+import imap
+import str
+
+def json_esc(s: str) -> str
+  let r = str.replace(s, "\\", "\\\\")
+  r = str.replace(r, "\"", "\\\"")
+  r = str.replace(r, "\r", "\\r")
+  r = str.replace(r, "\n", "\\n")
+  r = str.replace(r, "\t", "\\t")
+  return "\"" + r + "\""
+end
+
+def html_esc(s: str) -> str
+  let r = str.replace(s, "&", "&amp;")
+  r = str.replace(r, "<", "&lt;")
+  r = str.replace(r, ">", "&gt;")
+  return r
+end
+
+def init_db(path: str) -> sqlite.DbResult
+  match sqlite.open(path)
+    case sqlite.DbResult.Err(e):
+      return sqlite.DbResult.Err(e)
+    case sqlite.DbResult.Ok(db):
+      db.enable_wal()
+      db.exec("CREATE TABLE IF NOT EXISTS mailboxes (name TEXT PRIMARY KEY, flags TEXT, total INTEGER DEFAULT 0, unseen INTEGER DEFAULT 0, uid_validity INTEGER DEFAULT 0, uid_next INTEGER DEFAULT 0);")
+      db.exec("CREATE TABLE IF NOT EXISTS messages (mailbox TEXT, uid INTEGER, flags TEXT, size INTEGER, internal_date TEXT, date_str TEXT, from_addr TEXT, to_addr TEXT, subject TEXT, message_id TEXT, in_reply_to TEXT, raw_eml TEXT DEFAULT '', body_fetched INTEGER DEFAULT 0, PRIMARY KEY(mailbox, uid));")
+      return sqlite.DbResult.Ok(db)
+  end
+end
+
+def upsert_mailbox(db: sqlite.Db, name: str, flags: str, total: int, unseen: int, uv: i64, un: i64) -> void
+  let params: [sqlite.Value] = [sqlite.s(name), sqlite.s(flags), sqlite.i(total), sqlite.i(unseen), sqlite.i64v(uv), sqlite.i64v(un)]
+  defer params.free()
+  db.exec_params("INSERT OR REPLACE INTO mailboxes(name, flags, total, unseen, uid_validity, uid_next) VALUES(?,?,?,?,?,?);", params)
+end
+
+def upsert_header(db: sqlite.Db, mailbox: str, h: imap.ImapHeader) -> void
+  let params: [sqlite.Value] = [sqlite.s(mailbox), sqlite.i64v(h.uid), sqlite.s(h.flags), sqlite.i(h.size), sqlite.s(h.internal_date), sqlite.s(h.date), sqlite.s(h.from), sqlite.s(h.to), sqlite.s(h.subject), sqlite.s(h.message_id), sqlite.s(h.in_reply_to)]
+  defer params.free()
+  db.exec_params("INSERT INTO messages(mailbox, uid, flags, size, internal_date, date_str, from_addr, to_addr, subject, message_id, in_reply_to) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(mailbox, uid) DO UPDATE SET flags=excluded.flags, subject=excluded.subject, from_addr=excluded.from_addr;", params)
+end
+
+def cache_raw_eml(db: sqlite.Db, mailbox: str, uid: i64, raw_eml: str) -> void
+  let params: [sqlite.Value] = [sqlite.s(raw_eml), sqlite.s(mailbox), sqlite.i64v(uid)]
+  defer params.free()
+  db.exec_params("UPDATE messages SET raw_eml=?, body_fetched=1 WHERE mailbox=? AND uid=?;", params)
+end
+
+def update_flags(db: sqlite.Db, mailbox: str, uid: i64, flags: str) -> void
+  let params: [sqlite.Value] = [sqlite.s(flags), sqlite.s(mailbox), sqlite.i64v(uid)]
+  defer params.free()
+  db.exec_params("UPDATE messages SET flags=? WHERE mailbox=? AND uid=?;", params)
+end
+
+def remove_message(db: sqlite.Db, mailbox: str, uid: i64) -> void
+  let params: [sqlite.Value] = [sqlite.s(mailbox), sqlite.i64v(uid)]
+  defer params.free()
+  db.exec_params("DELETE FROM messages WHERE mailbox=? AND uid=?;", params)
+end
+
+def mailboxes_json(db: sqlite.Db) -> str
+  let params: [sqlite.Value] = []
+  defer params.free()
+  match db.query_params_checked("SELECT name, flags, total, unseen FROM mailboxes ORDER BY CASE name WHEN 'INBOX' THEN 0 WHEN 'Sent' THEN 1 WHEN 'Archive' THEN 2 ELSE 3 END, name;", params)
+    case sqlite.QueryResult.Err(_):
+      return "[]"
+    case sqlite.QueryResult.Ok(rows):
+      let sb = str.builder()
+      defer sb.free()
+      sb.append("[")
+      let i = 0
+      while i < len(rows)
+        if i > 0
+          sb.append(",")
+        end
+        let r = rows[i]
+        sb.append("{\"name\":")
+        sb.append(json_esc(r.get_by("name")))
+        sb.append(",\"flags\":")
+        sb.append(json_esc(r.get_by("flags")))
+        let tot = r.get_int_by("total")
+        let uns = r.get_int_by("unseen")
+        sb.append(f",\"total\":{tot},\"unseen\":{uns}}}")
+        i = i + 1
+      end
+      sb.append("]")
+      return sb.to_str()
+  end
+end
+
+def messages_json(db: sqlite.Db, mailbox: str, query: str = "") -> str
+  let q = str.trim(query)
+  let res = sqlite.QueryResult.Err("init")
+  if len(q) > 0
+    let like = "%" + q + "%"
+    let params: [sqlite.Value] = [sqlite.s(mailbox), sqlite.s(like), sqlite.s(like)]
+    defer params.free()
+    res = db.query_params_checked("SELECT uid, flags, size, date_str, from_addr, to_addr, subject, message_id, in_reply_to FROM messages WHERE mailbox=? AND (subject LIKE ? OR from_addr LIKE ?) ORDER BY uid DESC;", params)
+  else
+    let params: [sqlite.Value] = [sqlite.s(mailbox)]
+    defer params.free()
+    res = db.query_params_checked("SELECT uid, flags, size, date_str, from_addr, to_addr, subject, message_id, in_reply_to FROM messages WHERE mailbox=? ORDER BY uid DESC;", params)
+  end
+  match res
+    case sqlite.QueryResult.Err(_):
+      return "[]"
+    case sqlite.QueryResult.Ok(rows):
+      let sb = str.builder()
+      defer sb.free()
+      sb.append("[")
+      let i = 0
+      while i < len(rows)
+        if i > 0
+          sb.append(",")
+        end
+        let r = rows[i]
+        let fl = r.get_by("flags")
+        let seen = str.contains_ignore_case(fl, "\\Seen")
+        let starred = str.contains_ignore_case(fl, "\\Flagged")
+        let from_s = r.get_by("from_addr")
+        let sender_name = mime.extract_name(from_s)
+        if len(sender_name) == 0
+          sender_name = mime.extract_email(from_s)
+        end
+        let uid_v = r.get_i64_by("uid")
+        let sz_v = r.get_int_by("size")
+        let seen_s = "false"
+        if seen
+          seen_s = "true"
+        end
+        let star_s = "false"
+        if starred
+          star_s = "true"
+        end
+        sb.append(f"{{\"uid\":{uid_v},\"size\":{sz_v},\"seen\":{seen_s},\"starred\":{star_s},\"flags\":")
+        sb.append(json_esc(fl))
+        sb.append(",\"date\":")
+        sb.append(json_esc(r.get_by("date_str")))
+        sb.append(",\"from\":")
+        sb.append(json_esc(from_s))
+        sb.append(",\"sender_name\":")
+        sb.append(json_esc(sender_name))
+        sb.append(",\"to\":")
+        sb.append(json_esc(r.get_by("to_addr")))
+        sb.append(",\"subject\":")
+        sb.append(json_esc(r.get_by("subject")))
+        sb.append(",\"message_id\":")
+        sb.append(json_esc(r.get_by("message_id")))
+        sb.append(",\"in_reply_to\":")
+        sb.append(json_esc(r.get_by("in_reply_to")))
+        sb.append("}")
+        i = i + 1
+      end
+      sb.append("]")
+      return sb.to_str()
+  end
+end
+
+def get_cached_raw(db: sqlite.Db, mailbox: str, uid: i64) -> str
+  let params: [sqlite.Value] = [sqlite.s(mailbox), sqlite.i64v(uid)]
+  defer params.free()
+  match db.query_params_checked("SELECT raw_eml, body_fetched FROM messages WHERE mailbox=? AND uid=?;", params)
+    case sqlite.QueryResult.Ok(rows):
+      if len(rows) > 0 and rows[0].get_int_by("body_fetched") == 1
+        return rows[0].get_by("raw_eml")
+      end
+      return ""
+    case sqlite.QueryResult.Err(_):
+      return ""
+  end
+end
+
+def get_cached_flags(db: sqlite.Db, mailbox: str, uid: i64) -> str
+  let params: [sqlite.Value] = [sqlite.s(mailbox), sqlite.i64v(uid)]
+  defer params.free()
+  match db.query_params_checked("SELECT flags FROM messages WHERE mailbox=? AND uid=?;", params)
+    case sqlite.QueryResult.Ok(rows):
+      if len(rows) > 0
+        return rows[0].get_by("flags")
+      end
+      return ""
+    case sqlite.QueryResult.Err(_):
+      return ""
+  end
+end
+
+# Render a raw RFC 5322 message into JSON with safe HTML (inline cid: -> data: URIs) + attachment metadata
+def render_message_json(mailbox: str, uid: i64, flags: str, raw_eml: str) -> str
+  match mime.parse(raw_eml)
+    case mime.MimeResult.Err(e):
+      return "{\"error\":" + json_esc(e) + "}"
+    case mime.MimeResult.Ok(msg):
+      defer msg.free()
+      let html = msg.html_body()
+      let text = msg.text_body()
+      if len(html) == 0
+        html = "<pre style=\"font-family:system-ui,sans-serif;white-space:pre-wrap;line-height:1.5\">" + html_esc(text) + "</pre>"
+      end
+      let atts = msg.attachments()
+      let att_sb = str.builder()
+      defer att_sb.free()
+      att_sb.append("[")
+      let first_att = true
+      let i = 0
+      while i < len(atts)
+        let a = atts[i]
+        let cid = a.content_id()
+        let b = a.body_bytes()
+        let blen = len(b)
+        if len(cid) > 0 and blen > 0
+          let b64 = mime.b64_encode_bytes(b, false)
+          let data_uri = "data:" + a.content_type() + ";base64," + b64
+          html = str.replace(html, "cid:" + cid, data_uri)
+        else
+          if not first_att
+            att_sb.append(",")
+          end
+          att_sb.append("{\"filename\":")
+          att_sb.append(json_esc(a.filename()))
+          att_sb.append(",\"content_type\":")
+          att_sb.append(json_esc(a.content_type()))
+          att_sb.append(f",\"size\":{blen}}}")
+          first_att = false
+        end
+        b.free()
+        i = i + 1
+      end
+      att_sb.append("]")
+
+      let sb = str.builder()
+      defer sb.free()
+      sb.append(f"{{\"uid\":{uid},\"mailbox\":")
+      sb.append(json_esc(mailbox))
+      sb.append(",\"flags\":")
+      sb.append(json_esc(flags))
+      sb.append(",\"from\":")
+      sb.append(json_esc(msg.from()))
+      sb.append(",\"to\":")
+      sb.append(json_esc(msg.to()))
+      sb.append(",\"date\":")
+      sb.append(json_esc(msg.date()))
+      sb.append(",\"subject\":")
+      sb.append(json_esc(msg.subject()))
+      sb.append(",\"message_id\":")
+      sb.append(json_esc(msg.message_id()))
+      sb.append(",\"html\":")
+      sb.append(json_esc(html))
+      sb.append(",\"text\":")
+      sb.append(json_esc(text))
+      sb.append(",\"attachments\":")
+      sb.append(att_sb.to_str())
+      sb.append("}")
+      return sb.to_str()
+  end
+end

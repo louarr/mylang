@@ -1,0 +1,400 @@
+# Mylang Desktop Mail Client (Starter Example)
+# Demonstrates lib/imap + lib/smtp + lib/mime + lib/sqlite + lib/webview + lib/thread + lib/json
+# with a built-in local dev IMAP4rev1 + ESMTP loopback server (no credentials required).
+#
+# Run GUI (from repo root or inside examples/mail_client):
+#   build-cpp\mylangc.exe run examples\mail_client
+# Run automated end-to-end verification (no window):
+#   build-cpp\mylangc.exe run examples\mail_client -- --headless-check
+
+import args
+import fs
+import imap
+import json
+import mime
+import smtp
+import sqlite
+import str
+import webview
+import mock_server
+import store
+
+def jstr(v: ptr, key: str) -> str
+  if json.has(v, key)
+    return json.as_str(json.get(v, key))
+  end
+  return ""
+end
+
+def jint(v: ptr, key: str) -> int
+  if json.has(v, key)
+    return json.as_int(json.get(v, key))
+  end
+  return 0
+end
+
+def jbool(v: ptr, key: str) -> bool
+  if json.has(v, key)
+    return json.as_bool(json.get(v, key))
+  end
+  return false
+end
+
+def connect_dev_imap(port: int) -> imap.ImapResult
+  match imap.connect("127.0.0.1", port)
+    case imap.ImapResult.Err(e):
+      return imap.ImapResult.Err(e)
+    case imap.ImapResult.Ok(c):
+      match c.login("dev@mylang.local", "dev")
+        case imap.CmdResult.Ok(_):
+          return imap.ImapResult.Ok(c)
+        case imap.CmdResult.Err(e):
+          c.close()
+          return imap.ImapResult.Err("IMAP login failed: " + e)
+      end
+  end
+end
+
+def sync_all(db: sqlite.Db, imap_port: int) -> str
+  match connect_dev_imap(imap_port)
+    case imap.ImapResult.Err(e):
+      return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+    case imap.ImapResult.Ok(c):
+      let boxes = c.list("", "*")
+      let i = 0
+      while i < len(boxes)
+        let mb = boxes[i]
+        match c.status(mb.name)
+          case imap.SelectResult.Ok(st):
+            store.upsert_mailbox(db, mb.name, mb.flags, st.exists, st.unseen, st.uid_validity, st.uid_next)
+          case imap.SelectResult.Err(_):
+            store.upsert_mailbox(db, mb.name, mb.flags, 0, 0, i64(0), i64(0))
+        end
+        match c.select(mb.name)
+          case imap.SelectResult.Ok(sel):
+            if sel.exists > 0
+              let uids = c.uid_search("ALL")
+              if len(uids) > 0
+                let uid_set = str.builder()
+                defer uid_set.free()
+                let u = 0
+                while u < len(uids)
+                  if u > 0
+                    uid_set.append(",")
+                  end
+                  let uv = uids[u]
+                  uid_set.append(f"{uv}")
+                  u = u + 1
+                end
+                let hdrs = c.uid_fetch_headers(uid_set.to_str())
+                let h = 0
+                while h < len(hdrs)
+                  store.upsert_header(db, mb.name, hdrs[h])
+                  h = h + 1
+                end
+              end
+            end
+          case imap.SelectResult.Err(_):
+            # skip unreadable mailbox
+        end
+        i = i + 1
+      end
+      c.logout()
+      return "{\"ok\":true,\"mailboxes\":" + store.mailboxes_json(db) + "}"
+  end
+end
+
+def get_message_json(db: sqlite.Db, imap_port: int, mailbox: str, uid: i64) -> str
+  let raw = store.get_cached_raw(db, mailbox, uid)
+  let flags = store.get_cached_flags(db, mailbox, uid)
+  let need_seen = not str.contains_ignore_case(flags, "\\Seen")
+  if len(raw) == 0 or need_seen
+    match connect_dev_imap(imap_port)
+      case imap.ImapResult.Err(e):
+        if len(raw) == 0
+          return "{\"error\":" + store.json_esc(e) + "}"
+        end
+      case imap.ImapResult.Ok(c):
+        c.select(mailbox)
+        if len(raw) == 0
+          let fetched = c.uid_fetch_bytes(uid)
+          if len(fetched) > 0
+            let sb = str.builder()
+            defer sb.free()
+            let k = 0
+            while k < len(fetched)
+              sb.append_byte(fetched[k])
+              k = k + 1
+            end
+            raw = sb.to_str()
+            store.cache_raw_eml(db, mailbox, uid, raw)
+          end
+          fetched.free()
+        end
+        if need_seen
+          c.mark_seen(uid)
+          if len(flags) > 0
+            flags = flags + " \\Seen"
+          else
+            flags = "\\Seen"
+          end
+          store.update_flags(db, mailbox, uid, flags)
+          match c.status(mailbox)
+            case imap.SelectResult.Ok(st):
+              store.upsert_mailbox(db, mailbox, "", st.exists, st.unseen, st.uid_validity, st.uid_next)
+            case imap.SelectResult.Err(_):
+              # ignore status error
+          end
+        end
+        c.logout()
+    end
+  end
+  if len(raw) == 0
+    return "{\"error\":\"Message body unavailable\"}"
+  end
+  return store.render_message_json(mailbox, uid, flags, raw)
+end
+
+def set_flag_json(db: sqlite.Db, imap_port: int, mailbox: str, uid: i64, flag: str, add: bool) -> str
+  match connect_dev_imap(imap_port)
+    case imap.ImapResult.Err(e):
+      return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+    case imap.ImapResult.Ok(c):
+      c.select(mailbox)
+      let uid_s = f"{uid}"
+      if add
+        c.uid_add_flags(uid_s, flag)
+      else
+        c.uid_remove_flags(uid_s, flag)
+      end
+      let cur = store.get_cached_flags(db, mailbox, uid)
+      let next_fl = cur
+      if add
+        if not str.contains_ignore_case(cur, flag)
+          if len(cur) > 0
+            next_fl = cur + " " + flag
+          else
+            next_fl = flag
+          end
+        end
+      else
+        next_fl = str.trim(str.replace(cur, flag, ""))
+      end
+      store.update_flags(db, mailbox, uid, next_fl)
+      match c.status(mailbox)
+        case imap.SelectResult.Ok(st):
+          store.upsert_mailbox(db, mailbox, "", st.exists, st.unseen, st.uid_validity, st.uid_next)
+        case imap.SelectResult.Err(_):
+          # ignore status error
+      end
+      c.logout()
+      return "{\"ok\":true,\"flags\":" + store.json_esc(next_fl) + "}"
+  end
+end
+
+def archive_message_json(db: sqlite.Db, imap_port: int, mailbox: str, uid: i64) -> str
+  match connect_dev_imap(imap_port)
+    case imap.ImapResult.Err(e):
+      return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+    case imap.ImapResult.Ok(c):
+      c.select(mailbox)
+      let uid_s = f"{uid}"
+      c.uid_move(uid_s, "Archive")
+      c.logout()
+      store.remove_message(db, mailbox, uid)
+      sync_all(db, imap_port)
+      return "{\"ok\":true}"
+  end
+end
+
+def send_mail_json(db: sqlite.Db, imap_port: int, smtp_port: int, to_addr: str, subject: str, body: str, in_reply_to: str) -> str
+  let m = mime.new_message()
+  defer m.free()
+  m.set_from("You <me@mylang.local>")
+  m.set_to(to_addr)
+  m.set_subject(subject)
+  m.set_message_id(mime.generate_message_id("mylang.local"))
+  if len(in_reply_to) > 0
+    m.set_in_reply_to(in_reply_to)
+    m.set_references(in_reply_to)
+  end
+  m.set_text(body)
+  let raw_eml = m.build()
+
+  match smtp.connect("127.0.0.1", smtp_port)
+    case smtp.SmtpResult.Err(e):
+      return "{\"ok\":false,\"error\":" + store.json_esc("SMTP connect: " + e) + "}"
+    case smtp.SmtpResult.Ok(sc):
+      sc.ehlo("mylang.local")
+      sc.auth_plain("dev@mylang.local", "dev")
+      let rcpt = mime.extract_email(to_addr)
+      if len(rcpt) == 0
+        rcpt = to_addr
+      end
+      let rcpts: [str] = [rcpt]
+      defer rcpts.free()
+      let send_res = sc.send_raw("me@mylang.local", rcpts, raw_eml)
+      sc.quit()
+      match send_res
+        case smtp.SendResult.Ok(_):
+          # Append copy to Sent via IMAP
+          match connect_dev_imap(imap_port)
+            case imap.ImapResult.Ok(ic):
+              ic.append("Sent", raw_eml, "\\Seen")
+              ic.logout()
+            case imap.ImapResult.Err(_):
+              # Ignore append error if SMTP succeeded
+          end
+          sync_all(db, imap_port)
+          return "{\"ok\":true}"
+        case smtp.SendResult.Err(_):
+          return "{\"ok\":false,\"error\":\"SMTP send failed\"}"
+      end
+  end
+end
+
+def check(cond: bool, label: str) -> void
+  if not cond
+    print("CHECK FAILED: " + label)
+    assert(false)
+  end
+end
+
+def run_headless_check(ports: mock_server.DevPorts) -> int
+  let db_path = "headless_test.db"
+  if fs.exists("examples/mail_client")
+    db_path = "examples/mail_client/headless_test.db"
+  end
+  if fs.exists(db_path)
+    fs.remove(db_path)
+  end
+  match store.init_db(db_path)
+    case sqlite.DbResult.Err(e):
+      print("ERR init_db: " + e)
+      return 1
+    case sqlite.DbResult.Ok(db):
+      let s1 = sync_all(db, ports.imap_port)
+      check(str.contains(s1, "\"ok\":true"), "sync_all ok: " + s1)
+      check(str.contains(s1, "INBOX"), "has INBOX")
+      check(str.contains(s1, "Sent"), "has Sent")
+
+      let inbox_list = store.messages_json(db, "INBOX", "")
+      check(str.contains(inbox_list, "Welcome to Mylang Mail!"), "inbox has welcome msg")
+      check(str.contains(inbox_list, "Alice"), "inbox has Alice")
+
+      let msg1 = get_message_json(db, ports.imap_port, "INBOX", i64(101))
+      check(str.contains(msg1, "release-notes.txt"), "msg1 attachment parsed: " + msg1)
+      check(str.contains(msg1, "IMAP4rev1"), "msg1 html body rendered")
+
+      let fl_res = set_flag_json(db, ports.imap_port, "INBOX", i64(102), "\\Flagged", true)
+      check(str.contains(fl_res, "\\\\Flagged"), "flag set: " + fl_res)
+
+      let snd = send_mail_json(db, ports.imap_port, ports.smtp_port, "Alice <alice@mylang.local>", "Re: Welcome to Mylang Mail!", "Looks awesome — sent from Mylang!", "<welcome-1@mylang.local>")
+      check(str.contains(snd, "\"ok\":true"), "smtp send + imap append ok: " + snd)
+
+      let sent_list = store.messages_json(db, "Sent", "")
+      check(str.contains(sent_list, "Re: Welcome to Mylang Mail!"), "sent message synced: " + sent_list)
+
+      let arch = archive_message_json(db, ports.imap_port, "INBOX", i64(103))
+      check(str.contains(arch, "\"ok\":true"), "archive move ok: " + arch)
+      let arch_list = store.messages_json(db, "Archive", "")
+      check(str.contains(arch_list, "CI Passed"), "archive has moved message: " + arch_list)
+
+      db.close()
+      if fs.exists(db_path)
+        fs.remove(db_path)
+      end
+      print("HEADLESS_CHECK_OK")
+      return 0
+  end
+end
+
+def main() -> int
+  let parser = args.new_parser("mail_client", "Mylang Desktop Mail Client").flag("headless-check", "", "Run automated end-to-end check without opening a window")
+  defer parser.free()
+  let parsed = parser.parse_os_or_exit()
+  defer parsed.free()
+  let headless = parsed.flag("headless-check")
+
+  let ports = mock_server.start_dev_servers()
+  if headless
+    return run_headless_check(ports)
+  end
+
+  let db_path = "examples/mail_client/mail_cache.db"
+  if not fs.exists("examples/mail_client")
+    db_path = "mail_cache.db"
+  end
+
+  match store.init_db(db_path)
+    case sqlite.DbResult.Err(e):
+      print("Failed to open SQLite cache: " + e)
+      return 1
+    case sqlite.DbResult.Ok(db):
+      let html_path = "assets/ui.html"
+      if not fs.exists(html_path)
+        html_path = "examples/mail_client/assets/ui.html"
+      end
+      let html = fs.read_text_or(html_path, "<h1>Missing assets/ui.html</h1>")
+      let imap_port = ports.imap_port
+      let smtp_port = ports.smtp_port
+
+      let view = webview.WebView.create("Mylang Mail", 1180, 760)
+      view.bind("sync_all", fn(payload: str) -> str
+        return sync_all(db, imap_port)
+      end)
+      view.bind("list_mailboxes", fn(payload: str) -> str
+        return store.mailboxes_json(db)
+      end)
+      view.bind("list_messages", fn(payload: str) -> str
+        match json.parse(payload)
+          case json.JsonResult.Ok(v):
+            defer json.free(v)
+            return store.messages_json(db, jstr(v, "mailbox"), jstr(v, "query"))
+          case json.JsonResult.Err(_):
+            return store.messages_json(db, "INBOX", "")
+        end
+      end)
+      view.bind("get_message", fn(payload: str) -> str
+        match json.parse(payload)
+          case json.JsonResult.Ok(v):
+            defer json.free(v)
+            return get_message_json(db, imap_port, jstr(v, "mailbox"), i64(jint(v, "uid")))
+          case json.JsonResult.Err(e):
+            return "{\"error\":" + store.json_esc(e) + "}"
+        end
+      end)
+      view.bind("set_flag", fn(payload: str) -> str
+        match json.parse(payload)
+          case json.JsonResult.Ok(v):
+            defer json.free(v)
+            return set_flag_json(db, imap_port, jstr(v, "mailbox"), i64(jint(v, "uid")), jstr(v, "flag"), jbool(v, "add"))
+          case json.JsonResult.Err(e):
+            return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+        end
+      end)
+      view.bind("archive_message", fn(payload: str) -> str
+        match json.parse(payload)
+          case json.JsonResult.Ok(v):
+            defer json.free(v)
+            return archive_message_json(db, imap_port, jstr(v, "mailbox"), i64(jint(v, "uid")))
+          case json.JsonResult.Err(e):
+            return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+        end
+      end)
+      view.bind("send_mail", fn(payload: str) -> str
+        match json.parse(payload)
+          case json.JsonResult.Ok(v):
+            defer json.free(v)
+            return send_mail_json(db, imap_port, smtp_port, jstr(v, "to"), jstr(v, "subject"), jstr(v, "body"), jstr(v, "in_reply_to"))
+          case json.JsonResult.Err(e):
+            return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+        end
+      end)
+
+      view.set_html(html)
+      view.run()
+      db.close()
+      return 0
+  end
+end
