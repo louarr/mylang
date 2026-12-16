@@ -677,6 +677,7 @@
     remoteImgAllowed: new Set(),
     noMoreOlder: new Set(),
     selectedUid: null,
+    syncing: false,
     currentMsg: null,
     replyToId: "",
     draftId: 0,
@@ -1072,6 +1073,7 @@
     const pane = document.getElementById("readerPane");
     pane.innerHTML = `<div class="reader-empty">Loading message...</div>`;
     const msg = await rpc("get_message", { account_id: state.accountId, mailbox: state.mailbox, uid });
+    if (state.selectedUid !== uid) return;
     if (msg.error) {
       pane.innerHTML = `<div class="reader-empty">Error: ${escHtml(msg.error)}</div>`;
       return;
@@ -1323,16 +1325,22 @@
   }
 
   async function doSync() {
+    if (state.syncing) return;
+    state.syncing = true;
     const st = document.getElementById("syncStatus");
     st.textContent = "Syncing...";
-    const res = await rpc("sync_all", { account_id: state.accountId });
-    if (res && res.ok) {
-      st.textContent = "Synced";
-      await loadMailboxes();
-      await loadMessages();
-    } else {
-      st.textContent = "Sync error";
-      toast((res && res.error) || "Sync failed");
+    try {
+      const res = await rpc("sync_all", { account_id: state.accountId });
+      if (res && res.ok) {
+        st.textContent = "Synced";
+        await loadMailboxes();
+        await loadMessages();
+      } else {
+        st.textContent = "Sync error";
+        toast((res && res.error) || "Sync failed");
+      }
+    } finally {
+      state.syncing = false;
     }
   }
 

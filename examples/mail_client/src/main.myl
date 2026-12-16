@@ -28,9 +28,19 @@ import mock_server
 import store
 import sync
 
+def own_str(s: str) -> str
+  if len(s) == 0
+    return ""
+  end
+  let sb = str.builder()
+  defer sb.free()
+  sb.append(s)
+  return sb.to_str()
+end
+
 def jstr(v: ptr, key: str) -> str
   if json.has(v, key)
-    return json.as_str(json.get(v, key))
+    return own_str(json.as_str(json.get(v, key)))
   end
   return ""
 end
@@ -56,7 +66,7 @@ def jstr_array(v: ptr, key: str) -> [str]
     let n = json.len(arr)
     let i = 0
     while i < n
-      out.push(json.as_str(json.at(arr, i)))
+      out.push(own_str(json.as_str(json.at(arr, i))))
       i = i + 1
     end
   end
@@ -510,8 +520,7 @@ def main() -> int
             case sqlite.DbResult.Err(e):
               return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
             case sqlite.DbResult.Ok(wdb):
-              wdb.enable_wal()
-              wdb.exec("PRAGMA busy_timeout=5000;")
+              wdb.busy_timeout(10000)
               let acct = store.get_account(wdb, aid)
               let out = sync.sync_account(wdb, acct, imap_port)
               wdb.close()
@@ -564,13 +573,35 @@ def main() -> int
             end
             let mb = jstr(v, "mailbox")
             let uid_v = i64(jint(v, "uid"))
+            # Fast path: serve immediately from local SQLite cache if body is already cached
+            let cached_raw = store.get_cached_raw(db, aid, mb, uid_v)
+            if len(cached_raw) > 0
+              let cached_flags = store.get_cached_flags(db, aid, mb, uid_v)
+              if not str.contains_ignore_case(cached_flags, "\\Seen")
+                let next_flags = str.trim(cached_flags + " \\Seen")
+                store.update_flags(db, aid, mb, uid_v, next_flags)
+                let t = thread.spawn(fn() -> void
+                  match sqlite.open(db_path)
+                    case sqlite.DbResult.Ok(wdb):
+                      wdb.busy_timeout(10000)
+                      let acct = store.get_account(wdb, aid)
+                      sync.set_flag(wdb, acct, imap_port, mb, uid_v, "\\Seen", true)
+                      wdb.close()
+                    case sqlite.DbResult.Err(_):
+                      # ignore
+                  end
+                end)
+                t.detach()
+                return store.render_message_json(mb, uid_v, next_flags, cached_raw)
+              end
+              return store.render_message_json(mb, uid_v, cached_flags, cached_raw)
+            end
             return spawn_job(job_mu, job_next, job_results, fn() -> str
               match sqlite.open(db_path)
                 case sqlite.DbResult.Err(e):
                   return "{\"error\":" + store.json_esc(e) + "}"
                 case sqlite.DbResult.Ok(wdb):
-                  wdb.enable_wal()
-                  wdb.exec("PRAGMA busy_timeout=5000;")
+                  wdb.busy_timeout(10000)
                   let acct = store.get_account(wdb, aid)
                   let out = sync.open_message(wdb, acct, imap_port, mb, uid_v)
                   wdb.close()
@@ -599,8 +630,7 @@ def main() -> int
                 case sqlite.DbResult.Err(e):
                   return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
                 case sqlite.DbResult.Ok(wdb):
-                  wdb.enable_wal()
-                  wdb.exec("PRAGMA busy_timeout=5000;")
+                  wdb.busy_timeout(10000)
                   let acct = store.get_account(wdb, aid)
                   let out = sync.set_flag(wdb, acct, imap_port, mb, uid_v, fl_v, add_v)
                   wdb.close()
@@ -627,8 +657,7 @@ def main() -> int
                 case sqlite.DbResult.Err(e):
                   return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
                 case sqlite.DbResult.Ok(wdb):
-                  wdb.enable_wal()
-                  wdb.exec("PRAGMA busy_timeout=5000;")
+                  wdb.busy_timeout(10000)
                   let acct = store.get_account(wdb, aid)
                   let out = sync.move_message(wdb, acct, imap_port, mb, uid_v, acct.archive_mailbox)
                   wdb.close()
@@ -655,8 +684,7 @@ def main() -> int
                 case sqlite.DbResult.Err(e):
                   return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
                 case sqlite.DbResult.Ok(wdb):
-                  wdb.enable_wal()
-                  wdb.exec("PRAGMA busy_timeout=5000;")
+                  wdb.busy_timeout(10000)
                   let acct = store.get_account(wdb, aid)
                   let out = sync.delete_message(wdb, acct, imap_port, mb, uid_v)
                   wdb.close()
@@ -691,8 +719,7 @@ def main() -> int
                 case sqlite.DbResult.Err(e):
                   return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
                 case sqlite.DbResult.Ok(wdb):
-                  wdb.enable_wal()
-                  wdb.exec("PRAGMA busy_timeout=5000;")
+                  wdb.busy_timeout(10000)
                   let acct = store.get_account(wdb, aid)
                   let out = sync.send_mail(wdb, acct, imap_port, smtp_port, to_v, cc_v, bcc_v, subj_v, body_v, rep_v, atts, did_v, rob_v)
                   wdb.close()
@@ -721,8 +748,7 @@ def main() -> int
             case sqlite.DbResult.Err(e):
               return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
             case sqlite.DbResult.Ok(wdb):
-              wdb.enable_wal()
-              wdb.exec("PRAGMA busy_timeout=5000;")
+              wdb.busy_timeout(10000)
               let acct = store.get_account(wdb, aid)
               let out = sync.retry_outbox(wdb, acct, imap_port, smtp_port)
               wdb.close()
@@ -760,8 +786,7 @@ def main() -> int
                 case sqlite.DbResult.Err(e):
                   return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
                 case sqlite.DbResult.Ok(wdb):
-                  wdb.enable_wal()
-                  wdb.exec("PRAGMA busy_timeout=5000;")
+                  wdb.busy_timeout(10000)
                   let acct = store.get_account(wdb, aid)
                   let out = sync.retry_outbox_item(wdb, acct, imap_port, smtp_port, oid)
                   wdb.close()
@@ -925,8 +950,7 @@ def main() -> int
                 case sqlite.DbResult.Err(e):
                   return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
                 case sqlite.DbResult.Ok(wdb):
-                  wdb.enable_wal()
-                  wdb.exec("PRAGMA busy_timeout=5000;")
+                  wdb.busy_timeout(10000)
                   let acct = store.get_account(wdb, aid)
                   let out = sync.load_older(wdb, acct, imap_port, mb, ps)
                   wdb.close()
@@ -952,8 +976,7 @@ def main() -> int
                 case sqlite.DbResult.Err(e):
                   return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
                 case sqlite.DbResult.Ok(wdb):
-                  wdb.enable_wal()
-                  wdb.exec("PRAGMA busy_timeout=5000;")
+                  wdb.busy_timeout(10000)
                   let acct = store.get_account(wdb, aid)
                   let out = sync.mark_all_read(wdb, acct, imap_port, mb)
                   wdb.close()
@@ -982,8 +1005,7 @@ def main() -> int
                 case sqlite.DbResult.Err(e):
                   return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
                 case sqlite.DbResult.Ok(wdb):
-                  wdb.enable_wal()
-                  wdb.exec("PRAGMA busy_timeout=5000;")
+                  wdb.busy_timeout(10000)
                   let acct = store.get_account(wdb, aid)
                   let out = sync.bulk_action(wdb, acct, imap_port, mb, uids, act)
                   wdb.close()

@@ -1094,7 +1094,17 @@ def ImapClient.uid_fetch_bytes(self, uid: i64, peek: bool = true) -> [u8]
               result.free()
             end
             result = self.stream.read_exact_bytes(lit_n)
-            has_result = true
+            if len(result) > 0
+              has_result = true
+            else
+              let ne = net.last_error()
+              if len(ne) > 0
+                self.state["last_err"] = f"IMAP body read failed ({lit_n} bytes): " + ne
+              else
+                self.state["last_err"] = f"IMAP body read truncated ({lit_n} bytes)"
+              end
+              return result
+            end
           end
           match self.stream.try_read_line(65536)
             case net.ReadResult.Ok(cont):

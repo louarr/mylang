@@ -47,8 +47,8 @@ def init_db(path: str) -> sqlite.DbResult
     case sqlite.DbResult.Err(e):
       return sqlite.DbResult.Err(e)
     case sqlite.DbResult.Ok(db):
+      db.busy_timeout(10000)
       db.enable_wal()
-      db.exec("PRAGMA busy_timeout=5000;")
       db.exec("CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT NOT NULL, display_name TEXT DEFAULT '', mode TEXT DEFAULT 'real', imap_host TEXT DEFAULT '', imap_port INTEGER DEFAULT 993, imap_tls TEXT DEFAULT 'tls', smtp_host TEXT DEFAULT '', smtp_port INTEGER DEFAULT 465, smtp_tls TEXT DEFAULT 'tls', auth_type TEXT DEFAULT 'password', username TEXT DEFAULT '', secret TEXT DEFAULT '', smtp_username TEXT DEFAULT '', smtp_secret TEXT DEFAULT '', sent_mailbox TEXT DEFAULT 'Sent', archive_mailbox TEXT DEFAULT 'Archive', trash_mailbox TEXT DEFAULT 'Trash', drafts_mailbox TEXT DEFAULT 'Drafts');")
       # Safe additive migration for existing DBs created before separate SMTP credentials
       db.exec("ALTER TABLE accounts ADD COLUMN smtp_username TEXT DEFAULT '';")

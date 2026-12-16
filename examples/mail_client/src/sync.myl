@@ -98,43 +98,45 @@ def sync_account(db: sqlite.Db, acct: accounts.Account, dev_imap_port: int) -> s
                   u = u + 1
                 end
 
-                # Two-way delete & flag reconciliation for cached window
-                let cached = store.get_cached_uid_flags(db, acct.id, mb.name, 200)
-                let cached_flags: {str: str} = {}
-                let min_alive = i64(0)
-                let max_alive = i64(0)
-                let alive_cnt = 0
-                let ci = 0
-                while ci < len(cached)
-                  let cu = cached[ci].uid
-                  let ck = f"{cu}"
-                  if not server_set.has(ck)
-                    store.remove_message(db, acct.id, mb.name, cu)
-                  else
-                    cached_flags[ck] = cached[ci].flags
-                    if alive_cnt < 100
-                      if min_alive == i64(0) or cu < min_alive
-                        min_alive = cu
+                # Two-way delete & flag reconciliation for cached window (only when UID SEARCH returned results)
+                if len(all_uids) > 0
+                  let cached = store.get_cached_uid_flags(db, acct.id, mb.name, 200)
+                  let cached_flags: {str: str} = {}
+                  let min_alive = i64(0)
+                  let max_alive = i64(0)
+                  let alive_cnt = 0
+                  let ci = 0
+                  while ci < len(cached)
+                    let cu = cached[ci].uid
+                    let ck = f"{cu}"
+                    if not server_set.has(ck)
+                      store.remove_message(db, acct.id, mb.name, cu)
+                    else
+                      cached_flags[ck] = cached[ci].flags
+                      if alive_cnt < 100
+                        if min_alive == i64(0) or cu < min_alive
+                          min_alive = cu
+                        end
+                        if cu > max_alive
+                          max_alive = cu
+                        end
+                        alive_cnt = alive_cnt + 1
                       end
-                      if cu > max_alive
-                        max_alive = cu
-                      end
-                      alive_cnt = alive_cnt + 1
                     end
+                    ci = ci + 1
                   end
-                  ci = ci + 1
-                end
 
-                if min_alive > i64(0)
-                  let srv_flags = c.uid_fetch_flags(f"{min_alive}:{max_alive}")
-                  let fi = 0
-                  while fi < len(srv_flags)
-                    let fe = srv_flags[fi]
-                    let fk = f"{fe.uid}"
-                    if cached_flags.has(fk) and cached_flags[fk] != fe.flags
-                      store.update_flags(db, acct.id, mb.name, fe.uid, fe.flags)
+                  if min_alive > i64(0)
+                    let srv_flags = c.uid_fetch_flags(f"{min_alive}:{max_alive}")
+                    let fi = 0
+                    while fi < len(srv_flags)
+                      let fe = srv_flags[fi]
+                      let fk = f"{fe.uid}"
+                      if cached_flags.has(fk) and cached_flags[fk] != fe.flags
+                        store.update_flags(db, acct.id, mb.name, fe.uid, fe.flags)
+                      end
+                      fi = fi + 1
                     end
-                    fi = fi + 1
                   end
                 end
 
@@ -201,6 +203,7 @@ def open_message(db: sqlite.Db, acct: accounts.Account, dev_imap_port: int, mail
   let raw = store.get_cached_raw(db, acct.id, mailbox, uid)
   let flags = store.get_cached_flags(db, acct.id, mailbox, uid)
   let need_seen = not str.contains_ignore_case(flags, "\\Seen")
+  let fetch_err = ""
   if len(raw) == 0 or need_seen
     match accounts.connect_imap(acct, dev_imap_port)
       case imap.ImapResult.Err(e):
@@ -208,42 +211,52 @@ def open_message(db: sqlite.Db, acct: accounts.Account, dev_imap_port: int, mail
           return "{\"error\":" + store.json_esc(e) + "}"
         end
       case imap.ImapResult.Ok(c):
-        c.select(mailbox)
-        if len(raw) == 0
-          let fetched = c.uid_fetch_bytes(uid)
-          if len(fetched) > 0
-            let sb = str.builder()
-            defer sb.free()
-            let k = 0
-            while k < len(fetched)
-              sb.append_byte(fetched[k])
-              k = k + 1
+        c.set_timeout(30000)
+        match c.select(mailbox)
+          case imap.SelectResult.Err(se):
+            fetch_err = "IMAP SELECT failed: " + se
+          case imap.SelectResult.Ok(_):
+            if len(raw) == 0
+              let fetched = c.uid_fetch_bytes(uid)
+              if len(fetched) > 0
+                let sb = str.builder()
+                defer sb.free()
+                let k = 0
+                while k < len(fetched)
+                  sb.append_byte(fetched[k])
+                  k = k + 1
+                end
+                raw = sb.to_str()
+                store.cache_raw_eml(db, acct.id, mailbox, uid, raw)
+              else
+                fetch_err = c.last_error()
+              end
+              fetched.free()
             end
-            raw = sb.to_str()
-            store.cache_raw_eml(db, acct.id, mailbox, uid, raw)
-          end
-          fetched.free()
-        end
-        if need_seen
-          c.mark_seen(uid)
-          if len(flags) > 0
-            flags = flags + " \\Seen"
-          else
-            flags = "\\Seen"
-          end
-          store.update_flags(db, acct.id, mailbox, uid, flags)
-          match c.status(mailbox)
-            case imap.SelectResult.Ok(st):
-              let role = accounts.detect_mailbox_role(mailbox, "")
-              store.upsert_mailbox(db, acct.id, mailbox, "", role, st.exists, st.unseen, st.uid_validity, st.uid_next)
-            case imap.SelectResult.Err(_):
-              # ignore
-          end
+            if need_seen and len(raw) > 0
+              c.mark_seen(uid)
+              if len(flags) > 0
+                flags = flags + " \\Seen"
+              else
+                flags = "\\Seen"
+              end
+              store.update_flags(db, acct.id, mailbox, uid, flags)
+              match c.status(mailbox)
+                case imap.SelectResult.Ok(st):
+                  let role = accounts.detect_mailbox_role(mailbox, "")
+                  store.upsert_mailbox(db, acct.id, mailbox, "", role, st.exists, st.unseen, st.uid_validity, st.uid_next)
+                case imap.SelectResult.Err(_):
+                  # ignore
+              end
+            end
         end
         c.logout()
     end
   end
   if len(raw) == 0
+    if len(fetch_err) > 0
+      return "{\"error\":" + store.json_esc(fetch_err) + "}"
+    end
     return "{\"error\":\"Message body unavailable\"}"
   end
   return store.render_message_json(mailbox, uid, flags, raw)
