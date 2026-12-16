@@ -1,0 +1,22 @@
+mutf7_jp_rt=送信済み
+mutf7_amp_rt=R&D / Café
+caps=1,1,1
+login=OK
+mbs=2 m0=INBOX m1=送信済み sent=1
+status=msgs=10 unseen=3 uv=987654 un=115
+select=INBOX exists=2 recent=1 unseen=2 uv=987654 un=103
+bad_search=len=0 err=IMAP NO: Invalid search criteria
+uids=2:101,102 err_empty=1
+hdrs=2
+h0=uid=101 seen=1 flag=1 sz=512 idate=15-Dec-2026 10:00:05 +0000 irt=<m0@example.com> subj=Café Update
+h1=uid=102 seen=0 sz=256 subj=Second Mail
+fetch_subj=Full Body Test
+fetch_body=Hello from IMAP!
+* Not an untagged line!
+sec11=Section 1.1 text
+seen=OK
+expunge=OK
+move=OK
+append=OK:[APPENDUID 987654 103] APPEND 33 bytes
+idle=* 3 EXISTS
+logout=OK

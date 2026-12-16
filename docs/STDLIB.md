@@ -1,6 +1,6 @@
 # Mylang Standard Library Reference (`lib/`)
 
-All 41 standard library modules live in `lib/` and are resolved globally from any directory using bare imports:
+All 42 standard library modules live in `lib/` and are resolved globally from any directory using bare imports:
 
 ```mylang
 import str
@@ -18,7 +18,7 @@ Any module can also be aliased with `as` (for example, `import mylang_syntax as 
 | **Core, Collections & Text** | [`str`](#str), [`regex`](#regex), [`iter`](#iter), [`result`](#result), [`math`](#math) |
 | **Filesystem, OS & CLI** | [`fs`](#fs), [`path`](#path), [`os`](#os), [`sys`](#sys), [`process`](#process), [`args`](#args), [`time`](#time), [`datetime`](#datetime), [`log`](#log) |
 | **Data Formats & Documents** | [`json`](#json), [`toml`](#toml), [`yaml`](#yaml), [`xml`](#xml), [`mime`](#mime), [`csv`](#csv), [`xlsx`](#xlsx), [`md`](#md), [`soup`](#soup), [`zip`](#zip), [`sqlite`](#sqlite), [`crypto`](#crypto) |
-| **Networking & Web** | [`net`](#net), [`smtp`](#smtp), [`http`](#http), [`http_server`](#http_server) |
+| **Networking & Web** | [`net`](#net), [`smtp`](#smtp), [`imap`](#imap), [`http`](#http), [`http_server`](#http_server) |
 | **GUI, Graphics & Terminal** | [`gui`](#gui), [`webview`](#webview), [`plot`](#plot), [`term`](#term), [`mylang_syntax`](#mylang_syntax) |
 | **Concurrency & Testing** | [`thread`](#thread), [`test`](#test) |
 | **Memory & Low-Level FFI** | [`mem`](#mem), [`ffi`](#ffi), [`c_rt`](#c_rt), [`user32`](#user32) |
@@ -502,6 +502,31 @@ match smtp.send_mail("smtp.example.com", 587, "alice@example.com", "app-password
     print(f"sent ({r.code}): {r.text}")
   case smtp.SendResult.Err(e):
     print("error: " + e.to_str())
+end
+```
+
+### `imap`
+Pure-Mylang IMAP4rev1 client supporting IMAPS (993), `STARTTLS` (143), `LOGIN`/`XOAUTH2`, Modified UTF-7 folder names, `{N}` binary literal streaming, `STATUS`, UID-based search/fetch/flags/copy/move/expunge (`UIDPLUS`), `APPEND`, and RFC 2177 `IDLE` push (`lib/imap.myl`).
+
+- **Types:** `ImapClient`, `ImapResponse`, `ImapMailbox`, `MailboxInfo`, `ImapHeader`, `ImapResult`, `CmdResult`, `SelectResult`, `FetchResult`, `IdleEvent`
+- **API:** `connect`, `connect_tls`, `connect_starttls`, `encode_mutf7`, `decode_mutf7`; `ImapClient.is_tls`, `set_timeout`, `last_error`, `greeting`, `selected_mailbox`, `capabilities`, `supports`, `capability`, `starttls`, `login`, `auth_xoauth2`, `list`, `status`, `select`, `examine`, `create_mailbox`, `delete_mailbox`, `rename_mailbox`, `uid_search`, `uid_fetch_headers`, `uid_fetch_bytes`, `uid_fetch_raw`, `uid_fetch_section`, `uid_fetch_message`, `uid_add_flags`, `uid_remove_flags`, `mark_seen`, `mark_unseen`, `mark_flagged`, `mark_deleted`, `uid_copy`, `uid_move`, `uid_expunge`, `expunge`, `append`, `idle_wait`, `noop`, `command`, `logout`, `close`, `free`; `ImapHeader.is_seen`, `is_flagged`, `is_answered`, `is_deleted`, `is_draft`, `has_flag`; `ImapMailbox.has_flag`
+
+```mylang
+import imap
+import mime
+
+match imap.connect_tls("imap.example.com", 993)
+  case imap.ImapResult.Ok(cli):
+    defer cli.free()
+    cli.login("alice@example.com", "app-password")
+    cli.select("INBOX")
+    let hdrs = cli.uid_fetch_headers("1:*")
+    for h in hdrs
+      print(f"[{h.uid}] {h.from} — {h.subject}")
+    end
+    cli.logout()
+  case imap.ImapResult.Err(e):
+    print("error: " + e)
 end
 ```
 

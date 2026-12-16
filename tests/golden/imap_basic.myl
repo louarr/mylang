@@ -1,0 +1,250 @@
+import imap
+import mime
+import net
+import str
+import thread
+
+def main() -> int
+  # 0. Modified UTF-7 codec unit checks
+  let m7_jp = imap.encode_mutf7("送信済み")
+  let m7_amp = imap.encode_mutf7("R&D / Café")
+  print(f"mutf7_jp_rt={imap.decode_mutf7(m7_jp)}")
+  print(f"mutf7_amp_rt={imap.decode_mutf7(m7_amp)}")
+
+  match net.tcp_listen("127.0.0.1", 0)
+    case net.ListenerResult.Err(e):
+      print("LISTEN_ERR=" + e)
+      return 1
+    case net.ListenerResult.Ok(ln):
+      defer ln.free()
+      let port = ln.local_port()
+
+      let srv = thread.spawn(fn() -> void
+        match ln.accept(5000)
+          case net.StreamResult.Err(_):
+            return
+          case net.StreamResult.Ok(conn):
+            defer conn.free()
+            conn.set_nodelay(true)
+            conn.write("* OK [CAPABILITY IMAP4rev1 IDLE UIDPLUS MOVE STARTTLS AUTH=XOAUTH2] mylang IMAP ready\r\n")
+
+            let hdr1 = "Date: Tue, 15 Dec 2026 10:00:00 +0000\r\nFrom: =?UTF-8?Q?Alice_Caf=C3=A9?= <alice@example.com>\r\nTo: Bob <bob@example.com>\r\nSubject: =?UTF-8?Q?Caf=C3=A9_Update?=\r\nMessage-ID: <m1@example.com>\r\nIn-Reply-To: <m0@example.com>\r\nReferences: <root@example.com> <m0@example.com>\r\n\r\n"
+            let hdr2 = "Date: Tue, 15 Dec 2026 11:00:00 +0000\r\nFrom: Carol <carol@example.com>\r\nTo: Bob <bob@example.com>\r\nSubject: Second Mail\r\nMessage-ID: <m2@example.com>\r\n\r\n"
+            let full1 = "From: Alice <alice@example.com>\r\nTo: Bob <bob@example.com>\r\nSubject: Full Body Test\r\nContent-Type: text/plain; charset=\"utf-8\"\r\n\r\nHello from IMAP!\r\n* Not an untagged line!\r\n"
+            let sec11 = "Section 1.1 text"
+
+            let idle_tag = ""
+            while true
+              match conn.try_read_line(65536)
+                case net.ReadResult.Ok(line):
+                  if len(idle_tag) > 0
+                    if line == "DONE"
+                      conn.write(idle_tag + " OK IDLE terminated\r\n")
+                      idle_tag = ""
+                    end
+                    continue
+                  end
+                  let sp = str.find(line, " ")
+                  if sp < 0
+                    continue
+                  end
+                  let tag = line[0..sp]
+                  let rest = line[sp + 1..len(line)]
+
+                  if str.starts_with(rest, "LOGIN ")
+                    conn.write(tag + " OK LOGIN completed\r\n")
+                  elif str.starts_with(rest, "LIST ")
+                    conn.write("* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n")
+                    conn.write("* LIST (\\HasNoChildren \\Sent) \"/\" \"" + m7_jp + "\"\r\n")
+                    conn.write(tag + " OK LIST completed\r\n")
+                  elif str.starts_with(rest, "STATUS ")
+                    conn.write("* STATUS \"INBOX\" (MESSAGES 10 RECENT 1 UNSEEN 3 UIDVALIDITY 987654 UIDNEXT 115)\r\n")
+                    conn.write(tag + " OK STATUS completed\r\n")
+                  elif str.starts_with(rest, "SELECT ")
+                    conn.write("* 2 EXISTS\r\n")
+                    conn.write("* 1 RECENT\r\n")
+                    conn.write("* OK [UNSEEN 2] First unseen\r\n")
+                    conn.write("* OK [UIDVALIDITY 987654] UIDs valid\r\n")
+                    conn.write("* OK [UIDNEXT 103] Predicted next UID\r\n")
+                    conn.write(tag + " OK [READ-WRITE] SELECT completed\r\n")
+                  elif str.starts_with(rest, "UID SEARCH BAD_CRIT")
+                    conn.write(tag + " NO Invalid search criteria\r\n")
+                  elif str.starts_with(rest, "UID SEARCH ")
+                    conn.write("* SEARCH 101 102\r\n")
+                    conn.write(tag + " OK UID SEARCH completed\r\n")
+                  elif str.starts_with(rest, "UID FETCH 101:102 ")
+                    let n1 = len(hdr1)
+                    let n2 = len(hdr2)
+                    conn.write(f"* 1 FETCH (UID 101 FLAGS (\\Seen \\Flagged) RFC822.SIZE 512 INTERNALDATE \"15-Dec-2026 10:00:05 +0000\" BODY[HEADER.FIELDS (DATE FROM TO SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES)] {{{n1}}}\r\n")
+                    conn.write(hdr1)
+                    conn.write(")\r\n")
+                    conn.write(f"* 2 FETCH (UID 102 FLAGS () RFC822.SIZE 256 INTERNALDATE \"15-Dec-2026 11:00:05 +0000\" BODY[HEADER.FIELDS (DATE FROM TO SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES)] {{{n2}}}\r\n")
+                    conn.write(hdr2)
+                    conn.write(")\r\n")
+                    conn.write(tag + " OK UID FETCH completed\r\n")
+                  elif str.starts_with(rest, "UID FETCH 101 (BODY.PEEK[])")
+                    let nf = len(full1)
+                    conn.write(f"* 1 FETCH (UID 101 BODY[] {{{nf}}}\r\n")
+                    conn.write(full1)
+                    conn.write(")\r\n")
+                    conn.write(tag + " OK UID FETCH completed\r\n")
+                  elif str.starts_with(rest, "UID FETCH 101 (BODY.PEEK[1.1])")
+                    let ns = len(sec11)
+                    conn.write(f"* 1 FETCH (UID 101 BODY[1.1] {{{ns}}}\r\n")
+                    conn.write(sec11)
+                    conn.write(")\r\n")
+                    conn.write(tag + " OK UID FETCH completed\r\n")
+                  elif str.starts_with(rest, "UID STORE ")
+                    conn.write(tag + " OK UID STORE completed\r\n")
+                  elif str.starts_with(rest, "UID EXPUNGE ")
+                    conn.write(tag + " OK UID EXPUNGE completed\r\n")
+                  elif str.starts_with(rest, "UID MOVE ")
+                    conn.write(tag + " OK UID MOVE completed\r\n")
+                  elif str.starts_with(rest, "APPEND ")
+                    let lb = str.rfind(rest, "{")
+                    let rb = str.rfind(rest, "}")
+                    let app_n = str.parse_int_or(rest[lb + 1..rb], 0)
+                    conn.write("+ Ready for literal data\r\n")
+                    if app_n > 0
+                      let got = conn.read_exact(app_n)
+                      conn.try_read_line(1024)
+                      conn.write(tag + f" OK [APPENDUID 987654 103] APPEND {len(got)} bytes\r\n")
+                    else
+                      conn.write(tag + " OK APPEND empty\r\n")
+                    end
+                  elif rest == "IDLE"
+                    idle_tag = tag
+                    conn.write("+ idling\r\n")
+                    thread.sleep_ms(40)
+                    conn.write("* 3 EXISTS\r\n")
+                  elif rest == "LOGOUT"
+                    conn.write("* BYE IMAP server logging out\r\n")
+                    conn.write(tag + " OK LOGOUT completed\r\n")
+                    break
+                  else
+                    conn.write(tag + " BAD Unknown command: " + rest + "\r\n")
+                  end
+                case _:
+                  break
+              end
+            end
+            conn.close()
+        end
+      end)
+
+      match imap.connect("127.0.0.1", port, 5000)
+        case imap.ImapResult.Err(e):
+          print("CONN_ERR=" + e)
+          srv.join()
+          return 1
+        case imap.ImapResult.Ok(cli):
+          defer cli.free()
+          let c_idle = cli.supports("IDLE")
+          let c_uidp = cli.supports("UIDPLUS")
+          let c_move = cli.supports("MOVE")
+          print(f"caps={c_idle},{c_uidp},{c_move}")
+
+          match cli.login("alice@example.com", "p@ss\"word")
+            case imap.CmdResult.Ok(r):
+              print(f"login={r.status}")
+            case imap.CmdResult.Err(e):
+              print("login_err=" + e)
+          end
+
+          let mbs = cli.list("", "*")
+          let m1_sent = mbs[1].has_flag("\\Sent")
+          print(f"mbs={len(mbs)} m0={mbs[0].name} m1={mbs[1].name} sent={m1_sent}")
+
+          match cli.status("INBOX")
+            case imap.SelectResult.Ok(st):
+              print(f"status=msgs={st.exists} unseen={st.unseen} uv={st.uid_validity} un={st.uid_next}")
+            case imap.SelectResult.Err(e):
+              print("status_err=" + e)
+          end
+
+          match cli.select("INBOX")
+            case imap.SelectResult.Ok(info):
+              print(f"select={info.name} exists={info.exists} recent={info.recent} unseen={info.unseen} uv={info.uid_validity} un={info.uid_next}")
+            case imap.SelectResult.Err(e):
+              print("select_err=" + e)
+          end
+
+          # Verify last_error() distinguishes empty result from server NO error
+          let bad_uids = cli.uid_search("BAD_CRIT")
+          defer bad_uids.free()
+          print(f"bad_search=len={len(bad_uids)} err={cli.last_error()}")
+
+          let uids = cli.uid_search("UNSEEN")
+          defer uids.free()
+          print(f"uids={len(uids)}:{uids[0]},{uids[1]} err_empty={len(cli.last_error()) == 0}")
+
+          let hdrs = cli.uid_fetch_headers("101:102")
+          print(f"hdrs={len(hdrs)}")
+          print(f"h0=uid={hdrs[0].uid} seen={hdrs[0].is_seen()} flag={hdrs[0].is_flagged()} sz={hdrs[0].size} idate={hdrs[0].internal_date} irt={hdrs[0].in_reply_to} subj={hdrs[0].subject}")
+          print(f"h1=uid={hdrs[1].uid} seen={hdrs[1].is_seen()} sz={hdrs[1].size} subj={hdrs[1].subject}")
+
+          match cli.uid_fetch_message(i64(101))
+            case mime.MimeResult.Ok(msg):
+              defer msg.free()
+              print(f"fetch_subj={msg.subject()}")
+              print(f"fetch_body={str.trim(msg.text_body())}")
+            case mime.MimeResult.Err(e):
+              print("fetch_err=" + e)
+          end
+
+          match cli.uid_fetch_section(i64(101), "1.1")
+            case imap.FetchResult.Ok(s):
+              print(f"sec11={s}")
+            case imap.FetchResult.Err(e):
+              print("sec11_err=" + e)
+          end
+
+          match cli.mark_seen(i64(102))
+            case imap.CmdResult.Ok(r):
+              print(f"seen={r.status}")
+            case imap.CmdResult.Err(e):
+              print("seen_err=" + e)
+          end
+
+          match cli.uid_expunge("102")
+            case imap.CmdResult.Ok(r):
+              print(f"expunge={r.status}")
+            case imap.CmdResult.Err(e):
+              print("expunge_err=" + e)
+          end
+
+          match cli.uid_move("101", "Archive")
+            case imap.CmdResult.Ok(r):
+              print(f"move={r.status}")
+            case imap.CmdResult.Err(e):
+              print("move_err=" + e)
+          end
+
+          match cli.append("送信済み", "Subject: Sent Copy\r\n\r\nBody here\r\n")
+            case imap.CmdResult.Ok(r):
+              print(f"append={r.status}:{r.text}")
+            case imap.CmdResult.Err(e):
+              print("append_err=" + e)
+          end
+
+          match cli.idle_wait(2000)
+            case imap.IdleEvent.Changed(ev):
+              print(f"idle={ev}")
+            case imap.IdleEvent.Timeout:
+              print("idle=TIMEOUT")
+            case imap.IdleEvent.Err(e):
+              print("idle_err=" + e)
+          end
+
+          match cli.logout()
+            case imap.CmdResult.Ok(r):
+              print(f"logout={r.status}")
+            case imap.CmdResult.Err(e):
+              print("logout_err=" + e)
+          end
+      end
+
+      srv.join()
+  end
+  return 0
+end

@@ -1,0 +1,1350 @@
+# Pure-Mylang IMAP4rev1 client (RFC 3501, RFC 2595 STARTTLS, RFC 2177 IDLE, RFC 4315 UIDPLUS, RFC 6851 MOVE, XOAUTH2).
+# Built on top of lib/net + lib/mime + lib/str.
+# Import bare: import imap -> imap.connect_tls(...), client.login(...), client.select("INBOX"), client.uid_fetch_message(uid), etc.
+
+import net
+import mime
+import str
+
+struct ImapResponse
+  status: str
+  text: str
+  untagged_raw: str
+  last_literal: str
+end
+
+struct ImapMailbox
+  name: str
+  delimiter: str
+  flags: str
+end
+
+struct MailboxInfo
+  name: str
+  exists: int
+  recent: int
+  unseen: int
+  uid_validity: i64
+  uid_next: i64
+end
+
+struct ImapHeader
+  uid: i64
+  flags: str
+  size: int
+  internal_date: str
+  date: str
+  from: str
+  to: str
+  subject: str
+  message_id: str
+  in_reply_to: str
+  references: str
+end
+
+struct ImapClient
+  stream: net.TcpStream
+  host: str
+  port: int
+  state: {str: str}
+end
+
+enum ImapResult
+  Ok(ImapClient)
+  Err(str)
+end
+
+enum CmdResult
+  Ok(ImapResponse)
+  Err(str)
+end
+
+enum SelectResult
+  Ok(MailboxInfo)
+  Err(str)
+end
+
+enum FetchResult
+  Ok(str)
+  Err(str)
+end
+
+enum IdleEvent
+  Changed(str)
+  Timeout
+  Err(str)
+end
+
+# ---- Helper methods on value structs ----
+
+def ImapResponse.untagged(self) -> [str]
+  if len(self.untagged_raw) == 0
+    let empty: [str] = []
+    return empty
+  end
+  return str.split(self.untagged_raw, "\n")
+end
+
+def ImapMailbox.has_flag(self, flag: str) -> bool
+  return str.contains_ignore_case(self.flags, flag)
+end
+
+def ImapHeader.has_flag(self, flag: str) -> bool
+  return str.contains_ignore_case(self.flags, flag)
+end
+
+def ImapHeader.is_seen(self) -> bool
+  return self.has_flag("\\Seen")
+end
+
+def ImapHeader.is_flagged(self) -> bool
+  return self.has_flag("\\Flagged")
+end
+
+def ImapHeader.is_answered(self) -> bool
+  return self.has_flag("\\Answered")
+end
+
+def ImapHeader.is_deleted(self) -> bool
+  return self.has_flag("\\Deleted")
+end
+
+def ImapHeader.is_draft(self) -> bool
+  return self.has_flag("\\Draft")
+end
+
+# ---- Modified UTF-7 (RFC 3501 §5.1.3) for international mailbox names ----
+
+def append_utf8_cp(sb: str.StringBuilder, cp: int) -> void
+  if cp < 128
+    sb.append_byte(u8(cp))
+  elif cp < 2048
+    sb.append_byte(u8(192 + (cp / 64)))
+    sb.append_byte(u8(128 + (cp % 64)))
+  elif cp < 65536
+    sb.append_byte(u8(224 + (cp / 4096)))
+    sb.append_byte(u8(128 + ((cp / 64) % 64)))
+    sb.append_byte(u8(128 + (cp % 64)))
+  else
+    sb.append_byte(u8(240 + (cp / 262144)))
+    sb.append_byte(u8(128 + ((cp / 4096) % 64)))
+    sb.append_byte(u8(128 + ((cp / 64) % 64)))
+    sb.append_byte(u8(128 + (cp % 64)))
+  end
+end
+
+def decode_mutf7(s: str) -> str
+  if not str.contains(s, "&")
+    return s
+  end
+  let sb = str.builder()
+  defer sb.free()
+  let n = len(s)
+  let i = 0
+  while i < n
+    if s[i] == 38 # '&'
+      let dash = str.find_from(s, "-", i + 1)
+      if dash < 0
+        sb.append(s[i..n])
+        break
+      end
+      if dash == i + 1
+        sb.append("&")
+        i = dash + 1
+        continue
+      end
+      let b64_mod = s[i + 1..dash]
+      let b64 = str.replace(b64_mod, ",", "/")
+      while len(b64) % 4 != 0
+        b64 = b64 + "="
+      end
+      let raw = mime.b64_decode_bytes(b64)
+      defer raw.free()
+      let k = 0
+      while k + 1 < len(raw)
+        let u16 = int(raw[k]) * 256 + int(raw[k + 1])
+        k = k + 2
+        if u16 >= 55296 and u16 <= 56319 and k + 1 < len(raw)
+          let lo = int(raw[k]) * 256 + int(raw[k + 1])
+          if lo >= 56320 and lo <= 57343
+            k = k + 2
+            let cp = 65536 + (u16 - 55296) * 1024 + (lo - 56320)
+            append_utf8_cp(sb, cp)
+            continue
+          end
+        end
+        append_utf8_cp(sb, u16)
+      end
+      i = dash + 1
+    else
+      sb.append_byte(s[i])
+      i = i + 1
+    end
+  end
+  return sb.to_str()
+end
+
+def encode_mutf7(s: str) -> str
+  let n = len(s)
+  let needs = false
+  let chk = 0
+  while chk < n
+    let b = int(s[chk])
+    if b == 38 or b < 32 or b > 126
+      needs = true
+      break
+    end
+    chk = chk + 1
+  end
+  if not needs
+    return s
+  end
+  let sb = str.builder()
+  defer sb.free()
+  let i = 0
+  while i < n
+    let b = int(s[i])
+    if b == 38 # '&'
+      sb.append("&-")
+      i = i + 1
+    elif b >= 32 and b <= 126
+      sb.append_byte(u8(b))
+      i = i + 1
+    else
+      # Collect contiguous non-ASCII / control run into UTF-16BE bytes
+      let u16_bytes: [u8] = []
+      defer u16_bytes.free()
+      while i < n
+        let c0 = int(s[i])
+        if c0 >= 32 and c0 <= 126
+          break
+        end
+        let cp = c0
+        if c0 < 128
+          i = i + 1
+        elif c0 >= 192 and c0 < 224 and i + 1 < n
+          cp = (c0 - 192) * 64 + (int(s[i + 1]) - 128)
+          i = i + 2
+        elif c0 >= 224 and c0 < 240 and i + 2 < n
+          cp = (c0 - 224) * 4096 + (int(s[i + 1]) - 128) * 64 + (int(s[i + 2]) - 128)
+          i = i + 3
+        elif c0 >= 240 and i + 3 < n
+          cp = (c0 - 240) * 262144 + (int(s[i + 1]) - 128) * 4096 + (int(s[i + 2]) - 128) * 64 + (int(s[i + 3]) - 128)
+          i = i + 4
+        else
+          i = i + 1
+        end
+        if cp < 65536
+          u16_bytes.push(u8(cp / 256))
+          u16_bytes.push(u8(cp % 256))
+        else
+          let v = cp - 65536
+          let hi = 55296 + (v / 1024)
+          let lo = 56320 + (v % 1024)
+          u16_bytes.push(u8(hi / 256))
+          u16_bytes.push(u8(hi % 256))
+          u16_bytes.push(u8(lo / 256))
+          u16_bytes.push(u8(lo % 256))
+        end
+      end
+      let b64 = mime.b64_encode_bytes(u16_bytes, false)
+      let mod = str.replace(str.replace(b64, "/", ","), "=", "")
+      sb.append("&")
+      sb.append(mod)
+      sb.append("-")
+    end
+  end
+  return sb.to_str()
+end
+
+# ---- Internal helpers ----
+
+def quote_imap(s: str) -> str
+  let sb = str.builder()
+  defer sb.free()
+  sb.append("\"")
+  let i = 0
+  while i < len(s)
+    let c = s[i]
+    if c == 34 or c == 92 # '"' or '\'
+      sb.append("\\")
+    end
+    if c != 13 and c != 10
+      sb.append(s[i..i + 1])
+    end
+    i = i + 1
+  end
+  sb.append("\"")
+  return sb.to_str()
+end
+
+def encode_mailbox_arg(state: {str: str}, name: str) -> str
+  if str.contains_ignore_case(state["caps"], "UTF8=ACCEPT")
+    return quote_imap(name)
+  end
+  return quote_imap(encode_mutf7(name))
+end
+
+def b64_xoauth2(username: str, access_token: str) -> str
+  let raw = "user=" + username
+  let tok = "auth=Bearer " + access_token
+  let b: [u8] = []
+  defer b.free()
+  let i = 0
+  while i < len(raw)
+    b.push(u8(raw[i]))
+    i = i + 1
+  end
+  b.push(u8(1))
+  i = 0
+  while i < len(tok)
+    b.push(u8(tok[i]))
+    i = i + 1
+  end
+  b.push(u8(1))
+  b.push(u8(1))
+  return mime.b64_encode_bytes(b, false)
+end
+
+# Check if a line ends with an IMAP literal size `{N}` and return N (or -1 if none)
+def trailing_literal_len(line: str) -> int
+  let n = len(line)
+  if n < 3 or line[n - 1] != 125 # '}'
+    return -1
+  end
+  let p = n - 2
+  while p >= 0 and line[p] >= 48 and line[p] <= 57
+    p = p - 1
+  end
+  if p >= 0 and line[p] == 123 and p < n - 2 # '{'
+    return str.parse_int_or(line[p + 1..n - 1], -1)
+  end
+  return -1
+end
+
+def next_tag(state: {str: str}) -> str
+  let seq = str.parse_int_or(state["tag_seq"], 0) + 1
+  state["tag_seq"] = f"{seq}"
+  return f"A{seq}"
+end
+
+def extract_caps_from_line(line: str) -> str
+  let upper = str.to_upper(line)
+  let idx = str.find(upper, "CAPABILITY ")
+  if idx < 0
+    return ""
+  end
+  let rest = line[idx + 11..len(line)]
+  let rb = str.find(rest, "]")
+  if rb >= 0
+    rest = rest[0..rb]
+  end
+  return str.to_upper(str.trim(rest))
+end
+
+# Execute a tagged IMAP command and collect all untagged lines + literal payloads until `<tag> OK|NO|BAD`
+def run_tagged_cmd(stream: net.TcpStream, state: {str: str}, cmd: str) -> CmdResult
+  state["last_err"] = ""
+  let tag = next_tag(state)
+  let w = stream.write(tag + " " + cmd + "\r\n")
+  if w < 0
+    let err = "IMAP write failed: " + net.last_error()
+    state["last_err"] = err
+    return CmdResult.Err(err)
+  end
+  let prefix = tag + " "
+  let untagged_sb = str.builder()
+  defer untagged_sb.free()
+  let first_u = true
+  let last_lit = ""
+
+  while true
+    match stream.try_read_line(65536)
+      case net.ReadResult.Ok(line):
+        if str.starts_with(line, prefix)
+          let rest = line[len(prefix)..len(line)]
+          let sp = str.find(rest, " ")
+          let status = str.to_upper(rest)
+          let text = ""
+          if sp >= 0
+            status = str.to_upper(rest[0..sp])
+            text = str.trim(rest[sp + 1..len(rest)])
+          end
+          let caps_in = extract_caps_from_line(rest)
+          if len(caps_in) > 0
+            state["caps"] = caps_in
+          end
+          if status != "OK"
+            state["last_err"] = f"IMAP {status}: {text}"
+          end
+          return CmdResult.Ok(ImapResponse(status, text, untagged_sb.to_str(), last_lit))
+        end
+
+        if not first_u
+          untagged_sb.append("\n")
+        end
+        untagged_sb.append(line)
+        first_u = false
+
+        let caps_u = extract_caps_from_line(line)
+        if len(caps_u) > 0
+          state["caps"] = caps_u
+        end
+
+        let lit_n = trailing_literal_len(line)
+        while lit_n >= 0
+          if lit_n > 0
+            last_lit = stream.read_exact(lit_n)
+          else
+            last_lit = ""
+          end
+          match stream.try_read_line(65536)
+            case net.ReadResult.Ok(cont):
+              untagged_sb.append(" ")
+              untagged_sb.append(cont)
+              lit_n = trailing_literal_len(cont)
+            case net.ReadResult.Eof:
+              state["last_err"] = "IMAP EOF after literal"
+              return CmdResult.Err("IMAP EOF after literal")
+            case net.ReadResult.Timeout:
+              state["last_err"] = "IMAP timeout after literal"
+              return CmdResult.Err("IMAP timeout after literal")
+            case net.ReadResult.Err(e):
+              state["last_err"] = "IMAP read error after literal: " + e
+              return CmdResult.Err("IMAP read error after literal: " + e)
+          end
+        end
+      case net.ReadResult.Eof:
+        state["last_err"] = "IMAP connection closed unexpectedly (EOF)"
+        return CmdResult.Err("IMAP connection closed unexpectedly (EOF)")
+      case net.ReadResult.Timeout:
+        state["last_err"] = "IMAP read timed out"
+        return CmdResult.Err("IMAP read timed out")
+      case net.ReadResult.Err(e):
+        state["last_err"] = "IMAP read error: " + e
+        return CmdResult.Err("IMAP read error: " + e)
+    end
+  end
+  return CmdResult.Err("unreachable")
+end
+
+# ---- Connection constructors ----
+
+def init_imap_client(stream: net.TcpStream, host: str, port: int) -> ImapResult
+  stream.set_nodelay(true)
+  match stream.try_read_line(65536)
+    case net.ReadResult.Err(e):
+      stream.free()
+      return ImapResult.Err("IMAP greeting read error: " + e)
+    case net.ReadResult.Eof:
+      stream.free()
+      return ImapResult.Err("IMAP closed before greeting")
+    case net.ReadResult.Timeout:
+      stream.free()
+      return ImapResult.Err("IMAP greeting timed out")
+    case net.ReadResult.Ok(greet):
+      if not str.starts_with(greet, "* OK") and not str.starts_with(greet, "* PREAUTH")
+        stream.free()
+        return ImapResult.Err("IMAP unexpected greeting: " + greet)
+      end
+      let st: {str: str} = {}
+      st["tag_seq"] = "0"
+      st["greeting"] = greet
+      st["caps"] = extract_caps_from_line(greet)
+      st["selected"] = ""
+      st["last_err"] = ""
+      st["closed"] = "0"
+      let cli = ImapClient(stream, host, port, st)
+      if len(st["caps"]) == 0
+        cli.capability()
+      end
+      return ImapResult.Ok(cli)
+  end
+end
+
+def connect(host: str, port: int = 143, timeout_ms: int = 15000) -> ImapResult
+  match net.tcp_connect(host, port, timeout_ms)
+    case net.StreamResult.Err(e):
+      return ImapResult.Err("IMAP connect failed: " + e)
+    case net.StreamResult.Ok(stream):
+      return init_imap_client(stream, host, port)
+  end
+end
+
+def connect_tls(host: str, port: int = 993, timeout_ms: int = 15000, verify: bool = true) -> ImapResult
+  let res = net.tls_connect(host, port, timeout_ms)
+  if not verify
+    res = net.tls_connect_insecure(host, port, timeout_ms)
+  end
+  match res
+    case net.StreamResult.Err(e):
+      return ImapResult.Err("IMAPS connect failed: " + e)
+    case net.StreamResult.Ok(stream):
+      return init_imap_client(stream, host, port)
+  end
+end
+
+def connect_starttls(host: str, port: int = 143, timeout_ms: int = 15000, verify: bool = true) -> ImapResult
+  match connect(host, port, timeout_ms)
+    case ImapResult.Err(e):
+      return ImapResult.Err(e)
+    case ImapResult.Ok(cli):
+      match cli.starttls(verify)
+        case CmdResult.Err(e):
+          cli.free()
+          return ImapResult.Err(e)
+        case CmdResult.Ok(_):
+          return ImapResult.Ok(cli)
+      end
+  end
+end
+
+# ---- Core ImapClient methods ----
+
+def ImapClient.is_tls(self) -> bool
+  return self.stream.is_tls()
+end
+
+def ImapClient.set_timeout(self, timeout_ms: int) -> void
+  self.stream.set_timeout(timeout_ms)
+end
+
+def ImapClient.last_error(self) -> str
+  return self.state["last_err"]
+end
+
+def ImapClient.greeting(self) -> str
+  return self.state["greeting"]
+end
+
+def ImapClient.selected_mailbox(self) -> str
+  return self.state["selected"]
+end
+
+def ImapClient.capabilities(self) -> [str]
+  let raw = self.state["caps"]
+  if len(raw) == 0
+    let empty: [str] = []
+    return empty
+  end
+  return str.split(raw, " ")
+end
+
+def ImapClient.supports(self, cap: str) -> bool
+  let want = str.to_upper(str.trim(cap))
+  let caps = self.capabilities()
+  defer caps.free()
+  let i = 0
+  while i < len(caps)
+    if str.trim(caps[i]) == want
+      return true
+    end
+    i = i + 1
+  end
+  return false
+end
+
+def ImapClient.command(self, cmd: str) -> CmdResult
+  return run_tagged_cmd(self.stream, self.state, cmd)
+end
+
+def ImapClient.capability(self) -> CmdResult
+  return run_tagged_cmd(self.stream, self.state, "CAPABILITY")
+end
+
+def ImapClient.starttls(self, verify: bool = true) -> CmdResult
+  if self.stream.is_tls()
+    return CmdResult.Ok(ImapResponse("OK", "already TLS", "", ""))
+  end
+  match run_tagged_cmd(self.stream, self.state, "STARTTLS")
+    case CmdResult.Err(e):
+      return CmdResult.Err(e)
+    case CmdResult.Ok(r):
+      if r.status != "OK"
+        return CmdResult.Err(f"STARTTLS failed ({r.status}): {r.text}")
+      end
+      if not self.stream.upgrade_tls(self.host, verify)
+        let err = "IMAP STARTTLS handshake failed: " + net.last_error()
+        self.state["last_err"] = err
+        return CmdResult.Err(err)
+      end
+      return self.capability()
+  end
+end
+
+def ImapClient.login(self, username: str, password: str) -> CmdResult
+  let cmd = "LOGIN " + quote_imap(username) + " " + quote_imap(password)
+  match run_tagged_cmd(self.stream, self.state, cmd)
+    case CmdResult.Err(e):
+      return CmdResult.Err(e)
+    case CmdResult.Ok(r):
+      if r.status != "OK"
+        return CmdResult.Err(f"IMAP LOGIN failed ({r.status}): {r.text}")
+      end
+      return CmdResult.Ok(r)
+  end
+end
+
+def ImapClient.auth_xoauth2(self, username: str, access_token: str) -> CmdResult
+  self.state["last_err"] = ""
+  let tag = next_tag(self.state)
+  let tok = b64_xoauth2(username, access_token)
+  let w = self.stream.write(f"{tag} AUTHENTICATE XOAUTH2 {tok}\r\n")
+  if w < 0
+    let err = "IMAP write failed: " + net.last_error()
+    self.state["last_err"] = err
+    return CmdResult.Err(err)
+  end
+  let prefix = tag + " "
+  while true
+    match self.stream.try_read_line(65536)
+      case net.ReadResult.Ok(line):
+        if str.starts_with(line, "+")
+          self.stream.write("\r\n")
+        elif str.starts_with(line, prefix)
+          let rest = line[len(prefix)..len(line)]
+          let sp = str.find(rest, " ")
+          let status = str.to_upper(rest)
+          let text = ""
+          if sp >= 0
+            status = str.to_upper(rest[0..sp])
+            text = str.trim(rest[sp + 1..len(rest)])
+          end
+          if status != "OK"
+            let err = f"IMAP XOAUTH2 failed ({status}): {text}"
+            self.state["last_err"] = err
+            return CmdResult.Err(err)
+          end
+          let caps_in = extract_caps_from_line(rest)
+          if len(caps_in) > 0
+            self.state["caps"] = caps_in
+          end
+          return CmdResult.Ok(ImapResponse(status, text, "", ""))
+        end
+      case net.ReadResult.Eof:
+        self.state["last_err"] = "IMAP EOF during XOAUTH2"
+        return CmdResult.Err("IMAP EOF during XOAUTH2")
+      case net.ReadResult.Timeout:
+        self.state["last_err"] = "IMAP timeout during XOAUTH2"
+        return CmdResult.Err("IMAP timeout during XOAUTH2")
+      case net.ReadResult.Err(e):
+        self.state["last_err"] = "IMAP read error during XOAUTH2: " + e
+        return CmdResult.Err("IMAP read error during XOAUTH2: " + e)
+    end
+  end
+  return CmdResult.Err("unreachable")
+end
+
+# ---- Mailbox discovery, selection & STATUS ----
+
+def parse_list_line(line: str, utf8_mode: bool) -> ImapMailbox
+  let lp = str.find(line, "(")
+  let rp = str.find(line, ")")
+  if lp < 0 or rp <= lp
+    return ImapMailbox("", "", "")
+  end
+  let flags = str.trim(line[lp + 1..rp])
+  let rest = str.trim(line[rp + 1..len(line)])
+  let delim = ""
+  let name = ""
+  if str.starts_with(rest, "\"")
+    let q2 = str.find_from(rest, "\"", 1)
+    if q2 > 0
+      delim = rest[1..q2]
+      rest = str.trim(rest[q2 + 1..len(rest)])
+    end
+  elif str.starts_with_ignore_case(rest, "NIL")
+    delim = ""
+    rest = str.trim(rest[3..len(rest)])
+  end
+  if len(rest) >= 2 and rest[0] == 34 and rest[len(rest) - 1] == 34
+    name = rest[1..len(rest) - 1]
+    name = str.replace(str.replace(name, "\\\"", "\""), "\\\\", "\\")
+  else
+    name = rest
+  end
+  if not utf8_mode
+    name = decode_mutf7(name)
+  end
+  return ImapMailbox(name, delim, flags)
+end
+
+def ImapClient.list(self, reference: str = "", pattern: str = "*") -> [ImapMailbox]
+  let out: [ImapMailbox] = []
+  let cmd = "LIST " + quote_imap(reference) + " " + quote_imap(pattern)
+  let utf8_mode = self.supports("UTF8=ACCEPT")
+  match run_tagged_cmd(self.stream, self.state, cmd)
+    case CmdResult.Err(_):
+      return out
+    case CmdResult.Ok(r):
+      if r.status != "OK"
+        return out
+      end
+      let lines = r.untagged()
+      defer lines.free()
+      let i = 0
+      while i < len(lines)
+        let ln = lines[i]
+        if str.starts_with_ignore_case(ln, "* LIST ")
+          let mb = parse_list_line(ln, utf8_mode)
+          if len(mb.name) > 0
+            out.push(mb)
+          end
+        end
+        i = i + 1
+      end
+      return out
+  end
+end
+
+def parse_select_response(mailbox: str, r: ImapResponse) -> MailboxInfo
+  let exists = 0
+  let recent = 0
+  let unseen = 0
+  let uid_val = i64(0)
+  let uid_next = i64(0)
+  let lines = r.untagged()
+  defer lines.free()
+  let i = 0
+  while i < len(lines)
+    let ln = str.trim(lines[i])
+    let up = str.to_upper(ln)
+    if str.ends_with(up, " EXISTS")
+      let parts = str.split(ln, " ")
+      defer parts.free()
+      if len(parts) >= 3
+        exists = str.parse_int_or(parts[1], 0)
+      end
+    elif str.ends_with(up, " RECENT")
+      let parts = str.split(ln, " ")
+      defer parts.free()
+      if len(parts) >= 3
+        recent = str.parse_int_or(parts[1], 0)
+      end
+    end
+    let uv_idx = str.find(up, "UIDVALIDITY ")
+    if uv_idx >= 0
+      let sub = up[uv_idx + 12..len(up)]
+      let rb = str.find(sub, "]")
+      if rb >= 0
+        sub = sub[0..rb]
+      end
+      uid_val = str.parse_i64_or(str.trim(sub), i64(0))
+    end
+    let un_idx = str.find(up, "UIDNEXT ")
+    if un_idx >= 0
+      let sub = up[un_idx + 8..len(up)]
+      let rb = str.find(sub, "]")
+      if rb >= 0
+        sub = sub[0..rb]
+      end
+      uid_next = str.parse_i64_or(str.trim(sub), i64(0))
+    end
+    let us_idx = str.find(up, "UNSEEN ")
+    if us_idx >= 0
+      let sub = up[us_idx + 7..len(up)]
+      let rb = str.find(sub, "]")
+      if rb >= 0
+        sub = sub[0..rb]
+      end
+      unseen = str.parse_int_or(str.trim(sub), 0)
+    end
+    i = i + 1
+  end
+  return MailboxInfo(mailbox, exists, recent, unseen, uid_val, uid_next)
+end
+
+def ImapClient.select(self, mailbox: str = "INBOX") -> SelectResult
+  match run_tagged_cmd(self.stream, self.state, "SELECT " + encode_mailbox_arg(self.state, mailbox))
+    case CmdResult.Err(e):
+      return SelectResult.Err(e)
+    case CmdResult.Ok(r):
+      if r.status != "OK"
+        return SelectResult.Err(f"SELECT {mailbox} failed ({r.status}): {r.text}")
+      end
+      self.state["selected"] = mailbox
+      return SelectResult.Ok(parse_select_response(mailbox, r))
+  end
+end
+
+def ImapClient.examine(self, mailbox: str = "INBOX") -> SelectResult
+  match run_tagged_cmd(self.stream, self.state, "EXAMINE " + encode_mailbox_arg(self.state, mailbox))
+    case CmdResult.Err(e):
+      return SelectResult.Err(e)
+    case CmdResult.Ok(r):
+      if r.status != "OK"
+        return SelectResult.Err(f"EXAMINE {mailbox} failed ({r.status}): {r.text}")
+      end
+      self.state["selected"] = mailbox
+      return SelectResult.Ok(parse_select_response(mailbox, r))
+  end
+end
+
+# Non-destructive STATUS query (folder unread/total counts without SELECT-ing)
+def ImapClient.status(self, mailbox: str) -> SelectResult
+  let cmd = "STATUS " + encode_mailbox_arg(self.state, mailbox) + " (MESSAGES RECENT UNSEEN UIDVALIDITY UIDNEXT)"
+  match run_tagged_cmd(self.stream, self.state, cmd)
+    case CmdResult.Err(e):
+      return SelectResult.Err(e)
+    case CmdResult.Ok(r):
+      if r.status != "OK"
+        return SelectResult.Err(f"STATUS {mailbox} failed ({r.status}): {r.text}")
+      end
+      let exists = 0
+      let recent = 0
+      let unseen = 0
+      let uid_val = i64(0)
+      let uid_next = i64(0)
+      let lines = r.untagged()
+      defer lines.free()
+      let i = 0
+      while i < len(lines)
+        let ln = lines[i]
+        if str.starts_with_ignore_case(ln, "* STATUS ")
+          let lp = str.rfind(ln, "(")
+          let rp = str.rfind(ln, ")")
+          if lp >= 0 and rp > lp
+            let inner = str.trim(ln[lp + 1..rp])
+            let toks = str.split(inner, " ")
+            defer toks.free()
+            let j = 0
+            while j + 1 < len(toks)
+              let k = str.to_upper(str.trim(toks[j]))
+              let v = str.trim(toks[j + 1])
+              if k == "MESSAGES"
+                exists = str.parse_int_or(v, 0)
+              elif k == "RECENT"
+                recent = str.parse_int_or(v, 0)
+              elif k == "UNSEEN"
+                unseen = str.parse_int_or(v, 0)
+              elif k == "UIDVALIDITY"
+                uid_val = str.parse_i64_or(v, i64(0))
+              elif k == "UIDNEXT"
+                uid_next = str.parse_i64_or(v, i64(0))
+              end
+              j = j + 2
+            end
+          end
+        end
+        i = i + 1
+      end
+      return SelectResult.Ok(MailboxInfo(mailbox, exists, recent, unseen, uid_val, uid_next))
+  end
+end
+
+def ImapClient.create_mailbox(self, name: str) -> CmdResult
+  return run_tagged_cmd(self.stream, self.state, "CREATE " + encode_mailbox_arg(self.state, name))
+end
+
+def ImapClient.delete_mailbox(self, name: str) -> CmdResult
+  return run_tagged_cmd(self.stream, self.state, "DELETE " + encode_mailbox_arg(self.state, name))
+end
+
+def ImapClient.rename_mailbox(self, old_name: str, new_name: str) -> CmdResult
+  return run_tagged_cmd(self.stream, self.state, "RENAME " + encode_mailbox_arg(self.state, old_name) + " " + encode_mailbox_arg(self.state, new_name))
+end
+
+# ---- UID Search & Fetch ----
+
+def ImapClient.uid_search(self, criteria: str = "ALL") -> [i64]
+  let uids: [i64] = []
+  match run_tagged_cmd(self.stream, self.state, "UID SEARCH " + criteria)
+    case CmdResult.Err(_):
+      return uids
+    case CmdResult.Ok(r):
+      if r.status != "OK"
+        return uids
+      end
+      let lines = r.untagged()
+      defer lines.free()
+      let i = 0
+      while i < len(lines)
+        let ln = str.trim(lines[i])
+        if str.starts_with_ignore_case(ln, "* SEARCH")
+          if len(ln) > 8
+            let rest = str.trim(ln[8..len(ln)])
+            if len(rest) > 0
+              let toks = str.split(rest, " ")
+              defer toks.free()
+              let j = 0
+              while j < len(toks)
+                let v = str.parse_i64_or(str.trim(toks[j]), i64(0))
+                if v > i64(0)
+                  uids.push(v)
+                end
+                j = j + 1
+              end
+            end
+          end
+        end
+        i = i + 1
+      end
+      return uids
+  end
+end
+
+def parse_fetch_uid(line: str) -> i64
+  let up = str.to_upper(line)
+  let idx = str.find(up, "UID ")
+  if idx < 0
+    return i64(0)
+  end
+  let p = idx + 4
+  let end_p = p
+  while end_p < len(up) and up[end_p] >= 48 and up[end_p] <= 57
+    end_p = end_p + 1
+  end
+  return str.parse_i64_or(up[p..end_p], i64(0))
+end
+
+def parse_fetch_size(line: str) -> int
+  let up = str.to_upper(line)
+  let idx = str.find(up, "RFC822.SIZE ")
+  if idx < 0
+    return 0
+  end
+  let p = idx + 12
+  let end_p = p
+  while end_p < len(up) and up[end_p] >= 48 and up[end_p] <= 57
+    end_p = end_p + 1
+  end
+  return str.parse_int_or(up[p..end_p], 0)
+end
+
+def parse_fetch_flags(line: str) -> str
+  let up = str.to_upper(line)
+  let idx = str.find(up, "FLAGS (")
+  if idx < 0
+    return ""
+  end
+  let start = idx + 7
+  let rp = str.find_from(line, ")", start)
+  if rp < start
+    return ""
+  end
+  return str.trim(line[start..rp])
+end
+
+def parse_fetch_internaldate(line: str) -> str
+  let up = str.to_upper(line)
+  let idx = str.find(up, "INTERNALDATE \"")
+  if idx < 0
+    return ""
+  end
+  let start = idx + 14
+  let q2 = str.find_from(line, "\"", start)
+  if q2 < start
+    return ""
+  end
+  return line[start..q2]
+end
+
+# Fetch inbox + threading headers (UID, FLAGS, RFC822.SIZE, INTERNALDATE, Date, From, To, Subject, Message-ID, In-Reply-To, References)
+def ImapClient.uid_fetch_headers(self, uid_set: str) -> [ImapHeader]
+  self.state["last_err"] = ""
+  let out: [ImapHeader] = []
+  let tag = next_tag(self.state)
+  let cmd = f"{tag} UID FETCH {uid_set} (UID FLAGS RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER.FIELDS (DATE FROM TO SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES)])\r\n"
+  if self.stream.write(cmd) < 0
+    self.state["last_err"] = "IMAP write failed: " + net.last_error()
+    return out
+  end
+  let prefix = tag + " "
+  while true
+    match self.stream.try_read_line(65536)
+      case net.ReadResult.Ok(line):
+        if str.starts_with(line, prefix)
+          let rest = line[len(prefix)..len(line)]
+          if not str.starts_with_ignore_case(rest, "OK")
+            self.state["last_err"] = "IMAP UID FETCH failed: " + rest
+          end
+          return out
+        end
+        let meta = line
+        let hdr_lit = ""
+        let lit_n = trailing_literal_len(line)
+        while lit_n >= 0
+          if lit_n > 0
+            hdr_lit = self.stream.read_exact(lit_n)
+          else
+            hdr_lit = ""
+          end
+          match self.stream.try_read_line(65536)
+            case net.ReadResult.Ok(cont):
+              meta = meta + " " + cont
+              lit_n = trailing_literal_len(cont)
+            case _:
+              self.state["last_err"] = "IMAP connection error reading header literal"
+              return out
+          end
+        end
+        if str.contains_ignore_case(meta, " FETCH ")
+          let uid = parse_fetch_uid(meta)
+          let flags = parse_fetch_flags(meta)
+          let sz = parse_fetch_size(meta)
+          let idate = parse_fetch_internaldate(meta)
+          let date_s = ""
+          let from_s = ""
+          let to_s = ""
+          let subj_s = ""
+          let mid_s = ""
+          let irt_s = ""
+          let refs_s = ""
+          if len(hdr_lit) > 0
+            match mime.parse(hdr_lit)
+              case mime.MimeResult.Ok(m):
+                date_s = str.trim(m.date())
+                from_s = m.from()
+                to_s = m.to()
+                subj_s = m.subject()
+                mid_s = str.trim(m.message_id())
+                irt_s = str.trim(m.in_reply_to())
+                refs_s = str.trim(m.references())
+                m.free()
+              case mime.MimeResult.Err(_):
+                # ignore parse error
+            end
+          end
+          out.push(ImapHeader(uid, flags, sz, idate, date_s, from_s, to_s, subj_s, mid_s, irt_s, refs_s))
+        end
+      case net.ReadResult.Eof:
+        self.state["last_err"] = "IMAP EOF during UID FETCH"
+        return out
+      case net.ReadResult.Timeout:
+        self.state["last_err"] = "IMAP timeout during UID FETCH"
+        return out
+      case net.ReadResult.Err(e):
+        self.state["last_err"] = "IMAP read error during UID FETCH: " + e
+        return out
+    end
+  end
+  return out
+end
+
+# NUL-safe binary fetch of a full RFC 5322 message as [u8]
+def ImapClient.uid_fetch_bytes(self, uid: i64, peek: bool = true) -> [u8]
+  self.state["last_err"] = ""
+  let empty: [u8] = []
+  let item = "BODY.PEEK[]"
+  if not peek
+    item = "BODY[]"
+  end
+  let tag = next_tag(self.state)
+  if self.stream.write(f"{tag} UID FETCH {uid} ({item})\r\n") < 0
+    self.state["last_err"] = "IMAP write failed: " + net.last_error()
+    return empty
+  end
+  let prefix = tag + " "
+  let result = empty
+  let has_result = false
+
+  while true
+    match self.stream.try_read_line(65536)
+      case net.ReadResult.Ok(line):
+        if str.starts_with(line, prefix)
+          let rest = line[len(prefix)..len(line)]
+          if not str.starts_with_ignore_case(rest, "OK")
+            self.state["last_err"] = "IMAP UID FETCH failed: " + rest
+          elif not has_result
+            self.state["last_err"] = f"UID {uid} not found or empty body"
+          end
+          return result
+        end
+        let lit_n = trailing_literal_len(line)
+        while lit_n >= 0
+          if lit_n > 0
+            if has_result
+              result.free()
+            end
+            result = self.stream.read_exact_bytes(lit_n)
+            has_result = true
+          end
+          match self.stream.try_read_line(65536)
+            case net.ReadResult.Ok(cont):
+              lit_n = trailing_literal_len(cont)
+            case _:
+              self.state["last_err"] = "IMAP error reading body literal"
+              return result
+          end
+        end
+      case net.ReadResult.Eof:
+        self.state["last_err"] = "IMAP EOF during UID FETCH"
+        return result
+      case net.ReadResult.Timeout:
+        self.state["last_err"] = "IMAP timeout during UID FETCH"
+        return result
+      case net.ReadResult.Err(e):
+        self.state["last_err"] = "IMAP read error during UID FETCH: " + e
+        return result
+    end
+  end
+  return result
+end
+
+def ImapClient.uid_fetch_section(self, uid: i64, section: str, peek: bool = true) -> FetchResult
+  let item = f"BODY.PEEK[{section}]"
+  if not peek
+    item = f"BODY[{section}]"
+  end
+  match run_tagged_cmd(self.stream, self.state, f"UID FETCH {uid} ({item})")
+    case CmdResult.Err(e):
+      return FetchResult.Err(e)
+    case CmdResult.Ok(r):
+      if r.status != "OK"
+        return FetchResult.Err(f"UID FETCH {uid} [{section}] failed ({r.status}): {r.text}")
+      end
+      if len(r.last_literal) == 0
+        return FetchResult.Err(f"UID {uid} section [{section}] not found or empty")
+      end
+      return FetchResult.Ok(r.last_literal)
+  end
+end
+
+def ImapClient.uid_fetch_raw(self, uid: i64, peek: bool = true) -> FetchResult
+  return self.uid_fetch_section(uid, "", peek)
+end
+
+def ImapClient.uid_fetch_message(self, uid: i64, peek: bool = true) -> mime.MimeResult
+  let raw = self.uid_fetch_bytes(uid, peek)
+  defer raw.free()
+  if len(raw) == 0
+    let err = self.last_error()
+    if len(err) == 0
+      err = f"UID {uid} not found or empty body"
+    end
+    return mime.MimeResult.Err(err)
+  end
+  return mime.parse_bytes(raw)
+end
+
+# ---- Flags, Copy, Move, Expunge, Append ----
+
+def ImapClient.uid_add_flags(self, uid_set: str, flags: str) -> CmdResult
+  return run_tagged_cmd(self.stream, self.state, f"UID STORE {uid_set} +FLAGS.SILENT ({flags})")
+end
+
+def ImapClient.uid_remove_flags(self, uid_set: str, flags: str) -> CmdResult
+  return run_tagged_cmd(self.stream, self.state, f"UID STORE {uid_set} -FLAGS.SILENT ({flags})")
+end
+
+def ImapClient.mark_seen(self, uid: i64) -> CmdResult
+  return self.uid_add_flags(f"{uid}", "\\Seen")
+end
+
+def ImapClient.mark_unseen(self, uid: i64) -> CmdResult
+  return self.uid_remove_flags(f"{uid}", "\\Seen")
+end
+
+def ImapClient.mark_flagged(self, uid: i64) -> CmdResult
+  return self.uid_add_flags(f"{uid}", "\\Flagged")
+end
+
+def ImapClient.mark_deleted(self, uid: i64) -> CmdResult
+  return self.uid_add_flags(f"{uid}", "\\Deleted")
+end
+
+def ImapClient.uid_copy(self, uid_set: str, dest_mailbox: str) -> CmdResult
+  return run_tagged_cmd(self.stream, self.state, f"UID COPY {uid_set} " + encode_mailbox_arg(self.state, dest_mailbox))
+end
+
+def ImapClient.expunge(self) -> CmdResult
+  return run_tagged_cmd(self.stream, self.state, "EXPUNGE")
+end
+
+def ImapClient.uid_expunge(self, uid_set: str) -> CmdResult
+  return run_tagged_cmd(self.stream, self.state, f"UID EXPUNGE {uid_set}")
+end
+
+def ImapClient.uid_move(self, uid_set: str, dest_mailbox: str) -> CmdResult
+  if self.supports("MOVE")
+    return run_tagged_cmd(self.stream, self.state, f"UID MOVE {uid_set} " + encode_mailbox_arg(self.state, dest_mailbox))
+  end
+  match self.uid_copy(uid_set, dest_mailbox)
+    case CmdResult.Err(e):
+      return CmdResult.Err(e)
+    case CmdResult.Ok(r):
+      if r.status != "OK"
+        return CmdResult.Ok(r)
+      end
+      match self.uid_add_flags(uid_set, "\\Deleted")
+        case CmdResult.Err(e2):
+          return CmdResult.Err(e2)
+        case CmdResult.Ok(_):
+          if self.supports("UIDPLUS")
+            return self.uid_expunge(uid_set)
+          end
+          return self.expunge()
+      end
+  end
+end
+
+def ImapClient.append(self, mailbox: str, raw_eml: str, flags: str = "\\Seen") -> CmdResult
+  self.state["last_err"] = ""
+  let tag = next_tag(self.state)
+  let n = len(raw_eml)
+  let cmd = f"{tag} APPEND " + encode_mailbox_arg(self.state, mailbox) + f" ({flags}) {{{n}}}\r\n"
+  if self.stream.write(cmd) < 0
+    let err = "IMAP APPEND write failed: " + net.last_error()
+    self.state["last_err"] = err
+    return CmdResult.Err(err)
+  end
+  match self.stream.try_read_line(65536)
+    case net.ReadResult.Ok(cont):
+      if not str.starts_with(cont, "+")
+        let err = "IMAP APPEND rejected: " + cont
+        self.state["last_err"] = err
+        return CmdResult.Err(err)
+      end
+    case net.ReadResult.Eof:
+      self.state["last_err"] = "IMAP EOF during APPEND"
+      return CmdResult.Err("IMAP EOF during APPEND")
+    case net.ReadResult.Timeout:
+      self.state["last_err"] = "IMAP timeout during APPEND"
+      return CmdResult.Err("IMAP timeout during APPEND")
+    case net.ReadResult.Err(e):
+      self.state["last_err"] = "IMAP read error during APPEND: " + e
+      return CmdResult.Err("IMAP read error during APPEND: " + e)
+  end
+  if self.stream.write(raw_eml + "\r\n") < 0
+    let err = "IMAP APPEND body write failed: " + net.last_error()
+    self.state["last_err"] = err
+    return CmdResult.Err(err)
+  end
+  let prefix = tag + " "
+  while true
+    match self.stream.try_read_line(65536)
+      case net.ReadResult.Ok(line):
+        if str.starts_with(line, prefix)
+          let rest = line[len(prefix)..len(line)]
+          let sp = str.find(rest, " ")
+          let status = str.to_upper(rest)
+          let text = ""
+          if sp >= 0
+            status = str.to_upper(rest[0..sp])
+            text = str.trim(rest[sp + 1..len(rest)])
+          end
+          if status != "OK"
+            self.state["last_err"] = f"IMAP APPEND {status}: {text}"
+          end
+          return CmdResult.Ok(ImapResponse(status, text, "", ""))
+        end
+      case net.ReadResult.Eof:
+        self.state["last_err"] = "IMAP EOF finishing APPEND"
+        return CmdResult.Err("IMAP EOF finishing APPEND")
+      case net.ReadResult.Timeout:
+        self.state["last_err"] = "IMAP timeout finishing APPEND"
+        return CmdResult.Err("IMAP timeout finishing APPEND")
+      case net.ReadResult.Err(e):
+        self.state["last_err"] = "IMAP read error finishing APPEND: " + e
+        return CmdResult.Err("IMAP read error finishing APPEND: " + e)
+    end
+  end
+  return CmdResult.Err("unreachable")
+end
+
+# ---- RFC 2177 IDLE (real-time mailbox push) ----
+
+def ImapClient.idle_wait(self, timeout_ms: int = 30000) -> IdleEvent
+  self.state["last_err"] = ""
+  let tag = next_tag(self.state)
+  if self.stream.write(tag + " IDLE\r\n") < 0
+    let err = "IMAP IDLE write failed: " + net.last_error()
+    self.state["last_err"] = err
+    return IdleEvent.Err(err)
+  end
+  match self.stream.try_read_line(65536)
+    case net.ReadResult.Ok(cont):
+      if not str.starts_with(cont, "+")
+        let err = "IMAP IDLE rejected: " + cont
+        self.state["last_err"] = err
+        return IdleEvent.Err(err)
+      end
+    case net.ReadResult.Eof:
+      self.state["last_err"] = "IMAP EOF starting IDLE"
+      return IdleEvent.Err("IMAP EOF starting IDLE")
+    case net.ReadResult.Timeout:
+      self.state["last_err"] = "IMAP timeout starting IDLE"
+      return IdleEvent.Err("IMAP timeout starting IDLE")
+    case net.ReadResult.Err(e):
+      self.state["last_err"] = "IMAP read error starting IDLE: " + e
+      return IdleEvent.Err("IMAP read error starting IDLE: " + e)
+  end
+
+  let got_event = false
+  let event_line = ""
+  if self.stream.wait_readable(timeout_ms)
+    match self.stream.try_read_line(65536)
+      case net.ReadResult.Ok(ln):
+        got_event = true
+        event_line = ln
+      case net.ReadResult.Eof:
+        self.state["last_err"] = "IMAP EOF during IDLE"
+        return IdleEvent.Err("IMAP EOF during IDLE")
+      case net.ReadResult.Timeout:
+        got_event = false
+      case net.ReadResult.Err(e):
+        self.state["last_err"] = "IMAP read error during IDLE: " + e
+        return IdleEvent.Err("IMAP read error during IDLE: " + e)
+    end
+  end
+
+  if self.stream.write("DONE\r\n") < 0
+    let err = "IMAP DONE write failed: " + net.last_error()
+    self.state["last_err"] = err
+    return IdleEvent.Err(err)
+  end
+  let prefix = tag + " "
+  while true
+    match self.stream.try_read_line(65536)
+      case net.ReadResult.Ok(ln):
+        if str.starts_with(ln, prefix)
+          if got_event
+            return IdleEvent.Changed(event_line)
+          end
+          return IdleEvent.Timeout
+        end
+        if not got_event and str.starts_with(ln, "* ")
+          got_event = true
+          event_line = ln
+        end
+      case net.ReadResult.Eof:
+        self.state["last_err"] = "IMAP EOF finishing IDLE"
+        return IdleEvent.Err("IMAP EOF finishing IDLE")
+      case net.ReadResult.Timeout:
+        self.state["last_err"] = "IMAP timeout finishing IDLE"
+        return IdleEvent.Err("IMAP timeout finishing IDLE")
+      case net.ReadResult.Err(e):
+        self.state["last_err"] = "IMAP read error finishing IDLE: " + e
+        return IdleEvent.Err("IMAP read error finishing IDLE: " + e)
+    end
+  end
+  return IdleEvent.Timeout
+end
+
+# ---- Session lifecycle ----
+
+def ImapClient.noop(self) -> CmdResult
+  return run_tagged_cmd(self.stream, self.state, "NOOP")
+end
+
+def ImapClient.logout(self) -> CmdResult
+  if self.state["closed"] == "1"
+    return CmdResult.Ok(ImapResponse("OK", "already closed", "", ""))
+  end
+  let res = run_tagged_cmd(self.stream, self.state, "LOGOUT")
+  self.stream.close()
+  self.state["closed"] = "1"
+  return res
+end
+
+def ImapClient.close(self) -> void
+  if self.state["closed"] != "1"
+    self.stream.close()
+    self.state["closed"] = "1"
+  end
+end
+
+def ImapClient.free(self) -> void
+  self.close()
+  self.stream.free()
+end
