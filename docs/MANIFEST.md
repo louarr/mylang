@@ -98,16 +98,24 @@ lib_paths = [
 Omit the target (when inside the project directory) or pass a **project directory** (or `mylang.toml` path directly) from anywhere:
 
 ```powershell
+# Scaffold a new project
+mylangc init my_app              # CLI app (default: --cli)
+mylangc init my_gui --gui        # Native Win32 GUI app
+mylangc init my_lib --lib        # Library + lib/test suite
+
 # Inside the project directory
 mylangc build              # builds entry -> output with manifest flags
 mylangc run                # builds and runs entry
 mylangc run -- --help      # passes arguments after -- to the program
+mylangc test               # discovers and runs tests/*_test.myl
+mylangc test --filter lib  # runs matching *_test.myl files
 mylangc check              # type-checks entry
 mylangc ir -o out/app.ll   # emits LLVM IR for entry
 
 # From outside the project directory
 mylangc build path/to/my_app
 mylangc run path/to/my_app -- --help
+mylangc test path/to/my_app
 mylangc check path/to/my_app
 mylangc ir path/to/my_app -o out/app.ll
 mylangc build path/to/my_app/mylang.toml
