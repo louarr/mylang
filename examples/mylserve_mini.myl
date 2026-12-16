@@ -1,0 +1,259 @@
+# mylserve_mini — Ultra-minimal Static & Mock HTTP/1.1 Server (only 4 stdlib modules: http, path, os, str).
+# Usage:
+#   ./build-cpp/mylangc.exe run examples/mylserve_mini.myl -- . --port 8080
+#   ./build-cpp/mylangc.exe build examples/mylserve_mini.myl --dynamic-crt --size -o mylserve_mini.exe
+
+import lib.http as http
+import lib.path as path
+import lib.os as os
+import lib.str as str
+
+struct MockRoute
+  method: str
+  route_path: str
+  content_type: str
+  body: str
+end
+
+def mime_for(fp: str) -> str
+  let ext = str.to_lower(path.ext(fp))
+  if ext == ".html" or ext == ".htm"
+    return "text/html; charset=utf-8"
+  elif ext == ".css"
+    return "text/css; charset=utf-8"
+  elif ext == ".js" or ext == ".mjs"
+    return "application/javascript; charset=utf-8"
+  elif ext == ".json"
+    return "application/json; charset=utf-8"
+  elif ext == ".svg"
+    return "image/svg+xml"
+  elif ext == ".png"
+    return "image/png"
+  elif ext == ".jpg" or ext == ".jpeg"
+    return "image/jpeg"
+  elif ext == ".gif"
+    return "image/gif"
+  elif ext == ".webp"
+    return "image/webp"
+  elif ext == ".ico"
+    return "image/x-icon"
+  elif ext == ".pdf"
+    return "application/pdf"
+  elif ext == ".wasm"
+    return "application/wasm"
+  elif ext == ".txt" or ext == ".md" or ext == ".myl"
+    return "text/plain; charset=utf-8"
+  end
+  return "application/octet-stream"
+end
+
+def json_escape(s: str) -> str
+  let out = str.replace(s, "\\", "\\\\")
+  out = str.replace(out, "\"", "\\\"")
+  out = str.replace(out, "\n", "\\n")
+  out = str.replace(out, "\r", "\\r")
+  return out
+end
+
+def render_dir_html(url_path: str, dir_path: str) -> str
+  let entries = path.list_dir(dir_path)
+  let prefix = url_path
+  if not str.ends_with(prefix, "/")
+    prefix = prefix + "/"
+  end
+  let html = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Index of " + url_path + "</title>"
+  html = html + "<style>body{font-family:system-ui,sans-serif;max-width:720px;margin:2rem auto;padding:0 1rem;background:#0f172a;color:#e2e8f0}a{color:#38bdf8;text-decoration:none}li{margin:.3rem 0}</style></head><body>"
+  html = html + "<h2>Index of " + url_path + "</h2><ul>"
+  if url_path != "/"
+    html = html + "<li><a href=\"../\">../</a></li>"
+  end
+  let i = 0
+  while i < entries.len()
+    let name = entries[i]
+    let suffix = ""
+    if path.is_dir(path.join(dir_path, name))
+      suffix = "/"
+    end
+    html = html + "<li><a href=\"" + prefix + name + suffix + "\">" + name + suffix + "</a></li>"
+    i += 1
+  end
+  return html + "</ul></body></html>"
+end
+
+def print_help() -> void
+  print("mylserve_mini — Minimal Static & Mock HTTP/1.1 Server")
+  print("Usage: mylserve_mini [dir] [options]")
+  print("  -p, --port <port>              Port (default: 8080)")
+  print("  -H, --host <host>              Host (default: 127.0.0.1)")
+  print("  -m, --mock METHOD:PATH=BODY    Add inline mock route (repeatable)")
+  print("  --spa                          Serve index.html on 404")
+  print("  -q, --quiet                    Suppress request logs")
+  print("  -h, --help                     Show help")
+end
+
+def main() -> int
+  let root_dir = "."
+  let host = "127.0.0.1"
+  let port = 8080
+  let spa = false
+  let quiet = false
+  let mocks: [MockRoute] = []
+
+  let argv = os.args()
+  let i = 1
+  while i < argv.len()
+    let a = argv[i]
+    if a == "-h" or a == "--help"
+      print_help()
+      return 0
+    elif (a == "-p" or a == "--port") and i + 1 < argv.len()
+      port = str.parse_int_or(argv[i + 1], 8080)
+      i += 2
+      continue
+    elif (a == "-H" or a == "--host") and i + 1 < argv.len()
+      host = argv[i + 1]
+      i += 2
+      continue
+    elif (a == "-m" or a == "--mock") and i + 1 < argv.len()
+      # Format: METHOD:PATH=BODY (e.g. GET:/api/ping=pong or GET:/api/ok={"ok":true})
+      let spec = argv[i + 1]
+      let eq = str.find(spec, "=")
+      let col = str.find(spec, ":")
+      if col > 0 and eq > col
+        let m = str.to_upper(str.trim(spec[0..col]))
+        let rp = str.trim(spec[col + 1..eq])
+        let body = spec[eq + 1..]
+        let ct = "text/plain; charset=utf-8"
+        let tb = str.trim(body)
+        if str.starts_with(tb, "{") or str.starts_with(tb, "[")
+          ct = "application/json; charset=utf-8"
+        end
+        mocks.push(MockRoute(m, rp, ct, body))
+      end
+      i += 2
+      continue
+    elif a == "--spa"
+      spa = true
+    elif a == "-q" or a == "--quiet"
+      quiet = true
+    elif not str.starts_with(a, "-")
+      root_dir = a
+    end
+    i += 1
+  end
+
+  if not path.exists(root_dir)
+    print("error: directory not found: " + root_dir)
+    return 1
+  end
+
+  let srv_res = http.listen(host, port)
+  let srv = http.Server(int_to_ptr(0))
+  match srv_res
+    case http.ServerResult.Ok(s):
+      srv = s
+    case http.ServerResult.Err(msg):
+      print("error: failed to bind " + host + f":{port} (" + msg + ")")
+      return 1
+  end
+  defer srv.close()
+
+  print(f"mylserve_mini listening on http://{host}:{port} (root: {root_dir}, mocks: {mocks.len()})")
+
+  while true
+    let acc = srv.accept(-1)
+    match acc
+      case http.IncomingResult.Ok(req):
+        let method = req.method()
+        let req_path = req.path()
+        let query = req.query()
+        if not quiet
+          if query.len() > 0
+            print(f"{method} {req_path}?{query}")
+          else
+            print(f"{method} {req_path}")
+          end
+        end
+
+        if method == "GET" and req_path == "/_health"
+          req.reply_json(200, f"{{\"status\":\"ok\",\"server\":\"mylserve_mini\",\"mocks\":{mocks.len()}}}")
+          req.free()
+          continue
+        end
+
+        if req_path == "/_echo"
+          let esc_m = json_escape(method)
+          let esc_p = json_escape(req_path)
+          let esc_q = json_escape(query)
+          let esc_b = json_escape(req.body())
+          req.reply_json(200, f"{{\"method\":\"{esc_m}\",\"path\":\"{esc_p}\",\"query\":\"{esc_q}\",\"body\":\"{esc_b}\"}}")
+          req.free()
+          continue
+        end
+
+        # Check inline mock routes
+        let handled = false
+        let mi = 0
+        while mi < mocks.len()
+          let mk = mocks[mi]
+          if (mk.method == method or mk.method == "ANY") and mk.route_path == req_path
+            req.reply(200, mk.content_type, mk.body)
+            handled = true
+            break
+          end
+          mi += 1
+        end
+        if handled
+          req.free()
+          continue
+        end
+
+        # Static file serving
+        if method != "GET" and method != "HEAD"
+          req.reply_text(405, "Method Not Allowed")
+          req.free()
+          continue
+        end
+
+        if str.contains(req_path, "..")
+          req.reply_text(403, "Forbidden")
+          req.free()
+          continue
+        end
+
+        let rel = req_path
+        if str.starts_with(rel, "/")
+          rel = rel[1..]
+        end
+        let fp = root_dir
+        if rel.len() > 0
+          fp = path.join(root_dir, rel)
+        end
+
+        if path.exists(fp) and path.is_dir(fp)
+          let idx = path.join(fp, "index.html")
+          if path.exists(idx) and not path.is_dir(idx)
+            req.reply_file(200, "text/html; charset=utf-8", idx)
+          else
+            req.reply_html(200, render_dir_html(req_path, fp))
+          end
+        elif path.exists(fp)
+          req.reply_file(200, mime_for(fp), fp)
+        elif spa
+          let idx = path.join(root_dir, "index.html")
+          if path.exists(idx)
+            req.reply_file(200, "text/html; charset=utf-8", idx)
+          else
+            req.reply_text(404, "Not Found")
+          end
+        else
+          req.reply_text(404, "Not Found")
+        end
+        req.free()
+      case http.IncomingResult.Err(_e):
+        break
+    end
+  end
+
+  return 0
+end

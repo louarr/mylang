@@ -53,3 +53,25 @@ src/fresh.c
 1
 0
 fs2=e:1,0 sz:5 mt:1 sym:0 u8:1 lf:1 ld:2 wf:2 gl:2 po:1 res:1 eu:1 rm:1,1
+1
+1
+1
+0
+0
+/home/alice
+/home/alice/docs/a.txt
+/home/alice/notes.md
+C:/Users/alice/src/main.myl
+~other/docs
+~
+~/docs/a.txt
+/home/alice2/docs
+~/docs/a.txt
+tilde=rt:~/projects/mylang po:1,~/projects/mylang hm:1
+/home/alice/docs
+mylang_v2/src
+C:/Program Files/App/bin
+$MISSING/$100/%raw%
+/home/alice/mylang/main.myl
+/home/alice/projects/lib/path.myl
+exp=c:~/alpha/gamma.myl po:~/alpha/beta/file.myl win:~/alpha/beta/win.myl

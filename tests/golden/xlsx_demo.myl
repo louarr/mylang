@@ -1,0 +1,100 @@
+import lib.xlsx as xlsx
+import lib.zip as zip
+import lib.fs as fs
+
+def main() -> int
+  let tmp = "_xlsx_golden_test.xlsx"
+  let wb = xlsx.new_workbook()
+
+  let s1 = wb.add_sheet("Sales & Q1")
+  s1.set_str(0, 0, "Product")
+  s1.set_str(0, 1, "Amount")
+  s1.set_str(0, 2, "Note")
+  s1.set_str(1, 0, "A & B <Pro>")
+  s1.set_num(1, 1, 125.5)
+  s1.set_str(1, 2, " padded ")
+  s1.set_str(2, 0, "Widget \"X\"")
+  s1.set_num(2, 1, 74.5)
+  s1.set_bool(2, 2, true)
+  s1.set_str(3, 0, "Total")
+  s1.set_formula(3, 1, "=SUM(B2:B3)", "200")
+  s1.set_err(3, 2, "#DIV/0!")
+  s1.set_col_width(0, 18.5)
+  s1.set_col_width(1, 12.0)
+
+  let s2 = wb.add_sheet("Summary")
+  s2.set_raw(0, 0, "Metric")
+  s2.set_raw(0, 1, "Value")
+  s2.set_raw(1, 0, "Count")
+  s2.set_raw(1, 1, "42")
+  s2.set_raw(2, 0, "Check")
+  s2.set_raw(2, 1, "=IF(B2>10, 1, 0)", "1")
+
+  match wb.save(tmp)
+    case xlsx.SaveResult.Err(e):
+      print("save err: " + e)
+      return 1
+    case xlsx.SaveResult.Ok(_ok):
+      let _x = 0
+  end
+
+  match xlsx.open(tmp)
+    case xlsx.XlsxResult.Err(e):
+      print("open err: " + e)
+      return 1
+    case xlsx.XlsxResult.Ok(rb):
+      assert(rb.sheet_count() == 2)
+      let names = rb.sheet_names()
+      assert(names[0] == "Sales & Q1")
+      assert(names[1] == "Summary")
+      assert(rb.find_sheet("Summary") == 1)
+
+      let r1 = rb.sheet(0)
+      assert(r1.get(0, 0) == "Product")
+      assert(r1.get(1, 0) == "A & B <Pro>")
+      assert(r1.get(1, 1) == "125.5")
+      assert(r1.kind(1, 1) == xlsx.KIND_NUM)
+      assert(r1.get(1, 2) == " padded ")
+      assert(r1.get(2, 0) == "Widget \"X\"")
+      assert(r1.get(2, 2) == "TRUE")
+      assert(r1.kind(2, 2) == xlsx.KIND_BOOL)
+      assert(r1.get(3, 1) == "=SUM(B2:B3)")
+      assert(r1.get_cached(3, 1) == "200")
+      assert(r1.kind(3, 1) == xlsx.KIND_FORMULA)
+      assert(r1.get(3, 2) == "#DIV/0!")
+      assert(r1.kind(3, 2) == xlsx.KIND_ERR)
+      assert(r1.col_width(0) > 18.0 and r1.col_width(0) < 19.0)
+      assert(r1.populated_count() == 12)
+
+      let r2 = rb.sheet(1)
+      assert(r2.get(1, 1) == "42")
+      assert(r2.get(2, 1) == "=IF(B2>10, 1, 0)")
+      assert(r2.get_cached(2, 1) == "1")
+  end
+  fs.remove(tmp)
+
+  # Test Excel-style sharedStrings.xml with rich text <r><t>
+  let tmp_ss = "_xlsx_ss_test.xlsx"
+  let zw = zip.writer()
+  zw.add_text("xl/workbook.xml", "<workbook><sheets><sheet name=\"Shared\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>")
+  zw.add_text("xl/_rels/workbook.xml.rels", "<Relationships><Relationship Id=\"rId1\" Target=\"worksheets/sheet1.xml\"/></Relationships>")
+  zw.add_text("xl/sharedStrings.xml", "<sst><si><t>Hello &amp; World</t></si><si><r><t>Rich </t></r><r><t>Text</t></r></si></sst>")
+  zw.add_text("xl/worksheets/sheet1.xml", "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" t=\"s\"><v>1</v></c></row></sheetData></worksheet>")
+  zw.save(tmp_ss)
+  zw.free()
+
+  match xlsx.open(tmp_ss)
+    case xlsx.XlsxResult.Err(e):
+      print("ss err: " + e)
+      return 1
+    case xlsx.XlsxResult.Ok(wb2):
+      let sh = wb2.sheet(0)
+      assert(sh.name() == "Shared")
+      assert(sh.get(0, 0) == "Hello & World")
+      assert(sh.get(0, 1) == "Rich Text")
+  end
+  fs.remove(tmp_ss)
+
+  print("xlsx_demo: ok")
+  return 0
+end

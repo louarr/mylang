@@ -1,0 +1,1036 @@
+# Pure-Mylang OOXML (.xlsx) Workbook Reader & Writer (ISO/IEC 29500).
+# Built on lib.zip + lib.str with zero external dependencies and sparse cell storage.
+# Supports:
+#   - Multiple named worksheets
+#   - Strings (sharedStrings.xml + inlineStr + rich text <r><t>), numbers, booleans, errors
+#   - Formulas (<f>...</f>) with optional cached values (<v>...</v>)
+#   - Per-column widths (<cols><col .../></cols>)
+# Import qualified:
+#   import lib.xlsx as xlsx
+
+import lib.zip as zip
+import lib.str as str
+
+const KIND_STR: int = 0
+const KIND_NUM: int = 1
+const KIND_BOOL: int = 2
+const KIND_FORMULA: int = 3
+const KIND_ERR: int = 4
+
+struct CellPos
+  ok: bool
+  row: int
+  col: int
+end
+
+struct XlsxSheet
+  cells: {i64: str}
+  cached: {i64: str}
+  kinds: {i64: int}
+  keys: {int: i64}
+  col_widths: {int: float}
+  meta: {str: int}
+  info: {str: str}
+end
+
+struct Workbook
+  sheets: {int: XlsxSheet}
+  meta: {str: int}
+end
+
+enum XlsxResult
+  Ok(Workbook)
+  Err(str)
+end
+
+enum SaveResult
+  Ok(bool)
+  Err(str)
+end
+
+def xlsx_cell_key(r: int, c: int) -> i64
+  return i64(r) * i64(65536) + i64(c)
+end
+
+def col_to_name(c: int) -> str
+  let alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+  let n = c
+  let out = ""
+  while true
+    let rem = n % 26
+    out = alpha[rem..rem + 1] + out
+    n = (n / 26) - 1
+    if n < 0
+      break
+    end
+  end
+  return out
+end
+
+def cell_ref(r: int, c: int) -> str
+  return col_to_name(c) + f"{r + 1}"
+end
+
+def parse_ref(ref_s: str) -> CellPos
+  let n = ref_s.len()
+  let i = 0
+  let col = 0
+  let letters = 0
+  while i < n
+    let b = int(ref_s[i])
+    if b >= 65 and b <= 90
+      col = col * 26 + (b - 64)
+      letters += 1
+      i += 1
+    elif b >= 97 and b <= 122
+      col = col * 26 + (b - 96)
+      letters += 1
+      i += 1
+    else
+      break
+    end
+  end
+  if letters == 0
+    return CellPos(false, 0, 0)
+  end
+  let row = 0
+  let digits = 0
+  while i < n
+    let b = int(ref_s[i])
+    if b >= 48 and b <= 57
+      row = row * 10 + (b - 48)
+      digits += 1
+      i += 1
+    else
+      break
+    end
+  end
+  if digits == 0 or row <= 0 or col <= 0
+    return CellPos(false, 0, 0)
+  end
+  return CellPos(true, row - 1, col - 1)
+end
+
+# ---- XML Escaping / Unescaping & Lightweight Tag Helpers ----
+
+def xml_escape(s: str) -> str
+  let n = s.len()
+  let sb = str.builder()
+  defer sb.free()
+  let i = 0
+  while i < n
+    let b = s[i]
+    if b == u8(38)  # &
+      sb.append("&amp;")
+    elif b == u8(60)  # <
+      sb.append("&lt;")
+    elif b == u8(62)  # >
+      sb.append("&gt;")
+    elif b == u8(34)  # "
+      sb.append("&quot;")
+    elif b == u8(39)  # '
+      sb.append("&apos;")
+    else
+      sb.append_byte(b)
+    end
+    i += 1
+  end
+  return sb.to_str()
+end
+
+def xml_unescape(s: str) -> str
+  if str.find(s, "&") < 0
+    return s
+  end
+  let n = s.len()
+  let sb = str.builder()
+  defer sb.free()
+  let i = 0
+  while i < n
+    if s[i] == u8(38)
+      let semi = str.find_from(s, ";", i + 1)
+      if semi > i and semi - i <= 10
+        let ent = s[i + 1..semi]
+        if ent == "amp"
+          sb.append_byte(u8(38))
+          i = semi + 1
+          continue
+        elif ent == "lt"
+          sb.append_byte(u8(60))
+          i = semi + 1
+          continue
+        elif ent == "gt"
+          sb.append_byte(u8(62))
+          i = semi + 1
+          continue
+        elif ent == "quot"
+          sb.append_byte(u8(34))
+          i = semi + 1
+          continue
+        elif ent == "apos"
+          sb.append_byte(u8(39))
+          i = semi + 1
+          continue
+        elif str.starts_with(ent, "#x") or str.starts_with(ent, "#X")
+          let hex_s = ent[2..]
+          let cp = 0
+          let hi = 0
+          let valid_h = hex_s.len() > 0
+          while hi < hex_s.len()
+            let hb = int(hex_s[hi])
+            if hb >= 48 and hb <= 57
+              cp = cp * 16 + (hb - 48)
+            elif hb >= 65 and hb <= 70
+              cp = cp * 16 + (hb - 55)
+            elif hb >= 97 and hb <= 102
+              cp = cp * 16 + (hb - 87)
+            else
+              valid_h = false
+              break
+            end
+            hi += 1
+          end
+          if valid_h and cp > 0 and cp < 128
+            sb.append_byte(u8(cp))
+            i = semi + 1
+            continue
+          end
+        elif str.starts_with(ent, "#")
+          let dec_s = ent[1..]
+          let cp = str.parse_int_or(dec_s, -1)
+          if cp > 0 and cp < 128
+            sb.append_byte(u8(cp))
+            i = semi + 1
+            continue
+          end
+        end
+      end
+    end
+    sb.append_byte(s[i])
+    i += 1
+  end
+  return sb.to_str()
+end
+
+def xml_attr(tag: str, attr_name: str) -> str
+  let pat_dq = attr_name + "=\""
+  let idx = str.find(tag, pat_dq)
+  if idx >= 0
+    let val_start = idx + pat_dq.len()
+    let val_end = str.find_from(tag, "\"", val_start)
+    if val_end >= val_start
+      return xml_unescape(tag[val_start..val_end])
+    end
+  end
+  let pat_sq = attr_name + "='"
+  let idx2 = str.find(tag, pat_sq)
+  if idx2 >= 0
+    let val_start = idx2 + pat_sq.len()
+    let val_end = str.find_from(tag, "'", val_start)
+    if val_end >= val_start
+      return xml_unescape(tag[val_start..val_end])
+    end
+  end
+  return ""
+end
+
+# Extract inner text of first <tag ...>...</tag> inside s, or ""
+def xml_inner_tag(s: str, tag_name: str) -> str
+  let open_a = "<" + tag_name + ">"
+  let open_b = "<" + tag_name + " "
+  let close_t = "</" + tag_name + ">"
+  let p = str.find(s, open_a)
+  let p2 = str.find(s, open_b)
+  let start_tag = -1
+  if p >= 0 and (p2 < 0 or p < p2)
+    start_tag = p
+  elif p2 >= 0
+    start_tag = p2
+  end
+  if start_tag < 0
+    return ""
+  end
+  let gt = str.find_from(s, ">", start_tag)
+  if gt < 0
+    return ""
+  end
+  # Self-closing tag like <f/>
+  if gt > start_tag and s[gt - 1] == u8(47)
+    return ""
+  end
+  let end_tag = str.find_from(s, close_t, gt + 1)
+  if end_tag < 0
+    return ""
+  end
+  return xml_unescape(s[gt + 1..end_tag])
+end
+
+# Concatenate all <t ...>...</t> elements inside a fragment (handles <si> and <is> rich text)
+def xml_collect_t(frag: str) -> str
+  let sb = str.builder()
+  defer sb.free()
+  let pos = 0
+  let n = frag.len()
+  while pos < n
+    let p1 = str.find_from(frag, "<t>", pos)
+    let p2 = str.find_from(frag, "<t ", pos)
+    let st = -1
+    if p1 >= 0 and (p2 < 0 or p1 < p2)
+      st = p1
+    elif p2 >= 0
+      st = p2
+    end
+    if st < 0
+      break
+    end
+    let gt = str.find_from(frag, ">", st)
+    if gt < 0
+      break
+    end
+    if gt > st and frag[gt - 1] == u8(47)
+      pos = gt + 1
+      continue
+    end
+    let et = str.find_from(frag, "</t>", gt + 1)
+    if et < 0
+      break
+    end
+    sb.append(xml_unescape(frag[gt + 1..et]))
+    pos = et + 4
+  end
+  return sb.to_str()
+end
+
+def has_tag(s: str, tag_name: str) -> bool
+  let open_a = "<" + tag_name + ">"
+  let open_b = "<" + tag_name + " "
+  return str.find(s, open_a) >= 0 or str.find(s, open_b) >= 0
+end
+
+# ---- Sheet & Workbook Constructors / Methods ----
+
+def new_xlsx_sheet(name: str = "Sheet1") -> XlsxSheet
+  let cells: {i64: str} = {}
+  let cached: {i64: str} = {}
+  let kinds: {i64: int} = {}
+  let keys: {int: i64} = {}
+  let col_widths: {int: float} = {}
+  let meta: {str: int} = {}
+  meta["count"] = 0
+  meta["populated"] = 0
+  meta["max_row"] = -1
+  meta["max_col"] = -1
+  let info: {str: str} = {}
+  info["name"] = name
+  return XlsxSheet(cells, cached, kinds, keys, col_widths, meta, info)
+end
+
+def new_workbook() -> Workbook
+  let sheets: {int: XlsxSheet} = {}
+  let meta: {str: int} = {}
+  meta["count"] = 0
+  return Workbook(sheets, meta)
+end
+
+def XlsxSheet.name(self) -> str
+  return self.info["name"]
+end
+
+def XlsxSheet.set_name(self, name: str) -> void
+  self.info["name"] = name
+end
+
+def sheet_record_cell(sh: XlsxSheet, r: int, c: int, val: str, kind: int, cached_val: str) -> void
+  if r < 0 or c < 0
+    return
+  end
+  let k = xlsx_cell_key(r, c)
+  let seen = sh.cells.has(k)
+  let had = seen and sh.cells[k].len() > 0
+  sh.cells[k] = val
+  sh.kinds[k] = kind
+  sh.cached[k] = cached_val
+  if not seen
+    let idx = sh.meta["count"]
+    sh.keys[idx] = k
+    sh.meta["count"] = idx + 1
+  end
+  if val.len() > 0
+    if not had
+      sh.meta["populated"] = sh.meta["populated"] + 1
+    end
+    if r > sh.meta["max_row"]
+      sh.meta["max_row"] = r
+    end
+    if c > sh.meta["max_col"]
+      sh.meta["max_col"] = c
+    end
+  else
+    if had
+      let p = sh.meta["populated"] - 1
+      if p < 0
+        p = 0
+      end
+      sh.meta["populated"] = p
+    end
+  end
+end
+
+def XlsxSheet.set_str(self, r: int, c: int, val: str) -> void
+  sheet_record_cell(self, r, c, val, KIND_STR, "")
+end
+
+def XlsxSheet.set_num(self, r: int, c: int, val: float) -> void
+  let s = f"{val}"
+  sheet_record_cell(self, r, c, s, KIND_NUM, "")
+end
+
+def XlsxSheet.set_bool(self, r: int, c: int, val: bool) -> void
+  if val
+    sheet_record_cell(self, r, c, "TRUE", KIND_BOOL, "")
+  else
+    sheet_record_cell(self, r, c, "FALSE", KIND_BOOL, "")
+  end
+end
+
+def XlsxSheet.set_formula(self, r: int, c: int, formula: str, cached_val: str = "") -> void
+  let f_s = str.trim(formula)
+  if f_s.len() > 0 and not str.starts_with(f_s, "=")
+    f_s = "=" + f_s
+  end
+  sheet_record_cell(self, r, c, f_s, KIND_FORMULA, cached_val)
+end
+
+def XlsxSheet.set_err(self, r: int, c: int, err_s: str) -> void
+  sheet_record_cell(self, r, c, err_s, KIND_ERR, "")
+end
+
+def XlsxSheet.set_raw(self, r: int, c: int, raw: str, cached_val: str = "") -> void
+  let t = str.trim(raw)
+  if t.len() == 0
+    sheet_record_cell(self, r, c, "", KIND_STR, "")
+    return
+  end
+  if str.starts_with(t, "=")
+    sheet_record_cell(self, r, c, t, KIND_FORMULA, cached_val)
+    return
+  end
+  if str.starts_with(t, "#")
+    sheet_record_cell(self, r, c, t, KIND_ERR, "")
+    return
+  end
+  let pf = str.parse_float(t)
+  match pf
+    case str.FloatResult.Ok(_v):
+      sheet_record_cell(self, r, c, t, KIND_NUM, "")
+    case str.FloatResult.Err(_e):
+      sheet_record_cell(self, r, c, raw, KIND_STR, "")
+  end
+end
+
+def XlsxSheet.get(self, r: int, c: int) -> str
+  let k = xlsx_cell_key(r, c)
+  if self.cells.has(k)
+    return self.cells[k]
+  end
+  return ""
+end
+
+def XlsxSheet.get_cached(self, r: int, c: int) -> str
+  let k = xlsx_cell_key(r, c)
+  if self.cached.has(k) and self.cached[k].len() > 0
+    return self.cached[k]
+  end
+  if self.cells.has(k)
+    return self.cells[k]
+  end
+  return ""
+end
+
+def XlsxSheet.kind(self, r: int, c: int) -> int
+  let k = xlsx_cell_key(r, c)
+  if self.kinds.has(k)
+    return self.kinds[k]
+  end
+  return KIND_STR
+end
+
+def XlsxSheet.has(self, r: int, c: int) -> bool
+  let k = xlsx_cell_key(r, c)
+  return self.cells.has(k) and self.cells[k].len() > 0
+end
+
+def XlsxSheet.set_col_width(self, c: int, width_chars: float) -> void
+  if c >= 0 and width_chars > 0.0
+    self.col_widths[c] = width_chars
+  end
+end
+
+def XlsxSheet.col_width(self, c: int) -> float
+  if self.col_widths.has(c)
+    return self.col_widths[c]
+  end
+  return 0.0
+end
+
+def XlsxSheet.max_row(self) -> int
+  return self.meta["max_row"]
+end
+
+def XlsxSheet.max_col(self) -> int
+  return self.meta["max_col"]
+end
+
+def XlsxSheet.populated_count(self) -> int
+  return self.meta["populated"]
+end
+
+def Workbook.add_sheet(self, name: str) -> XlsxSheet
+  let sh = new_xlsx_sheet(name)
+  let idx = self.meta["count"]
+  self.sheets[idx] = sh
+  self.meta["count"] = idx + 1
+  return sh
+end
+
+def Workbook.sheet_count(self) -> int
+  return self.meta["count"]
+end
+
+def Workbook.sheet(self, idx: int) -> XlsxSheet
+  return self.sheets[idx]
+end
+
+def Workbook.sheet_names(self) -> [str]
+  let out: [str] = []
+  let cnt = self.meta["count"]
+  let i = 0
+  while i < cnt
+    out.push(self.sheets[i].name())
+    i += 1
+  end
+  return out
+end
+
+def Workbook.find_sheet(self, name: str) -> int
+  let cnt = self.meta["count"]
+  let i = 0
+  while i < cnt
+    if self.sheets[i].name() == name
+      return i
+    end
+    i += 1
+  end
+  return -1
+end
+
+# ---- OOXML Writer ----
+
+def build_content_types_xml(sheet_count: int) -> str
+  let sb = str.builder()
+  defer sb.free()
+  sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n")
+  sb.append("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">")
+  sb.append("<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>")
+  sb.append("<Default Extension=\"xml\" ContentType=\"application/xml\"/>")
+  sb.append("<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>")
+  sb.append("<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>")
+  let i = 1
+  while i <= sheet_count
+    sb.append(f"<Override PartName=\"/xl/worksheets/sheet{i}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>")
+    i += 1
+  end
+  sb.append("</Types>")
+  return sb.to_str()
+end
+
+def build_root_rels_xml() -> str
+  return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"
+end
+
+def build_workbook_xml(wb: Workbook) -> str
+  let sb = str.builder()
+  defer sb.free()
+  sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n")
+  sb.append("<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">")
+  sb.append("<sheets>")
+  let cnt = wb.meta["count"]
+  let i = 0
+  while i < cnt
+    let sid = i + 1
+    let nm = xml_escape(wb.sheets[i].name())
+    sb.append(f"<sheet name=\"{nm}\" sheetId=\"{sid}\" r:id=\"rId{sid}\"/>")
+    i += 1
+  end
+  sb.append("</sheets></workbook>")
+  return sb.to_str()
+end
+
+def build_workbook_rels_xml(sheet_count: int) -> str
+  let sb = str.builder()
+  defer sb.free()
+  sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n")
+  sb.append("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">")
+  let i = 1
+  while i <= sheet_count
+    sb.append(f"<Relationship Id=\"rId{i}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet{i}.xml\"/>")
+    i += 1
+  end
+  let st_id = sheet_count + 1
+  sb.append(f"<Relationship Id=\"rId{st_id}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>")
+  sb.append("</Relationships>")
+  return sb.to_str()
+end
+
+def build_styles_xml() -> str
+  return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs><cellXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/></cellXfs></styleSheet>"
+end
+
+def needs_xml_preserve(s: str) -> bool
+  let n = s.len()
+  if n == 0
+    return false
+  end
+  let first = s[0]
+  let last = s[n - 1]
+  return first == u8(32) or first == u8(9) or last == u8(32) or last == u8(9) or str.find(s, "\n") >= 0
+end
+
+def build_sheet_xml(sh: XlsxSheet) -> str
+  let sb = str.builder()
+  defer sb.free()
+  sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n")
+  sb.append("<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">")
+
+  # Column widths
+  let mc = sh.meta["max_col"]
+  let has_any_col_w = false
+  let ci = 0
+  let max_col_check = mc
+  if max_col_check < 51
+    max_col_check = 51
+  end
+  while ci <= max_col_check
+    if sh.col_widths.has(ci) and sh.col_widths[ci] > 0.0
+      if not has_any_col_w
+        sb.append("<cols>")
+        has_any_col_w = true
+      end
+      let col_1 = ci + 1
+      let w_val = sh.col_widths[ci]
+      sb.append(f"<col min=\"{col_1}\" max=\"{col_1}\" width=\"{w_val}\" customWidth=\"1\"/>")
+    end
+    ci += 1
+  end
+  if has_any_col_w
+    sb.append("</cols>")
+  end
+
+  sb.append("<sheetData>")
+
+  # Track which rows actually have populated cells so empty rows are skipped in O(1)
+  let row_has: {int: bool} = {}
+  let key_cnt = sh.meta["count"]
+  let ki = 0
+  while ki < key_cnt
+    let k = sh.keys[ki]
+    if sh.cells.has(k) and sh.cells[k].len() > 0
+      let kr = int(k / i64(65536))
+      row_has[kr] = true
+    end
+    ki += 1
+  end
+
+  let mr = sh.meta["max_row"]
+  let r = 0
+  while r <= mr
+    if row_has.has(r) and row_has[r]
+      let r1 = r + 1
+      sb.append(f"<row r=\"{r1}\">")
+      let c = 0
+      while c <= mc
+        let k = xlsx_cell_key(r, c)
+        if sh.cells.has(k) and sh.cells[k].len() > 0
+          let val = sh.cells[k]
+          let kd = KIND_STR
+          if sh.kinds.has(k)
+            kd = sh.kinds[k]
+          end
+          let cref = cell_ref(r, c)
+          if kd == KIND_FORMULA
+            let f_body = val
+            if str.starts_with(f_body, "=")
+              f_body = f_body[1..]
+            end
+            let f_esc = xml_escape(f_body)
+            let cv = ""
+            if sh.cached.has(k)
+              cv = sh.cached[k]
+            end
+            if cv.len() > 0 and str.starts_with(cv, "#")
+              let cv_esc = xml_escape(cv)
+              sb.append(f"<c r=\"{cref}\" t=\"e\"><f>{f_esc}</f><v>{cv_esc}</v></c>")
+            elif cv.len() > 0
+              let pf = str.parse_float(cv)
+              match pf
+                case str.FloatResult.Ok(_nv):
+                  let cv_esc = xml_escape(cv)
+                  sb.append(f"<c r=\"{cref}\"><f>{f_esc}</f><v>{cv_esc}</v></c>")
+                case str.FloatResult.Err(_e):
+                  let cv_esc = xml_escape(cv)
+                  sb.append(f"<c r=\"{cref}\" t=\"str\"><f>{f_esc}</f><v>{cv_esc}</v></c>")
+              end
+            else
+              sb.append(f"<c r=\"{cref}\"><f>{f_esc}</f></c>")
+            end
+          elif kd == KIND_NUM
+            let n_esc = xml_escape(val)
+            sb.append(f"<c r=\"{cref}\"><v>{n_esc}</v></c>")
+          elif kd == KIND_BOOL
+            let bv = "0"
+            if str.to_upper(val) == "TRUE" or val == "1"
+              bv = "1"
+            end
+            sb.append(f"<c r=\"{cref}\" t=\"b\"><v>{bv}</v></c>")
+          elif kd == KIND_ERR
+            let e_esc = xml_escape(val)
+            sb.append(f"<c r=\"{cref}\" t=\"e\"><v>{e_esc}</v></c>")
+          else
+            let s_esc = xml_escape(val)
+            if needs_xml_preserve(val)
+              sb.append(f"<c r=\"{cref}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">{s_esc}</t></is></c>")
+            else
+              sb.append(f"<c r=\"{cref}\" t=\"inlineStr\"><is><t>{s_esc}</t></is></c>")
+            end
+          end
+        end
+        c += 1
+      end
+      sb.append("</row>")
+    end
+    r += 1
+  end
+
+  sb.append("</sheetData></worksheet>")
+  return sb.to_str()
+end
+
+def Workbook.save(self, out_path: str) -> SaveResult
+  if self.meta["count"] == 0
+    self.add_sheet("Sheet1")
+  end
+  let w = zip.writer()
+  defer w.free()
+  let n_sheets = self.meta["count"]
+
+  match w.add_text("[Content_Types].xml", build_content_types_xml(n_sheets))
+    case zip.BoolResult.Err(e):
+      return SaveResult.Err(e)
+    case zip.BoolResult.Ok(_ok):
+      let _x = 0
+  end
+  match w.add_text("_rels/.rels", build_root_rels_xml())
+    case zip.BoolResult.Err(e):
+      return SaveResult.Err(e)
+    case zip.BoolResult.Ok(_ok):
+      let _x = 0
+  end
+  match w.add_text("xl/workbook.xml", build_workbook_xml(self))
+    case zip.BoolResult.Err(e):
+      return SaveResult.Err(e)
+    case zip.BoolResult.Ok(_ok):
+      let _x = 0
+  end
+  match w.add_text("xl/_rels/workbook.xml.rels", build_workbook_rels_xml(n_sheets))
+    case zip.BoolResult.Err(e):
+      return SaveResult.Err(e)
+    case zip.BoolResult.Ok(_ok):
+      let _x = 0
+  end
+  match w.add_text("xl/styles.xml", build_styles_xml())
+    case zip.BoolResult.Err(e):
+      return SaveResult.Err(e)
+    case zip.BoolResult.Ok(_ok):
+      let _x = 0
+  end
+
+  let i = 0
+  while i < n_sheets
+    let spath = f"xl/worksheets/sheet{i + 1}.xml"
+    let sxml = build_sheet_xml(self.sheets[i])
+    match w.add_text(spath, sxml)
+      case zip.BoolResult.Err(e):
+        return SaveResult.Err(e)
+      case zip.BoolResult.Ok(_ok):
+        let _x = 0
+    end
+    i += 1
+  end
+
+  match w.save(out_path)
+    case zip.BoolResult.Ok(_ok):
+      return SaveResult.Ok(true)
+    case zip.BoolResult.Err(e):
+      return SaveResult.Err(e)
+  end
+end
+
+# ---- OOXML Reader ----
+
+def parse_shared_strings(xml: str) -> [str]
+  let out: [str] = []
+  let pos = 0
+  let n = xml.len()
+  while pos < n
+    let p1 = str.find_from(xml, "<si>", pos)
+    let p2 = str.find_from(xml, "<si ", pos)
+    let st = -1
+    if p1 >= 0 and (p2 < 0 or p1 < p2)
+      st = p1
+    elif p2 >= 0
+      st = p2
+    end
+    if st < 0
+      break
+    end
+    let gt = str.find_from(xml, ">", st)
+    if gt < 0
+      break
+    end
+    let et = str.find_from(xml, "</si>", gt + 1)
+    if et < 0
+      break
+    end
+    let frag = xml[gt + 1..et]
+    out.push(xml_collect_t(frag))
+    pos = et + 5
+  end
+  return out
+end
+
+def parse_workbook_rels(xml: str) -> {str: str}
+  let rels: {str: str} = {}
+  let pos = 0
+  let n = xml.len()
+  while pos < n
+    let st = str.find_from(xml, "<Relationship ", pos)
+    if st < 0
+      break
+    end
+    let gt = str.find_from(xml, ">", st)
+    if gt < 0
+      break
+    end
+    let tag = xml[st..gt + 1]
+    let rid = xml_attr(tag, "Id")
+    let tgt = xml_attr(tag, "Target")
+    if rid.len() > 0 and tgt.len() > 0
+      let norm = tgt
+      if str.starts_with(norm, "/")
+        norm = norm[1..]
+      elif not str.starts_with(norm, "xl/")
+        norm = "xl/" + norm
+      end
+      rels[rid] = norm
+    end
+    pos = gt + 1
+  end
+  return rels
+end
+
+def parse_sheet_xml(sh: XlsxSheet, xml: str, shared_strings: [str]) -> void
+  # 1. Parse optional <cols> column widths
+  let cols_st = str.find(xml, "<cols>")
+  if cols_st >= 0
+    let cols_et = str.find_from(xml, "</cols>", cols_st)
+    if cols_et > cols_st
+      let cfrag = xml[cols_st..cols_et]
+      let col_pos = 0
+      while col_pos < cfrag.len()
+        let cs = str.find_from(cfrag, "<col ", col_pos)
+        if cs < 0
+          break
+        end
+        let cgt = str.find_from(cfrag, ">", cs)
+        if cgt < 0
+          break
+        end
+        let ctag = cfrag[cs..cgt + 1]
+        let mn = str.parse_int_or(xml_attr(ctag, "min"), 0)
+        let mx = str.parse_int_or(xml_attr(ctag, "max"), mn)
+        let ws = xml_attr(ctag, "width")
+        if mn > 0 and ws.len() > 0
+          let pf = str.parse_float(ws)
+          match pf
+            case str.FloatResult.Ok(wv):
+              let col_i = mn - 1
+              let col_end = mx - 1
+              if col_end - col_i > 256
+                col_end = col_i + 256
+              end
+              while col_i <= col_end
+                sh.set_col_width(col_i, wv)
+                col_i += 1
+              end
+            case str.FloatResult.Err(_e):
+              let _ignore = 0
+          end
+        end
+        col_pos = cgt + 1
+      end
+    end
+  end
+
+  # 2. Parse <c ...>...</c> cells inside <sheetData>
+  let sd_st = str.find(xml, "<sheetData")
+  if sd_st < 0
+    return
+  end
+  let pos = sd_st
+  let n = xml.len()
+  while pos < n
+    let c_st = str.find_from(xml, "<c ", pos)
+    if c_st < 0
+      break
+    end
+    let gt = str.find_from(xml, ">", c_st)
+    if gt < 0
+      break
+    end
+    # Skip self-closing empty cell <c r="A1"/>
+    if gt > c_st and xml[gt - 1] == u8(47)
+      pos = gt + 1
+      continue
+    end
+    let c_et = str.find_from(xml, "</c>", gt + 1)
+    if c_et < 0
+      break
+    end
+    let open_tag = xml[c_st..gt + 1]
+    let inner = xml[gt + 1..c_et]
+    pos = c_et + 4
+
+    let r_attr = xml_attr(open_tag, "r")
+    let t_attr = xml_attr(open_tag, "t")
+    let cp = parse_ref(r_attr)
+    if not cp.ok
+      continue
+    end
+
+    if has_tag(inner, "f")
+      let f_txt = xml_inner_tag(inner, "f")
+      let v_txt = xml_inner_tag(inner, "v")
+      if f_txt.len() > 0
+        sh.set_formula(cp.row, cp.col, f_txt, v_txt)
+        continue
+      end
+    end
+
+    if t_attr == "s"
+      let v_txt = xml_inner_tag(inner, "v")
+      let s_idx = str.parse_int_or(v_txt, -1)
+      if s_idx >= 0 and s_idx < shared_strings.len()
+        sh.set_str(cp.row, cp.col, shared_strings[s_idx])
+      end
+    elif t_attr == "inlineStr"
+      let s_txt = xml_collect_t(inner)
+      sh.set_str(cp.row, cp.col, s_txt)
+    elif t_attr == "str"
+      let v_txt = xml_inner_tag(inner, "v")
+      sh.set_str(cp.row, cp.col, v_txt)
+    elif t_attr == "b"
+      let v_txt = xml_inner_tag(inner, "v")
+      sh.set_bool(cp.row, cp.col, v_txt == "1" or str.to_upper(v_txt) == "TRUE")
+    elif t_attr == "e"
+      let v_txt = xml_inner_tag(inner, "v")
+      sh.set_err(cp.row, cp.col, v_txt)
+    else
+      let v_txt = xml_inner_tag(inner, "v")
+      if v_txt.len() > 0
+        sheet_record_cell(sh, cp.row, cp.col, v_txt, KIND_NUM, "")
+      end
+    end
+  end
+end
+
+def open(file_path: str) -> XlsxResult
+  match zip.open(file_path)
+    case zip.ZipResult.Err(e):
+      return XlsxResult.Err("xlsx: " + e)
+    case zip.ZipResult.Ok(arc):
+      defer arc.free()
+      let wb = new_workbook()
+
+      # Shared strings (optional)
+      let shared: [str] = []
+      if arc.has("xl/sharedStrings.xml")
+        match arc.read_text("xl/sharedStrings.xml")
+          case zip.TextResult.Ok(ss_xml):
+            shared = parse_shared_strings(ss_xml)
+          case zip.TextResult.Err(_e):
+            let _ignore = 0
+        end
+      end
+
+      # Workbook relationships (maps rId -> xl/worksheets/sheetN.xml)
+      let rels: {str: str} = {}
+      if arc.has("xl/_rels/workbook.xml.rels")
+        match arc.read_text("xl/_rels/workbook.xml.rels")
+          case zip.TextResult.Ok(r_xml):
+            rels = parse_workbook_rels(r_xml)
+          case zip.TextResult.Err(_e):
+            let _ignore = 0
+        end
+      end
+
+      # Read workbook.xml to enumerate sheets in order
+      let wb_xml = ""
+      match arc.read_text("xl/workbook.xml")
+        case zip.TextResult.Ok(txt):
+          wb_xml = txt
+        case zip.TextResult.Err(e):
+          return XlsxResult.Err("xlsx: missing xl/workbook.xml (" + e + ")")
+      end
+
+      let pos = 0
+      let sheet_num = 0
+      while pos < wb_xml.len()
+        let st = str.find_from(wb_xml, "<sheet ", pos)
+        if st < 0
+          break
+        end
+        let gt = str.find_from(wb_xml, ">", st)
+        if gt < 0
+          break
+        end
+        let stag = wb_xml[st..gt + 1]
+        pos = gt + 1
+        sheet_num += 1
+
+        let sname = xml_attr(stag, "name")
+        if sname.len() == 0
+          sname = f"Sheet{sheet_num}"
+        end
+        let rid = xml_attr(stag, "r:id")
+        let target = f"xl/worksheets/sheet{sheet_num}.xml"
+        if rid.len() > 0 and rels.has(rid)
+          target = rels[rid]
+        end
+
+        let sh = wb.add_sheet(sname)
+        if arc.has(target)
+          match arc.read_text(target)
+            case zip.TextResult.Ok(s_xml):
+              parse_sheet_xml(sh, s_xml, shared)
+            case zip.TextResult.Err(_e):
+              let _ignore = 0
+          end
+        end
+      end
+
+      if wb.sheet_count() == 0
+        return XlsxResult.Err("xlsx: no worksheets found in workbook")
+      end
+      return XlsxResult.Ok(wb)
+  end
+end

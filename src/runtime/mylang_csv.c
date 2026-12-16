@@ -109,7 +109,9 @@ const char* mylang_csv_cell(void* dp, int32_t row, int32_t col) {
   MylangCsvDoc* d = (MylangCsvDoc*)dp;
   if (!d || row < 0 || row >= d->len) return "";
   if (col < 0 || col >= d->rows[row].len) return "";
-  return d->rows[row].cells[col];
+  const char* s = d->rows[row].cells[col];
+  if (!s || !s[0]) return "";
+  return csv_strdup_n(s, strlen(s));
 }
 
 int32_t mylang_csv_set_cell(void* dp, int32_t row, int32_t col,

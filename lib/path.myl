@@ -13,10 +13,16 @@ extern def rmdir as "mylang_path_rmdir"(p: str) -> bool
 extern def rm_all as "mylang_path_rm_all"(p: str) -> bool
 extern def raw_resolve as "mylang_path_resolve"(p: str) -> str
 extern def raw_home_dir as "mylang_path_home_dir"() -> str
+extern def raw_env as "mylang_os_env"(name: str) -> ptr
 extern def raw_cwd as "mylang_os_cwd"() -> ptr
 extern def raw_temp_dir as "mylang_os_temp_dir"() -> ptr
 extern def raw_clock_ms as "mylang_os_clock_ms"() -> i64
 extern def raw_replace as "mylang_str_replace"(s: str, old_s: str, new_s: str) -> str
+extern def raw_sb_new as "mylang_sb_new"(cap: int) -> ptr
+extern def raw_sb_append as "mylang_sb_append"(bp: ptr, s: str) -> void
+extern def raw_sb_append_byte as "mylang_sb_append_byte"(bp: ptr, b: u8) -> void
+extern def raw_sb_to_str as "mylang_sb_to_str"(bp: ptr) -> str
+extern def raw_sb_free as "mylang_sb_free"(bp: ptr) -> void
 extern def raw_dir_open as "mylang_dir_open"(p: str) -> ptr
 extern def raw_dir_count as "mylang_dir_count"(d: ptr) -> int
 extern def raw_dir_item as "mylang_dir_item"(d: ptr, i: int) -> str
@@ -38,6 +44,15 @@ const BYTE_RBRACK: u8 = 93
 const BYTE_BANG: u8 = 33
 const BYTE_CARET: u8 = 94
 const BYTE_DASH: u8 = 45
+const BYTE_DOLLAR: u8 = 36
+const BYTE_PERCENT: u8 = 37
+const BYTE_LPAREN: u8 = 40
+const BYTE_RPAREN: u8 = 41
+const BYTE_ZERO: u8 = 48
+const BYTE_NINE: u8 = 57
+const BYTE_UNDERSCORE: u8 = 95
+const BYTE_LBRACE: u8 = 123
+const BYTE_RBRACE: u8 = 125
 
 def ascii_lower_byte(b: u8) -> u8
   if b >= BYTE_A_UP and b <= BYTE_Z_UP
@@ -604,21 +619,217 @@ def home_dir() -> str
   return clean(h)
 end
 
-def expand_user(p: str) -> str
-  if len(p) == 0 or p[0] != BYTE_TILDE
+def is_tilde(p: str) -> bool
+  let n = len(p)
+  if n == 0 or p[0] != BYTE_TILDE
+    return false
+  end
+  if n == 1
+    return true
+  end
+  return p[1] == BYTE_SLASH or p[1] == BYTE_BSLASH
+end
+
+def expand_tilde_with(p: str, home: str) -> str
+  if not is_tilde(p) or len(home) == 0
     return p
   end
-  let h = home_dir()
-  if len(h) == 0
-    return p
-  end
-  if len(p) == 1
+  let h = clean(home)
+  let n = len(p)
+  if n == 1
     return h
   end
-  if p[1] == BYTE_SLASH or p[1] == BYTE_BSLASH
-    return join(h, p[2..])
+  let i = 1
+  while i < n and (p[i] == BYTE_SLASH or p[i] == BYTE_BSLASH)
+    i += 1
   end
-  return p
+  if i >= n
+    return h
+  end
+  return join(h, p[i..])
+end
+
+def expand_user(p: str) -> str
+  return expand_tilde_with(p, home_dir())
+end
+
+def expand_tilde(p: str) -> str
+  return expand_tilde_with(p, home_dir())
+end
+
+def contract_tilde_with(p: str, home: str) -> str
+  if len(p) == 0 or len(home) == 0
+    return p
+  end
+  let cp = clean(p)
+  let ch = clean(home)
+  if not is_subpath(cp, ch)
+    return p
+  end
+  let rel = relative(ch, cp)
+  if rel == "."
+    return "~"
+  end
+  return "~/" + rel
+end
+
+def contract_tilde(p: str) -> str
+  return contract_tilde_with(p, home_dir())
+end
+
+def contract_user(p: str) -> str
+  return contract_tilde_with(p, home_dir())
+end
+
+def is_var_start(b: u8) -> bool
+  return is_ascii_alpha(b) or b == BYTE_UNDERSCORE
+end
+
+def is_var_char(b: u8) -> bool
+  return is_ascii_alpha(b) or (b >= BYTE_ZERO and b <= BYTE_NINE) or b == BYTE_UNDERSCORE
+end
+
+def is_win_var_char(b: u8) -> bool
+  return is_var_char(b) or b == BYTE_LPAREN or b == BYTE_RPAREN
+end
+
+def expand_vars_core(p: str, vars: {str: str}, use_os: bool) -> str
+  let n = len(p)
+  if n == 0
+    return p
+  end
+  let sb = raw_sb_new(n + 32)
+  defer raw_sb_free(sb)
+  let i = 0
+  while i < n
+    let b = p[i]
+    if b == BYTE_DOLLAR
+      if i + 1 < n and p[i + 1] == BYTE_DOLLAR
+        raw_sb_append_byte(sb, BYTE_DOLLAR)
+        i += 2
+        continue
+      end
+      if i + 1 < n and p[i + 1] == BYTE_LBRACE
+        let j = i + 2
+        while j < n and is_var_char(p[j])
+          j += 1
+        end
+        if j > i + 2 and j < n and p[j] == BYTE_RBRACE
+          let vname = p[i + 2..j]
+          let ok = false
+          if use_os
+            let ep = raw_env(vname)
+            if not is_null(ep)
+              raw_sb_append(sb, ptr_to_str(ep))
+              ok = true
+            end
+          elif vars.has(vname)
+            raw_sb_append(sb, vars[vname])
+            ok = true
+          end
+          if not ok
+            raw_sb_append(sb, p[i..j + 1])
+          end
+          i = j + 1
+          continue
+        end
+      elif i + 1 < n and is_var_start(p[i + 1])
+        let j2 = i + 2
+        while j2 < n and is_var_char(p[j2])
+          j2 += 1
+        end
+        let vname2 = p[i + 1..j2]
+        let ok2 = false
+        if use_os
+          let ep2 = raw_env(vname2)
+          if not is_null(ep2)
+            raw_sb_append(sb, ptr_to_str(ep2))
+            ok2 = true
+          end
+        elif vars.has(vname2)
+          raw_sb_append(sb, vars[vname2])
+          ok2 = true
+        end
+        if not ok2
+          raw_sb_append(sb, p[i..j2])
+        end
+        i = j2
+        continue
+      end
+      raw_sb_append_byte(sb, BYTE_DOLLAR)
+      i += 1
+    elif b == BYTE_PERCENT
+      if i + 1 < n and p[i + 1] == BYTE_PERCENT
+        raw_sb_append_byte(sb, BYTE_PERCENT)
+        i += 2
+        continue
+      end
+      if i + 1 < n and is_var_start(p[i + 1])
+        let j3 = i + 2
+        while j3 < n and is_win_var_char(p[j3])
+          j3 += 1
+        end
+        if j3 < n and p[j3] == BYTE_PERCENT
+          let vname3 = p[i + 1..j3]
+          let ok3 = false
+          if use_os
+            let ep3 = raw_env(vname3)
+            if not is_null(ep3)
+              raw_sb_append(sb, ptr_to_str(ep3))
+              ok3 = true
+            end
+          elif vars.has(vname3)
+            raw_sb_append(sb, vars[vname3])
+            ok3 = true
+          end
+          if not ok3
+            raw_sb_append(sb, p[i..j3 + 1])
+          end
+          i = j3 + 1
+          continue
+        end
+      end
+      raw_sb_append_byte(sb, BYTE_PERCENT)
+      i += 1
+    else
+      raw_sb_append_byte(sb, b)
+      i += 1
+    end
+  end
+  return raw_sb_to_str(sb)
+end
+
+def expand_vars_with(p: str, vars: {str: str}) -> str
+  return expand_vars_core(p, vars, false)
+end
+
+def expand_vars(p: str) -> str
+  let empty: {str: str} = {}
+  return expand_vars_core(p, empty, true)
+end
+
+def expand_with(p: str, home: str, vars: {str: str}) -> str
+  if len(p) == 0
+    return ""
+  end
+  let step1 = expand_vars_with(p, vars)
+  let step2 = expand_tilde_with(step1, home)
+  if len(step2) == 0
+    return ""
+  end
+  return clean(step2)
+end
+
+def expand(p: str) -> str
+  if len(p) == 0
+    return ""
+  end
+  let step1 = expand_vars(p)
+  let step2 = expand_tilde(step1)
+  if len(step2) == 0
+    return ""
+  end
+  return clean(step2)
 end
 
 def mkdir_all(p: str) -> bool
@@ -795,6 +1006,10 @@ def of(p: str) -> Path
   return Path(p)
 end
 
+def home() -> Path
+  return Path(home_dir())
+end
+
 def Path.to_str(self) -> str
   return self.raw
 end
@@ -857,6 +1072,34 @@ end
 
 def Path.resolve(self) -> Path
   return Path(resolve(self.raw))
+end
+
+def Path.is_tilde(self) -> bool
+  return is_tilde(self.raw)
+end
+
+def Path.expand_user(self) -> Path
+  return Path(expand_user(self.raw))
+end
+
+def Path.expand_tilde(self) -> Path
+  return Path(expand_tilde(self.raw))
+end
+
+def Path.contract_user(self) -> Path
+  return Path(contract_user(self.raw))
+end
+
+def Path.contract_tilde(self) -> Path
+  return Path(contract_tilde(self.raw))
+end
+
+def Path.expand_vars(self) -> Path
+  return Path(expand_vars(self.raw))
+end
+
+def Path.expand(self) -> Path
+  return Path(expand(self.raw))
 end
 
 def Path.relative_to(self, base: str) -> Path

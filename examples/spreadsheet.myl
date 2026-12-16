@@ -1,0 +1,3103 @@
+# Mylang Native Spreadsheet — Memory-Efficient Multi-Sheet Virtual Grid + Formula Engine + CSV I/O.
+# Pure Win32 GDI custom-painted virtual grid (10,000 rows x 52 cols = 520,000 cells per sheet, sparse storage).
+# Features:
+#   - Multi-sheet workbook with interactive bottom tab bar (hover feedback, double-click rename, + new, x close)
+#   - Dark-themed native Win32 UI + retained frame buffer viewport renderer
+#   - Full inline cell editing with cursor navigation (Left/Right/Home/End/Del/Bksp) + synced formula bar
+#   - Multi-cell range selection (drag / Shift+Arrows) with range outline & live Count / Sum / Avg status bar
+#   - Per-sheet column widths with auto-fit on CSV load, drag-to-resize, and double-click auto-fit
+#   - Undo stack (Ctrl+Z), TSV Copy/Cut/Paste (Ctrl+C/X/V), Fill Down/Right (Ctrl+D/R), Save (Ctrl+S)
+#   - Dynamic native vertical & horizontal scrollbars + mouse wheel / Shift+wheel scrolling
+#   - Formula engine: + - * /, (), comparisons, IF, SUM, AVG/AVERAGE, MIN, MAX, COUNT, ABS, ROUND(x[, d])
+# Usage:
+#   ./build-cpp/mylangc.exe run examples/spreadsheet.myl
+#   ./build-cpp/mylangc.exe build examples/spreadsheet.myl --gui --dynamic-crt --size -o spreadsheet.exe
+#   ./spreadsheet.exe [file1.xlsx file2.csv ...] [--new | --demo | --fill <N>] [--title <text>] [-h|--help]
+
+import lib.gui as gui
+import lib.csv as csv
+import lib.xlsx as xlsx
+import lib.str as str
+import lib.path as path
+import lib.os as os
+
+const MAX_ROWS = 10000
+const MAX_COLS = 52
+const ROW_HDR_W = 56
+const COL_HDR_H = 26
+const DEFAULT_COL_W = 108
+const MIN_COL_W = 48
+const MAX_COL_W = 360
+const CELL_H = 24
+const TAB_BAR_H = 28
+const MAX_UNDO = 64
+
+# Win32 Virtual-Key codes
+const VK_BACK = 8
+const VK_TAB = 9
+const VK_RETURN = 13
+const VK_ESCAPE = 27
+const VK_PRIOR = 33
+const VK_NEXT = 34
+const VK_END = 35
+const VK_HOME = 36
+const VK_LEFT = 37
+const VK_UP = 38
+const VK_RIGHT = 39
+const VK_DOWN = 40
+const VK_DELETE = 46
+const VK_F2 = 113
+const VK_A = 65
+const VK_C = 67
+const VK_D = 68
+const VK_R = 82
+const VK_S = 83
+const VK_T = 84
+const VK_V = 86
+const VK_W = 87
+const VK_X = 88
+const VK_Z = 90
+
+const PRINTABLE_ASCII = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+
+struct EvalRes
+  ok: bool
+  val: float
+  err: str
+  pos: int
+end
+
+struct RefRes
+  ok: bool
+  row: int
+  col: int
+  next_pos: int
+end
+
+def cell_key(r: int, c: int) -> i64
+  return i64(r) * i64(65536) + i64(c)
+end
+
+def col_to_name(c: int) -> str
+  let alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+  if c < 26
+    return alpha[c..c + 1]
+  end
+  let hi = (c / 26) - 1
+  let lo = c % 26
+  return alpha[hi..hi + 1] + alpha[lo..lo + 1]
+end
+
+def cell_ref_name(r: int, c: int) -> str
+  return col_to_name(c) + f"{r + 1}"
+end
+
+def ascii_from_code(code: int) -> str
+  if code < 32 or code > 126
+    return ""
+  end
+  let idx = code - 32
+  return PRINTABLE_ASCII[idx..idx + 1]
+end
+
+def split_by_byte(s: str, sep: u8) -> [str]
+  let out: [str] = []
+  let n = s.len()
+  let start = 0
+  let i = 0
+  while i < n
+    if s[i] == sep
+      out.push(s[start..i])
+      start = i + 1
+    end
+    i += 1
+  end
+  out.push(s[start..n])
+  return out
+end
+
+def strip_cr(s: str) -> str
+  let n = s.len()
+  if n > 0 and s[n - 1] == u8(13)
+    return s[0..n - 1]
+  end
+  return s
+end
+
+def round_f(v: float) -> float
+  if v >= 0.0
+    return float(i64(v + 0.5))
+  end
+  return float(i64(v - 0.5))
+end
+
+def pow10_f(n: int) -> float
+  let p = 1.0
+  let i = 0
+  while i < n
+    p = p * 10.0
+    i += 1
+  end
+  return p
+end
+
+def round_digits(v: float, digits: int) -> float
+  let d = digits
+  if d < 0
+    d = 0
+  elif d > 6
+    d = 6
+  end
+  let scale = pow10_f(d)
+  return round_f(v * scale) / scale
+end
+
+def format_number(v: float) -> str
+  let rounded = round_f(v)
+  let diff = v - rounded
+  if diff < 0.0
+    diff = -diff
+  end
+  if diff < 0.000001 and rounded > -1000000000000.0 and rounded < 1000000000000.0
+    let iv = i64(rounded)
+    return f"{iv}"
+  end
+  let scaled = round_f(v * 100.0)
+  let neg = scaled < 0.0
+  if neg
+    scaled = -scaled
+  end
+  let total = i64(scaled)
+  let whole = total / i64(100)
+  let frac = total % i64(100)
+  let sign = ""
+  if neg
+    sign = "-"
+  end
+  if frac == i64(0)
+    return f"{sign}{whole}"
+  elif frac < i64(10)
+    return f"{sign}{whole}.0{frac}"
+  elif frac % i64(10) == i64(0)
+    let d = frac / i64(10)
+    return f"{sign}{whole}.{d}"
+  end
+  return f"{sign}{whole}.{frac}"
+end
+
+def is_alpha(b: u8) -> bool
+  let v = int(b)
+  return (v >= 65 and v <= 90) or (v >= 97 and v <= 122)
+end
+
+def is_digit(b: u8) -> bool
+  let v = int(b)
+  return v >= 48 and v <= 57
+end
+
+def skip_ws(s: str, pos: int) -> int
+  let n = s.len()
+  let i = pos
+  while i < n and (s[i] == u8(32) or s[i] == u8(9))
+    i += 1
+  end
+  return i
+end
+
+def parse_cell_ref(s: str, start: int) -> RefRes
+  let n = s.len()
+  let i = start
+  let col = 0
+  let letters = 0
+  while i < n and is_alpha(s[i])
+    let v = int(s[i])
+    if v >= 97
+      v -= 32
+    end
+    col = col * 26 + (v - 64)
+    letters += 1
+    i += 1
+  end
+  if letters == 0 or letters > 2
+    return RefRes(false, 0, 0, start)
+  end
+  let row = 0
+  let digits = 0
+  while i < n and is_digit(s[i])
+    row = row * 10 + (int(s[i]) - 48)
+    digits += 1
+    i += 1
+  end
+  if digits == 0 or row <= 0 or row > MAX_ROWS or col <= 0 or col > MAX_COLS
+    return RefRes(false, 0, 0, start)
+  end
+  return RefRes(true, row - 1, col - 1, i)
+end
+
+# ---- Sparse Sheet State + Recursive-Descent Formula Evaluator ----
+
+struct Sheet
+  raw: {i64: str}
+  nums: {i64: float}
+  is_num: {i64: bool}
+  is_formula: {i64: bool}
+  displays: {i64: str}
+  keys: {int: i64}
+  meta: {str: int}
+  info: {str: str}
+  col_w: {int: int}
+end
+
+def new_sheet(name: str = "Sheet 1") -> Sheet
+  let raw: {i64: str} = {}
+  let nums: {i64: float} = {}
+  let is_num: {i64: bool} = {}
+  let is_formula: {i64: bool} = {}
+  let displays: {i64: str} = {}
+  let keys: {int: i64} = {}
+  let meta: {str: int} = {}
+  meta["count"] = 0
+  meta["populated"] = 0
+  meta["max_row"] = 0
+  meta["max_col"] = 0
+  meta["sel_r"] = 0
+  meta["sel_c"] = 0
+  meta["anchor_r"] = 0
+  meta["anchor_c"] = 0
+  meta["top_r"] = 0
+  meta["left_c"] = 0
+  let info: {str: str} = {}
+  info["name"] = name
+  info["file"] = ""
+  let col_w: {int: int} = {}
+  return Sheet(raw, nums, is_num, is_formula, displays, keys, meta, info, col_w)
+end
+
+def sheet_col_w(sh: Sheet, c: int) -> int
+  if sh.col_w.has(c)
+    return sh.col_w[c]
+  end
+  return DEFAULT_COL_W
+end
+
+def sheet_auto_fit_all(sh: Sheet, cw: int) -> void
+  let char_w = cw
+  if char_w <= 0
+    char_w = 8
+  end
+  let max_lens: {int: int} = {}
+  let key_cnt = sh.meta["count"]
+  let ki = 0
+  while ki < key_cnt
+    let k = sh.keys[ki]
+    if sh.displays.has(k)
+      let dl = sh.displays[k].len()
+      if dl > 0
+        let kc = int(k % i64(65536))
+        let prev = 0
+        if max_lens.has(kc)
+          prev = max_lens[kc]
+        end
+        if dl > prev
+          max_lens[kc] = dl
+        end
+      end
+    end
+    ki += 1
+  end
+  let mc = sh.meta["max_col"]
+  let c = 0
+  while c <= mc and c < MAX_COLS
+    if max_lens.has(c)
+      let tw = max_lens[c] * char_w + 26
+      if tw < 84
+        tw = 84
+      elif tw > 240
+        tw = 240
+      end
+      sh.col_w[c] = tw
+    end
+    c += 1
+  end
+end
+
+def is_xlsx_path(p: str) -> bool
+  return str.ends_with(str.to_lower(p), ".xlsx")
+end
+
+def tab_name_from_path(p: str) -> str
+  let base = path.basename(p)
+  let low = str.to_lower(base)
+  let n = base.len()
+  if n > 5 and str.ends_with(low, ".xlsx")
+    base = base[0..n - 5]
+  elif n > 4 and (str.ends_with(low, ".csv") or str.ends_with(low, ".tsv") or str.ends_with(low, ".txt"))
+    base = base[0..n - 4]
+  end
+  if base.len() > 20
+    return base[0..19] + "~"
+  end
+  if base.len() == 0
+    return "Sheet"
+  end
+  return base
+end
+
+def sheet_clear(sh: Sheet) -> void
+  let cnt = sh.meta["count"]
+  let i = 0
+  while i < cnt
+    let k = sh.keys[i]
+    sh.raw[k] = ""
+    sh.displays[k] = ""
+    sh.is_num[k] = false
+    sh.is_formula[k] = false
+    sh.nums[k] = 0.0
+    i += 1
+  end
+  sh.meta["populated"] = 0
+  sh.meta["max_row"] = 0
+  sh.meta["max_col"] = 0
+end
+
+def sheet_set_raw(sh: Sheet, r: int, c: int, text: str) -> void
+  if r < 0 or r >= MAX_ROWS or c < 0 or c >= MAX_COLS
+    return
+  end
+  let k = cell_key(r, c)
+  let seen_before = sh.raw.has(k)
+  let had_val = seen_before and sh.raw[k].len() > 0
+  sh.raw[k] = text
+  if not seen_before
+    let idx = sh.meta["count"]
+    sh.keys[idx] = k
+    sh.meta["count"] = idx + 1
+  end
+  if text.len() > 0
+    if not had_val
+      sh.meta["populated"] = sh.meta["populated"] + 1
+    end
+    if r > sh.meta["max_row"]
+      sh.meta["max_row"] = r
+    end
+    if c > sh.meta["max_col"]
+      sh.meta["max_col"] = c
+    end
+  else
+    if had_val
+      let p = sh.meta["populated"] - 1
+      if p < 0
+        p = 0
+      end
+      sh.meta["populated"] = p
+    end
+    sh.displays[k] = ""
+    sh.is_num[k] = false
+    sh.is_formula[k] = false
+    sh.nums[k] = 0.0
+  end
+end
+
+def sheet_get_raw(sh: Sheet, r: int, c: int) -> str
+  let k = cell_key(r, c)
+  if sh.raw.has(k)
+    return sh.raw[k]
+  end
+  return ""
+end
+
+def eval_cell_num(sh: Sheet, r: int, c: int, visiting: {i64: bool}, done: {i64: bool}) -> EvalRes
+  let k = cell_key(r, c)
+  if done.has(k) and done[k]
+    if sh.is_num.has(k) and sh.is_num[k]
+      return EvalRes(true, sh.nums[k], "", 0)
+    end
+    let disp = ""
+    if sh.displays.has(k)
+      disp = sh.displays[k]
+    end
+    if str.starts_with(disp, "#")
+      return EvalRes(false, 0.0, disp, 0)
+    end
+    return EvalRes(true, 0.0, "", 0)
+  end
+  if visiting.has(k) and visiting[k]
+    return EvalRes(false, 0.0, "#CYCLE", 0)
+  end
+  if not sh.raw.has(k) or sh.raw[k].len() == 0
+    return EvalRes(true, 0.0, "", 0)
+  end
+  visiting[k] = true
+  let raw_s = str.trim(sh.raw[k])
+  if str.starts_with(raw_s, "=")
+    sh.is_formula[k] = true
+    let expr = raw_s[1..]
+    let res = eval_cmp(sh, expr, 0, visiting, done)
+    visiting[k] = false
+    done[k] = true
+    if res.ok
+      let rest = skip_ws(expr, res.pos)
+      if rest < expr.len()
+        sh.nums[k] = 0.0
+        sh.is_num[k] = false
+        sh.displays[k] = "#ERR"
+        return EvalRes(false, 0.0, "#ERR", rest)
+      end
+      sh.nums[k] = res.val
+      sh.is_num[k] = true
+      sh.displays[k] = format_number(res.val)
+      return EvalRes(true, res.val, "", 0)
+    else
+      sh.nums[k] = 0.0
+      sh.is_num[k] = false
+      sh.displays[k] = res.err
+      return res
+    end
+  end
+  sh.is_formula[k] = false
+  let pf = str.parse_float(raw_s)
+  visiting[k] = false
+  done[k] = true
+  match pf
+    case str.FloatResult.Ok(v):
+      sh.nums[k] = v
+      sh.is_num[k] = true
+      sh.displays[k] = format_number(v)
+      return EvalRes(true, v, "", 0)
+    case str.FloatResult.Err(_e):
+      sh.nums[k] = 0.0
+      sh.is_num[k] = false
+      sh.displays[k] = sh.raw[k]
+      return EvalRes(true, 0.0, "", 0)
+  end
+end
+
+def eval_fn_call(sh: Sheet, fname: str, s: str, pos: int, visiting: {i64: bool}, done: {i64: bool}) -> EvalRes
+  let i = skip_ws(s, pos)
+  let n = s.len()
+
+  # Aggregate functions supporting comma-separated ranges & expressions
+  if fname == "SUM" or fname == "AVG" or fname == "AVERAGE" or fname == "MIN" or fname == "MAX" or fname == "COUNT"
+    let sum = 0.0
+    let cnt = 0
+    let mn = 0.0
+    let mx = 0.0
+    if i < n and s[i] == u8(41)
+      return EvalRes(true, 0.0, "", i + 1)
+    end
+    while true
+      i = skip_ws(s, i)
+      let r1 = parse_cell_ref(s, i)
+      let handled_range = false
+      if r1.ok
+        let j = skip_ws(s, r1.next_pos)
+        if j < n and s[j] == u8(58)  # ':' range A1:B5
+          let r2 = parse_cell_ref(s, skip_ws(s, j + 1))
+          if not r2.ok
+            return EvalRes(false, 0.0, "#REF!", j)
+          end
+          let r_lo = r1.row
+          let r_hi = r2.row
+          if r_lo > r_hi
+            r_lo = r2.row
+            r_hi = r1.row
+          end
+          let c_lo = r1.col
+          let c_hi = r2.col
+          if c_lo > c_hi
+            c_lo = r2.col
+            c_hi = r1.col
+          end
+          let rr = r_lo
+          while rr <= r_hi
+            let cc = c_lo
+            while cc <= c_hi
+              let ck = cell_key(rr, cc)
+              if sh.raw.has(ck) and sh.raw[ck].len() > 0
+                let cr = eval_cell_num(sh, rr, cc, visiting, done)
+                if not cr.ok
+                  return cr
+                end
+                if sh.is_num.has(ck) and sh.is_num[ck]
+                  let v = cr.val
+                  sum += v
+                  if cnt == 0 or v < mn
+                    mn = v
+                  end
+                  if cnt == 0 or v > mx
+                    mx = v
+                  end
+                  cnt += 1
+                end
+              end
+              cc += 1
+            end
+            rr += 1
+          end
+          i = r2.next_pos
+          handled_range = true
+        end
+      end
+      if not handled_range
+        let ev = eval_cmp(sh, s, i, visiting, done)
+        if not ev.ok
+          return ev
+        end
+        let v = ev.val
+        sum += v
+        if cnt == 0 or v < mn
+          mn = v
+        end
+        if cnt == 0 or v > mx
+          mx = v
+        end
+        cnt += 1
+        i = ev.pos
+      end
+      i = skip_ws(s, i)
+      if i < n and s[i] == u8(44)  # ','
+        i += 1
+      elif i < n and s[i] == u8(41)  # ')'
+        i += 1
+        break
+      else
+        return EvalRes(false, 0.0, "#ERR", i)
+      end
+    end
+    if fname == "SUM"
+      return EvalRes(true, sum, "", i)
+    elif fname == "AVG" or fname == "AVERAGE"
+      if cnt == 0
+        return EvalRes(true, 0.0, "", i)
+      end
+      return EvalRes(true, sum / float(cnt), "", i)
+    elif fname == "MIN"
+      return EvalRes(true, mn, "", i)
+    elif fname == "MAX"
+      return EvalRes(true, mx, "", i)
+    elif fname == "COUNT"
+      return EvalRes(true, float(cnt), "", i)
+    end
+  end
+
+  # IF(cond, then_val, else_val)
+  if fname == "IF"
+    let cond = eval_cmp(sh, s, i, visiting, done)
+    if not cond.ok
+      return cond
+    end
+    let k1 = skip_ws(s, cond.pos)
+    if k1 >= n or s[k1] != u8(44)
+      return EvalRes(false, 0.0, "#ERR", k1)
+    end
+    let t_res = eval_cmp(sh, s, k1 + 1, visiting, done)
+    if not t_res.ok
+      return t_res
+    end
+    let k2 = skip_ws(s, t_res.pos)
+    if k2 >= n or s[k2] != u8(44)
+      return EvalRes(false, 0.0, "#ERR", k2)
+    end
+    let f_res = eval_cmp(sh, s, k2 + 1, visiting, done)
+    if not f_res.ok
+      return f_res
+    end
+    let k3 = skip_ws(s, f_res.pos)
+    if k3 >= n or s[k3] != u8(41)
+      return EvalRes(false, 0.0, "#ERR", k3)
+    end
+    if cond.val != 0.0
+      return EvalRes(true, t_res.val, "", k3 + 1)
+    end
+    return EvalRes(true, f_res.val, "", k3 + 1)
+  end
+
+  # ABS(x), ROUND(x[, digits])
+  let arg = eval_cmp(sh, s, i, visiting, done)
+  if not arg.ok
+    return arg
+  end
+  let k = skip_ws(s, arg.pos)
+  if fname == "ROUND" and k < n and s[k] == u8(44)
+    let arg2 = eval_cmp(sh, s, k + 1, visiting, done)
+    if not arg2.ok
+      return arg2
+    end
+    let k_end = skip_ws(s, arg2.pos)
+    if k_end >= n or s[k_end] != u8(41)
+      return EvalRes(false, 0.0, "#ERR", k_end)
+    end
+    return EvalRes(true, round_digits(arg.val, int(round_f(arg2.val))), "", k_end + 1)
+  end
+  if k >= n or s[k] != u8(41)
+    return EvalRes(false, 0.0, "#ERR", k)
+  end
+  if fname == "ABS"
+    let v = arg.val
+    if v < 0.0
+      v = -v
+    end
+    return EvalRes(true, v, "", k + 1)
+  elif fname == "ROUND"
+    return EvalRes(true, round_f(arg.val), "", k + 1)
+  end
+  return EvalRes(false, 0.0, "#NAME?", k + 1)
+end
+
+def eval_atom(sh: Sheet, s: str, pos: int, visiting: {i64: bool}, done: {i64: bool}) -> EvalRes
+  let i = skip_ws(s, pos)
+  let n = s.len()
+  if i >= n
+    return EvalRes(false, 0.0, "#ERR", i)
+  end
+  let b = s[i]
+  if b == u8(43)  # unary +
+    return eval_atom(sh, s, i + 1, visiting, done)
+  elif b == u8(45)  # unary -
+    let sub = eval_atom(sh, s, i + 1, visiting, done)
+    if not sub.ok
+      return sub
+    end
+    return EvalRes(true, -sub.val, "", sub.pos)
+  elif b == u8(40)  # '('
+    let inner = eval_cmp(sh, s, i + 1, visiting, done)
+    if not inner.ok
+      return inner
+    end
+    let k = skip_ws(s, inner.pos)
+    if k >= n or s[k] != u8(41)
+      return EvalRes(false, 0.0, "#ERR", k)
+    end
+    return EvalRes(true, inner.val, "", k + 1)
+  elif is_digit(b) or b == u8(46)
+    let j = i
+    while j < n and (is_digit(s[j]) or s[j] == u8(46))
+      j += 1
+    end
+    let pf = str.parse_float(s[i..j])
+    match pf
+      case str.FloatResult.Ok(v):
+        return EvalRes(true, v, "", j)
+      case str.FloatResult.Err(_e):
+        return EvalRes(false, 0.0, "#ERR", j)
+    end
+  elif is_alpha(b)
+    let j = i
+    while j < n and is_alpha(s[j])
+      j += 1
+    end
+    let k = skip_ws(s, j)
+    if k < n and s[k] == u8(40)
+      let fname = str.to_upper(s[i..j])
+      return eval_fn_call(sh, fname, s, k + 1, visiting, done)
+    end
+    let rr = parse_cell_ref(s, i)
+    if rr.ok
+      let cv = eval_cell_num(sh, rr.row, rr.col, visiting, done)
+      if not cv.ok
+        return cv
+      end
+      return EvalRes(true, cv.val, "", rr.next_pos)
+    end
+    return EvalRes(false, 0.0, "#NAME?", j)
+  end
+  return EvalRes(false, 0.0, "#ERR", i)
+end
+
+def eval_term(sh: Sheet, s: str, pos: int, visiting: {i64: bool}, done: {i64: bool}) -> EvalRes
+  let lhs = eval_atom(sh, s, pos, visiting, done)
+  if not lhs.ok
+    return lhs
+  end
+  let acc = lhs.val
+  let i = lhs.pos
+  while true
+    i = skip_ws(s, i)
+    if i >= s.len()
+      break
+    end
+    let op = s[i]
+    if op != u8(42) and op != u8(47)  # '*' or '/'
+      break
+    end
+    let rhs = eval_atom(sh, s, i + 1, visiting, done)
+    if not rhs.ok
+      return rhs
+    end
+    if op == u8(42)
+      acc = acc * rhs.val
+    else
+      if rhs.val == 0.0
+        return EvalRes(false, 0.0, "#DIV/0!", rhs.pos)
+      end
+      acc = acc / rhs.val
+    end
+    i = rhs.pos
+  end
+  return EvalRes(true, acc, "", i)
+end
+
+def eval_expr(sh: Sheet, s: str, pos: int, visiting: {i64: bool}, done: {i64: bool}) -> EvalRes
+  let lhs = eval_term(sh, s, pos, visiting, done)
+  if not lhs.ok
+    return lhs
+  end
+  let acc = lhs.val
+  let i = lhs.pos
+  while true
+    i = skip_ws(s, i)
+    if i >= s.len()
+      break
+    end
+    let op = s[i]
+    if op != u8(43) and op != u8(45)  # '+' or '-'
+      break
+    end
+    let rhs = eval_term(sh, s, i + 1, visiting, done)
+    if not rhs.ok
+      return rhs
+    end
+    if op == u8(43)
+      acc = acc + rhs.val
+    else
+      acc = acc - rhs.val
+    end
+    i = rhs.pos
+  end
+  return EvalRes(true, acc, "", i)
+end
+
+def eval_cmp(sh: Sheet, s: str, pos: int, visiting: {i64: bool}, done: {i64: bool}) -> EvalRes
+  let lhs = eval_expr(sh, s, pos, visiting, done)
+  if not lhs.ok
+    return lhs
+  end
+  let i = skip_ws(s, lhs.pos)
+  let n = s.len()
+  if i >= n
+    return lhs
+  end
+  let op = ""
+  let next_i = i
+  let b = s[i]
+  if b == u8(61)  # '=' or '=='
+    op = "="
+    next_i = i + 1
+    if next_i < n and s[next_i] == u8(61)
+      next_i += 1
+    end
+  elif b == u8(33) and i + 1 < n and s[i + 1] == u8(61)  # '!='
+    op = "!="
+    next_i = i + 2
+  elif b == u8(60)  # '<', '<=', '<>'
+    if i + 1 < n and s[i + 1] == u8(61)
+      op = "<="
+      next_i = i + 2
+    elif i + 1 < n and s[i + 1] == u8(62)
+      op = "!="
+      next_i = i + 2
+    else
+      op = "<"
+      next_i = i + 1
+    end
+  elif b == u8(62)  # '>', '>='
+    if i + 1 < n and s[i + 1] == u8(61)
+      op = ">="
+      next_i = i + 2
+    else
+      op = ">"
+      next_i = i + 1
+    end
+  else
+    return lhs
+  end
+  let rhs = eval_expr(sh, s, next_i, visiting, done)
+  if not rhs.ok
+    return rhs
+  end
+  let matched = false
+  if op == "="
+    matched = (lhs.val == rhs.val)
+  elif op == "!="
+    matched = (lhs.val != rhs.val)
+  elif op == "<"
+    matched = (lhs.val < rhs.val)
+  elif op == "<="
+    matched = (lhs.val <= rhs.val)
+  elif op == ">"
+    matched = (lhs.val > rhs.val)
+  elif op == ">="
+    matched = (lhs.val >= rhs.val)
+  end
+  if matched
+    return EvalRes(true, 1.0, "", rhs.pos)
+  end
+  return EvalRes(true, 0.0, "", rhs.pos)
+end
+
+def sheet_recalc_all(sh: Sheet) -> void
+  let visiting: {i64: bool} = {}
+  let done: {i64: bool} = {}
+  let cnt = sh.meta["count"]
+  let i = 0
+  while i < cnt
+    let k = sh.keys[i]
+    if sh.raw.has(k) and sh.raw[k].len() > 0
+      let r = int(k / i64(65536))
+      let c = int(k % i64(65536))
+      eval_cell_num(sh, r, c, visiting, done)
+    end
+    i += 1
+  end
+end
+
+def seed_demo_sheet(sh: Sheet) -> void
+  sheet_clear(sh)
+  sheet_set_raw(sh, 0, 0, "Product")
+  sheet_set_raw(sh, 0, 1, "Q1 Sales")
+  sheet_set_raw(sh, 0, 2, "Q2 Sales")
+  sheet_set_raw(sh, 0, 3, "Total")
+  sheet_set_raw(sh, 0, 4, "Growth %")
+
+  sheet_set_raw(sh, 1, 0, "Compiler Pro")
+  sheet_set_raw(sh, 1, 1, "12400")
+  sheet_set_raw(sh, 1, 2, "15800")
+  sheet_set_raw(sh, 1, 3, "=B2+C2")
+  sheet_set_raw(sh, 1, 4, "=ROUND((C2-B2)/B2*100, 1)")
+
+  sheet_set_raw(sh, 2, 0, "IDE Suite")
+  sheet_set_raw(sh, 2, 1, "9800")
+  sheet_set_raw(sh, 2, 2, "11250")
+  sheet_set_raw(sh, 2, 3, "=B3+C3")
+  sheet_set_raw(sh, 2, 4, "=ROUND((C3-B3)/B3*100, 1)")
+
+  sheet_set_raw(sh, 3, 0, "Cloud Sync")
+  sheet_set_raw(sh, 3, 1, "6500")
+  sheet_set_raw(sh, 3, 2, "8900")
+  sheet_set_raw(sh, 3, 3, "=B4+C4")
+  sheet_set_raw(sh, 3, 4, "=ROUND((C4-B4)/B4*100, 1)")
+
+  sheet_set_raw(sh, 4, 0, "CLI Toolkit")
+  sheet_set_raw(sh, 4, 1, "4200")
+  sheet_set_raw(sh, 4, 2, "5100")
+  sheet_set_raw(sh, 4, 3, "=B5+C5")
+  sheet_set_raw(sh, 4, 4, "=ROUND((C5-B5)/B5*100, 1)")
+
+  sheet_set_raw(sh, 6, 0, "TOTAL")
+  sheet_set_raw(sh, 6, 1, "=SUM(B2:B5)")
+  sheet_set_raw(sh, 6, 2, "=SUM(C2:C5)")
+  sheet_set_raw(sh, 6, 3, "=SUM(D2:D5)")
+  sheet_set_raw(sh, 6, 4, "=ROUND(AVG(E2:E5), 1)")
+
+  sheet_set_raw(sh, 7, 0, "AVERAGE")
+  sheet_set_raw(sh, 7, 1, "=AVG(B2:B5)")
+  sheet_set_raw(sh, 7, 2, "=AVG(C2:C5)")
+  sheet_set_raw(sh, 7, 3, "=AVG(D2:D5)")
+
+  sheet_set_raw(sh, 8, 0, "MAX / MIN")
+  sheet_set_raw(sh, 8, 1, "=MAX(B2:B5)")
+  sheet_set_raw(sh, 8, 2, "=MIN(C2:C5)")
+  sheet_set_raw(sh, 8, 3, "=COUNT(D2:D5)")
+
+  sheet_recalc_all(sh)
+  sheet_auto_fit_all(sh, 8)
+end
+
+def seed_stress_sheet(sh: Sheet, rows: int) -> void
+  let n = rows
+  if n < 1
+    n = 1
+  elif n >= MAX_ROWS
+    n = MAX_ROWS - 1
+  end
+  sheet_clear(sh)
+  sheet_set_raw(sh, 0, 0, "Row #")
+  sheet_set_raw(sh, 0, 1, "Units")
+  sheet_set_raw(sh, 0, 2, "Price")
+  sheet_set_raw(sh, 0, 3, "Revenue")
+  sheet_set_raw(sh, 0, 4, "Summary")
+  let last_row = n + 1
+  sheet_set_raw(sh, 1, 4, f"=SUM(D2:D{last_row})")
+  sheet_set_raw(sh, 2, 4, f"=AVG(D2:D{last_row})")
+  sheet_set_raw(sh, 3, 4, f"=MAX(D2:D{last_row})")
+
+  let r = 1
+  while r <= n
+    let units = (r * 7) % 100 + 1
+    let price = ((r * 13) % 50) + 10
+    let rev = units * price
+    sheet_set_raw(sh, r, 0, f"Item-{r}")
+    sheet_set_raw(sh, r, 1, f"{units}")
+    sheet_set_raw(sh, r, 2, f"{price}")
+    sheet_set_raw(sh, r, 3, f"{rev}")
+    r += 1
+  end
+  sheet_recalc_all(sh)
+  sheet_auto_fit_all(sh, 8)
+end
+
+def load_csv_into_sheet(sh: Sheet, file_path: str) -> str
+  let res = csv.parse_file_auto(path.expand(file_path))
+  match res
+    case csv.CsvResult.Ok(doc):
+      sheet_clear(sh)
+      let nr = doc.rows()
+      if nr > MAX_ROWS
+        nr = MAX_ROWS
+      end
+      let r = 0
+      while r < nr
+        let nc = doc.cols(r)
+        if nc > MAX_COLS
+          nc = MAX_COLS
+        end
+        let c = 0
+        while c < nc
+          let v = doc.get(r, c)
+          if v.len() > 0
+            sheet_set_raw(sh, r, c, v)
+          end
+          c += 1
+        end
+        r += 1
+      end
+      doc.free()
+      sheet_recalc_all(sh)
+      sheet_auto_fit_all(sh, 8)
+      return ""
+    case csv.CsvResult.Err(err_msg):
+      return err_msg
+  end
+end
+
+def copy_xlsx_sheet(xsh: xlsx.XlsxSheet, dst: Sheet) -> void
+  let key_cnt = xsh.meta["count"]
+  let ki = 0
+  while ki < key_cnt
+    let k = xsh.keys[ki]
+    if xsh.cells.has(k) and xsh.cells[k].len() > 0
+      let r = int(k / i64(65536))
+      let c = int(k % i64(65536))
+      if r >= 0 and r < MAX_ROWS and c >= 0 and c < MAX_COLS
+        sheet_set_raw(dst, r, c, xsh.cells[k])
+      end
+    end
+    ki += 1
+  end
+  sheet_recalc_all(dst)
+  let has_widths = false
+  let ci = 0
+  while ci < MAX_COLS
+    let wc = xsh.col_width(ci)
+    if wc > 0.0
+      let px = int(round_f(wc * 8.0))
+      if px < MIN_COL_W
+        px = MIN_COL_W
+      elif px > MAX_COL_W
+        px = MAX_COL_W
+      end
+      dst.col_w[ci] = px
+      has_widths = true
+    end
+    ci += 1
+  end
+  if not has_widths
+    sheet_auto_fit_all(dst, 8)
+  end
+end
+
+def print_usage() -> void
+  print("Mylang Native Spreadsheet")
+  print("Usage: spreadsheet [file1.xlsx file2.csv ...] [options]")
+  print("  File paths support ~ and environment variables ($VAR, ${VAR}, %VAR%).")
+  print("Options:")
+  print("  --new             Start with an empty sheet")
+  print("  --demo            Start with the built-in sales demo sheet (default)")
+  print("  --fill <N>        Populate N generated rows (1..9999) with summary formulas")
+  print("  --title <text>    Set custom window title")
+  print("  -h, --help        Show this help message and exit")
+end
+
+def main() -> int
+  # Parse CLI arguments before initializing the GUI
+  let argv = os.args()
+  let start_files: [str] = []
+  let start_mode = "demo"
+  let fill_rows = 0
+  let custom_title = ""
+  let ai = 1
+  while ai < argv.len()
+    let arg = argv[ai]
+    if arg == "-h" or arg == "--help"
+      print_usage()
+      return 0
+    elif arg == "--new"
+      start_mode = "new"
+    elif arg == "--demo"
+      start_mode = "demo"
+    elif arg == "--fill"
+      if ai + 1 >= argv.len()
+        print("Error: --fill requires a row count (e.g. --fill 5000)")
+        return 1
+      end
+      ai += 1
+      fill_rows = str.parse_int_or(argv[ai], -1)
+      if fill_rows < 1 or fill_rows >= MAX_ROWS
+        print(f"Error: --fill count must be between 1 and {MAX_ROWS - 1}")
+        return 1
+      end
+      start_mode = "fill"
+    elif str.starts_with(arg, "--fill=")
+      let val_s = arg[7..]
+      fill_rows = str.parse_int_or(val_s, -1)
+      if fill_rows < 1 or fill_rows >= MAX_ROWS
+        print(f"Error: --fill count must be between 1 and {MAX_ROWS - 1}")
+        return 1
+      end
+      start_mode = "fill"
+    elif arg == "--title"
+      if ai + 1 >= argv.len()
+        print("Error: --title requires a value")
+        return 1
+      end
+      ai += 1
+      custom_title = argv[ai]
+    elif str.starts_with(arg, "--title=")
+      custom_title = arg[8..]
+    elif str.starts_with(arg, "-")
+      print(f"Error: unknown option '{arg}'")
+      print_usage()
+      return 1
+    else
+      start_files.push(path.expand(arg))
+    end
+    ai += 1
+  end
+
+  assert(gui.register_class(
+    "MylangSheetGrid",
+    bg_color: "none",
+    cursor: "arrow",
+    double_clicks: true,
+  ))
+
+  # Pre-compute column headers ("A".."AZ")
+  let col_names: [str] = []
+  let ci = 0
+  while ci < MAX_COLS
+    col_names.push(col_to_name(ci))
+    ci += 1
+  end
+
+  # Multi-sheet workbook state
+  let sheets: [Sheet] = []
+  let active_idx = 0
+  let next_sheet_num = 1
+  let startup_err = ""
+
+  if start_files.len() > 0
+    let fi = 0
+    while fi < start_files.len()
+      let fp = start_files[fi]
+      if is_xlsx_path(fp) and path.exists(fp)
+        match xlsx.open(fp)
+          case xlsx.XlsxResult.Ok(wb):
+            let si = 0
+            while si < wb.sheet_count()
+              let xsh = wb.sheet(si)
+              let sh_x = new_sheet(xsh.name())
+              sh_x.info["file"] = fp
+              copy_xlsx_sheet(xsh, sh_x)
+              sheets.push(sh_x)
+              next_sheet_num += 1
+              si += 1
+            end
+          case xlsx.XlsxResult.Err(lerr):
+            if startup_err.len() > 0
+              startup_err = startup_err + "\n"
+            end
+            startup_err = startup_err + path.basename(fp) + ": " + lerr
+        end
+      else
+        let sh_i = new_sheet(tab_name_from_path(fp))
+        sh_i.info["file"] = fp
+        if path.exists(fp)
+          let lerr = load_csv_into_sheet(sh_i, fp)
+          if lerr.len() > 0
+            if startup_err.len() > 0
+              startup_err = startup_err + "\n"
+            end
+            startup_err = startup_err + path.basename(fp) + ": " + lerr
+          end
+        end
+        sheets.push(sh_i)
+        next_sheet_num += 1
+      end
+      fi += 1
+    end
+    if sheets.len() == 0
+      sheets.push(new_sheet("Sheet 1"))
+      next_sheet_num = 2
+    end
+  elif start_mode == "new"
+    sheets.push(new_sheet("Sheet 1"))
+    next_sheet_num = 2
+  elif start_mode == "fill"
+    let sh_f = new_sheet(f"Data ({fill_rows})")
+    seed_stress_sheet(sh_f, fill_rows)
+    sh_f.meta["sel_r"] = 1
+    sh_f.meta["sel_c"] = 4
+    sh_f.meta["anchor_r"] = 1
+    sh_f.meta["anchor_c"] = 4
+    sheets.push(sh_f)
+    next_sheet_num = 2
+  else
+    let sh_d = new_sheet("Sales Demo")
+    seed_demo_sheet(sh_d)
+    sheets.push(sh_d)
+    next_sheet_num = 2
+  end
+
+  let sheet = sheets[0]
+  let sel_r = sheet.meta["sel_r"]
+  let sel_c = sheet.meta["sel_c"]
+  let anchor_r = sheet.meta["anchor_r"]
+  let anchor_c = sheet.meta["anchor_c"]
+  let top_r = sheet.meta["top_r"]
+  let left_c = sheet.meta["left_c"]
+  let current_file = sheet.info["file"]
+
+  let win_title = "Mylang Native Spreadsheet"
+  if custom_title.len() > 0
+    win_title = custom_title
+  elif current_file.len() > 0
+    win_title = "Mylang Spreadsheet - " + path.basename(current_file)
+  else
+    win_title = "Mylang Spreadsheet - " + sheet.info["name"]
+  end
+
+  # Flat parallel undo stack (batch headers + cell records)
+  let undo_sheet: [int] = []
+  let undo_cnt: [int] = []
+  let undo_r: [int] = []
+  let undo_c: [int] = []
+  let undo_v: [str] = []
+
+  # Inline cell editing state
+  let editing = false
+  let edit_buf = ""
+  let edit_orig = ""
+  let edit_pos = 0
+
+  # Inline tab renaming state
+  let renaming_tab = -1
+  let rename_buf = ""
+
+  # Mouse & hover state
+  let dragging_sel = false
+  let resizing_col = -1
+  let resize_start_x = 0
+  let resize_start_w = 0
+  let hover_tab = -1
+  let hover_close = -1
+  let hover_plus = 0
+
+  let win = gui.window(title: win_title, width: 1160, height: 740)
+  win.set_dark_mode(true)
+  win.set_flat_borders(true)
+  win.set_theme_colors("#0B1120", "#1E293B", "#E2E8F0", "#334155")
+  win.set_padding(pad: 8, gap: 6)
+
+  # Top toolbar + Formula bar
+  win.begin_row(gap: 6)
+  let btn_new = win.button("New Sheet", width: 78)
+  let btn_open = win.button("Open...", width: 72)
+  let btn_save = win.button("Save...", width: 72)
+  let cell_badge = win.label("A1", width: 64)
+  let fx_lbl = win.label("fx", width: 20)
+  let fx_input = win.input(text: sheet_get_raw(sheet, sel_r, sel_c), width: 520, stretch: true)
+  let btn_apply = win.button("Apply", width: 60)
+  win.end_row()
+
+  let grid = win.add_custom(
+    class_name: "MylangSheetGrid",
+    width: 1140,
+    height: 640,
+    style: gui.WS_VSCROLL | gui.WS_HSCROLL | gui.WS_TABSTOP,
+    stretch: true,
+    stretch_h: true,
+  )
+  grid.set_font("Consolas", 14, false, false)
+
+  # Selection bounds helpers
+  let sel_r_min = fn() -> int
+    if anchor_r < sel_r
+      return anchor_r
+    end
+    return sel_r
+  end
+
+  let sel_r_max = fn() -> int
+    if anchor_r > sel_r
+      return anchor_r
+    end
+    return sel_r
+  end
+
+  let sel_c_min = fn() -> int
+    if anchor_c < sel_c
+      return anchor_c
+    end
+    return sel_c
+  end
+
+  let sel_c_max = fn() -> int
+    if anchor_c > sel_c
+      return anchor_c
+    end
+    return sel_c
+  end
+
+  # Undo helpers
+  let push_undo_single = fn(r: int, c: int, old_v: str) -> void
+    undo_sheet.push(active_idx)
+    undo_cnt.push(1)
+    undo_r.push(r)
+    undo_c.push(c)
+    undo_v.push(old_v)
+  end
+
+  let push_undo_batch = fn(rs: [int], cs: [int], vs: [str]) -> void
+    let n = rs.len()
+    if n == 0
+      return
+    end
+    undo_sheet.push(active_idx)
+    undo_cnt.push(n)
+    let ui = 0
+    while ui < n
+      undo_r.push(rs[ui])
+      undo_c.push(cs[ui])
+      undo_v.push(vs[ui])
+      ui += 1
+    end
+  end
+
+  # Column geometry helpers (per-sheet variable widths)
+  let col_screen_x = fn(c: int) -> int
+    let x = ROW_HDR_W
+    let cc = left_c
+    while cc < c and cc < MAX_COLS
+      x += sheet_col_w(sheet, cc)
+      cc += 1
+    end
+    return x
+  end
+
+  let hit_test_col = fn(mx: int) -> int
+    if mx < ROW_HDR_W
+      return -1
+    end
+    let x = ROW_HDR_W
+    let cc = left_c
+    while cc < MAX_COLS
+      let w_c = sheet_col_w(sheet, cc)
+      if mx >= x and mx < x + w_c
+        return cc
+      end
+      x += w_c
+      cc += 1
+    end
+    return MAX_COLS - 1
+  end
+
+  let hit_test_col_border = fn(mx: int, my: int) -> int
+    if my < 0 or my > COL_HDR_H or mx < ROW_HDR_W
+      return -1
+    end
+    let x = ROW_HDR_W
+    let cc = left_c
+    while cc < MAX_COLS
+      let edge = x + sheet_col_w(sheet, cc)
+      if mx >= edge - 4 and mx <= edge + 4
+        return cc
+      end
+      if edge > mx + 6
+        break
+      end
+      x = edge
+      cc += 1
+    end
+    return -1
+  end
+
+  let visible_cols_count = fn() -> int
+    let gw = grid.width()
+    let avail = gw - ROW_HDR_W
+    if avail <= 0
+      return 1
+    end
+    let x = 0
+    let cc = left_c
+    let n = 0
+    while cc < MAX_COLS and x < avail
+      x += sheet_col_w(sheet, cc)
+      cc += 1
+      n += 1
+    end
+    if n < 1
+      return 1
+    end
+    return n
+  end
+
+  let scroll_max_row = fn(vis_rows: int) -> int
+    let mr = sheet.meta["max_row"] + vis_rows + 20
+    if top_r + vis_rows + 10 > mr
+      mr = top_r + vis_rows + 10
+    end
+    if mr < vis_rows * 2
+      mr = vis_rows * 2
+    end
+    if mr >= MAX_ROWS
+      mr = MAX_ROWS - 1
+    end
+    return mr
+  end
+
+  let scroll_max_col = fn(vis_cols: int) -> int
+    let mc = sheet.meta["max_col"] + vis_cols + 4
+    if left_c + vis_cols + 2 > mc
+      mc = left_c + vis_cols + 2
+    end
+    if mc < vis_cols + 6
+      mc = vis_cols + 6
+    end
+    if mc >= MAX_COLS
+      mc = MAX_COLS - 1
+    end
+    return mc
+  end
+
+  let sync_scrollbars = fn() -> void
+    let gh = grid.height() - TAB_BAR_H
+    let vis_rows = (gh - COL_HDR_H) / CELL_H
+    if vis_rows < 1
+      vis_rows = 1
+    end
+    let vis_cols = visible_cols_count()
+    let v_max = scroll_max_row(vis_rows)
+    let h_max = scroll_max_col(vis_cols)
+    grid.set_scroll_info(true, 0, v_max, vis_rows, top_r)
+    grid.set_scroll_info(false, 0, h_max, vis_cols, left_c)
+  end
+
+  let update_window_title = fn() -> void
+    if custom_title.len() > 0
+      win.set_title(custom_title)
+    elif current_file.len() > 0
+      win.set_title("Mylang Spreadsheet - " + path.basename(current_file))
+    else
+      win.set_title("Mylang Spreadsheet - " + sheet.info["name"])
+    end
+  end
+
+  let tab_width_px = fn(idx: int, cw: int) -> int
+    let lbl = sheets[idx].info["name"]
+    if renaming_tab == idx
+      lbl = rename_buf + " "
+    end
+    let extra = 24
+    if sheets.len() > 1
+      extra = 40
+    end
+    let tw = lbl.len() * cw + extra
+    if tw < 76
+      tw = 76
+    elif tw > 190
+      tw = 190
+    end
+    return tw
+  end
+
+  let update_status = fn() -> void
+    let r0 = sel_r_min()
+    let r1 = sel_r_max()
+    let c0 = sel_c_min()
+    let c1 = sel_c_max()
+    let ref_s = cell_ref_name(sel_r, sel_c)
+    if r0 != r1 or c0 != c1
+      let range_lbl = cell_ref_name(r0, c0) + ":" + cell_ref_name(r1, c1)
+      cell_badge.set_text(range_lbl)
+    else
+      cell_badge.set_text(ref_s)
+    end
+    if editing
+      fx_input.set_text(edit_buf)
+    else
+      fx_input.set_text(sheet_get_raw(sheet, sel_r, sel_c))
+    end
+
+    let populated = sheet.meta["populated"]
+    let sheet_tag = ""
+    if sheets.len() > 1
+      let sname = sheet.info["name"]
+      sheet_tag = f"[{active_idx + 1}/{sheets.len()}] {sname}  |  "
+    end
+    if renaming_tab >= 0
+      win.set_status(f"Renaming sheet tab: {rename_buf}  (Enter: save, Esc: cancel)")
+      return
+    end
+    if r0 != r1 or c0 != c1
+      let s_sum = 0.0
+      let s_cnt = 0
+      let key_cnt = sheet.meta["count"]
+      let ki = 0
+      while ki < key_cnt
+        let k = sheet.keys[ki]
+        let kr = int(k / i64(65536))
+        let kc = int(k % i64(65536))
+        if kr >= r0 and kr <= r1 and kc >= c0 and kc <= c1
+          if sheet.is_num.has(k) and sheet.is_num[k]
+            s_sum += sheet.nums[k]
+            s_cnt += 1
+          end
+        end
+        ki += 1
+      end
+      let range_s = cell_ref_name(r0, c0) + ":" + cell_ref_name(r1, c1)
+      if s_cnt > 0
+        let avg_s = format_number(s_sum / float(s_cnt))
+        let sum_s = format_number(s_sum)
+        win.set_status(f"{sheet_tag}Range {range_s}  |  Count: {s_cnt}  |  Sum: {sum_s}  |  Avg: {avg_s}  |  Cells: {populated} / 520,000")
+      else
+        win.set_status(f"{sheet_tag}Range {range_s}  |  Cells: {populated} / 520,000  |  Ctrl+C/V/Z  |  Del: clear")
+      end
+    else
+      let k = cell_key(sel_r, sel_c)
+      let disp = ""
+      if sheet.displays.has(k)
+        disp = sheet.displays[k]
+      end
+      let mode_tag = "Ready"
+      if editing
+        mode_tag = "Editing (Enter: commit, Esc: cancel)"
+      end
+      win.set_status(f"{sheet_tag}Cell {ref_s}  |  Value: {disp}  |  {mode_tag}  |  Cells: {populated} / 520,000")
+    end
+  end
+
+  # Viewport-only retained frame buffer renderer (grid + bottom sheet tab bar)
+  let render_grid = fn() -> void
+    let w = grid.width()
+    let h = grid.height()
+    if w <= 0 or h <= 0
+      return
+    end
+    let grid_h = h - TAB_BAR_H
+    if grid_h < COL_HDR_H
+      grid_h = COL_HDR_H
+    end
+    let cw = grid.char_width()
+    let lh = grid.line_height()
+    if cw <= 0
+      cw = 8
+    end
+    if lh <= 0
+      lh = 16
+    end
+    let ty_off = (CELL_H - lh) / 2
+    let hy_off = (COL_HDR_H - lh) / 2
+
+    let r_lo = sel_r_min()
+    let r_hi = sel_r_max()
+    let c_lo = sel_c_min()
+    let c_hi = sel_c_max()
+    let has_range = (r_lo != r_hi) or (c_lo != c_hi)
+
+    grid.begin_frame()
+    grid.frame_fill_rect(0, 0, w, grid_h, "#0F172A")
+
+    let vis_rows = ((grid_h - COL_HDR_H) / CELL_H) + 2
+
+    # Header backgrounds & top-left corner cell
+    grid.frame_fill_rect(0, 0, w, COL_HDR_H, "#1E293B")
+    grid.frame_fill_rect(0, 0, ROW_HDR_W, grid_h, "#1E293B")
+    grid.frame_fill_rect(0, 0, ROW_HDR_W, COL_HDR_H, "#273549")
+
+    # Alternating row shading & row headers
+    let r_off = 0
+    while r_off < vis_rows
+      let r = top_r + r_off
+      if r >= MAX_ROWS
+        break
+      end
+      let y = COL_HDR_H + r_off * CELL_H
+      if y >= grid_h
+        break
+      end
+      if r == 0
+        grid.frame_fill_rect(ROW_HDR_W, y, w - ROW_HDR_W, CELL_H, "#162238")
+      elif r % 2 == 1
+        grid.frame_fill_rect(ROW_HDR_W, y, w - ROW_HDR_W, CELL_H, "#111B2E")
+      end
+      if r == sel_r
+        grid.frame_fill_rect(0, y, ROW_HDR_W, CELL_H, "#2563EB")
+      elif r >= r_lo and r <= r_hi
+        grid.frame_fill_rect(0, y, ROW_HDR_W, CELL_H, "#1E3A8A")
+      end
+      r_off += 1
+    end
+
+    # Multi-cell range selection background (and track visible rect for border)
+    let rng_x0 = -1
+    let rng_x1 = -1
+    let rng_y0 = -1
+    let rng_y1 = -1
+    if has_range
+      let rx0 = ROW_HDR_W
+      let rx1 = ROW_HDR_W
+      let cc_s = left_c
+      let cx_s = ROW_HDR_W
+      let found_x = false
+      while cc_s < MAX_COLS and cx_s < w
+        let cw_s = sheet_col_w(sheet, cc_s)
+        if cc_s >= c_lo and cc_s <= c_hi
+          if not found_x
+            rx0 = cx_s
+            found_x = true
+          end
+          rx1 = cx_s + cw_s
+        end
+        cx_s += cw_s
+        cc_s += 1
+      end
+      if found_x and r_hi >= top_r and r_lo < top_r + vis_rows
+        let vr0 = r_lo
+        if vr0 < top_r
+          vr0 = top_r
+        end
+        let vr1 = r_hi
+        if vr1 >= top_r + vis_rows
+          vr1 = top_r + vis_rows - 1
+        end
+        let ry0 = COL_HDR_H + (vr0 - top_r) * CELL_H
+        let ry1 = COL_HDR_H + (vr1 - top_r + 1) * CELL_H
+        if ry1 > grid_h
+          ry1 = grid_h
+        end
+        if ry1 > ry0
+          grid.frame_fill_rect(rx0, ry0, rx1 - rx0, ry1 - ry0, "#172554")
+          rng_x0 = rx0
+          rng_x1 = rx1
+          rng_y0 = ry0
+          rng_y1 = ry1
+        end
+      end
+      # Highlight active cell slightly inside range
+      if sel_r >= top_r and sel_c >= left_c
+        let asx = col_screen_x(sel_c)
+        let asw = sheet_col_w(sheet, sel_c)
+        let asy = COL_HDR_H + (sel_r - top_r) * CELL_H
+        if asx < w and asy < grid_h
+          grid.frame_fill_rect(asx, asy, asw, CELL_H, "#0F1D38")
+        end
+      end
+    end
+
+    # Column headers & vertical gridlines
+    let c_cur = left_c
+    let cx = ROW_HDR_W
+    while c_cur < MAX_COLS and cx < w
+      let w_c = sheet_col_w(sheet, c_cur)
+      if c_cur == sel_c
+        grid.frame_fill_rect(cx, 0, w_c, COL_HDR_H, "#2563EB")
+      elif c_cur >= c_lo and c_cur <= c_hi
+        grid.frame_fill_rect(cx, 0, w_c, COL_HDR_H, "#1E3A8A")
+      end
+      grid.frame_draw_line(cx + w_c, 0, cx + w_c, COL_HDR_H, "#334155", 1)
+      grid.frame_draw_line(cx + w_c, COL_HDR_H, cx + w_c, grid_h, "#1E293B", 1)
+      let cname = col_names[c_cur]
+      let tx = cx + (w_c - cname.len() * cw) / 2
+      let hdr_col = "#CBD5E1"
+      if c_cur >= c_lo and c_cur <= c_hi
+        hdr_col = "#FFFFFF"
+      end
+      grid.frame_text_at(cname, tx, hy_off, hdr_col)
+      cx += w_c
+      c_cur += 1
+    end
+
+    # Row labels, horizontal gridlines, and cell values
+    let r2 = 0
+    while r2 < vis_rows
+      let r = top_r + r2
+      if r >= MAX_ROWS
+        break
+      end
+      let y = COL_HDR_H + r2 * CELL_H
+      if y >= grid_h
+        break
+      end
+      grid.frame_draw_line(0, y + CELL_H, ROW_HDR_W, y + CELL_H, "#334155", 1)
+      grid.frame_draw_line(ROW_HDR_W, y + CELL_H, w, y + CELL_H, "#1E293B", 1)
+
+      let rlbl = f"{r + 1}"
+      let rtx = ROW_HDR_W - 7 - rlbl.len() * cw
+      if rtx < 3
+        rtx = 3
+      end
+      let r_col = "#94A3B8"
+      if r >= r_lo and r <= r_hi
+        r_col = "#FFFFFF"
+      end
+      grid.frame_text_at(rlbl, rtx, y + ty_off, r_col)
+
+      let c2 = left_c
+      let x = ROW_HDR_W
+      while c2 < MAX_COLS and x < w
+        let w_c = sheet_col_w(sheet, c2)
+        let k = cell_key(r, c2)
+        if sheet.displays.has(k)
+          let txt = sheet.displays[k]
+          if txt.len() > 0
+            let col_hex = "#E2E8F0"
+            let tx = x + 6
+            let is_form = sheet.is_formula.has(k) and sheet.is_formula[k]
+            if str.starts_with(txt, "#")
+              grid.frame_fill_rect(x + 1, y + 1, w_c - 2, CELL_H - 2, "#2B141A")
+              col_hex = "#F87171"
+            elif sheet.is_num.has(k) and sheet.is_num[k]
+              if is_form
+                col_hex = "#34D399"
+              else
+                col_hex = "#38BDF8"
+              end
+              tx = x + w_c - 6 - txt.len() * cw
+              if tx < x + 5
+                tx = x + 5
+              end
+            elif r == 0
+              col_hex = "#F8FAFC"
+            end
+            if is_form
+              grid.frame_fill_rect(x + 1, y + 1, 4, 4, "#10B981")
+            end
+            grid.frame_clip(x + 3, y + 1, w_c - 6, CELL_H - 2)
+            grid.frame_text_at(txt, tx, y + ty_off, col_hex)
+            grid.frame_clear_clip()
+          end
+        end
+        x += w_c
+        c2 += 1
+      end
+      r2 += 1
+    end
+
+    # Crisp header dividers
+    grid.frame_draw_line(0, COL_HDR_H, w, COL_HDR_H, "#475569", 1)
+    grid.frame_draw_line(ROW_HDR_W, 0, ROW_HDR_W, grid_h, "#475569", 1)
+
+    # Selection border (full range outline or active cell / inline editor)
+    if has_range and not editing and rng_x0 >= 0
+      grid.frame_draw_rect(rng_x0, rng_y0, rng_x1 - rng_x0, rng_y1 - rng_y0, "#38BDF8", 2)
+      grid.frame_fill_rect(rng_x1 - 5, rng_y1 - 5, 6, 6, "#38BDF8")
+    elif sel_r >= top_r and sel_c >= left_c
+      let sx = col_screen_x(sel_c)
+      let sw = sheet_col_w(sheet, sel_c)
+      let sy = COL_HDR_H + (sel_r - top_r) * CELL_H
+      if sx < w and sy < grid_h
+        if editing
+          let ew = sw
+          let needed = edit_buf.len() * cw + 20
+          if needed > ew
+            ew = needed
+          end
+          if sx + ew > w - 2
+            ew = w - 2 - sx
+          end
+          if ew < sw
+            ew = sw
+          end
+          grid.frame_fill_rect(sx, sy, ew, CELL_H, "#090E1A")
+          grid.frame_draw_rect(sx, sy, ew, CELL_H, "#60A5FA", 2)
+          grid.frame_clip(sx + 4, sy + 1, ew - 8, CELL_H - 2)
+          let etx = sx + 6
+          let caret_px = edit_pos * cw
+          if caret_px > ew - 16
+            etx = sx + ew - 12 - caret_px
+          end
+          grid.frame_text_at(edit_buf, etx, sy + ty_off, "#F8FAFC")
+          let caret_x = etx + caret_px
+          grid.frame_fill_rect(caret_x, sy + 4, 2, CELL_H - 8, "#38BDF8")
+          grid.frame_clear_clip()
+        else
+          grid.frame_draw_rect(sx, sy, sw, CELL_H, "#38BDF8", 2)
+          grid.frame_fill_rect(sx + sw - 5, sy + CELL_H - 5, 6, 6, "#38BDF8")
+        end
+      end
+    end
+
+    # Bottom sheet tab bar
+    let tab_y = grid_h
+    let tab_ty = tab_y + (TAB_BAR_H - lh) / 2
+    grid.frame_fill_rect(0, tab_y, w, TAB_BAR_H, "#0B1120")
+    grid.frame_draw_line(0, tab_y, w, tab_y, "#334155", 1)
+
+    let tab_x = 4
+    let ti = 0
+    while ti < sheets.len() and tab_x < w - 34
+      let tw = tab_width_px(ti, cw)
+      if tab_x + tw > w - 34
+        tw = w - 34 - tab_x
+      end
+      if tw < 32
+        break
+      end
+      let is_act = (ti == active_idx)
+      let is_ren = (ti == renaming_tab)
+      if is_ren
+        grid.frame_fill_rect(tab_x, tab_y + 1, tw, TAB_BAR_H - 1, "#090E1A")
+        grid.frame_draw_rect(tab_x, tab_y + 1, tw, TAB_BAR_H - 2, "#60A5FA", 1)
+      elif is_act
+        grid.frame_fill_rect(tab_x, tab_y + 1, tw, TAB_BAR_H - 1, "#0F172A")
+        grid.frame_fill_rect(tab_x, tab_y, tw, 2, "#38BDF8")
+      elif ti == hover_tab
+        grid.frame_fill_rect(tab_x, tab_y + 2, tw, TAB_BAR_H - 2, "#263449")
+      else
+        grid.frame_fill_rect(tab_x, tab_y + 2, tw, TAB_BAR_H - 2, "#1E293B")
+      end
+      grid.frame_draw_line(tab_x + tw, tab_y + 1, tab_x + tw, h, "#334155", 1)
+
+      let t_lbl = sheets[ti].info["name"]
+      if is_ren
+        t_lbl = rename_buf
+      end
+      let t_col = "#94A3B8"
+      if is_act or is_ren
+        t_col = "#F8FAFC"
+      elif ti == hover_tab
+        t_col = "#E2E8F0"
+      end
+      let clip_w = tw - 14
+      if sheets.len() > 1 and not is_ren
+        clip_w = tw - 26
+      end
+      if clip_w > 8
+        grid.frame_clip(tab_x + 8, tab_y + 2, clip_w, TAB_BAR_H - 4)
+        grid.frame_text_at(t_lbl, tab_x + 10, tab_ty, t_col)
+        if is_ren
+          let rcx = tab_x + 10 + t_lbl.len() * cw
+          grid.frame_fill_rect(rcx, tab_y + 5, 2, TAB_BAR_H - 10, "#38BDF8")
+        end
+        grid.frame_clear_clip()
+      end
+      if sheets.len() > 1 and not is_ren
+        let x_col = "#64748B"
+        if hover_close == ti
+          x_col = "#F87171"
+        end
+        grid.frame_text_at("x", tab_x + tw - 15, tab_ty, x_col)
+      end
+      tab_x += tw + 2
+      ti += 1
+    end
+
+    # '+' Add Sheet button
+    if tab_x + 28 <= w
+      let p_bg = "#1E293B"
+      let p_fg = "#38BDF8"
+      if hover_plus != 0
+        p_bg = "#2563EB"
+        p_fg = "#FFFFFF"
+      end
+      grid.frame_fill_rect(tab_x + 2, tab_y + 3, 26, TAB_BAR_H - 6, p_bg)
+      grid.frame_draw_rect(tab_x + 2, tab_y + 3, 26, TAB_BAR_H - 6, "#334155", 1)
+      grid.frame_text_at("+", tab_x + 11, tab_ty, p_fg)
+    end
+
+    grid.end_frame()
+  end
+
+  let ensure_visible = fn() -> void
+    let gw = grid.width()
+    let gh = grid.height() - TAB_BAR_H
+    let vis_rows = (gh - COL_HDR_H) / CELL_H
+    if vis_rows < 1
+      vis_rows = 1
+    end
+    if sel_r < top_r
+      top_r = sel_r
+    elif sel_r >= top_r + vis_rows
+      top_r = sel_r - vis_rows + 1
+    end
+    if sel_c < left_c
+      left_c = sel_c
+    else
+      while left_c < sel_c and col_screen_x(sel_c) + sheet_col_w(sheet, sel_c) > gw
+        left_c += 1
+      end
+    end
+    if top_r < 0
+      top_r = 0
+    end
+    if left_c < 0
+      left_c = 0
+    end
+    sync_scrollbars()
+  end
+
+  let commit_inline_edit = fn() -> void
+    if not editing
+      return
+    end
+    editing = false
+    let old_v = sheet_get_raw(sheet, sel_r, sel_c)
+    if old_v != edit_buf
+      push_undo_single(sel_r, sel_c, old_v)
+      sheet_set_raw(sheet, sel_r, sel_c, edit_buf)
+      sheet_recalc_all(sheet)
+    end
+  end
+
+  let cancel_inline_edit = fn() -> void
+    if not editing
+      return
+    end
+    editing = false
+    edit_buf = edit_orig
+    edit_pos = 0
+  end
+
+  let commit_tab_rename = fn() -> void
+    if renaming_tab < 0 or renaming_tab >= sheets.len()
+      renaming_tab = -1
+      return
+    end
+    let cleaned = str.trim(rename_buf)
+    if cleaned.len() > 0
+      sheets[renaming_tab].info["name"] = cleaned
+    end
+    renaming_tab = -1
+    update_window_title()
+    update_status()
+    render_grid()
+  end
+
+  let save_active_view_state = fn() -> void
+    sheet.meta["sel_r"] = sel_r
+    sheet.meta["sel_c"] = sel_c
+    sheet.meta["anchor_r"] = anchor_r
+    sheet.meta["anchor_c"] = anchor_c
+    sheet.meta["top_r"] = top_r
+    sheet.meta["left_c"] = left_c
+    sheet.info["file"] = current_file
+  end
+
+  let switch_to_sheet = fn(idx: int) -> void
+    if idx < 0 or idx >= sheets.len()
+      return
+    end
+    if editing
+      commit_inline_edit()
+    end
+    if renaming_tab >= 0
+      commit_tab_rename()
+    end
+    save_active_view_state()
+    active_idx = idx
+    sheet = sheets[active_idx]
+    sel_r = sheet.meta["sel_r"]
+    sel_c = sheet.meta["sel_c"]
+    anchor_r = sheet.meta["anchor_r"]
+    anchor_c = sheet.meta["anchor_c"]
+    top_r = sheet.meta["top_r"]
+    left_c = sheet.meta["left_c"]
+    current_file = sheet.info["file"]
+    update_window_title()
+    sync_scrollbars()
+    update_status()
+    render_grid()
+  end
+
+  let add_new_sheet = fn(name: str) -> void
+    if editing
+      commit_inline_edit()
+    end
+    if renaming_tab >= 0
+      commit_tab_rename()
+    end
+    save_active_view_state()
+    let ns = new_sheet(name)
+    sheets.push(ns)
+    next_sheet_num += 1
+    active_idx = sheets.len() - 1
+    sheet = sheets[active_idx]
+    sel_r = 0
+    sel_c = 0
+    anchor_r = 0
+    anchor_c = 0
+    top_r = 0
+    left_c = 0
+    current_file = ""
+    update_window_title()
+    sync_scrollbars()
+    update_status()
+    render_grid()
+  end
+
+  let close_sheet = fn(idx: int) -> void
+    if sheets.len() <= 1 or idx < 0 or idx >= sheets.len()
+      return
+    end
+    if editing
+      commit_inline_edit()
+    end
+    renaming_tab = -1
+    save_active_view_state()
+    let next_list: [Sheet] = []
+    let i = 0
+    while i < sheets.len()
+      if i != idx
+        next_list.push(sheets[i])
+      end
+      i += 1
+    end
+    sheets = next_list
+    if active_idx >= sheets.len()
+      active_idx = sheets.len() - 1
+    elif idx < active_idx
+      active_idx -= 1
+    end
+    sheet = sheets[active_idx]
+    sel_r = sheet.meta["sel_r"]
+    sel_c = sheet.meta["sel_c"]
+    anchor_r = sheet.meta["anchor_r"]
+    anchor_c = sheet.meta["anchor_c"]
+    top_r = sheet.meta["top_r"]
+    left_c = sheet.meta["left_c"]
+    current_file = sheet.info["file"]
+    update_window_title()
+    sync_scrollbars()
+    update_status()
+    render_grid()
+  end
+
+  let perform_undo = fn() -> void
+    let n_batches = undo_sheet.len()
+    if n_batches == 0
+      win.set_status("Nothing to undo")
+      return
+    end
+    let target_sh = undo_sheet.pop()
+    let batch_n = undo_cnt.pop()
+    if target_sh >= 0 and target_sh < sheets.len()
+      if target_sh != active_idx
+        switch_to_sheet(target_sh)
+      end
+      let j = 0
+      while j < batch_n and undo_r.len() > 0
+        let ur = undo_r.pop()
+        let uc = undo_c.pop()
+        let uv = undo_v.pop()
+        sheet_set_raw(sheet, ur, uc, uv)
+        j += 1
+      end
+      sheet_recalc_all(sheet)
+      update_status()
+      render_grid()
+    else
+      let j = 0
+      while j < batch_n and undo_r.len() > 0
+        let _ur = undo_r.pop()
+        let _uc = undo_c.pop()
+        let _uv = undo_v.pop()
+        j += 1
+      end
+    end
+  end
+
+  let commit_formula_bar = fn(advance_down: bool) -> void
+    editing = false
+    let new_v = fx_input.text()
+    let old_v = sheet_get_raw(sheet, sel_r, sel_c)
+    if old_v != new_v
+      push_undo_single(sel_r, sel_c, old_v)
+      sheet_set_raw(sheet, sel_r, sel_c, new_v)
+      sheet_recalc_all(sheet)
+    end
+    if advance_down and sel_r + 1 < MAX_ROWS
+      sel_r += 1
+      anchor_r = sel_r
+      anchor_c = sel_c
+      ensure_visible()
+    end
+    update_status()
+    render_grid()
+  end
+
+  let save_to_path = fn(raw_out_path: str) -> void
+    let out_path = path.expand(raw_out_path)
+    if out_path.len() == 0
+      return
+    end
+    if is_xlsx_path(out_path)
+      let wb = xlsx.new_workbook()
+      let si = 0
+      while si < sheets.len()
+        let src_sh = sheets[si]
+        let xsh = wb.add_sheet(src_sh.info["name"])
+        let key_cnt = src_sh.meta["count"]
+        let ki = 0
+        while ki < key_cnt
+          let k = src_sh.keys[ki]
+          if src_sh.raw.has(k) and src_sh.raw[k].len() > 0
+            let r = int(k / i64(65536))
+            let c = int(k % i64(65536))
+            let disp_v = ""
+            if src_sh.displays.has(k)
+              disp_v = src_sh.displays[k]
+            end
+            xsh.set_raw(r, c, src_sh.raw[k], disp_v)
+          end
+          ki += 1
+        end
+        let ci2 = 0
+        while ci2 < MAX_COLS
+          if src_sh.col_w.has(ci2)
+            xsh.set_col_width(ci2, float(src_sh.col_w[ci2]) / 8.0)
+          end
+          ci2 += 1
+        end
+        src_sh.info["file"] = out_path
+        si += 1
+      end
+      match wb.save(out_path)
+        case xlsx.SaveResult.Ok(_ok):
+          current_file = out_path
+          update_window_title()
+          render_grid()
+          win.set_status(f"Saved {path.basename(out_path)} ({sheets.len()} sheets, formulas preserved)")
+        case xlsx.SaveResult.Err(err_msg):
+          win.alert("XLSX Save Error", err_msg)
+      end
+      return
+    end
+    let doc = csv.new_doc()
+    defer doc.free()
+    let mr = sheet.meta["max_row"]
+    let mc = sheet.meta["max_col"]
+    let r = 0
+    while r <= mr
+      let row_vals: [str] = []
+      let c = 0
+      while c <= mc
+        let raw_v = sheet_get_raw(sheet, r, c)
+        row_vals.push(raw_v)
+        c += 1
+      end
+      doc.add_row(row_vals)
+      r += 1
+    end
+    doc.save_file(out_path)
+    current_file = out_path
+    sheet.info["file"] = out_path
+    sheet.info["name"] = tab_name_from_path(out_path)
+    update_window_title()
+    render_grid()
+    win.set_status("Saved " + path.basename(out_path))
+  end
+
+  let auto_fit_col = fn(c: int) -> void
+    let cw = grid.char_width()
+    if cw <= 0
+      cw = 8
+    end
+    let max_len = col_names[c].len()
+    let key_cnt = sheet.meta["count"]
+    let ki = 0
+    while ki < key_cnt
+      let k = sheet.keys[ki]
+      let kc = int(k % i64(65536))
+      if kc == c and sheet.displays.has(k)
+        let dl = sheet.displays[k].len()
+        if dl > max_len
+          max_len = dl
+        end
+      end
+      ki += 1
+    end
+    let target_w = max_len * cw + 24
+    if target_w < MIN_COL_W
+      target_w = MIN_COL_W
+    elif target_w > MAX_COL_W
+      target_w = MAX_COL_W
+    end
+    sheet.col_w[c] = target_w
+    sync_scrollbars()
+    render_grid()
+  end
+
+  let copy_selection = fn() -> void
+    let r0 = sel_r_min()
+    let r1 = sel_r_max()
+    let c0 = sel_c_min()
+    let c1 = sel_c_max()
+    let sb = str.builder()
+    defer sb.free()
+    let r = r0
+    while r <= r1
+      if r > r0
+        sb.append("\n")
+      end
+      let c = c0
+      while c <= c1
+        if c > c0
+          sb.append("\t")
+        end
+        let raw_v = sheet_get_raw(sheet, r, c)
+        if raw_v.len() > 0
+          sb.append(raw_v)
+        end
+        c += 1
+      end
+      r += 1
+    end
+    gui.clipboard_set(sb.to_str())
+    win.set_status(f"Copied {cell_ref_name(r0, c0)}:{cell_ref_name(r1, c1)} to clipboard")
+  end
+
+  let paste_clipboard = fn() -> void
+    let clip = gui.clipboard_get()
+    if clip.len() == 0
+      return
+    end
+    let lines = split_by_byte(clip, u8(10))
+    let nr = lines.len()
+    if nr > 1 and strip_cr(lines[nr - 1]).len() == 0
+      nr -= 1
+    end
+    let u_rs: [int] = []
+    let u_cs: [int] = []
+    let u_vs: [str] = []
+    let r_end = sel_r
+    let c_end = sel_c
+    let li = 0
+    while li < nr and sel_r + li < MAX_ROWS
+      let line = strip_cr(lines[li])
+      let cols = split_by_byte(line, u8(9))
+      let ci2 = 0
+      while ci2 < cols.len() and sel_c + ci2 < MAX_COLS
+        let rr = sel_r + li
+        let cc = sel_c + ci2
+        u_rs.push(rr)
+        u_cs.push(cc)
+        u_vs.push(sheet_get_raw(sheet, rr, cc))
+        sheet_set_raw(sheet, rr, cc, cols[ci2])
+        if rr > r_end
+          r_end = rr
+        end
+        if cc > c_end
+          c_end = cc
+        end
+        ci2 += 1
+      end
+      li += 1
+    end
+    push_undo_batch(u_rs, u_cs, u_vs)
+    anchor_r = sel_r
+    anchor_c = sel_c
+    sel_r = r_end
+    sel_c = c_end
+    sheet_recalc_all(sheet)
+    ensure_visible()
+    update_status()
+    render_grid()
+  end
+
+  win.on_msg(grid, gui.WM_SIZE, fn(_wp: i64, _lp: i64) -> void
+    sync_scrollbars()
+    render_grid()
+  end)
+
+  # Native vertical scrollbar
+  win.on_msg(grid, gui.WM_VSCROLL, fn(wp: i64, _lp: i64) -> void
+    let code = gui.loword(wp)
+    let gh = grid.height() - TAB_BAR_H
+    let page = (gh - COL_HDR_H) / CELL_H
+    if page < 1
+      page = 1
+    end
+    let v_max = scroll_max_row(page)
+    let max_top = v_max - page + 1
+    if max_top < 0
+      max_top = 0
+    end
+    if code == gui.SB_LINEUP
+      top_r -= 1
+    elif code == gui.SB_LINEDOWN
+      top_r += 1
+    elif code == gui.SB_PAGEUP
+      top_r -= page
+    elif code == gui.SB_PAGEDOWN
+      top_r += page
+    elif code == gui.SB_THUMBTRACK or code == gui.SB_THUMBPOSITION
+      top_r = gui.hiword(wp)
+    elif code == gui.SB_TOP
+      top_r = 0
+    elif code == gui.SB_BOTTOM
+      top_r = max_top
+    else
+      return
+    end
+    if top_r < 0
+      top_r = 0
+    elif top_r >= MAX_ROWS - 1
+      top_r = MAX_ROWS - 1
+    end
+    sync_scrollbars()
+    render_grid()
+  end)
+
+  # Native horizontal scrollbar
+  win.on_msg(grid, gui.WM_HSCROLL, fn(wp: i64, _lp: i64) -> void
+    let code = gui.loword(wp)
+    let page = visible_cols_count()
+    let h_max = scroll_max_col(page)
+    let max_left = h_max - page + 1
+    if max_left < 0
+      max_left = 0
+    end
+    if code == gui.SB_LINEUP
+      left_c -= 1
+    elif code == gui.SB_LINEDOWN
+      left_c += 1
+    elif code == gui.SB_PAGEUP
+      left_c -= page
+    elif code == gui.SB_PAGEDOWN
+      left_c += page
+    elif code == gui.SB_THUMBTRACK or code == gui.SB_THUMBPOSITION
+      left_c = gui.hiword(wp)
+    elif code == gui.SB_TOP
+      left_c = 0
+    elif code == gui.SB_BOTTOM
+      left_c = max_left
+    else
+      return
+    end
+    if left_c < 0
+      left_c = 0
+    elif left_c >= MAX_COLS - 1
+      left_c = MAX_COLS - 1
+    end
+    sync_scrollbars()
+    render_grid()
+  end)
+
+  # Click to select cell / header / tab / start column resize
+  win.on_msg(grid, gui.WM_LBUTTONDOWN, fn(_wp: i64, lp: i64) -> void
+    let mx = gui.lparam_x(lp)
+    let my = gui.lparam_y(lp)
+    grid.focus()
+
+    let w = grid.width()
+    let h = grid.height()
+    let grid_h = h - TAB_BAR_H
+    if my >= grid_h
+      if renaming_tab >= 0
+        commit_tab_rename()
+      end
+      let cw = grid.char_width()
+      if cw <= 0
+        cw = 8
+      end
+      let tab_x = 4
+      let ti = 0
+      while ti < sheets.len() and tab_x < w - 34
+        let tw = tab_width_px(ti, cw)
+        if tab_x + tw > w - 34
+          tw = w - 34 - tab_x
+        end
+        if tw < 32
+          break
+        end
+        if mx >= tab_x and mx < tab_x + tw
+          if sheets.len() > 1 and mx >= tab_x + tw - 20
+            close_sheet(ti)
+          else
+            switch_to_sheet(ti)
+          end
+          return
+        end
+        tab_x += tw + 2
+        ti += 1
+      end
+      if mx >= tab_x + 2 and mx <= tab_x + 28
+        add_new_sheet(f"Sheet {next_sheet_num}")
+      end
+      return
+    end
+
+    if renaming_tab >= 0
+      commit_tab_rename()
+    end
+
+    let bcol = hit_test_col_border(mx, my)
+    if bcol >= 0
+      if editing
+        commit_inline_edit()
+      end
+      resizing_col = bcol
+      resize_start_x = mx
+      resize_start_w = sheet_col_w(sheet, bcol)
+      grid.set_capture()
+      return
+    end
+
+    if editing
+      commit_inline_edit()
+    end
+
+    # Corner header click -> select populated region
+    if mx < ROW_HDR_W and my < COL_HDR_H
+      anchor_r = 0
+      anchor_c = 0
+      sel_r = sheet.meta["max_row"]
+      sel_c = sheet.meta["max_col"]
+      update_status()
+      render_grid()
+      return
+    end
+
+    # Column header click -> select column down to max_row
+    if my < COL_HDR_H and mx >= ROW_HDR_W
+      let hc = hit_test_col(mx)
+      if hc >= 0 and hc < MAX_COLS
+        let mr = sheet.meta["max_row"]
+        anchor_r = 0
+        anchor_c = hc
+        sel_r = mr
+        sel_c = hc
+        update_status()
+        render_grid()
+      end
+      return
+    end
+
+    # Row header click -> select row across to max_col
+    if mx < ROW_HDR_W and my >= COL_HDR_H
+      let hr = top_r + (my - COL_HDR_H) / CELL_H
+      if hr >= 0 and hr < MAX_ROWS
+        let mc = sheet.meta["max_col"]
+        anchor_r = hr
+        anchor_c = 0
+        sel_r = hr
+        sel_c = mc
+        update_status()
+        render_grid()
+      end
+      return
+    end
+
+    # Cell click
+    let c = hit_test_col(mx)
+    let r = top_r + (my - COL_HDR_H) / CELL_H
+    if r >= 0 and r < MAX_ROWS and c >= 0 and c < MAX_COLS
+      sel_r = r
+      sel_c = c
+      if not gui.is_shift_down()
+        anchor_r = r
+        anchor_c = c
+      end
+      dragging_sel = true
+      grid.set_capture()
+      update_status()
+      render_grid()
+    end
+  end)
+
+  # Mouse move: column resize, tab hover feedback, or drag range selection
+  win.on_msg(grid, gui.WM_MOUSEMOVE, fn(_wp: i64, lp: i64) -> void
+    let mx = gui.lparam_x(lp)
+    let my = gui.lparam_y(lp)
+    if resizing_col >= 0
+      let nw = resize_start_w + (mx - resize_start_x)
+      if nw < MIN_COL_W
+        nw = MIN_COL_W
+      elif nw > MAX_COL_W
+        nw = MAX_COL_W
+      end
+      sheet.col_w[resizing_col] = nw
+      sync_scrollbars()
+      render_grid()
+      return
+    end
+    if dragging_sel
+      let c = hit_test_col(mx)
+      let r = top_r + (my - COL_HDR_H) / CELL_H
+      if c < 0
+        c = left_c
+      elif c >= MAX_COLS
+        c = MAX_COLS - 1
+      end
+      if r < 0
+        r = 0
+      elif r >= MAX_ROWS
+        r = MAX_ROWS - 1
+      end
+      if r != sel_r or c != sel_c
+        sel_r = r
+        sel_c = c
+        update_status()
+        render_grid()
+      end
+      return
+    end
+
+    # Tab bar hover hit-test
+    let w = grid.width()
+    let h = grid.height()
+    let grid_h = h - TAB_BAR_H
+    let new_ht = -1
+    let new_hc = -1
+    let new_hp = 0
+    if my >= grid_h
+      let cw = grid.char_width()
+      if cw <= 0
+        cw = 8
+      end
+      let tab_x = 4
+      let ti = 0
+      while ti < sheets.len() and tab_x < w - 34
+        let tw = tab_width_px(ti, cw)
+        if tab_x + tw > w - 34
+          tw = w - 34 - tab_x
+        end
+        if tw < 32
+          break
+        end
+        if mx >= tab_x and mx < tab_x + tw
+          new_ht = ti
+          if sheets.len() > 1 and mx >= tab_x + tw - 20
+            new_hc = ti
+          end
+          break
+        end
+        tab_x += tw + 2
+        ti += 1
+      end
+      if new_ht < 0 and mx >= tab_x + 2 and mx <= tab_x + 28
+        new_hp = 1
+      end
+    end
+
+    if new_ht != hover_tab or new_hc != hover_close or new_hp != hover_plus
+      hover_tab = new_ht
+      hover_close = new_hc
+      hover_plus = new_hp
+      render_grid()
+    end
+
+    if new_ht >= 0 or new_hp != 0
+      grid.set_cursor("hand")
+    elif hit_test_col_border(mx, my) >= 0
+      grid.set_cursor("sizewe")
+    else
+      grid.set_cursor("arrow")
+    end
+  end)
+
+  win.on_msg(grid, gui.WM_LBUTTONUP, fn(_wp: i64, _lp: i64) -> void
+    if resizing_col >= 0 or dragging_sel
+      resizing_col = -1
+      dragging_sel = false
+      gui.release_capture()
+    end
+  end)
+
+  win.on_msg(grid, gui.WM_CAPTURECHANGED, fn(_wp: i64, _lp: i64) -> void
+    resizing_col = -1
+    dragging_sel = false
+  end)
+
+  # Double-click: rename tab, auto-fit column border, or start inline cell edit
+  win.on_msg(grid, gui.WM_LBUTTONDBLCLK, fn(_wp: i64, lp: i64) -> void
+    let mx = gui.lparam_x(lp)
+    let my = gui.lparam_y(lp)
+    let w = grid.width()
+    let h = grid.height()
+    let grid_h = h - TAB_BAR_H
+    if my >= grid_h
+      let cw = grid.char_width()
+      if cw <= 0
+        cw = 8
+      end
+      let tab_x = 4
+      let ti = 0
+      while ti < sheets.len() and tab_x < w - 34
+        let tw = tab_width_px(ti, cw)
+        if tab_x + tw > w - 34
+          tw = w - 34 - tab_x
+        end
+        if tw < 32
+          break
+        end
+        if mx >= tab_x and mx < tab_x + tw
+          switch_to_sheet(ti)
+          renaming_tab = ti
+          rename_buf = sheets[ti].info["name"]
+          update_status()
+          render_grid()
+          return
+        end
+        tab_x += tw + 2
+        ti += 1
+      end
+      return
+    end
+    let bcol = hit_test_col_border(mx, my)
+    if bcol >= 0
+      auto_fit_col(bcol)
+      return
+    end
+    if mx >= ROW_HDR_W and my >= COL_HDR_H and my < grid_h
+      editing = true
+      edit_orig = sheet_get_raw(sheet, sel_r, sel_c)
+      edit_buf = edit_orig
+      edit_pos = edit_buf.len()
+      update_status()
+      render_grid()
+    end
+  end)
+
+  # Mouse wheel scrolling (Shift+Wheel = horizontal)
+  win.on_msg(grid, gui.WM_MOUSEWHEEL, fn(wp: i64, _lp: i64) -> void
+    let delta = gui.wheel_delta(wp)
+    let step = 3
+    if delta > 0
+      step = -3
+    end
+    if gui.is_shift_down()
+      left_c += step
+      if left_c < 0
+        left_c = 0
+      elif left_c >= MAX_COLS - 1
+        left_c = MAX_COLS - 1
+      end
+    else
+      top_r += step
+      if top_r < 0
+        top_r = 0
+      elif top_r >= MAX_ROWS - 1
+        top_r = MAX_ROWS - 1
+      end
+    end
+    sync_scrollbars()
+    render_grid()
+  end)
+
+  # Direct typing on the grid -> inline cell editing or tab renaming
+  win.on_msg(grid, gui.WM_CHAR, fn(wp: i64, _lp: i64) -> void
+    if gui.is_ctrl_down()
+      return
+    end
+    let ch = int(wp)
+    if ch < 32 or ch > 126
+      return
+    end
+    let s_ch = ascii_from_code(ch)
+    if renaming_tab >= 0
+      if rename_buf.len() < 24
+        rename_buf = rename_buf + s_ch
+        update_status()
+        render_grid()
+      end
+      return
+    end
+    if not editing
+      editing = true
+      edit_orig = sheet_get_raw(sheet, sel_r, sel_c)
+      edit_buf = s_ch
+      edit_pos = 1
+      anchor_r = sel_r
+      anchor_c = sel_c
+    else
+      let prefix = edit_buf[0..edit_pos]
+      let suffix = edit_buf[edit_pos..]
+      edit_buf = prefix + s_ch + suffix
+      edit_pos += 1
+    end
+    update_status()
+    render_grid()
+  end)
+
+  # Keyboard navigation, inline edit control, tab rename, & shortcuts
+  win.on_msg(grid, gui.WM_KEYDOWN, fn(wp: i64, _lp: i64) -> void
+    let vk = int(wp)
+    let ctrl = gui.is_ctrl_down()
+    let shift = gui.is_shift_down()
+
+    # Inline tab rename keys
+    if renaming_tab >= 0
+      if vk == VK_ESCAPE
+        renaming_tab = -1
+        update_status()
+        render_grid()
+      elif vk == VK_RETURN
+        commit_tab_rename()
+      elif vk == VK_BACK
+        let rl = rename_buf.len()
+        if rl > 0
+          rename_buf = rename_buf[0..rl - 1]
+          update_status()
+          render_grid()
+        end
+      end
+      return
+    end
+
+    # Inline cell editing key handling (with full cursor movement)
+    if editing
+      if vk == VK_ESCAPE
+        cancel_inline_edit()
+        update_status()
+        render_grid()
+        return
+      elif vk == VK_LEFT
+        if edit_pos > 0
+          edit_pos -= 1
+          render_grid()
+        end
+        return
+      elif vk == VK_RIGHT
+        if edit_pos < edit_buf.len()
+          edit_pos += 1
+          render_grid()
+        end
+        return
+      elif vk == VK_HOME
+        edit_pos = 0
+        render_grid()
+        return
+      elif vk == VK_END
+        edit_pos = edit_buf.len()
+        render_grid()
+        return
+      elif vk == VK_BACK
+        if edit_pos > 0
+          let p1 = edit_buf[0..edit_pos - 1]
+          let p2 = edit_buf[edit_pos..]
+          edit_buf = p1 + p2
+          edit_pos -= 1
+          update_status()
+          render_grid()
+        end
+        return
+      elif vk == VK_DELETE
+        if edit_pos < edit_buf.len()
+          let p1 = edit_buf[0..edit_pos]
+          let p2 = edit_buf[edit_pos + 1..]
+          edit_buf = p1 + p2
+          update_status()
+          render_grid()
+        end
+        return
+      elif vk == VK_RETURN
+        commit_inline_edit()
+        if sel_r + 1 < MAX_ROWS
+          sel_r += 1
+        end
+        anchor_r = sel_r
+        anchor_c = sel_c
+        ensure_visible()
+        update_status()
+        render_grid()
+        return
+      elif vk == VK_TAB
+        commit_inline_edit()
+        if shift
+          if sel_c > 0
+            sel_c -= 1
+          end
+        else
+          if sel_c + 1 < MAX_COLS
+            sel_c += 1
+          end
+        end
+        anchor_r = sel_r
+        anchor_c = sel_c
+        ensure_visible()
+        update_status()
+        render_grid()
+        return
+      end
+      return
+    end
+
+    # Ctrl shortcuts
+    if ctrl
+      if vk == VK_Z
+        perform_undo()
+        return
+      elif vk == VK_C
+        copy_selection()
+        return
+      elif vk == VK_X
+        copy_selection()
+        let xr0 = sel_r_min()
+        let xr1 = sel_r_max()
+        let xc0 = sel_c_min()
+        let xc1 = sel_c_max()
+        let u_rs: [int] = []
+        let u_cs: [int] = []
+        let u_vs: [str] = []
+        let xr = xr0
+        while xr <= xr1
+          let xc = xc0
+          while xc <= xc1
+            let ov = sheet_get_raw(sheet, xr, xc)
+            if ov.len() > 0
+              u_rs.push(xr)
+              u_cs.push(xc)
+              u_vs.push(ov)
+              sheet_set_raw(sheet, xr, xc, "")
+            end
+            xc += 1
+          end
+          xr += 1
+        end
+        push_undo_batch(u_rs, u_cs, u_vs)
+        sheet_recalc_all(sheet)
+        update_status()
+        render_grid()
+        return
+      elif vk == VK_V
+        paste_clipboard()
+        return
+      elif vk == VK_A
+        anchor_r = 0
+        anchor_c = 0
+        sel_r = sheet.meta["max_row"]
+        sel_c = sheet.meta["max_col"]
+        update_status()
+        render_grid()
+        return
+      elif vk == VK_D
+        # Fill down from top row of selection
+        let dr0 = sel_r_min()
+        let dr1 = sel_r_max()
+        let dc0 = sel_c_min()
+        let dc1 = sel_c_max()
+        if dr1 > dr0
+          let u_rs: [int] = []
+          let u_cs: [int] = []
+          let u_vs: [str] = []
+          let dc = dc0
+          while dc <= dc1
+            let src_v = sheet_get_raw(sheet, dr0, dc)
+            let dr = dr0 + 1
+            while dr <= dr1
+              u_rs.push(dr)
+              u_cs.push(dc)
+              u_vs.push(sheet_get_raw(sheet, dr, dc))
+              sheet_set_raw(sheet, dr, dc, src_v)
+              dr += 1
+            end
+            dc += 1
+          end
+          push_undo_batch(u_rs, u_cs, u_vs)
+          sheet_recalc_all(sheet)
+          update_status()
+          render_grid()
+        end
+        return
+      elif vk == VK_R
+        # Fill right from left column of selection
+        let rr0 = sel_r_min()
+        let rr1 = sel_r_max()
+        let rc0 = sel_c_min()
+        let rc1 = sel_c_max()
+        if rc1 > rc0
+          let u_rs: [int] = []
+          let u_cs: [int] = []
+          let u_vs: [str] = []
+          let rr = rr0
+          while rr <= rr1
+            let src_v = sheet_get_raw(sheet, rr, rc0)
+            let rc = rc0 + 1
+            while rc <= rc1
+              u_rs.push(rr)
+              u_cs.push(rc)
+              u_vs.push(sheet_get_raw(sheet, rr, rc))
+              sheet_set_raw(sheet, rr, rc, src_v)
+              rc += 1
+            end
+            rr += 1
+          end
+          push_undo_batch(u_rs, u_cs, u_vs)
+          sheet_recalc_all(sheet)
+          update_status()
+          render_grid()
+        end
+        return
+      elif vk == VK_S
+        if current_file.len() > 0
+          save_to_path(current_file)
+        else
+          let sp = gui.save_file("Save Spreadsheet", "Excel / CSV Files", "*.xlsx;*.csv")
+          if sp.len() > 0
+            save_to_path(sp)
+          end
+        end
+        return
+      elif vk == VK_HOME
+        sel_r = 0
+        sel_c = 0
+        if not shift
+          anchor_r = 0
+          anchor_c = 0
+        end
+        ensure_visible()
+        update_status()
+        render_grid()
+        return
+      elif vk == VK_END
+        sel_r = sheet.meta["max_row"]
+        sel_c = sheet.meta["max_col"]
+        if not shift
+          anchor_r = sel_r
+          anchor_c = sel_c
+        end
+        ensure_visible()
+        update_status()
+        render_grid()
+        return
+      elif vk == VK_NEXT
+        if sheets.len() > 1
+          switch_to_sheet((active_idx + 1) % sheets.len())
+        end
+        return
+      elif vk == VK_PRIOR
+        if sheets.len() > 1
+          switch_to_sheet((active_idx - 1 + sheets.len()) % sheets.len())
+        end
+        return
+      elif vk == VK_T
+        add_new_sheet(f"Sheet {next_sheet_num}")
+        return
+      elif vk == VK_W
+        if sheets.len() > 1
+          close_sheet(active_idx)
+        end
+        return
+      end
+    end
+
+    if vk == VK_F2
+      editing = true
+      edit_orig = sheet_get_raw(sheet, sel_r, sel_c)
+      edit_buf = edit_orig
+      edit_pos = edit_buf.len()
+      update_status()
+      render_grid()
+      return
+    elif vk == VK_UP and sel_r > 0
+      sel_r -= 1
+    elif vk == VK_DOWN and sel_r + 1 < MAX_ROWS
+      sel_r += 1
+    elif vk == VK_LEFT and sel_c > 0
+      sel_c -= 1
+    elif vk == VK_RIGHT and sel_c + 1 < MAX_COLS
+      sel_c += 1
+    elif vk == VK_TAB
+      if shift
+        if sel_c > 0
+          sel_c -= 1
+        end
+      else
+        if sel_c + 1 < MAX_COLS
+          sel_c += 1
+        end
+      end
+      anchor_r = sel_r
+      anchor_c = sel_c
+      ensure_visible()
+      update_status()
+      render_grid()
+      return
+    elif vk == VK_PRIOR
+      sel_r -= 20
+      if sel_r < 0
+        sel_r = 0
+      end
+    elif vk == VK_NEXT
+      sel_r += 20
+      if sel_r >= MAX_ROWS
+        sel_r = MAX_ROWS - 1
+      end
+    elif vk == VK_HOME
+      sel_c = 0
+    elif vk == VK_DELETE or vk == VK_BACK
+      let dr0 = sel_r_min()
+      let dr1 = sel_r_max()
+      let dc0 = sel_c_min()
+      let dc1 = sel_c_max()
+      let u_rs: [int] = []
+      let u_cs: [int] = []
+      let u_vs: [str] = []
+      let rr = dr0
+      while rr <= dr1
+        let cc = dc0
+        while cc <= dc1
+          let ov = sheet_get_raw(sheet, rr, cc)
+          if ov.len() > 0
+            u_rs.push(rr)
+            u_cs.push(cc)
+            u_vs.push(ov)
+            sheet_set_raw(sheet, rr, cc, "")
+          end
+          cc += 1
+        end
+        rr += 1
+      end
+      push_undo_batch(u_rs, u_cs, u_vs)
+      sheet_recalc_all(sheet)
+      update_status()
+      render_grid()
+      return
+    elif vk == VK_RETURN
+      if sel_r + 1 < MAX_ROWS
+        sel_r += 1
+      end
+      anchor_r = sel_r
+      anchor_c = sel_c
+      ensure_visible()
+      update_status()
+      render_grid()
+      return
+    else
+      return
+    end
+
+    if not shift
+      anchor_r = sel_r
+      anchor_c = sel_c
+    end
+    ensure_visible()
+    update_status()
+    render_grid()
+  end)
+
+  # Formula bar submit & Apply button
+  win.on_submit(fx_input, fn() -> void
+    commit_formula_bar(true)
+    grid.focus()
+  end)
+
+  win.on_click(btn_apply, fn() -> void
+    commit_formula_bar(false)
+    grid.focus()
+  end)
+
+  # Toolbar buttons
+  win.on_click(btn_new, fn() -> void
+    add_new_sheet(f"Sheet {next_sheet_num}")
+    grid.focus()
+  end)
+
+  win.on_click(btn_open, fn() -> void
+    editing = false
+    renaming_tab = -1
+    let picked = path.expand(gui.open_file("Open Spreadsheet", "Excel / CSV Files", "*.xlsx;*.csv;*.tsv;*.txt"))
+    if picked.len() == 0 or not path.exists(picked)
+      return
+    end
+    if is_xlsx_path(picked)
+      match xlsx.open(picked)
+        case xlsx.XlsxResult.Ok(wb):
+          let reuse_first = (sheet.meta["populated"] == 0 and current_file.len() == 0)
+          let first_idx = active_idx
+          let si = 0
+          while si < wb.sheet_count()
+            let xsh = wb.sheet(si)
+            if si == 0 and reuse_first
+              sheet_clear(sheet)
+              sheet.info["name"] = xsh.name()
+              sheet.info["file"] = picked
+              copy_xlsx_sheet(xsh, sheet)
+              first_idx = active_idx
+            else
+              add_new_sheet(xsh.name())
+              if si == 0
+                first_idx = active_idx
+              end
+              sheet.info["file"] = picked
+              copy_xlsx_sheet(xsh, sheet)
+            end
+            si += 1
+          end
+          switch_to_sheet(first_idx)
+          sel_r = 0
+          sel_c = 0
+          anchor_r = 0
+          anchor_c = 0
+          top_r = 0
+          left_c = 0
+          update_window_title()
+          sync_scrollbars()
+          update_status()
+          render_grid()
+          grid.focus()
+        case xlsx.XlsxResult.Err(err_msg):
+          win.alert("XLSX Open Error", err_msg)
+      end
+      return
+    end
+    let reuse_current = (sheet.meta["populated"] == 0 and current_file.len() == 0)
+    if not reuse_current
+      add_new_sheet(tab_name_from_path(picked))
+    end
+    let err_msg = load_csv_into_sheet(sheet, picked)
+    if err_msg.len() > 0
+      win.alert("CSV Open Error", err_msg)
+      return
+    end
+    current_file = picked
+    sheet.info["file"] = picked
+    sheet.info["name"] = tab_name_from_path(picked)
+    sel_r = 0
+    sel_c = 0
+    anchor_r = 0
+    anchor_c = 0
+    top_r = 0
+    left_c = 0
+    update_window_title()
+    sync_scrollbars()
+    update_status()
+    render_grid()
+    grid.focus()
+  end)
+
+  win.on_click(btn_save, fn() -> void
+    editing = false
+    renaming_tab = -1
+    let out_path = gui.save_file("Save Spreadsheet", "Excel / CSV Files", "*.xlsx;*.csv")
+    if out_path.len() == 0
+      return
+    end
+    save_to_path(out_path)
+    grid.focus()
+  end)
+
+  sync_scrollbars()
+  update_status()
+  render_grid()
+  grid.focus()
+  if startup_err.len() > 0
+    win.alert("CSV Open Error", startup_err)
+  end
+  win.run()
+  win.free()
+  gui.unregister_class("MylangSheetGrid")
+  return 0
+end

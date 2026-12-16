@@ -141,5 +141,41 @@ def main() -> int
     let rm_ok = path.rm_all(td)
     let gone = not path.exists(td)
     print(f"fs2=e:{empty0},{empty1} sz:{sz} mt:{mt_ok} sym:{sym} u8:{utf8_ok} lf:{files_top.len()} ld:{dirs_top.len()} wf:{seen_wf[0]} gl:{globs.len()} po:{po_ok} res:{path.is_abs(res)} eu:{path.is_abs(eu)} rm:{rm_ok},{gone}")
+
+    # 9. Tilde (~) helpers: is_tilde, expand_tilde_with, expand_tilde, contract_tilde_with, contract_tilde, Path wrappers
+    print(path.is_tilde("~"))
+    print(path.is_tilde("~/docs"))
+    print(path.is_tilde("~\\docs"))
+    print(path.is_tilde("~other/docs"))
+    print(path.is_tilde("/home/alice"))
+    print(path.expand_tilde_with("~", "/home/alice"))
+    print(path.expand_tilde_with("~/docs/a.txt", "/home/alice"))
+    print(path.expand_tilde_with("~//docs/../notes.md", "/home/alice/"))
+    print(path.expand_tilde_with("~\\src\\main.myl", "C:/Users/alice"))
+    print(path.expand_tilde_with("~other/docs", "/home/alice"))
+    print(path.contract_tilde_with("/home/alice", "/home/alice"))
+    print(path.contract_tilde_with("/home/alice/docs/a.txt", "/home/alice"))
+    print(path.contract_tilde_with("/home/alice2/docs", "/home/alice"))
+    print(path.contract_tilde_with("c:\\Users\\alice\\docs\\a.txt", "C:/Users/alice"))
+    let rt = path.contract_tilde(path.expand_tilde("~/projects/mylang"))
+    let po_t = path.of("~/projects/mylang")
+    let po_rt = po_t.expand_tilde().contract_tilde().to_str()
+    let hm_ok = path.home().to_str() == path.home_dir()
+    print(f"tilde=rt:{rt} po:{po_t.is_tilde()},{po_rt} hm:{hm_ok}")
+
+    # 10. Env var & combined path interpretation: expand_vars_with, expand_vars, expand_with, expand
+    let env_map = {"home": "/home/alice", "PROJ": "mylang", "APP": "C:/Program Files/App", "WORK": "~/projects"}
+    print(path.expand_vars_with("$home/docs", env_map))
+    print(path.expand_vars_with("${PROJ}_v2/src", env_map))
+    print(path.expand_vars_with("%APP%/bin", env_map))
+    print(path.expand_vars_with("$MISSING/$$100/%%raw%%", env_map))
+    print(path.expand_with("~/$PROJ/a/../main.myl", "/home/alice", env_map))
+    print(path.expand_with("$WORK/lib/path.myl", "/home/alice", env_map))
+    let _se = os.set_env("MYLANG_PATH_TEST_SUB", "alpha/beta")
+    let live_exp = path.expand("~/$MYLANG_PATH_TEST_SUB/../gamma.myl")
+    let live_po = path.of("~/${MYLANG_PATH_TEST_SUB}/file.myl").expand().contract_tilde().to_str()
+    let live_win = path.expand("~/%MYLANG_PATH_TEST_SUB%/win.myl")
+    let _ue = os.unset_env("MYLANG_PATH_TEST_SUB")
+    print(f"exp=c:{path.contract_tilde(live_exp)} po:{live_po} win:{path.contract_tilde(live_win)}")
     return 0
 end
