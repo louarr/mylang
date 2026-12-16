@@ -1,0 +1,36 @@
+qp_roundtrip=Café = 100%
+b64=AAEC/4BBQg== len=7 b0=0 b3=255 b6=66
+rfc2047_q=Hello Café
+rfc2047_b=Hello World
+rfc2047_latin1=Café
+enc_ascii=Plain ASCII Subject
+enc_folded=1
+enc_utf8_roundtrip=1
+addr_count=3
+a0=Doe, Jane|jane@example.com
+a1=|bob@example.com
+a2=Alice Café|alice@example.com
+guess_pdf=application/pdf
+guess_png=image/png
+from=Alice Café <alice@example.com>
+subject=WeeklyUpdate!
+msg_id=<msg-42@example.com>
+received_count=2 r0=from mx1.example.com r1=from mx2.example.com
+text=Hello Bob,
+Here is the café report.
+html=<p>Hello <b>Bob</b></p>
+att_count=2
+att0=日本語.pdf application/pdf attachment len=7 b0=0 b3=255
+att1=logo.png image/png inline cid=logo@example.com len=4
+gen_id_ok=1
+raw_addr_preserved=1
+has_related=1
+random_boundaries=1
+rt_from=Alice Café <alice@example.com>
+rt_subject=Café Invoice #7
+rt_tags=2:one,two
+rt_text=Total = 100%
+rt_html=<p>Total = <b>100%</b> <img src="cid:sig1@example.com"></p>
+rt_atts=2
+rt_att0=sig.png image/png cid=sig1@example.com
+rt_att1=invoice.bin application/octet-stream len=7 b3=255

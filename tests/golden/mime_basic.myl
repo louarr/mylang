@@ -1,0 +1,154 @@
+import mime
+import str
+
+def main() -> int
+  # 1. Standalone codecs & helpers
+  let q_enc = mime.qp_encode("Café = 100%")
+  let q_dec = mime.qp_decode(q_enc)
+  print(f"qp_roundtrip={q_dec}")
+
+  let bin_in: [u8] = [u8(0), u8(1), u8(2), u8(255), u8(128), u8(65), u8(66)]
+  defer bin_in.free()
+  let b64 = mime.b64_encode_bytes(bin_in, false)
+  let bin_out = mime.b64_decode_bytes(b64)
+  defer bin_out.free()
+  print(f"b64={b64} len={len(bin_out)} b0={int(bin_out[0])} b3={int(bin_out[3])} b6={int(bin_out[6])}")
+
+  let dec_q = mime.decode_header("=?UTF-8?Q?Hello_Caf=C3=A9?=")
+  let dec_b = mime.decode_header("=?UTF-8?B?SGVsbG8gV29ybGQ=?=")
+  let dec_latin1 = mime.decode_header("=?ISO-8859-1?Q?Caf=E9?=")
+  print(f"rfc2047_q={dec_q}")
+  print(f"rfc2047_b={dec_b}")
+  print(f"rfc2047_latin1={dec_latin1}")
+
+  let enc_ascii = mime.encode_header("Plain ASCII Subject")
+  let long_utf8 = "Café report — résumé & naïve façade for Q4 2026 review"
+  let enc_utf8 = mime.encode_header(long_utf8)
+  print(f"enc_ascii={enc_ascii}")
+  let is_folded = str.contains(enc_utf8, "\r\n ")
+  print(f"enc_folded={is_folded}")
+  print(f"enc_utf8_roundtrip={mime.decode_header(enc_utf8) == long_utf8}")
+
+  # Multi-address list parsing (quoted comma + bare address + RFC 2047 name)
+  let addrs = mime.parse_addresses("\"Doe, Jane\" <jane@example.com>, bob@example.com, =?UTF-8?Q?Alice_Caf=C3=A9?= <alice@example.com>")
+  print(f"addr_count={len(addrs)}")
+  print(f"a0={addrs[0].name}|{addrs[0].email}")
+  print(f"a1={addrs[1].name}|{addrs[1].email}")
+  print(f"a2={addrs[2].name}|{addrs[2].email}")
+
+  print("guess_pdf=" + mime.guess_mime_type("report.PDF"))
+  print("guess_png=" + mime.guess_mime_type("logo.png"))
+
+  # 2. Parse realistic multipart/mixed + multipart/alternative + Latin-1 body + RFC 2231 filename* + inline CID
+  let raw_eml = "From: =?UTF-8?Q?Alice_Caf=C3=A9?= <alice@example.com>\r\n"
+  raw_eml = raw_eml + "To: Bob <bob@example.com>\r\n"
+  raw_eml = raw_eml + "Received: from mx1.example.com\r\n"
+  raw_eml = raw_eml + "Received: from mx2.example.com\r\n"
+  raw_eml = raw_eml + "Subject: =?UTF-8?B?V2Vla2x5?= \r\n"
+  raw_eml = raw_eml + " =?UTF-8?Q?Update=21?=\r\n"
+  raw_eml = raw_eml + "Date: Tue, 15 Dec 2026 10:00:00 +0000\r\n"
+  raw_eml = raw_eml + "Message-ID: <msg-42@example.com>\r\n"
+  raw_eml = raw_eml + "MIME-Version: 1.0\r\n"
+  raw_eml = raw_eml + "Content-Type: multipart/mixed; boundary=\"MIX123\"\r\n"
+  raw_eml = raw_eml + "\r\n"
+  raw_eml = raw_eml + "--MIX123\r\n"
+  raw_eml = raw_eml + "Content-Type: multipart/alternative; boundary=\"ALT456\"\r\n"
+  raw_eml = raw_eml + "\r\n"
+  raw_eml = raw_eml + "--ALT456\r\n"
+  raw_eml = raw_eml + "Content-Type: text/plain; charset=\"iso-8859-1\"\r\n"
+  raw_eml = raw_eml + "Content-Transfer-Encoding: quoted-printable\r\n"
+  raw_eml = raw_eml + "\r\n"
+  raw_eml = raw_eml + "Hello Bob,=0D=0AHere is the caf=E9 report.\r\n"
+  raw_eml = raw_eml + "--ALT456\r\n"
+  raw_eml = raw_eml + "Content-Type: text/html; charset=\"utf-8\"\r\n"
+  raw_eml = raw_eml + "Content-Transfer-Encoding: base64\r\n"
+  raw_eml = raw_eml + "\r\n"
+  raw_eml = raw_eml + "PHA+SGVsbG8gPGI+Qm9iPC9iPjwvcD4=\r\n"
+  raw_eml = raw_eml + "--ALT456--\r\n"
+  raw_eml = raw_eml + "--MIX123\r\n"
+  raw_eml = raw_eml + "Content-Type: application/pdf\r\n"
+  raw_eml = raw_eml + "Content-Disposition: attachment; filename*=UTF-8''%E6%97%A5%E6%9C%AC%E8%AA%9E.pdf\r\n"
+  raw_eml = raw_eml + "Content-Transfer-Encoding: base64\r\n"
+  raw_eml = raw_eml + "\r\n"
+  raw_eml = raw_eml + "AAEC/4BBQg==\r\n"
+  raw_eml = raw_eml + "--MIX123\r\n"
+  raw_eml = raw_eml + "Content-Type: image/png; name=\"logo.png\"\r\n"
+  raw_eml = raw_eml + "Content-Disposition: inline; filename=\"logo.png\"\r\n"
+  raw_eml = raw_eml + "Content-ID: <logo@example.com>\r\n"
+  raw_eml = raw_eml + "Content-Transfer-Encoding: base64\r\n"
+  raw_eml = raw_eml + "\r\n"
+  raw_eml = raw_eml + "iVBORw==\r\n"
+  raw_eml = raw_eml + "--MIX123--\r\n"
+
+  match mime.parse(raw_eml)
+    case mime.MimeResult.Ok(msg):
+      defer msg.free()
+      print(f"from={msg.from()}")
+      print(f"subject={msg.subject()}")
+      print(f"msg_id={msg.message_id()}")
+      let recvs = msg.headers_all("Received")
+      print(f"received_count={len(recvs)} r0={recvs[0]} r1={recvs[1]}")
+      print(f"text={msg.text_body()}")
+      print(f"html={msg.html_body()}")
+      let atts = msg.attachments()
+      print(f"att_count={len(atts)}")
+      let a0 = atts[0]
+      let a0_bytes = a0.body_bytes()
+      defer a0_bytes.free()
+      print(f"att0={a0.filename()} {a0.content_type()} {a0.disposition()} len={len(a0_bytes)} b0={int(a0_bytes[0])} b3={int(a0_bytes[3])}")
+      let a1 = atts[1]
+      let a1_bytes = a1.body_bytes()
+      defer a1_bytes.free()
+      print(f"att1={a1.filename()} {a1.content_type()} {a1.disposition()} cid={a1.content_id()} len={len(a1_bytes)}")
+    case mime.MimeResult.Err(e):
+      print(f"parse_err={e}")
+  end
+
+  # 3. Compose an outgoing email with non-ASCII From, HTML + inline CID (multipart/related) + regular attachment
+  let out = mime.new_message()
+  let gen_id = mime.generate_message_id("example.com")
+  let gen_id_ok = str.starts_with(gen_id, "<") and str.ends_with(gen_id, "@example.com>")
+  print(f"gen_id_ok={gen_id_ok}")
+  out.set_from("Alice Café <alice@example.com>")
+  out.set_to("\"Doe, Jane\" <jane@example.com>, Bob <bob@example.com>")
+  out.set_subject("Café Invoice #7")
+  out.set_message_id(gen_id)
+  out.set_date("Tue, 15 Dec 2026 11:00:00 +0000")
+  out.add_header("X-Tag", "one")
+  out.add_header("X-Tag", "two")
+  out.set_text("Total = 100%")
+  out.set_html("<p>Total = <b>100%</b> <img src=\"cid:sig1@example.com\"></p>")
+  out.add_attachment("invoice.bin", bin_in)
+  out.add_inline("sig.png", "sig1@example.com", bin_in, "image/png")
+  let built1 = out.build()
+  let built2 = out.build()
+  out.free()
+
+  # Verify address-aware encoding, multipart/related nesting, and randomized boundaries
+  let raw_addr_ok = str.contains(built1, "<alice@example.com>")
+  let has_related = str.contains(built1, "multipart/related; type=\"text/html\"")
+  print(f"raw_addr_preserved={raw_addr_ok}")
+  print(f"has_related={has_related}")
+  print(f"random_boundaries={built1 != built2}")
+
+  match mime.parse(built1)
+    case mime.MimeResult.Ok(rt):
+      defer rt.free()
+      print(f"rt_from={rt.from()}")
+      print(f"rt_subject={rt.subject()}")
+      let tags = rt.headers_all("X-Tag")
+      print(f"rt_tags={len(tags)}:{tags[0]},{tags[1]}")
+      print(f"rt_text={rt.text_body()}")
+      print(f"rt_html={rt.html_body()}")
+      print(f"rt_atts={rt.attachment_count()}")
+      let ra0 = rt.attachment_at(0)
+      let ra1 = rt.attachment_at(1)
+      let ra1_b = ra1.body_bytes()
+      defer ra1_b.free()
+      print(f"rt_att0={ra0.filename()} {ra0.content_type()} cid={ra0.content_id()}")
+      print(f"rt_att1={ra1.filename()} {ra1.content_type()} len={len(ra1_b)} b3={int(ra1_b[3])}")
+    case mime.MimeResult.Err(e):
+      print(f"rt_err={e}")
+  end
+  return 0
+end

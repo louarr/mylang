@@ -1,6 +1,6 @@
 # Mylang Standard Library Reference (`lib/`)
 
-All 39 standard library modules live in `lib/` and are resolved globally from any directory using bare imports:
+All 40 standard library modules live in `lib/` and are resolved globally from any directory using bare imports:
 
 ```mylang
 import str
@@ -17,7 +17,7 @@ Any module can also be aliased with `as` (for example, `import mylang_syntax as 
 | :--- | :--- |
 | **Core, Collections & Text** | [`str`](#str), [`regex`](#regex), [`iter`](#iter), [`result`](#result), [`math`](#math) |
 | **Filesystem, OS & CLI** | [`fs`](#fs), [`path`](#path), [`os`](#os), [`sys`](#sys), [`process`](#process), [`args`](#args), [`time`](#time), [`datetime`](#datetime), [`log`](#log) |
-| **Data Formats & Documents** | [`json`](#json), [`toml`](#toml), [`yaml`](#yaml), [`xml`](#xml), [`csv`](#csv), [`xlsx`](#xlsx), [`md`](#md), [`soup`](#soup), [`zip`](#zip), [`sqlite`](#sqlite), [`crypto`](#crypto) |
+| **Data Formats & Documents** | [`json`](#json), [`toml`](#toml), [`yaml`](#yaml), [`xml`](#xml), [`mime`](#mime), [`csv`](#csv), [`xlsx`](#xlsx), [`md`](#md), [`soup`](#soup), [`zip`](#zip), [`sqlite`](#sqlite), [`crypto`](#crypto) |
 | **Networking & Web** | [`net`](#net), [`http`](#http), [`http_server`](#http_server) |
 | **GUI, Graphics & Terminal** | [`gui`](#gui), [`webview`](#webview), [`plot`](#plot), [`term`](#term), [`mylang_syntax`](#mylang_syntax) |
 | **Concurrency & Testing** | [`thread`](#thread), [`test`](#test) |
@@ -317,6 +317,25 @@ match xml.parse_doc("<feed><title>Mylang &amp; Friends</title></feed>")
   case xml.DocResult.Err(err):
     print(err)
 end
+```
+
+### `mime`
+RFC 5322 / MIME email parser, RFC 2047/2231 header & filename codec, charset transcoding to UTF-8, Base64/Quoted-Printable codecs, multipart tree & attachment extractor, and outgoing `.eml` builder (`lib/mime.myl`).
+
+- **Types:** `MimeMessage`, `MimePart`, `MailAddress`, `MimeResult`
+- **API:** `parse`, `parse_bytes`, `parse_file`, `new_message`, `decode_header`, `encode_header`, `qp_decode`, `qp_encode`, `b64_decode_bytes`, `b64_encode_bytes`, `extract_email`, `extract_name`, `parse_addresses`, `guess_mime_type`, `generate_message_id`, `last_error`; `MimeMessage.from`, `to`, `cc`, `bcc`, `reply_to`, `subject`, `date`, `message_id`, `in_reply_to`, `references`, `header`, `header_decoded`, `headers_all`, `has_header`, `header_count`, `header_name_at`, `header_val_at`, `content_type`, `charset`, `part_count`, `part_at`, `parts`, `body_text`, `body_bytes`, `text_body`, `html_body`, `attachment_count`, `attachment_at`, `attachments`, `set_from`, `set_to`, `set_cc`, `set_bcc`, `set_reply_to`, `set_subject`, `set_date`, `set_message_id`, `set_in_reply_to`, `set_references`, `set_header`, `add_header`, `set_text`, `set_html`, `add_attachment`, `add_inline`, `add_attachment_file`, `add_inline_file`, `build`, `free`; `MimePart.content_type`, `charset`, `disposition`, `filename`, `content_id`, `is_attachment`, `header`, `header_decoded`, `part_count`, `part_at`, `body_text`, `body_bytes`
+
+```mylang
+import mime
+
+let out = mime.new_message()
+defer out.free()
+out.set_from("Alice <alice@example.com>")
+out.set_to("Bob <bob@example.com>")
+out.set_subject("Café Report")
+out.set_text("Plain body")
+out.set_html("<p>HTML body</p>")
+let eml = out.build()
 ```
 
 ### `csv`

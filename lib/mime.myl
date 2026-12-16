@@ -1,0 +1,503 @@
+# RFC 5322 / MIME email parser, RFC 2047 header codec, Base64/QP codecs, and .eml builder (backed by mylang_mime.c).
+# Import bare: import mime -> mime.parse(...), mime.new_message(), mime.decode_header(...), etc.
+
+import str
+
+extern def last_error as "mylang_mime_last_error"() -> str
+extern def raw_mem_free as "mylang_free"(p: ptr) -> void
+
+# ---- Standalone codecs & helpers ----
+
+extern def raw_b64_decode_bytes as "mylang_mime_b64_decode_bytes"(s: str, out_len: ptr) -> ptr
+extern def raw_b64_encode_bytes as "mylang_mime_b64_encode_bytes"(data: ptr, len: int, wrap_76: int) -> str
+extern def qp_decode as "mylang_mime_qp_decode"(s: str) -> str
+extern def qp_encode as "mylang_mime_qp_encode"(s: str) -> str
+extern def decode_header as "mylang_mime_decode_header"(s: str) -> str
+extern def encode_header as "mylang_mime_encode_header"(s: str) -> str
+extern def extract_email as "mylang_mime_extract_email"(addr: str) -> str
+extern def extract_name as "mylang_mime_extract_name"(addr: str) -> str
+extern def raw_split_addresses as "mylang_mime_split_addresses"(hdr: str) -> str
+extern def guess_mime_type as "mylang_mime_guess_type"(filename: str) -> str
+extern def raw_generate_message_id as "mylang_mime_generate_message_id"(domain: str) -> str
+
+# ---- Parser & part accessors ----
+
+extern def raw_parse as "mylang_mime_parse"(raw: str) -> ptr
+extern def raw_parse_bytes as "mylang_mime_parse_bytes"(data: ptr, len: int) -> ptr
+extern def raw_parse_file as "mylang_mime_parse_file"(path: str) -> ptr
+extern def raw_free as "mylang_mime_free"(mp: ptr) -> void
+
+extern def raw_add_header as "mylang_mime_add_header"(mp: ptr, name: str, val: str) -> void
+extern def raw_set_header as "mylang_mime_set_header"(mp: ptr, name: str, val: str) -> void
+extern def raw_header as "mylang_mime_header"(mp: ptr, name: str) -> str
+extern def raw_has_header as "mylang_mime_has_header"(mp: ptr, name: str) -> bool
+extern def raw_header_count as "mylang_mime_header_count"(mp: ptr) -> int
+extern def raw_header_name_at as "mylang_mime_header_name_at"(mp: ptr, idx: int) -> str
+extern def raw_header_val_at as "mylang_mime_header_val_at"(mp: ptr, idx: int) -> str
+extern def raw_header_decoded as "mylang_mime_header_decoded"(mp: ptr, name: str) -> str
+
+extern def raw_content_type as "mylang_mime_content_type"(mp: ptr) -> str
+extern def raw_charset as "mylang_mime_charset"(mp: ptr) -> str
+extern def raw_disposition as "mylang_mime_disposition"(mp: ptr) -> str
+extern def raw_filename as "mylang_mime_filename"(mp: ptr) -> str
+extern def raw_content_id as "mylang_mime_content_id"(mp: ptr) -> str
+extern def raw_is_attachment as "mylang_mime_is_attachment"(mp: ptr) -> bool
+
+extern def raw_part_count as "mylang_mime_part_count"(mp: ptr) -> int
+extern def raw_part_at as "mylang_mime_part_at"(mp: ptr, idx: int) -> ptr
+extern def raw_body_text as "mylang_mime_body_text"(mp: ptr) -> str
+extern def raw_body_bytes as "mylang_mime_body_bytes"(mp: ptr, out_len: ptr) -> ptr
+extern def raw_text_body as "mylang_mime_text_body"(mp: ptr) -> str
+extern def raw_html_body as "mylang_mime_html_body"(mp: ptr) -> str
+extern def raw_attachment_count as "mylang_mime_attachment_count"(mp: ptr) -> int
+extern def raw_attachment_at as "mylang_mime_attachment_at"(mp: ptr, idx: int) -> ptr
+
+# ---- Builder ----
+
+extern def raw_new_message as "mylang_mime_new_message"() -> ptr
+extern def raw_set_text_body as "mylang_mime_set_text_body"(mp: ptr, text: str) -> void
+extern def raw_set_html_body as "mylang_mime_set_html_body"(mp: ptr, html: str) -> void
+extern def raw_add_attachment as "mylang_mime_add_attachment"(mp: ptr, filename: str, content_type: str, data: ptr, len: int, content_id: str) -> void
+extern def raw_add_attachment_file as "mylang_mime_add_attachment_file"(mp: ptr, path: str, content_type: str, content_id: str) -> bool
+extern def raw_build as "mylang_mime_build"(mp: ptr) -> str
+
+struct MailAddress
+  name: str
+  email: str
+end
+
+struct MimePart
+  raw: ptr
+end
+
+struct MimeMessage
+  raw: ptr
+end
+
+enum MimeResult
+  Ok(MimeMessage)
+  Err(str)
+end
+
+# ---- Byte-level Base64 helpers ----
+
+def b64_decode_bytes(s: str) -> [u8]
+  let got: int = 0
+  let p = raw_b64_decode_bytes(s, addr_of(got))
+  if is_null(p) or got <= 0
+    if not is_null(p)
+      raw_mem_free(p)
+    end
+    let empty: [u8] = []
+    return empty
+  end
+  return bytes_from_ptr(p, got)
+end
+
+def b64_encode_bytes(data: [u8], wrap_76: bool = false) -> str
+  let n = len(data)
+  if n == 0
+    return ""
+  end
+  let w = 0
+  if wrap_76
+    w = 1
+  end
+  return raw_b64_encode_bytes(array_ptr(data), n, w)
+end
+
+def parse_addresses(header: str) -> [MailAddress]
+  let out: [MailAddress] = []
+  let raw = raw_split_addresses(header)
+  if len(raw) == 0
+    return out
+  end
+  let items = str.split(raw, "\n")
+  let i = 0
+  while i < len(items)
+    let item = items[i]
+    out.push(MailAddress(extract_name(item), extract_email(item)))
+    i = i + 1
+  end
+  return out
+end
+
+def generate_message_id(domain: str = "localhost") -> str
+  return raw_generate_message_id(domain)
+end
+
+# ---- Top-level constructors ----
+
+def parse(raw: str) -> MimeResult
+  let m = raw_parse(raw)
+  if is_null(m)
+    return MimeResult.Err(last_error())
+  end
+  return MimeResult.Ok(MimeMessage(m))
+end
+
+def parse_bytes(data: [u8]) -> MimeResult
+  let n = len(data)
+  if n == 0
+    return MimeResult.Err("empty MIME message")
+  end
+  let m = raw_parse_bytes(array_ptr(data), n)
+  if is_null(m)
+    return MimeResult.Err(last_error())
+  end
+  return MimeResult.Ok(MimeMessage(m))
+end
+
+def parse_file(path: str) -> MimeResult
+  let m = raw_parse_file(path)
+  if is_null(m)
+    return MimeResult.Err(last_error())
+  end
+  return MimeResult.Ok(MimeMessage(m))
+end
+
+def new_message() -> MimeMessage
+  return MimeMessage(raw_new_message())
+end
+
+# ---- MimePart methods (borrowed view into a MimeMessage) ----
+
+def MimePart.is_valid(self) -> bool
+  return not is_null(self.raw)
+end
+
+def MimePart.has_header(self, name: str) -> bool
+  return raw_has_header(self.raw, name)
+end
+
+def MimePart.header(self, name: str) -> str
+  return raw_header(self.raw, name)
+end
+
+def MimePart.header_decoded(self, name: str) -> str
+  return raw_header_decoded(self.raw, name)
+end
+
+def MimePart.header_count(self) -> int
+  return raw_header_count(self.raw)
+end
+
+def MimePart.header_name_at(self, idx: int) -> str
+  return raw_header_name_at(self.raw, idx)
+end
+
+def MimePart.header_val_at(self, idx: int) -> str
+  return raw_header_val_at(self.raw, idx)
+end
+
+def MimePart.content_type(self) -> str
+  return raw_content_type(self.raw)
+end
+
+def MimePart.charset(self) -> str
+  return raw_charset(self.raw)
+end
+
+def MimePart.disposition(self) -> str
+  return raw_disposition(self.raw)
+end
+
+def MimePart.filename(self) -> str
+  return raw_filename(self.raw)
+end
+
+def MimePart.content_id(self) -> str
+  return raw_content_id(self.raw)
+end
+
+def MimePart.is_attachment(self) -> bool
+  return raw_is_attachment(self.raw)
+end
+
+def MimePart.part_count(self) -> int
+  return raw_part_count(self.raw)
+end
+
+def MimePart.part_at(self, idx: int) -> MimePart
+  return MimePart(raw_part_at(self.raw, idx))
+end
+
+def MimePart.body_text(self) -> str
+  return raw_body_text(self.raw)
+end
+
+def MimePart.body_bytes(self) -> [u8]
+  if is_null(self.raw)
+    let empty: [u8] = []
+    return empty
+  end
+  let got: int = 0
+  let p = raw_body_bytes(self.raw, addr_of(got))
+  if is_null(p) or got <= 0
+    if not is_null(p)
+      raw_mem_free(p)
+    end
+    let empty: [u8] = []
+    return empty
+  end
+  return bytes_from_ptr(p, got)
+end
+
+# ---- MimeMessage methods (inspection + builder) ----
+
+def MimeMessage.is_valid(self) -> bool
+  return not is_null(self.raw)
+end
+
+def MimeMessage.free(self) -> void
+  raw_free(self.raw)
+end
+
+def MimeMessage.has_header(self, name: str) -> bool
+  return raw_has_header(self.raw, name)
+end
+
+def MimeMessage.header(self, name: str) -> str
+  return raw_header(self.raw, name)
+end
+
+def MimeMessage.header_decoded(self, name: str) -> str
+  return raw_header_decoded(self.raw, name)
+end
+
+def MimeMessage.header_count(self) -> int
+  return raw_header_count(self.raw)
+end
+
+def MimeMessage.header_name_at(self, idx: int) -> str
+  return raw_header_name_at(self.raw, idx)
+end
+
+def MimeMessage.header_val_at(self, idx: int) -> str
+  return raw_header_val_at(self.raw, idx)
+end
+
+# Common RFC 5322 header shortcuts (RFC 2047 decoded where applicable)
+def MimeMessage.from(self) -> str
+  return raw_header_decoded(self.raw, "From")
+end
+
+def MimeMessage.to(self) -> str
+  return raw_header_decoded(self.raw, "To")
+end
+
+def MimeMessage.cc(self) -> str
+  return raw_header_decoded(self.raw, "Cc")
+end
+
+def MimeMessage.bcc(self) -> str
+  return raw_header_decoded(self.raw, "Bcc")
+end
+
+def MimeMessage.headers_all(self, name: str) -> [str]
+  let out: [str] = []
+  let n = raw_header_count(self.raw)
+  let i = 0
+  while i < n
+    if str.eq_ignore_case(raw_header_name_at(self.raw, i), name)
+      out.push(raw_header_val_at(self.raw, i))
+    end
+    i = i + 1
+  end
+  return out
+end
+
+def MimeMessage.reply_to(self) -> str
+  return raw_header_decoded(self.raw, "Reply-To")
+end
+
+def MimeMessage.subject(self) -> str
+  return raw_header_decoded(self.raw, "Subject")
+end
+
+def MimeMessage.date(self) -> str
+  return raw_header(self.raw, "Date")
+end
+
+def MimeMessage.message_id(self) -> str
+  return raw_header(self.raw, "Message-ID")
+end
+
+def MimeMessage.in_reply_to(self) -> str
+  return raw_header(self.raw, "In-Reply-To")
+end
+
+def MimeMessage.references(self) -> str
+  return raw_header(self.raw, "References")
+end
+
+def MimeMessage.content_type(self) -> str
+  return raw_content_type(self.raw)
+end
+
+def MimeMessage.charset(self) -> str
+  return raw_charset(self.raw)
+end
+
+def MimeMessage.part_count(self) -> int
+  return raw_part_count(self.raw)
+end
+
+def MimeMessage.part_at(self, idx: int) -> MimePart
+  return MimePart(raw_part_at(self.raw, idx))
+end
+
+def MimeMessage.body_text(self) -> str
+  return raw_body_text(self.raw)
+end
+
+def MimeMessage.body_bytes(self) -> [u8]
+  if is_null(self.raw)
+    let empty: [u8] = []
+    return empty
+  end
+  let got: int = 0
+  let p = raw_body_bytes(self.raw, addr_of(got))
+  if is_null(p) or got <= 0
+    if not is_null(p)
+      raw_mem_free(p)
+    end
+    let empty: [u8] = []
+    return empty
+  end
+  return bytes_from_ptr(p, got)
+end
+
+def MimeMessage.parts(self) -> [MimePart]
+  let out: [MimePart] = []
+  let n = raw_part_count(self.raw)
+  let i = 0
+  while i < n
+    out.push(MimePart(raw_part_at(self.raw, i)))
+    i = i + 1
+  end
+  return out
+end
+
+def MimeMessage.attachments(self) -> [MimePart]
+  let out: [MimePart] = []
+  let n = raw_attachment_count(self.raw)
+  let i = 0
+  while i < n
+    out.push(MimePart(raw_attachment_at(self.raw, i)))
+    i = i + 1
+  end
+  return out
+end
+
+def MimeMessage.text_body(self) -> str
+  return raw_text_body(self.raw)
+end
+
+def MimeMessage.html_body(self) -> str
+  return raw_html_body(self.raw)
+end
+
+def MimeMessage.attachment_count(self) -> int
+  return raw_attachment_count(self.raw)
+end
+
+def MimeMessage.attachment_at(self, idx: int) -> MimePart
+  return MimePart(raw_attachment_at(self.raw, idx))
+end
+
+# ---- Outgoing message builder methods (fluent) ----
+
+def MimeMessage.add_header(self, name: str, val: str) -> MimeMessage
+  raw_add_header(self.raw, name, val)
+  return self
+end
+
+def MimeMessage.set_header(self, name: str, val: str) -> MimeMessage
+  raw_set_header(self.raw, name, val)
+  return self
+end
+
+def MimeMessage.set_from(self, addr: str) -> MimeMessage
+  raw_set_header(self.raw, "From", addr)
+  return self
+end
+
+def MimeMessage.set_to(self, addr: str) -> MimeMessage
+  raw_set_header(self.raw, "To", addr)
+  return self
+end
+
+def MimeMessage.set_cc(self, addr: str) -> MimeMessage
+  raw_set_header(self.raw, "Cc", addr)
+  return self
+end
+
+def MimeMessage.set_bcc(self, addr: str) -> MimeMessage
+  raw_set_header(self.raw, "Bcc", addr)
+  return self
+end
+
+def MimeMessage.set_reply_to(self, addr: str) -> MimeMessage
+  raw_set_header(self.raw, "Reply-To", addr)
+  return self
+end
+
+def MimeMessage.set_subject(self, subj: str) -> MimeMessage
+  raw_set_header(self.raw, "Subject", subj)
+  return self
+end
+
+def MimeMessage.set_date(self, date_str: str) -> MimeMessage
+  raw_set_header(self.raw, "Date", date_str)
+  return self
+end
+
+def MimeMessage.set_message_id(self, mid: str) -> MimeMessage
+  raw_set_header(self.raw, "Message-ID", mid)
+  return self
+end
+
+def MimeMessage.set_in_reply_to(self, mid: str) -> MimeMessage
+  raw_set_header(self.raw, "In-Reply-To", mid)
+  return self
+end
+
+def MimeMessage.set_references(self, refs: str) -> MimeMessage
+  raw_set_header(self.raw, "References", refs)
+  return self
+end
+
+def MimeMessage.set_text(self, text: str) -> MimeMessage
+  raw_set_text_body(self.raw, text)
+  return self
+end
+
+def MimeMessage.set_html(self, html: str) -> MimeMessage
+  raw_set_html_body(self.raw, html)
+  return self
+end
+
+def MimeMessage.add_attachment(self, filename: str, data: [u8], content_type: str = "") -> MimeMessage
+  let n = len(data)
+  raw_add_attachment(self.raw, filename, content_type, array_ptr(data), n, "")
+  return self
+end
+
+def MimeMessage.add_inline(self, filename: str, content_id: str, data: [u8], content_type: str = "") -> MimeMessage
+  let n = len(data)
+  raw_add_attachment(self.raw, filename, content_type, array_ptr(data), n, content_id)
+  return self
+end
+
+def MimeMessage.add_attachment_file(self, path: str, content_type: str = "") -> bool
+  return raw_add_attachment_file(self.raw, path, content_type, "")
+end
+
+def MimeMessage.add_inline_file(self, path: str, content_id: str, content_type: str = "") -> bool
+  return raw_add_attachment_file(self.raw, path, content_type, content_id)
+end
+
+def MimeMessage.build(self) -> str
+  return raw_build(self.raw)
+end
