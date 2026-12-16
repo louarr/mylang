@@ -6,6 +6,7 @@ import net
 import crypto
 import mime
 import str
+import thread
 
 # ---- RFC 6455 Opcodes ----
 
@@ -47,6 +48,23 @@ struct WsConn
   subprotocol: str
   state: {str: int}
   frag_buf: [u8]
+  write_lock: thread.Mutex
+end
+
+struct ConnectOptions
+  headers: {str: str}
+  subprotocols: [str]
+  timeout_ms: int
+  verify_tls: bool
+  max_frame_bytes: int
+end
+
+struct UpgradeRequest
+  stream: net.TcpStream
+  path: str
+  headers: {str: str}
+  key: str
+  offered_protocols: [str]
 end
 
 struct WsServer
@@ -76,6 +94,11 @@ end
 
 enum ConnectResult
   Ok(WsConn)
+  Err(str)
+end
+
+enum HandshakeResult
+  Ok(UpgradeRequest)
   Err(str)
 end
 
@@ -507,15 +530,16 @@ def parse_url(url: str) -> ParsedUrl
   return ParsedUrl(true, "", tls, host, port, req_path, host_hdr)
 end
 
-private def make_conn(stream: net.TcpStream, is_client: bool, req_path: str, headers: {str: str}, subprotocol: str) -> WsConn
+private def make_conn(stream: net.TcpStream, is_client: bool, req_path: str, headers: {str: str}, subprotocol: str, timeout_ms: int = 10000) -> WsConn
   let st: {str: int} = {
     "closed": 0,
     "auto_pong": 1,
     "max_frame_bytes": DEFAULT_MAX_FRAME_BYTES,
-    "frag_op": -1
+    "frag_op": -1,
+    "timeout_ms": timeout_ms
   }
   let fbuf: [u8] = []
-  return WsConn(stream, is_client, req_path, headers, subprotocol, st, fbuf)
+  return WsConn(stream, is_client, req_path, headers, subprotocol, st, fbuf, thread.mutex())
 end
 
 private def header_has_token(val: str, token: str) -> bool
@@ -673,7 +697,52 @@ def connect_with_headers(url: str, extra_headers: {str: str}, timeout_ms: int = 
         subp = resp_headers["sec-websocket-protocol"]
       end
 
-      return ConnectResult.Ok(make_conn(s, true, pu.path, resp_headers, subp))
+      return ConnectResult.Ok(make_conn(s, true, pu.path, resp_headers, subp, timeout_ms))
+  end
+  return ConnectResult.Err("unreachable")
+end
+
+def default_connect_options() -> ConnectOptions
+  let hdrs: {str: str} = {}
+  let protos: [str] = []
+  return ConnectOptions(hdrs, protos, 10000, true, DEFAULT_MAX_FRAME_BYTES)
+end
+
+def connect_options(url: str, opts: ConnectOptions) -> ConnectResult
+  let hdrs: {str: str} = {}
+  let hk = opts.headers.keys()
+  defer hk.free()
+  let has_sp = false
+  let i = 0
+  while i < len(hk)
+    let k = hk[i]
+    if str.eq_ignore_case(k, "sec-websocket-protocol")
+      has_sp = true
+    end
+    hdrs[k] = opts.headers[k]
+    i = i + 1
+  end
+  if not has_sp and len(opts.subprotocols) > 0
+    let sb = str.builder(64)
+    defer sb.free()
+    let pi = 0
+    while pi < len(opts.subprotocols)
+      if pi > 0
+        sb.append(", ")
+      end
+      sb.append(opts.subprotocols[pi])
+      pi = pi + 1
+    end
+    hdrs["Sec-WebSocket-Protocol"] = sb.to_str()
+  end
+  match connect_with_headers(url, hdrs, opts.timeout_ms, opts.verify_tls)
+    case ConnectResult.Err(e):
+      return ConnectResult.Err(e)
+    case ConnectResult.Ok(conn):
+      if opts.max_frame_bytes > 0
+        conn.set_max_frame_bytes(opts.max_frame_bytes)
+      end
+      return ConnectResult.Ok(conn)
   end
   return ConnectResult.Err("unreachable")
 end
@@ -685,7 +754,7 @@ end
 
 # ---- Server handshake ----
 
-def accept_stream(s: net.TcpStream, timeout_ms: int = 10000) -> ConnectResult
+def read_handshake(s: net.TcpStream, timeout_ms: int = 10000) -> HandshakeResult
   s.set_nodelay(true)
   s.set_timeout(timeout_ms)
 
@@ -695,13 +764,13 @@ def accept_stream(s: net.TcpStream, timeout_ms: int = 10000) -> ConnectResult
       req_line = line
     case net.ReadResult.Timeout:
       s.free()
-      return ConnectResult.Err("server handshake timed out")
+      return HandshakeResult.Err("server handshake timed out")
     case net.ReadResult.Eof:
       s.free()
-      return ConnectResult.Err("client closed before handshake")
+      return HandshakeResult.Err("client closed before handshake")
     case net.ReadResult.Err(e):
       s.free()
-      return ConnectResult.Err("server handshake read error: " + e)
+      return HandshakeResult.Err("server handshake read error: " + e)
   end
 
   let parts = str.split(req_line, " ")
@@ -709,7 +778,7 @@ def accept_stream(s: net.TcpStream, timeout_ms: int = 10000) -> ConnectResult
   if len(parts) < 3 or parts[0] != "GET" or parts[2] != "HTTP/1.1"
     s.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
     s.free()
-    return ConnectResult.Err("invalid WebSocket request line: " + req_line)
+    return HandshakeResult.Err("invalid WebSocket request line: " + req_line)
   end
   let req_path = parts[1]
 
@@ -732,19 +801,19 @@ def accept_stream(s: net.TcpStream, timeout_ms: int = 10000) -> ConnectResult
         end
       case net.ReadResult.Timeout:
         s.free()
-        return ConnectResult.Err("server handshake timed out reading headers")
+        return HandshakeResult.Err("server handshake timed out reading headers")
       case net.ReadResult.Eof:
         s.free()
-        return ConnectResult.Err("unexpected EOF reading client handshake headers")
+        return HandshakeResult.Err("unexpected EOF reading client handshake headers")
       case net.ReadResult.Err(e):
         s.free()
-        return ConnectResult.Err("server handshake header error: " + e)
+        return HandshakeResult.Err("server handshake header error: " + e)
     end
   end
   if not done
     s.write("HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n")
     s.free()
-    return ConnectResult.Err("too many client handshake headers")
+    return HandshakeResult.Err("too many client handshake headers")
   end
 
   let host_h = ""
@@ -774,39 +843,98 @@ def accept_stream(s: net.TcpStream, timeout_ms: int = 10000) -> ConnectResult
   if len(host_h) == 0 or not str.eq_ignore_case(upg, "websocket") or not header_has_token(conn_h, "upgrade") or not key_ok or ver != "13"
     s.write("HTTP/1.1 400 Bad Request\r\nSec-WebSocket-Version: 13\r\nConnection: close\r\n\r\n")
     s.free()
-    return ConnectResult.Err("invalid WebSocket upgrade headers")
+    return HandshakeResult.Err("invalid WebSocket upgrade headers")
   end
 
-  let accept_val = compute_accept_key(key)
-  let subp = ""
+  let protos: [str] = []
   if req_headers.has("sec-websocket-protocol")
     let sp_list = str.split(req_headers["sec-websocket-protocol"], ",")
     defer sp_list.free()
-    if len(sp_list) > 0
-      let cand = str.trim(sp_list[0])
-      if not has_ctl_or_crlf(cand)
-        subp = cand
+    let pi = 0
+    while pi < len(sp_list)
+      let cand = str.trim(sp_list[pi])
+      if len(cand) > 0 and not has_ctl_or_crlf(cand)
+        protos.push(cand)
       end
+      pi = pi + 1
     end
   end
 
+  return HandshakeResult.Ok(UpgradeRequest(s, req_path, req_headers, key, protos))
+end
+
+def UpgradeRequest.header(self, name: str) -> str
+  let k = str.to_lower(str.trim(name))
+  if self.headers.has(k)
+    return self.headers[k]
+  end
+  return ""
+end
+
+def UpgradeRequest.has_protocol(self, proto: str) -> bool
+  let i = 0
+  while i < len(self.offered_protocols)
+    if self.offered_protocols[i] == proto
+      return true
+    end
+    i = i + 1
+  end
+  return false
+end
+
+def UpgradeRequest.accept(self, subprotocol: str = "") -> ConnectResult
+  if has_ctl_or_crlf(subprotocol)
+    self.offered_protocols.free()
+    self.stream.free()
+    return ConnectResult.Err("invalid subprotocol")
+  end
+  let accept_val = compute_accept_key(self.key)
   let sb = str.builder(256)
   defer sb.free()
   sb.append("HTTP/1.1 101 Switching Protocols\r\n")
   sb.append("Upgrade: websocket\r\n")
   sb.append("Connection: Upgrade\r\n")
   sb.append(f"Sec-WebSocket-Accept: {accept_val}\r\n")
-  if len(subp) > 0
-    sb.append(f"Sec-WebSocket-Protocol: {subp}\r\n")
+  if len(subprotocol) > 0
+    sb.append(f"Sec-WebSocket-Protocol: {subprotocol}\r\n")
   end
   sb.append("\r\n")
 
-  if s.write(sb.to_str()) < 0
-    s.free()
+  self.offered_protocols.free()
+  if self.stream.write(sb.to_str()) < 0
+    self.stream.free()
     return ConnectResult.Err("failed to write WebSocket 101 response")
   end
+  return ConnectResult.Ok(make_conn(self.stream, false, self.path, self.headers, subprotocol, 10000))
+end
 
-  return ConnectResult.Ok(make_conn(s, false, req_path, req_headers, subp))
+def UpgradeRequest.reject(self, status_code: int = 403, reason: str = "Forbidden") -> void
+  let safe_reason = reason
+  if has_ctl_or_crlf(safe_reason)
+    safe_reason = "Rejected"
+  end
+  self.stream.write(f"HTTP/1.1 {status_code} {safe_reason}\r\nConnection: close\r\n\r\n")
+  self.offered_protocols.free()
+  self.stream.free()
+end
+
+def UpgradeRequest.free(self) -> void
+  self.offered_protocols.free()
+  self.stream.free()
+end
+
+def accept_stream(s: net.TcpStream, timeout_ms: int = 10000) -> ConnectResult
+  match read_handshake(s, timeout_ms)
+    case HandshakeResult.Err(e):
+      return ConnectResult.Err(e)
+    case HandshakeResult.Ok(req):
+      let subp = ""
+      if len(req.offered_protocols) > 0
+        subp = req.offered_protocols[0]
+      end
+      return req.accept(subp)
+  end
+  return ConnectResult.Err("unreachable")
 end
 
 def listen(host: str, port: int) -> ListenResult
@@ -821,6 +949,16 @@ end
 
 def WsServer.local_port(self) -> int
   return self.listener.local_port()
+end
+
+def WsServer.accept_handshake(self, timeout_ms: int = 0, handshake_timeout_ms: int = 10000) -> HandshakeResult
+  match self.listener.accept(timeout_ms)
+    case net.StreamResult.Err(e):
+      return HandshakeResult.Err(e)
+    case net.StreamResult.Ok(s):
+      return read_handshake(s, handshake_timeout_ms)
+  end
+  return HandshakeResult.Err("unreachable")
 end
 
 def WsServer.accept(self, timeout_ms: int = 0, handshake_timeout_ms: int = 10000) -> ConnectResult
@@ -892,16 +1030,16 @@ private def write_frame(s: net.TcpStream, opcode: int, payload: [u8], mask_paylo
       frame.push(u8(int(payload[i]) ^ mask_bytes[i % 4]))
       i = i + 1
     end
-  else
-    let i = 0
-    while i < plen
-      frame.push(payload[i])
-      i = i + 1
-    end
+    return s.write_bytes(frame) == len(frame)
   end
 
-  let written = s.write_bytes(frame)
-  return written == len(frame)
+  if s.write_bytes(frame) != len(frame)
+    return false
+  end
+  if plen > 0
+    return s.write_bytes(payload) == plen
+  end
+  return true
 end
 
 # ---- Frame reading (RFC 6455 Section 5.2) ----
@@ -1022,41 +1160,67 @@ end
 
 # ---- WsConn public methods ----
 
-def WsConn.send_text(self, text: str) -> bool
+private def WsConn.write_locked(self, opcode: int, data: [u8], fin: bool = true) -> bool
+  self.write_lock.lock()
+  defer self.write_lock.unlock()
   if self.state["closed"] != 0
     return false
   end
+  return write_frame(self.stream, opcode, data, self.is_client, fin)
+end
+
+def WsConn.send_frame(self, opcode: int, data: [u8], fin: bool = true) -> bool
+  if opcode >= 8 and (not fin or len(data) > 125)
+    return false
+  end
+  return self.write_locked(opcode, data, fin)
+end
+
+def WsConn.send_text(self, text: str) -> bool
   let b = str_to_u8(text)
   defer b.free()
-  return write_frame(self.stream, OP_TEXT, b, self.is_client, true)
+  return self.write_locked(OP_TEXT, b, true)
 end
 
 def WsConn.send_binary(self, data: [u8]) -> bool
-  if self.state["closed"] != 0
-    return false
-  end
-  return write_frame(self.stream, OP_BINARY, data, self.is_client, true)
+  return self.write_locked(OP_BINARY, data, true)
 end
 
 def WsConn.send_ping(self, payload: str = "") -> bool
-  if self.state["closed"] != 0 or len(payload) > 125
+  if len(payload) > 125
     return false
   end
   let b = str_to_u8(payload)
   defer b.free()
-  return write_frame(self.stream, OP_PING, b, self.is_client, true)
+  return self.write_locked(OP_PING, b, true)
+end
+
+def WsConn.send_ping_bytes(self, data: [u8]) -> bool
+  if len(data) > 125
+    return false
+  end
+  return self.write_locked(OP_PING, data, true)
 end
 
 def WsConn.send_pong(self, payload: str = "") -> bool
-  if self.state["closed"] != 0 or len(payload) > 125
+  if len(payload) > 125
     return false
   end
   let b = str_to_u8(payload)
   defer b.free()
-  return write_frame(self.stream, OP_PONG, b, self.is_client, true)
+  return self.write_locked(OP_PONG, b, true)
+end
+
+def WsConn.send_pong_bytes(self, data: [u8]) -> bool
+  if len(data) > 125
+    return false
+  end
+  return self.write_locked(OP_PONG, data, true)
 end
 
 def WsConn.close(self, code: int = 1000, reason: str = "") -> void
+  self.write_lock.lock()
+  defer self.write_lock.unlock()
   if self.state["closed"] == 0
     self.state["closed"] = 1
     let b: [u8] = []
@@ -1077,7 +1241,7 @@ end
 
 def WsConn.recv(self) -> RecvResult
   if self.state["closed"] != 0
-    return RecvResult.Closed(CLOSE_NORMAL, "connection closed")
+    return RecvResult.Err("connection already closed")
   end
   let max_bytes = self.state["max_frame_bytes"]
   let auto_pong = self.state["auto_pong"] != 0
@@ -1125,7 +1289,7 @@ def WsConn.recv(self) -> RecvResult
       end
       if fr.opcode == OP_PING
         if auto_pong
-          write_frame(self.stream, OP_PONG, fr.payload, self.is_client, true)
+          self.write_locked(OP_PONG, fr.payload, true)
           fr.payload.free()
           continue
         end
@@ -1199,7 +1363,9 @@ def WsConn.recv(self) -> RecvResult
             return RecvResult.Err("protocol error: invalid UTF-8 in text frame")
           end
           let txt = u8_to_str(fr.payload)
-          return RecvResult.Msg(Message(OP_TEXT, txt, fr.payload, 0))
+          fr.payload.free()
+          let empty_data: [u8] = []
+          return RecvResult.Msg(Message(OP_TEXT, txt, empty_data, 0))
         end
         return RecvResult.Msg(Message(OP_BINARY, "", fr.payload, 0))
       end
@@ -1246,7 +1412,9 @@ def WsConn.recv(self) -> RecvResult
             return RecvResult.Err("protocol error: invalid UTF-8 in text frame")
           end
           let txt = u8_to_str(out)
-          return RecvResult.Msg(Message(OP_TEXT, txt, out, 0))
+          out.free()
+          let empty_data: [u8] = []
+          return RecvResult.Msg(Message(OP_TEXT, txt, empty_data, 0))
         end
         return RecvResult.Msg(Message(OP_BINARY, "", out, 0))
       end
@@ -1262,7 +1430,16 @@ def WsConn.recv(self) -> RecvResult
   return RecvResult.Err("unreachable")
 end
 
+def WsConn.recv_timeout(self, timeout_ms: int) -> RecvResult
+  let prev = self.state["timeout_ms"]
+  self.stream.set_timeout(timeout_ms)
+  let res = self.recv()
+  self.stream.set_timeout(prev)
+  return res
+end
+
 def WsConn.set_timeout(self, timeout_ms: int) -> void
+  self.state["timeout_ms"] = timeout_ms
   self.stream.set_timeout(timeout_ms)
 end
 
@@ -1305,6 +1482,7 @@ def WsConn.header(self, name: str) -> str
 end
 
 def WsConn.free(self) -> void
+  self.write_lock.free()
   self.frag_buf.free()
   self.stream.free()
 end

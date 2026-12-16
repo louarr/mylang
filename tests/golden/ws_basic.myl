@@ -112,17 +112,99 @@ def main() -> int
           print(f"ping_big={ping_too_big}")
 
           cli.close(ws.CLOSE_NORMAL, "bye")
-          let closed_recv_ok = false
+          let closed_recv_err = false
           match cli.recv()
-            case ws.RecvResult.Closed(_, _):
-              closed_recv_ok = true
+            case ws.RecvResult.Err(_):
+              closed_recv_err = true
             case _:
-              closed_recv_ok = false
+              closed_recv_err = false
           end
-          print(f"closed={cli.is_closed()}:{closed_recv_ok}")
+          print(f"closed={cli.is_closed()}:{closed_recv_err}")
       end
 
       t.join()
+
+      # 4. Split handshake (reject + protocol negotiation) + ConnectOptions + fragmented send_frame + recv_timeout
+      let t2 = thread.spawn(fn() -> void
+        # First connection: reject /forbidden with 403
+        match srv.accept_handshake(5000, 5000)
+          case ws.HandshakeResult.Ok(req):
+            if req.path == "/forbidden"
+              req.reject(403, "Forbidden")
+            else
+              req.free()
+            end
+          case ws.HandshakeResult.Err(_):
+            return
+        end
+        # Second connection: select "superchat" from offered protocols & echo fragmented text
+        match srv.accept_handshake(5000, 5000)
+          case ws.HandshakeResult.Ok(req):
+            let chosen = ""
+            if req.has_protocol("superchat")
+              chosen = "superchat"
+            end
+            match req.accept(chosen)
+              case ws.ConnectResult.Ok(conn):
+                defer conn.free()
+                match conn.recv()
+                  case ws.RecvResult.Msg(msg):
+                    conn.send_text("frag:" + msg.text)
+                  case _:
+                    return
+                end
+                # Wait for close
+                let _ = conn.recv_timeout(2000)
+              case ws.ConnectResult.Err(_):
+                return
+            end
+          case ws.HandshakeResult.Err(_):
+            return
+        end
+      end)
+
+      let rej_ok = false
+      match ws.connect(f"ws://127.0.0.1:{port}/forbidden", 5000)
+        case ws.ConnectResult.Err(e):
+          rej_ok = str.contains(e, "403")
+        case ws.ConnectResult.Ok(c):
+          c.free()
+      end
+
+      let opts = ws.default_connect_options()
+      opts.subprotocols.push("chat")
+      opts.subprotocols.push("superchat")
+      opts.timeout_ms = 5000
+      match ws.connect_options(f"ws://127.0.0.1:{port}/ok", opts)
+        case ws.ConnectResult.Err(e):
+          print("OPTS_ERR: " + e)
+        case ws.ConnectResult.Ok(c2):
+          defer c2.free()
+          let p1: [u8] = [u8(104), u8(105)]
+          let p2: [u8] = [u8(33)]
+          defer p1.free()
+          defer p2.free()
+          c2.send_frame(ws.OP_TEXT, p1, false)
+          c2.send_frame(ws.OP_CONT, p2, true)
+          let frag_got = ""
+          match c2.recv_timeout(5000)
+            case ws.RecvResult.Msg(m):
+              frag_got = m.text
+            case _:
+              frag_got = "FAIL"
+          end
+          let to_ok = false
+          match c2.recv_timeout(50)
+            case ws.RecvResult.Timeout:
+              to_ok = true
+            case _:
+              to_ok = false
+          end
+          print(f"v2={rej_ok}:{c2.subprotocol}:{frag_got}:{to_ok}")
+          c2.close(ws.CLOSE_NORMAL, "done")
+      end
+      opts.subprotocols.free()
+      t2.join()
   end
 
   return 0
