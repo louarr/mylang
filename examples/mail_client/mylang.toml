@@ -8,3 +8,4 @@ output = "out/mail_client.exe"
 gui = true
 dynamic_crt = true
 optimize_size = true
+assets = ["assets"]

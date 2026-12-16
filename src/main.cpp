@@ -480,8 +480,10 @@ int main(int argc, char** argv) {
         else
           throw std::runtime_error("unexpected argument: " + args[i]);
       }
+      ProjectManifest build_manifest;
       if (is_project_target(input)) {
-        ProjectManifest m = load_project_target(input);
+        build_manifest = load_project_target(input);
+        const ProjectManifest& m = build_manifest;
         input = resolve_manifest_entry(m);
         if (output.empty()) output = resolve_manifest_output(m);
         if (m.gui) gui_subsystem = true;
@@ -503,6 +505,52 @@ int main(int argc, char** argv) {
                                  optimize_size, verbose, toolchain,
                                  clang_override);
       std::cout << "wrote " << output.string() << "\n";
+      if (build_manifest.found && !build_manifest.assets.empty()) {
+        fs::path out_dir = output.has_parent_path() ? output.parent_path() : fs::current_path();
+        std::error_code ec;
+        fs::path canon_out = fs::weakly_canonical(out_dir, ec);
+        size_t copied_files = 0;
+        for (const auto& rel_str : build_manifest.assets) {
+          if (rel_str.empty()) continue;
+          fs::path rel_p(rel_str);
+          if (rel_p.is_absolute()) {
+            throw std::runtime_error("manifest asset path must be relative: " + rel_str);
+          }
+          for (const auto& part : rel_p) {
+            if (part == "..") {
+              throw std::runtime_error("manifest asset path cannot escape project root: " + rel_str);
+            }
+          }
+          fs::path src_p = build_manifest.root_dir / rel_p;
+          if (!fs::exists(src_p, ec)) {
+            throw std::runtime_error("manifest asset not found: " + src_p.string());
+          }
+          fs::path dst_p = out_dir / rel_p;
+          fs::path canon_src = fs::weakly_canonical(src_p, ec);
+          fs::path canon_dst = fs::weakly_canonical(dst_p, ec);
+          if (canon_src == canon_dst || canon_src == canon_out) continue;
+          if (fs::is_directory(src_p, ec)) {
+            for (const auto& entry : fs::recursive_directory_iterator(src_p, ec)) {
+              fs::path sub_rel = fs::relative(entry.path(), src_p, ec);
+              fs::path sub_dst = dst_p / sub_rel;
+              if (entry.is_directory(ec)) {
+                fs::create_directories(sub_dst, ec);
+              } else if (entry.is_regular_file(ec)) {
+                fs::create_directories(sub_dst.parent_path(), ec);
+                fs::copy_file(entry.path(), sub_dst, fs::copy_options::overwrite_existing);
+                copied_files++;
+              }
+            }
+          } else {
+            if (dst_p.has_parent_path()) fs::create_directories(dst_p.parent_path(), ec);
+            fs::copy_file(src_p, dst_p, fs::copy_options::overwrite_existing);
+            copied_files++;
+          }
+        }
+        if (copied_files > 0) {
+          std::cout << "copied " << copied_files << " asset file(s) to " << out_dir.string() << "\n";
+        }
+      }
       return 0;
     }
     if (args[0] == "ir") {

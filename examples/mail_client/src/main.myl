@@ -248,8 +248,18 @@ def main() -> int
       print("Failed to open SQLite cache: " + e)
       return 1
     case sqlite.DbResult.Ok(db):
-      let html_path = "assets/ui.html"
-      if not fs.exists(html_path)
+      let html_path = ""
+      if os.argc() > 0
+        let exe_dir = path.dirname(os.argv(0))
+        let cand = path.join(exe_dir, "assets/ui.html")
+        if fs.exists(cand)
+          html_path = cand
+        end
+      end
+      if len(html_path) == 0 and fs.exists("assets/ui.html")
+        html_path = "assets/ui.html"
+      end
+      if len(html_path) == 0
         html_path = "examples/mail_client/assets/ui.html"
       end
       let html = fs.read_text_or(html_path, "<h1>Missing assets/ui.html</h1>")

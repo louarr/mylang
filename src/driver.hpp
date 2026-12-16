@@ -29,6 +29,7 @@ struct ProjectManifest {
   std::string toolchain;
   std::string clang;
   std::vector<std::string> lib_paths;
+  std::vector<std::string> assets;
 };
 
 ProjectManifest find_and_load_manifest(const std::filesystem::path& start_path);
