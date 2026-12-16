@@ -2,3 +2,4 @@ out/
 *.db
 *.db-wal
 *.db-shm
+*.WebView2/
