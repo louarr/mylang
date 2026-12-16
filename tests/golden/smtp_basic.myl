@@ -1,0 +1,205 @@
+import smtp
+import mime
+import net
+import str
+import thread
+
+def main() -> int
+  match net.tcp_listen("127.0.0.1", 0)
+    case net.ListenerResult.Err(e):
+      print("LISTEN_ERR=" + e)
+      return 1
+    case net.ListenerResult.Ok(ln):
+      defer ln.free()
+      let port = ln.local_port()
+
+      let srv = thread.spawn(fn() -> void
+        match ln.accept(5000)
+          case net.StreamResult.Err(_):
+            return
+          case net.StreamResult.Ok(conn):
+            defer conn.free()
+            conn.set_nodelay(true)
+            conn.write("220-mylang.local ESMTP ready\r\n220 Welcome\r\n")
+
+            let in_data = false
+            let saw_dot_stuffed = false
+            let saw_bcc_hdr = false
+            let saw_date_hdr = false
+            let saw_mid_hdr = false
+            let saw_esmtp_params = false
+            let rcpt_count = 0
+            let auth_login_step = 0
+
+            while true
+              match conn.try_read_line(65536)
+                case net.ReadResult.Ok(line):
+                  if in_data
+                    if line == "."
+                      in_data = false
+                      conn.write(f"250 2.0.0 OK rcpts={rcpt_count} dot={saw_dot_stuffed} bcc={saw_bcc_hdr} date={saw_date_hdr} mid={saw_mid_hdr} esmtp={saw_esmtp_params}\r\n")
+                    else
+                      if line == "..dot-line"
+                        saw_dot_stuffed = true
+                      end
+                      if str.starts_with(str.to_lower(line), "bcc:")
+                        saw_bcc_hdr = true
+                      end
+                      if str.starts_with(str.to_lower(line), "date:")
+                        saw_date_hdr = true
+                      end
+                      if str.starts_with(str.to_lower(line), "message-id:")
+                        saw_mid_hdr = true
+                      end
+                    end
+                  elif auth_login_step == 1
+                    auth_login_step = 2
+                    conn.write("334 UGFzc3dvcmQ6\r\n")
+                  elif auth_login_step == 2
+                    auth_login_step = 0
+                    conn.write("235 2.7.0 LOGIN OK\r\n")
+                  elif str.starts_with(line, "EHLO ")
+                    conn.write("250-mylang.local Hello\r\n250-SIZE 2048\r\n250-8BITMIME\r\n250-STARTTLS\r\n250 AUTH PLAIN LOGIN XOAUTH2\r\n")
+                  elif str.starts_with(line, "AUTH PLAIN ")
+                    if line == "AUTH PLAIN AGFsaWNlQGV4YW1wbGUuY29tAHMzY3IzdA=="
+                      conn.write("235 2.7.0 PLAIN OK\r\n")
+                    else
+                      conn.write("535 bad plain token\r\n")
+                    end
+                  elif line == "AUTH LOGIN"
+                    auth_login_step = 1
+                    conn.write("334 VXNlcm5hbWU6\r\n")
+                  elif str.starts_with(line, "AUTH XOAUTH2 ")
+                    conn.write("235 2.7.0 XOAUTH2 OK\r\n")
+                  elif str.starts_with(line, "MAIL FROM:")
+                    rcpt_count = 0
+                    saw_dot_stuffed = false
+                    saw_bcc_hdr = false
+                    saw_date_hdr = false
+                    saw_mid_hdr = false
+                    saw_esmtp_params = str.contains(line, "SIZE=") and str.contains(line, "BODY=8BITMIME")
+                    conn.write("250 2.1.0 Sender OK\r\n")
+                  elif str.starts_with(line, "RCPT TO:")
+                    if str.contains(line, "tempfail@")
+                      conn.write("450 4.2.1 Mailbox busy, try again later\r\n")
+                    else
+                      rcpt_count = rcpt_count + 1
+                      conn.write("250 2.1.5 Recipient OK\r\n")
+                    end
+                  elif line == "DATA"
+                    in_data = true
+                    conn.write("354 End data with <CR><LF>.<CR><LF>\r\n")
+                  elif line == "NOOP"
+                    conn.write("250 2.0.0 OK\r\n")
+                  elif line == "RSET"
+                    conn.write("250 2.0.0 Reset\r\n")
+                  elif line == "QUIT"
+                    conn.write("221 2.0.0 Bye\r\n")
+                    break
+                  else
+                    conn.write("500 Unknown: " + line + "\r\n")
+                  end
+                case _:
+                  break
+              end
+            end
+            conn.close()
+        end
+      end)
+
+      match smtp.connect("127.0.0.1", port, 5000, "client.local")
+        case smtp.SmtpResult.Err(e):
+          print("CONN_ERR=" + e)
+          srv.join()
+          return 1
+        case smtp.SmtpResult.Ok(cli):
+          defer cli.free()
+          cli.set_timeout(10000)
+          let c1 = cli.supports("STARTTLS")
+          let c2 = cli.supports("8BITMIME")
+          let c3 = cli.supports("SIZE")
+          let c4 = cli.supports("BOGUS")
+          print(f"caps={c1},{c2},{c3},{c4} max_size={cli.max_message_size()}")
+          let a1 = cli.supports_auth("PLAIN")
+          let a2 = cli.supports_auth("LOGIN")
+          let a3 = cli.supports_auth("XOAUTH2")
+          print(f"auths={a1},{a2},{a3}")
+
+          match cli.auth("alice@example.com", "s3cr3t")
+            case smtp.SendResult.Ok(r):
+              print(f"auth_plain={r.code}:{r.text}")
+            case smtp.SendResult.Err(e):
+              print("auth_plain_err=" + e.to_str())
+          end
+
+          match cli.auth_login("alice@example.com", "s3cr3t")
+            case smtp.SendResult.Ok(r):
+              print(f"auth_login={r.code}:{r.text}")
+            case smtp.SendResult.Err(e):
+              print("auth_login_err=" + e.to_str())
+          end
+
+          match cli.auth_xoauth2("alice@example.com", "ya29.token")
+            case smtp.SendResult.Ok(r):
+              print(f"auth_xoauth2={r.code}:{r.text}")
+            case smtp.SendResult.Err(e):
+              print("auth_xoauth2_err=" + e.to_str())
+          end
+
+          # 1. Normal MimeMessage send with To + Cc + Bcc + leading-dot line + ESMTP SIZE/8BITMIME
+          let msg = mime.new_message()
+          defer msg.free()
+          msg.set_from("Alice Café <alice@example.com>")
+          msg.set_to("Bob <bob@example.com>")
+          msg.set_cc("Carol <carol@example.com>")
+          msg.set_bcc("Secret <bcc@example.com>")
+          msg.set_subject("SMTP Test")
+          msg.set_text("Line 1\n.dot-line\nLine 3")
+
+          match cli.send_message(msg)
+            case smtp.SendResult.Ok(r):
+              print(f"send={r.code}:{r.text}")
+            case smtp.SendResult.Err(e):
+              print("send_err=" + e.to_str())
+          end
+
+          # 2. Transient 450 error classification (for Outbox retry logic)
+          let rcpt_temp: [str] = ["tempfail@example.com"]
+          defer rcpt_temp.free()
+          match cli.send_raw("alice@example.com", rcpt_temp, "Subject: retry\r\n\r\nhi")
+            case smtp.SendResult.Ok(_):
+              print("temp_err=unexpected_ok")
+            case smtp.SendResult.Err(e):
+              print(f"temp_err=code={e.code} transient={e.is_transient()} perm={e.is_permanent()}")
+          end
+
+          # 3. Pre-flight SIZE limit rejection (552 permanent, zero wire upload)
+          let big_body = str.repeat("A", 3000)
+          let rcpt_ok: [str] = ["bob@example.com"]
+          defer rcpt_ok.free()
+          match cli.send_raw("alice@example.com", rcpt_ok, "Subject: big\r\n\r\n" + big_body)
+            case smtp.SendResult.Ok(_):
+              print("size_err=unexpected_ok")
+            case smtp.SendResult.Err(e):
+              print(f"size_err=code={e.code} transient={e.is_transient()} perm={e.is_permanent()}")
+          end
+
+          match cli.noop()
+            case smtp.SendResult.Ok(r):
+              print(f"noop={r.code}")
+            case smtp.SendResult.Err(e):
+              print("noop_err=" + e.to_str())
+          end
+
+          match cli.quit()
+            case smtp.SendResult.Ok(r):
+              print(f"quit={r.code}:{r.text}")
+            case smtp.SendResult.Err(e):
+              print("quit_err=" + e.to_str())
+          end
+      end
+
+      srv.join()
+  end
+  return 0
+end

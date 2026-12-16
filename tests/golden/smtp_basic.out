@@ -1,0 +1,10 @@
+caps=1,1,1,0 max_size=2048
+auths=1,1,1
+auth_plain=235:2.7.0 PLAIN OK
+auth_login=235:2.7.0 LOGIN OK
+auth_xoauth2=235:2.7.0 XOAUTH2 OK
+send=250:2.0.0 OK rcpts=3 dot=1 bcc=0 date=1 mid=1 esmtp=1
+temp_err=code=450 transient=1 perm=0
+size_err=code=552 transient=0 perm=1
+noop=250
+quit=221:2.0.0 Bye

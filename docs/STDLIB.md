@@ -1,6 +1,6 @@
 # Mylang Standard Library Reference (`lib/`)
 
-All 40 standard library modules live in `lib/` and are resolved globally from any directory using bare imports:
+All 41 standard library modules live in `lib/` and are resolved globally from any directory using bare imports:
 
 ```mylang
 import str
@@ -18,7 +18,7 @@ Any module can also be aliased with `as` (for example, `import mylang_syntax as 
 | **Core, Collections & Text** | [`str`](#str), [`regex`](#regex), [`iter`](#iter), [`result`](#result), [`math`](#math) |
 | **Filesystem, OS & CLI** | [`fs`](#fs), [`path`](#path), [`os`](#os), [`sys`](#sys), [`process`](#process), [`args`](#args), [`time`](#time), [`datetime`](#datetime), [`log`](#log) |
 | **Data Formats & Documents** | [`json`](#json), [`toml`](#toml), [`yaml`](#yaml), [`xml`](#xml), [`mime`](#mime), [`csv`](#csv), [`xlsx`](#xlsx), [`md`](#md), [`soup`](#soup), [`zip`](#zip), [`sqlite`](#sqlite), [`crypto`](#crypto) |
-| **Networking & Web** | [`net`](#net), [`http`](#http), [`http_server`](#http_server) |
+| **Networking & Web** | [`net`](#net), [`smtp`](#smtp), [`http`](#http), [`http_server`](#http_server) |
 | **GUI, Graphics & Terminal** | [`gui`](#gui), [`webview`](#webview), [`plot`](#plot), [`term`](#term), [`mylang_syntax`](#mylang_syntax) |
 | **Concurrency & Testing** | [`thread`](#thread), [`test`](#test) |
 | **Memory & Low-Level FFI** | [`mem`](#mem), [`ffi`](#ffi), [`c_rt`](#c_rt), [`user32`](#user32) |
@@ -477,6 +477,31 @@ match net.tls_connect("example.com", 443, 10000)
     print(s.read_line())
   case net.StreamResult.Err(err):
     print(err)
+end
+```
+
+### `smtp`
+Pure-Mylang SMTP / ESMTP client supporting plain TCP, implicit TLS (SMTPS 465), RFC 3207 `STARTTLS` (587), `AUTH PLAIN`/`LOGIN`/`XOAUTH2`, RFC 5321 dot-stuffing, and `mime.MimeMessage` sending (`lib/smtp.myl`).
+
+- **Types:** `SmtpClient`, `SmtpResponse`, `SmtpError`, `SmtpResult`, `SendResult`
+- **API:** `connect`, `connect_tls`, `connect_starttls`, `send_mail`, `send_mail_xoauth2`, `dot_stuff`; `SmtpClient.is_tls`, `set_timeout`, `greeting`, `is_authenticated`, `capabilities`, `supports`, `supports_auth`, `max_message_size`, `ehlo`, `starttls`, `auth`, `auth_plain`, `auth_login`, `auth_xoauth2`, `send_raw`, `send_message`, `noop`, `rset`, `command`, `quit`, `close`, `free`; `SmtpResponse.lines`; `SmtpError.is_transient`, `is_permanent`, `is_network`, `to_str`
+
+```mylang
+import smtp
+import mime
+
+let msg = mime.new_message()
+defer msg.free()
+msg.set_from("Alice <alice@example.com>")
+msg.set_to("Bob <bob@example.com>")
+msg.set_subject("Hello from Mylang")
+msg.set_text("Sent over STARTTLS.")
+
+match smtp.send_mail("smtp.example.com", 587, "alice@example.com", "app-password", msg)
+  case smtp.SendResult.Ok(r):
+    print(f"sent ({r.code}): {r.text}")
+  case smtp.SendResult.Err(e):
+    print("error: " + e.to_str())
 end
 ```
 

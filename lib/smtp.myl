@@ -1,0 +1,772 @@
+# Pure-Mylang SMTP / ESMTP client (RFC 5321, RFC 3207 STARTTLS, RFC 4616/4954 AUTH PLAIN/LOGIN/XOAUTH2).
+# Built on top of lib/net + lib/mime + lib/datetime + lib/str.
+# Import bare: import smtp -> smtp.connect_starttls(...), client.auth(...), client.send_message(msg), etc.
+
+import net
+import mime
+import str
+import datetime
+
+struct SmtpResponse
+  code: int
+  text: str
+end
+
+struct SmtpError
+  code: int
+  message: str
+end
+
+struct SmtpClient
+  stream: net.TcpStream
+  host: str
+  port: int
+  state: {str: str}
+end
+
+enum SmtpResult
+  Ok(SmtpClient)
+  Err(str)
+end
+
+enum SendResult
+  Ok(SmtpResponse)
+  Err(SmtpError)
+end
+
+def SmtpResponse.lines(self) -> [str]
+  if len(self.text) == 0
+    let empty: [str] = []
+    return empty
+  end
+  return str.split(self.text, "\n")
+end
+
+def SmtpError.is_transient(self) -> bool
+  return self.code >= 400 and self.code < 500
+end
+
+def SmtpError.is_permanent(self) -> bool
+  return self.code >= 500 and self.code < 600
+end
+
+def SmtpError.is_network(self) -> bool
+  return self.code == 0
+end
+
+def SmtpError.to_str(self) -> str
+  if self.code > 0
+    return f"SMTP {self.code}: {self.message}"
+  end
+  return self.message
+end
+
+# ---- Internal helpers ----
+
+def str_to_u8(s: str) -> [u8]
+  let out: [u8] = []
+  let n = len(s)
+  let i = 0
+  while i < n
+    out.push(u8(s[i]))
+    i = i + 1
+  end
+  return out
+end
+
+def b64_str(s: str) -> str
+  let b = str_to_u8(s)
+  defer b.free()
+  return mime.b64_encode_bytes(b, false)
+end
+
+def b64_auth_plain(username: str, password: str) -> str
+  let b: [u8] = []
+  defer b.free()
+  b.push(u8(0))
+  let i = 0
+  while i < len(username)
+    b.push(u8(username[i]))
+    i = i + 1
+  end
+  b.push(u8(0))
+  i = 0
+  while i < len(password)
+    b.push(u8(password[i]))
+    i = i + 1
+  end
+  return mime.b64_encode_bytes(b, false)
+end
+
+def b64_auth_xoauth2(username: str, access_token: str) -> str
+  let raw = "user=" + username
+  let tok_part = "auth=Bearer " + access_token
+  let b: [u8] = []
+  defer b.free()
+  let i = 0
+  while i < len(raw)
+    b.push(u8(raw[i]))
+    i = i + 1
+  end
+  b.push(u8(1))
+  i = 0
+  while i < len(tok_part)
+    b.push(u8(tok_part[i]))
+    i = i + 1
+  end
+  b.push(u8(1))
+  b.push(u8(1))
+  return mime.b64_encode_bytes(b, false)
+end
+
+def sanitize_addr(addr: str) -> str
+  let email = str.trim(mime.extract_email(addr))
+  return str.replace(str.replace(email, "\r", ""), "\n", "")
+end
+
+def extract_domain(email: str) -> str
+  let at = str.rfind(email, "@")
+  if at >= 0 and at + 1 < len(email)
+    return email[at + 1..len(email)]
+  end
+  return "localhost"
+end
+
+# RFC 5321 §4.5.2 dot-stuffing + CRLF normalization
+def dot_stuff(raw: str) -> str
+  let sb = str.builder()
+  defer sb.free()
+  let n = len(raw)
+  let pos = 0
+  while pos < n
+    let ls = pos
+    while pos < n and raw[pos] != 10 and raw[pos] != 13
+      pos = pos + 1
+    end
+    let le = pos
+    if le > ls and raw[ls] == 46 # '.'
+      sb.append(".")
+    end
+    if le > ls
+      sb.append(raw[ls..le])
+    end
+    sb.append("\r\n")
+    if pos < n
+      if raw[pos] == 13 and pos + 1 < n and raw[pos + 1] == 10
+        pos = pos + 2
+      else
+        pos = pos + 1
+      end
+    end
+  end
+  return sb.to_str()
+end
+
+# Strip Bcc header lines (including folded continuations) from the header section before wire transmission
+def strip_bcc_header(raw_eml: str) -> str
+  let sep = str.find(raw_eml, "\r\n\r\n")
+  if sep < 0
+    return raw_eml
+  end
+  let hdr_block = raw_eml[0..sep]
+  let body_part = raw_eml[sep..len(raw_eml)]
+  let lines = str.split(hdr_block, "\r\n")
+  defer lines.free()
+  let sb = str.builder()
+  defer sb.free()
+  let skipping = false
+  let first = true
+  let i = 0
+  while i < len(lines)
+    let ln = lines[i]
+    if len(ln) > 0 and (ln[0] == 32 or ln[0] == 9)
+      if not skipping
+        if not first
+          sb.append("\r\n")
+        end
+        sb.append(ln)
+        first = false
+      end
+    else
+      if str.starts_with(str.to_lower(ln), "bcc:")
+        skipping = true
+      else
+        skipping = false
+        if not first
+          sb.append("\r\n")
+        end
+        sb.append(ln)
+        first = false
+      end
+    end
+    i = i + 1
+  end
+  sb.append(body_part)
+  return sb.to_str()
+end
+
+def read_response_stream(stream: net.TcpStream) -> SendResult
+  let code = 0
+  let sb = str.builder()
+  defer sb.free()
+  let first = true
+  while true
+    match stream.try_read_line(65536)
+      case net.ReadResult.Ok(line):
+        if len(line) < 3
+          return SendResult.Err(SmtpError(0, "malformed SMTP response: " + line))
+        end
+        let c = str.parse_int_or(line[0..3], -1)
+        if c < 100 or c > 599
+          return SendResult.Err(SmtpError(0, "invalid SMTP status code: " + line))
+        end
+        code = c
+        let msg = ""
+        if len(line) > 4
+          msg = line[4..len(line)]
+        end
+        if not first
+          sb.append("\n")
+        end
+        sb.append(msg)
+        first = false
+        # Continuation line has '-' at index 3; final line has ' ' or len == 3
+        if len(line) == 3 or line[3] != 45 # '-'
+          return SendResult.Ok(SmtpResponse(code, sb.to_str()))
+        end
+      case net.ReadResult.Eof:
+        return SendResult.Err(SmtpError(0, "SMTP connection closed unexpectedly (EOF)"))
+      case net.ReadResult.Timeout:
+        return SendResult.Err(SmtpError(0, "SMTP read timed out"))
+      case net.ReadResult.Err(e):
+        return SendResult.Err(SmtpError(0, "SMTP read error: " + e))
+    end
+  end
+  return SendResult.Err(SmtpError(0, "unreachable"))
+end
+
+def write_cmd_stream(stream: net.TcpStream, cmd: str) -> SendResult
+  let n = stream.write(cmd + "\r\n")
+  if n < 0
+    return SendResult.Err(SmtpError(0, "SMTP write failed: " + net.last_error()))
+  end
+  return read_response_stream(stream)
+end
+
+def parse_ehlo_caps_str(resp: SmtpResponse) -> str
+  let lines = resp.lines()
+  defer lines.free()
+  let sb = str.builder()
+  defer sb.free()
+  let first = true
+  let i = 1
+  while i < len(lines)
+    let ln = str.trim(lines[i])
+    if len(ln) > 0
+      if not first
+        sb.append("\n")
+      end
+      sb.append(str.to_upper(ln))
+      first = false
+    end
+    i = i + 1
+  end
+  return sb.to_str()
+end
+
+# ---- Connection constructors ----
+
+def init_client_from_stream(stream: net.TcpStream, host: str, port: int, ehlo_domain: str) -> SmtpResult
+  stream.set_nodelay(true)
+  match read_response_stream(stream)
+    case SendResult.Err(e):
+      stream.free()
+      return SmtpResult.Err(e.to_str())
+    case SendResult.Ok(greet):
+      if greet.code != 220
+        stream.free()
+        return SmtpResult.Err(f"SMTP expected 220 greeting, got {greet.code}: {greet.text}")
+      end
+      let st: {str: str} = {}
+      st["greeting"] = greet.text
+      st["caps"] = ""
+      st["auth"] = "0"
+      st["closed"] = "0"
+      let cli = SmtpClient(stream, host, port, st)
+      match cli.ehlo(ehlo_domain)
+        case SendResult.Err(e):
+          cli.free()
+          return SmtpResult.Err(e.to_str())
+        case SendResult.Ok(_):
+          return SmtpResult.Ok(cli)
+      end
+  end
+end
+
+def connect(host: str, port: int = 587, timeout_ms: int = 15000, ehlo_domain: str = "localhost") -> SmtpResult
+  match net.tcp_connect(host, port, timeout_ms)
+    case net.StreamResult.Err(e):
+      return SmtpResult.Err("SMTP connect failed: " + e)
+    case net.StreamResult.Ok(stream):
+      return init_client_from_stream(stream, host, port, ehlo_domain)
+  end
+end
+
+def connect_tls(host: str, port: int = 465, timeout_ms: int = 15000, ehlo_domain: str = "localhost", verify: bool = true) -> SmtpResult
+  let res = net.tls_connect(host, port, timeout_ms)
+  if not verify
+    res = net.tls_connect_insecure(host, port, timeout_ms)
+  end
+  match res
+    case net.StreamResult.Err(e):
+      return SmtpResult.Err("SMTPS connect failed: " + e)
+    case net.StreamResult.Ok(stream):
+      return init_client_from_stream(stream, host, port, ehlo_domain)
+  end
+end
+
+def connect_starttls(host: str, port: int = 587, timeout_ms: int = 15000, ehlo_domain: str = "localhost", verify: bool = true) -> SmtpResult
+  match connect(host, port, timeout_ms, ehlo_domain)
+    case SmtpResult.Err(e):
+      return SmtpResult.Err(e)
+    case SmtpResult.Ok(cli):
+      match cli.starttls(ehlo_domain, verify)
+        case SendResult.Err(e):
+          cli.free()
+          return SmtpResult.Err(e.to_str())
+        case SendResult.Ok(_):
+          return SmtpResult.Ok(cli)
+      end
+  end
+end
+
+# ---- SmtpClient methods ----
+
+def SmtpClient.is_tls(self) -> bool
+  return self.stream.is_tls()
+end
+
+def SmtpClient.set_timeout(self, timeout_ms: int) -> void
+  self.stream.set_timeout(timeout_ms)
+end
+
+def SmtpClient.greeting(self) -> str
+  return self.state["greeting"]
+end
+
+def SmtpClient.is_authenticated(self) -> bool
+  return self.state["auth"] == "1"
+end
+
+def SmtpClient.capabilities(self) -> [str]
+  let raw = self.state["caps"]
+  if len(raw) == 0
+    let empty: [str] = []
+    return empty
+  end
+  return str.split(raw, "\n")
+end
+
+def SmtpClient.supports(self, cap: str) -> bool
+  let want = str.to_upper(str.trim(cap))
+  let caps = self.capabilities()
+  defer caps.free()
+  let i = 0
+  while i < len(caps)
+    let c = caps[i]
+    if c == want or str.starts_with(c, want + " ") or str.starts_with(c, want + "=")
+      return true
+    end
+    i = i + 1
+  end
+  return false
+end
+
+def SmtpClient.supports_auth(self, mech: str) -> bool
+  let want = str.to_upper(str.trim(mech))
+  let caps = self.capabilities()
+  defer caps.free()
+  let i = 0
+  while i < len(caps)
+    let c = caps[i]
+    if str.starts_with(c, "AUTH ") or str.starts_with(c, "AUTH=")
+      let rest = c[5..len(c)]
+      let parts = str.split(rest, " ")
+      defer parts.free()
+      let j = 0
+      while j < len(parts)
+        if str.trim(parts[j]) == want
+          return true
+        end
+        j = j + 1
+      end
+    end
+    i = i + 1
+  end
+  return false
+end
+
+# Parse advertised ESMTP SIZE <bytes> limit (returns 0 if unadvertised or unlimited)
+def SmtpClient.max_message_size(self) -> i64
+  let caps = self.capabilities()
+  defer caps.free()
+  let i = 0
+  while i < len(caps)
+    let c = caps[i]
+    if str.starts_with(c, "SIZE ") or str.starts_with(c, "SIZE=")
+      let val = str.trim(c[5..len(c)])
+      return str.parse_i64_or(val, i64(0))
+    end
+    i = i + 1
+  end
+  return i64(0)
+end
+
+def SmtpClient.command(self, cmd: str) -> SendResult
+  return write_cmd_stream(self.stream, cmd)
+end
+
+def SmtpClient.ehlo(self, domain: str = "localhost") -> SendResult
+  let dom = domain
+  if len(dom) == 0
+    dom = "localhost"
+  end
+  match write_cmd_stream(self.stream, "EHLO " + dom)
+    case SendResult.Err(e):
+      return SendResult.Err(e)
+    case SendResult.Ok(resp):
+      if resp.code == 250
+        self.state["caps"] = parse_ehlo_caps_str(resp)
+        return SendResult.Ok(resp)
+      end
+      if resp.code == 500 or resp.code == 502
+        match write_cmd_stream(self.stream, "HELO " + dom)
+          case SendResult.Err(e2):
+            return SendResult.Err(e2)
+          case SendResult.Ok(r2):
+            if r2.code != 250
+              return SendResult.Err(SmtpError(r2.code, "HELO rejected: " + r2.text))
+            end
+            self.state["caps"] = ""
+            return SendResult.Ok(r2)
+        end
+      end
+      return SendResult.Err(SmtpError(resp.code, "EHLO rejected: " + resp.text))
+  end
+end
+
+def SmtpClient.starttls(self, ehlo_domain: str = "localhost", verify: bool = true) -> SendResult
+  if self.stream.is_tls()
+    return SendResult.Ok(SmtpResponse(220, "already TLS"))
+  end
+  match write_cmd_stream(self.stream, "STARTTLS")
+    case SendResult.Err(e):
+      return SendResult.Err(e)
+    case SendResult.Ok(resp):
+      if resp.code != 220
+        return SendResult.Err(SmtpError(resp.code, "STARTTLS rejected: " + resp.text))
+      end
+      let ok = self.stream.upgrade_tls(self.host, verify)
+      if not ok
+        return SendResult.Err(SmtpError(0, "STARTTLS handshake failed: " + net.last_error()))
+      end
+      return self.ehlo(ehlo_domain)
+  end
+end
+
+def SmtpClient.auth_plain(self, username: str, password: str) -> SendResult
+  let tok = b64_auth_plain(username, password)
+  match write_cmd_stream(self.stream, "AUTH PLAIN " + tok)
+    case SendResult.Err(e):
+      return SendResult.Err(e)
+    case SendResult.Ok(resp):
+      if resp.code != 235
+        return SendResult.Err(SmtpError(resp.code, "AUTH PLAIN failed: " + resp.text))
+      end
+      self.state["auth"] = "1"
+      return SendResult.Ok(resp)
+  end
+end
+
+def SmtpClient.auth_login(self, username: str, password: str) -> SendResult
+  match write_cmd_stream(self.stream, "AUTH LOGIN")
+    case SendResult.Err(e):
+      return SendResult.Err(e)
+    case SendResult.Ok(r1):
+      if r1.code != 334
+        return SendResult.Err(SmtpError(r1.code, "AUTH LOGIN rejected: " + r1.text))
+      end
+      match write_cmd_stream(self.stream, b64_str(username))
+        case SendResult.Err(e2):
+          return SendResult.Err(e2)
+        case SendResult.Ok(r2):
+          if r2.code != 334
+            return SendResult.Err(SmtpError(r2.code, "AUTH LOGIN username failed: " + r2.text))
+          end
+          match write_cmd_stream(self.stream, b64_str(password))
+            case SendResult.Err(e3):
+              return SendResult.Err(e3)
+            case SendResult.Ok(r3):
+              if r3.code != 235
+                return SendResult.Err(SmtpError(r3.code, "AUTH LOGIN password failed: " + r3.text))
+              end
+              self.state["auth"] = "1"
+              return SendResult.Ok(r3)
+          end
+      end
+  end
+end
+
+def SmtpClient.auth_xoauth2(self, username: str, access_token: str) -> SendResult
+  let tok = b64_auth_xoauth2(username, access_token)
+  match write_cmd_stream(self.stream, "AUTH XOAUTH2 " + tok)
+    case SendResult.Err(e):
+      return SendResult.Err(e)
+    case SendResult.Ok(resp):
+      if resp.code == 334
+        match write_cmd_stream(self.stream, "")
+          case SendResult.Ok(r2):
+            return SendResult.Err(SmtpError(r2.code, "AUTH XOAUTH2 failed: " + r2.text))
+          case SendResult.Err(e2):
+            return SendResult.Err(e2)
+        end
+      end
+      if resp.code != 235
+        return SendResult.Err(SmtpError(resp.code, "AUTH XOAUTH2 failed: " + resp.text))
+      end
+      self.state["auth"] = "1"
+      return SendResult.Ok(resp)
+  end
+end
+
+def SmtpClient.auth(self, username: str, password: str) -> SendResult
+  if self.supports_auth("PLAIN")
+    return self.auth_plain(username, password)
+  elif self.supports_auth("LOGIN")
+    return self.auth_login(username, password)
+  end
+  return self.auth_plain(username, password)
+end
+
+def SmtpClient.noop(self) -> SendResult
+  return write_cmd_stream(self.stream, "NOOP")
+end
+
+def SmtpClient.rset(self) -> SendResult
+  return write_cmd_stream(self.stream, "RSET")
+end
+
+def SmtpClient.send_raw(self, from_addr: str, recipients: [str], raw_eml: str) -> SendResult
+  let sender = sanitize_addr(from_addr)
+  if len(sender) == 0
+    return SendResult.Err(SmtpError(0, "SMTP MAIL FROM address is empty"))
+  end
+  if len(recipients) == 0
+    return SendResult.Err(SmtpError(0, "SMTP recipient list is empty"))
+  end
+
+  let stuffed = dot_stuff(raw_eml)
+  let msg_size = i64(len(stuffed))
+  let max_sz = self.max_message_size()
+  if max_sz > i64(0) and msg_size > max_sz
+    return SendResult.Err(SmtpError(552, f"message size {msg_size} exceeds server SIZE limit {max_sz}"))
+  end
+
+  let mail_cmd = f"MAIL FROM:<{sender}>"
+  if self.supports("SIZE")
+    mail_cmd = mail_cmd + f" SIZE={msg_size}"
+  end
+  if self.supports("8BITMIME")
+    mail_cmd = mail_cmd + " BODY=8BITMIME"
+  end
+
+  match write_cmd_stream(self.stream, mail_cmd)
+    case SendResult.Err(e):
+      return SendResult.Err(e)
+    case SendResult.Ok(r_from):
+      if r_from.code != 250
+        return SendResult.Err(SmtpError(r_from.code, "MAIL FROM rejected: " + r_from.text))
+      end
+  end
+
+  let i = 0
+  while i < len(recipients)
+    let rcpt = sanitize_addr(recipients[i])
+    if len(rcpt) > 0
+      match write_cmd_stream(self.stream, f"RCPT TO:<{rcpt}>")
+        case SendResult.Err(e):
+          self.rset()
+          return SendResult.Err(e)
+        case SendResult.Ok(r_to):
+          if r_to.code != 250 and r_to.code != 251
+            self.rset()
+            return SendResult.Err(SmtpError(r_to.code, f"RCPT TO <{rcpt}> rejected: {r_to.text}"))
+          end
+      end
+    end
+    i = i + 1
+  end
+
+  match write_cmd_stream(self.stream, "DATA")
+    case SendResult.Err(e):
+      self.rset()
+      return SendResult.Err(e)
+    case SendResult.Ok(r_data):
+      if r_data.code != 354
+        self.rset()
+        return SendResult.Err(SmtpError(r_data.code, "DATA rejected: " + r_data.text))
+      end
+  end
+
+  let payload = stuffed + ".\r\n"
+  let written = self.stream.write(payload)
+  if written < 0
+    return SendResult.Err(SmtpError(0, "SMTP DATA write failed: " + net.last_error()))
+  end
+  match read_response_stream(self.stream)
+    case SendResult.Err(e):
+      return SendResult.Err(e)
+    case SendResult.Ok(r_done):
+      if r_done.code != 250
+        return SendResult.Err(SmtpError(r_done.code, "SMTP DATA rejected: " + r_done.text))
+      end
+      return SendResult.Ok(r_done)
+  end
+end
+
+def collect_recipients(to_hdr: str, cc_hdr: str, bcc_hdr: str) -> [str]
+  let combined = to_hdr
+  if len(cc_hdr) > 0
+    if len(combined) > 0
+      combined = combined + ", " + cc_hdr
+    else
+      combined = cc_hdr
+    end
+  end
+  if len(bcc_hdr) > 0
+    if len(combined) > 0
+      combined = combined + ", " + bcc_hdr
+    else
+      combined = bcc_hdr
+    end
+  end
+  let dst: [str] = []
+  if len(combined) == 0
+    return dst
+  end
+  let parsed = mime.parse_addresses(combined)
+  let i = 0
+  while i < len(parsed)
+    let em = sanitize_addr(parsed[i].email)
+    if len(em) > 0
+      let exists = false
+      let j = 0
+      while j < len(dst)
+        if str.eq_ignore_case(dst[j], em)
+          exists = true
+          break
+        end
+        j = j + 1
+      end
+      if not exists
+        dst.push(em)
+      end
+    end
+    i = i + 1
+  end
+  return dst
+end
+
+def SmtpClient.send_message(self, msg: mime.MimeMessage) -> SendResult
+  let from_email = sanitize_addr(msg.from())
+  if len(from_email) == 0
+    return SendResult.Err(SmtpError(0, "MimeMessage has no From header"))
+  end
+
+  let rcpts = collect_recipients(msg.to(), msg.cc(), msg.bcc())
+  defer rcpts.free()
+  if len(rcpts) == 0
+    return SendResult.Err(SmtpError(0, "MimeMessage has no To/Cc/Bcc recipients"))
+  end
+
+  if not msg.has_header("Date")
+    msg.set_date(datetime.rfc2822(datetime.local_now()))
+  end
+  if not msg.has_header("Message-ID")
+    msg.set_message_id(mime.generate_message_id(extract_domain(from_email)))
+  end
+
+  let wire = strip_bcc_header(msg.build())
+  return self.send_raw(from_email, rcpts, wire)
+end
+
+def SmtpClient.quit(self) -> SendResult
+  if self.state["closed"] == "1"
+    return SendResult.Ok(SmtpResponse(221, "already closed"))
+  end
+  let res = write_cmd_stream(self.stream, "QUIT")
+  self.stream.close()
+  self.state["closed"] = "1"
+  return res
+end
+
+def SmtpClient.close(self) -> void
+  if self.state["closed"] != "1"
+    self.stream.close()
+    self.state["closed"] = "1"
+  end
+end
+
+def SmtpClient.free(self) -> void
+  self.close()
+  self.stream.free()
+end
+
+# ---- One-shot convenience helpers ----
+
+def open_connection(host: str, port: int, use_starttls: bool, ehlo_domain: str) -> SmtpResult
+  if use_starttls
+    return connect_starttls(host, port, 15000, ehlo_domain, true)
+  elif port == 465
+    return connect_tls(host, port, 15000, ehlo_domain, true)
+  end
+  return connect(host, port, 15000, ehlo_domain)
+end
+
+def send_mail(host: str, port: int, username: str, password: str, msg: mime.MimeMessage, use_starttls: bool = true, ehlo_domain: str = "localhost") -> SendResult
+  match open_connection(host, port, use_starttls, ehlo_domain)
+    case SmtpResult.Err(e):
+      return SendResult.Err(SmtpError(0, e))
+    case SmtpResult.Ok(cli):
+      defer cli.free()
+      if len(username) > 0
+        match cli.auth(username, password)
+          case SendResult.Err(ae):
+            return SendResult.Err(ae)
+          case SendResult.Ok(_):
+            # authenticated
+        end
+      end
+      let res = cli.send_message(msg)
+      cli.quit()
+      return res
+  end
+end
+
+def send_mail_xoauth2(host: str, port: int, username: str, access_token: str, msg: mime.MimeMessage, use_starttls: bool = true, ehlo_domain: str = "localhost") -> SendResult
+  match open_connection(host, port, use_starttls, ehlo_domain)
+    case SmtpResult.Err(e):
+      return SendResult.Err(SmtpError(0, e))
+    case SmtpResult.Ok(cli):
+      defer cli.free()
+      match cli.auth_xoauth2(username, access_token)
+        case SendResult.Err(ae):
+          return SendResult.Err(ae)
+        case SendResult.Ok(_):
+          # authenticated
+      end
+      let res = cli.send_message(msg)
+      cli.quit()
+      return res
+  end
+end
