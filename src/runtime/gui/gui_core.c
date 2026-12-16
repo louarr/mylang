@@ -36,6 +36,9 @@
 #define GUI_EV_CLOSE 1
 #define GUI_EV_RESIZE 2
 #define GUI_EV_DROP_FILES 3
+#define GUI_EV_TRAY_CLICK 4
+#define GUI_EV_TRAY_DBLCLICK 5
+#define GUI_EV_TRAY_RCLICK 6
 
 #define GUI_EVK_PRIMARY 0
 #define GUI_EVK_SUBMIT 1
@@ -49,6 +52,11 @@
 #define GUI_EVK_VIEW_CHANGE 9
 #define GUI_EVK_CUSTOM_NOTIFY 10
 #define GUI_EVK_CUSTOM_MSG 11
+#define GUI_EVK_TRAY 12
+
+#ifdef _WIN32
+#define GUI_WM_TRAYICON (WM_APP + 0x57)
+#endif
 
 typedef enum {
   GUI_W_LABEL = 1,
@@ -290,6 +298,13 @@ typedef struct {
   int32_t drop_len;
   int32_t drop_cap;
   char* headless_clip;
+  int32_t tray_active;
+  int32_t has_tray_rclick_handler;
+  int32_t tray_menu_count;
+  char* tray_tooltip;
+  char* tray_icon_path;
+  char* tray_last_notify_title;
+  char* tray_last_notify_body;
   void* overlay_cmds;
   int32_t overlay_len;
   int32_t overlay_cap;
@@ -308,6 +323,9 @@ typedef struct {
   HWND custom_tooltip_hwnd;
   UINT tooltip_cbsize;
   HMENU hmenu;
+  HMENU tray_hmenu;
+  HICON tray_hicon;
+  int tray_hicon_owned;
   HFONT font;
   int font_owned;
   UINT dpi;
@@ -324,6 +342,9 @@ static char* gui_strdup(const char* s) {
   memcpy(out, s, n + 1);
   return out;
 }
+
+static void gui_tray_remove_internal(MylangGuiWindow* win);
+void mylang_gui_tray_show_menu(void* wp);
 
 static void gui_clear_drop_files(MylangGuiWindow* win) {
   if (!win) return;

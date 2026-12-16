@@ -6,6 +6,20 @@
 
 extern def raw_win_new as "mylang_gui_window_new"(title: str, width: int, height: int, visible: bool, resizable: bool) -> ptr
 extern def raw_win_show as "mylang_gui_window_show"(win: ptr) -> void
+extern def raw_win_hide as "mylang_gui_window_hide"(win: ptr) -> void
+extern def raw_tray_create as "mylang_gui_tray_create"(win: ptr, tooltip: str, icon_path: str) -> bool
+extern def raw_tray_set_tooltip as "mylang_gui_tray_set_tooltip"(win: ptr, tooltip: str) -> bool
+extern def raw_tray_set_icon as "mylang_gui_tray_set_icon"(win: ptr, icon_path: str) -> bool
+extern def raw_tray_notify as "mylang_gui_tray_notify"(win: ptr, title: str, body: str, icon_kind: int) -> bool
+extern def raw_tray_remove as "mylang_gui_tray_remove"(win: ptr) -> void
+extern def raw_tray_is_active as "mylang_gui_tray_is_active"(win: ptr) -> bool
+extern def raw_tray_tooltip as "mylang_gui_tray_tooltip"(win: ptr) -> str
+extern def raw_tray_add_menu_item as "mylang_gui_tray_add_menu_item"(win: ptr, label: str) -> int
+extern def raw_tray_add_menu_separator as "mylang_gui_tray_add_menu_separator"(win: ptr) -> void
+extern def raw_tray_clear_menu as "mylang_gui_tray_clear_menu"(win: ptr) -> void
+extern def raw_tray_show_menu as "mylang_gui_tray_show_menu"(win: ptr) -> void
+extern def raw_tray_set_has_rclick_handler as "mylang_gui_tray_set_has_rclick_handler"(win: ptr, enabled: bool) -> void
+extern def raw_tray_simulate as "mylang_gui_tray_simulate"(win: ptr, ev_id: int) -> void
 extern def raw_win_free as "mylang_gui_window_free"(win: ptr) -> void
 extern def raw_win_close as "mylang_gui_window_close"(win: ptr) -> void
 extern def raw_win_request_close as "mylang_gui_window_request_close"(win: ptr) -> void
@@ -867,6 +881,7 @@ struct Window
   notify_handlers: {int: fn(int, i64, i64) -> void}
   custom_msg_handlers: {int: fn(int, i64, i64) -> void}
   custom_msg_routes: {str: fn(i64, i64) -> void}
+  tray_handlers: {int: fn() -> void}
 end
 
 def window(
@@ -890,7 +905,8 @@ def window(
   let notify_handlers: {int: fn(int, i64, i64) -> void} = {}
   let custom_msg_handlers: {int: fn(int, i64, i64) -> void} = {}
   let custom_msg_routes: {str: fn(i64, i64) -> void} = {}
-  return Window(h, handlers, submit_handlers, dblclick_handlers, timer_handlers, resize_handlers, close_handlers, drop_handlers, mouse_move_handlers, mouse_up_handlers, view_change_handlers, notify_handlers, custom_msg_handlers, custom_msg_routes)
+  let tray_handlers: {int: fn() -> void} = {}
+  return Window(h, handlers, submit_handlers, dblclick_handlers, timer_handlers, resize_handlers, close_handlers, drop_handlers, mouse_move_handlers, mouse_up_handlers, view_change_handlers, notify_handlers, custom_msg_handlers, custom_msg_routes, tray_handlers)
 end
 
 def open_file(title: str = "Open File", filter_desc: str = "All Files", filter_pat: str = "*.*") -> str
@@ -931,6 +947,81 @@ end
 
 def Window.show(self) -> void
   raw_win_show(self.handle)
+end
+
+def Window.hide(self) -> void
+  raw_win_hide(self.handle)
+end
+
+def Window.tray_create(self, tooltip: str, icon_path: str = "") -> bool
+  return raw_tray_create(self.handle, tooltip, icon_path)
+end
+
+def Window.tray_set_tooltip(self, tooltip: str) -> bool
+  return raw_tray_set_tooltip(self.handle, tooltip)
+end
+
+def Window.tray_set_icon(self, icon_path: str) -> bool
+  return raw_tray_set_icon(self.handle, icon_path)
+end
+
+def Window.tray_notify(self, title: str, body: str, icon_kind: int = 1) -> bool
+  return raw_tray_notify(self.handle, title, body, icon_kind)
+end
+
+def Window.tray_remove(self) -> void
+  raw_tray_remove(self.handle)
+end
+
+def Window.tray_is_active(self) -> bool
+  return raw_tray_is_active(self.handle)
+end
+
+def Window.tray_tooltip(self) -> str
+  return raw_tray_tooltip(self.handle)
+end
+
+def Window.tray_add_menu_item(self, label: str, cb: fn() -> void) -> int
+  let id = raw_tray_add_menu_item(self.handle, label)
+  self.handlers[id] = cb
+  return id
+end
+
+def Window.tray_add_menu_separator(self) -> void
+  raw_tray_add_menu_separator(self.handle)
+end
+
+def Window.tray_clear_menu(self) -> void
+  raw_tray_clear_menu(self.handle)
+end
+
+def Window.tray_show_menu(self) -> void
+  raw_tray_show_menu(self.handle)
+end
+
+def Window.on_tray_click(self, cb: fn() -> void) -> void
+  self.tray_handlers[4] = cb
+end
+
+def Window.on_tray_dblclick(self, cb: fn() -> void) -> void
+  self.tray_handlers[5] = cb
+end
+
+def Window.on_tray_right_click(self, cb: fn() -> void) -> void
+  self.tray_handlers[6] = cb
+  raw_tray_set_has_rclick_handler(self.handle, true)
+end
+
+def Window.simulate_tray_click(self) -> void
+  raw_tray_simulate(self.handle, 4)
+end
+
+def Window.simulate_tray_dblclick(self) -> void
+  raw_tray_simulate(self.handle, 5)
+end
+
+def Window.simulate_tray_right_click(self) -> void
+  raw_tray_simulate(self.handle, 6)
 end
 
 def Window.width(self) -> int
@@ -1910,6 +2001,11 @@ def Window.run(self) -> void
         let cb = self.custom_msg_handlers[ev]
         cb(mcode, mwp, mlp)
       end
+    elif kind == 12
+      if self.tray_handlers.has(ev)
+        let cb = self.tray_handlers[ev]
+        cb()
+      end
     elif kind == 1
       if self.submit_handlers.has(ev)
         let cb = self.submit_handlers[ev]
@@ -1960,6 +2056,7 @@ def Window.free(self) -> void
   self.notify_handlers.free()
   self.custom_msg_handlers.free()
   self.custom_msg_routes.free()
+  self.tray_handlers.free()
   raw_win_free(self.handle)
 end
 

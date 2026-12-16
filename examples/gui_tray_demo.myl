@@ -1,0 +1,71 @@
+# Native Win32 System Tray, Clipboard & Drag-and-Drop Demo
+# Build: mylangc build --gui --size --dynamic-crt examples/gui_tray_demo.myl -o out/gui_tray_demo.exe
+
+import gui
+
+def main() -> int
+  let win = gui.window(title: "Mylang Tray, Clipboard & Drop Demo", width: 460, height: 280)
+  win.set_padding(14, 10)
+  win.center()
+
+  let status = win.label("Drop files here, test clipboard, or minimize to the system tray.", width: 420)
+  let clip_box = win.input("Hello from mylang!", width: 420)
+
+  win.begin_row(8)
+  let btn_copy = win.button("Copy to Clipboard", width: 135, height: 28)
+  let btn_paste = win.button("Read Clipboard", width: 135, height: 28)
+  let btn_hide = win.button("Hide to Tray", width: 134, height: 28)
+  win.end_row()
+
+  let btn_toast = win.button("Send Tray Notification", width: 200, height: 28)
+
+  # System Tray setup
+  let _ok = win.tray_create("Mylang Tray Demo")
+  let _mi_show = win.tray_add_menu_item("Show Window", fn()
+    win.show()
+  end)
+  let _mi_notify = win.tray_add_menu_item("Ping Notification", fn()
+    let _n = win.tray_notify("Mylang Tray Demo", "Triggered from tray menu!", 1)
+  end)
+  win.tray_add_menu_separator()
+  let _mi_exit = win.tray_add_menu_item("Exit", fn()
+    win.tray_remove()
+    win.close()
+  end)
+
+  win.on_tray_dblclick(fn()
+    win.show()
+  end)
+
+  win.on_click(btn_copy, fn()
+    let txt = clip_box.text()
+    let _c = win.clipboard_set(txt)
+    status.set_text(f"Copied to clipboard: {txt}")
+  end)
+
+  win.on_click(btn_paste, fn()
+    let txt = win.clipboard_get()
+    clip_box.set_text(txt)
+    status.set_text(f"Read from clipboard ({txt.len()} chars)")
+  end)
+
+  win.on_click(btn_hide, fn()
+    win.hide()
+    let _n = win.tray_notify("Running in Background", "Double-click the tray icon to restore.", 1)
+  end)
+
+  win.on_click(btn_toast, fn()
+    let _n = win.tray_notify("Mylang Notification", "Hello from Shell_NotifyIconW!", 1)
+    status.set_text("Sent system tray notification.")
+  end)
+
+  win.on_drop_files(fn(files: [str])
+    if files.len() > 0
+      status.set_text(f"Dropped {files.len()} file(s): {files[0]}")
+    end
+  end)
+
+  win.run()
+  win.free()
+  return 0
+end

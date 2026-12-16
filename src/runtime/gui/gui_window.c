@@ -133,15 +133,301 @@ void* mylang_gui_window_new(const char* title, int32_t width, int32_t height,
 
 void mylang_gui_window_show(void* wp) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
-  if (!win || !win->visible || win->shown) return;
+  if (!win || !win->visible) return;
+  int first_show = !win->shown;
   win->shown = 1;
 #ifdef _WIN32
   if (win->hwnd) {
-    gui_relayout_widgets(win);
+    if (first_show) gui_relayout_widgets(win);
+    if (IsIconic(win->hwnd)) ShowWindow(win->hwnd, SW_RESTORE);
     ShowWindow(win->hwnd, SW_SHOW);
     UpdateWindow(win->hwnd);
+    if (!first_show) SetForegroundWindow(win->hwnd);
   }
 #endif
+}
+
+void mylang_gui_window_hide(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+#ifdef _WIN32
+  if (win->hwnd) {
+    ShowWindow(win->hwnd, SW_HIDE);
+  }
+#endif
+}
+
+static void gui_tray_remove_internal(MylangGuiWindow* win) {
+  if (!win) return;
+#ifdef _WIN32
+  if (win->tray_active && win->hwnd) {
+    NOTIFYICONDATAW nid;
+    memset(&nid, 0, sizeof(nid));
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = win->hwnd;
+    nid.uID = 1;
+    Shell_NotifyIconW(NIM_DELETE, &nid);
+  }
+  if (win->tray_hicon && win->tray_hicon_owned) {
+    DestroyIcon(win->tray_hicon);
+  }
+  win->tray_hicon = NULL;
+  win->tray_hicon_owned = 0;
+#endif
+  win->tray_active = 0;
+}
+
+#ifdef _WIN32
+static void gui_copy_wide_trunc(wchar_t* dst, size_t dst_cap, const char* utf8) {
+  if (!dst || dst_cap == 0) return;
+  dst[0] = L'\0';
+  if (!utf8 || !*utf8) return;
+  wchar_t* w = gui_utf8_to_wide(utf8);
+  if (!w) return;
+  size_t i = 0;
+  while (i + 1 < dst_cap && w[i] != L'\0') {
+    dst[i] = w[i];
+    i++;
+  }
+  dst[i] = L'\0';
+  mylang_free(w);
+}
+
+static HICON gui_tray_load_icon(const char* icon_path, int* out_owned) {
+  *out_owned = 0;
+  if (icon_path && *icon_path) {
+    wchar_t* wp = gui_utf8_to_wide(icon_path);
+    if (wp) {
+      HICON h = (HICON)LoadImageW(NULL, wp, IMAGE_ICON, 0, 0,
+                                  LR_LOADFROMFILE | LR_DEFAULTSIZE);
+      mylang_free(wp);
+      if (h) {
+        *out_owned = 1;
+        return h;
+      }
+    }
+  }
+  return LoadIconW(NULL, MAKEINTRESOURCEW(32512));
+}
+#endif
+
+int32_t mylang_gui_tray_create(void* wp, const char* tooltip,
+                               const char* icon_path) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return 0;
+  if (win->tray_active) gui_tray_remove_internal(win);
+  mylang_free(win->tray_tooltip);
+  win->tray_tooltip = gui_strdup(tooltip ? tooltip : "");
+  mylang_free(win->tray_icon_path);
+  win->tray_icon_path = gui_strdup(icon_path ? icon_path : "");
+#ifdef _WIN32
+  if (win->hwnd) {
+    int owned = 0;
+    HICON hi = gui_tray_load_icon(icon_path, &owned);
+    NOTIFYICONDATAW nid;
+    memset(&nid, 0, sizeof(nid));
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = win->hwnd;
+    nid.uID = 1;
+    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    nid.uCallbackMessage = GUI_WM_TRAYICON;
+    nid.hIcon = hi;
+    gui_copy_wide_trunc(nid.szTip, sizeof(nid.szTip) / sizeof(nid.szTip[0]),
+                        win->tray_tooltip);
+    if (!Shell_NotifyIconW(NIM_ADD, &nid)) {
+      if (hi && owned) DestroyIcon(hi);
+      return 0;
+    }
+    win->tray_hicon = hi;
+    win->tray_hicon_owned = owned;
+  }
+#endif
+  win->tray_active = 1;
+  return 1;
+}
+
+int32_t mylang_gui_tray_set_tooltip(void* wp, const char* tooltip) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || !win->tray_active) return 0;
+  mylang_free(win->tray_tooltip);
+  win->tray_tooltip = gui_strdup(tooltip ? tooltip : "");
+#ifdef _WIN32
+  if (win->hwnd) {
+    NOTIFYICONDATAW nid;
+    memset(&nid, 0, sizeof(nid));
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = win->hwnd;
+    nid.uID = 1;
+    nid.uFlags = NIF_TIP;
+    gui_copy_wide_trunc(nid.szTip, sizeof(nid.szTip) / sizeof(nid.szTip[0]),
+                        win->tray_tooltip);
+    return Shell_NotifyIconW(NIM_MODIFY, &nid) ? 1 : 0;
+  }
+#endif
+  return 1;
+}
+
+int32_t mylang_gui_tray_set_icon(void* wp, const char* icon_path) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || !win->tray_active) return 0;
+  mylang_free(win->tray_icon_path);
+  win->tray_icon_path = gui_strdup(icon_path ? icon_path : "");
+#ifdef _WIN32
+  if (win->hwnd) {
+    int owned = 0;
+    HICON hi = gui_tray_load_icon(icon_path, &owned);
+    NOTIFYICONDATAW nid;
+    memset(&nid, 0, sizeof(nid));
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = win->hwnd;
+    nid.uID = 1;
+    nid.uFlags = NIF_ICON;
+    nid.hIcon = hi;
+    BOOL ok = Shell_NotifyIconW(NIM_MODIFY, &nid);
+    if (!ok) {
+      if (hi && owned) DestroyIcon(hi);
+      return 0;
+    }
+    if (win->tray_hicon && win->tray_hicon_owned) DestroyIcon(win->tray_hicon);
+    win->tray_hicon = hi;
+    win->tray_hicon_owned = owned;
+  }
+#endif
+  return 1;
+}
+
+int32_t mylang_gui_tray_notify(void* wp, const char* title, const char* body,
+                               int32_t icon_kind) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || !win->tray_active) return 0;
+  mylang_free(win->tray_last_notify_title);
+  win->tray_last_notify_title = gui_strdup(title ? title : "");
+  mylang_free(win->tray_last_notify_body);
+  win->tray_last_notify_body = gui_strdup(body ? body : "");
+#ifdef _WIN32
+  if (win->hwnd) {
+    NOTIFYICONDATAW nid;
+    memset(&nid, 0, sizeof(nid));
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = win->hwnd;
+    nid.uID = 1;
+    nid.uFlags = NIF_INFO;
+    gui_copy_wide_trunc(nid.szInfoTitle,
+                        sizeof(nid.szInfoTitle) / sizeof(nid.szInfoTitle[0]),
+                        win->tray_last_notify_title);
+    gui_copy_wide_trunc(nid.szInfo,
+                        sizeof(nid.szInfo) / sizeof(nid.szInfo[0]),
+                        win->tray_last_notify_body);
+    if (icon_kind == 2)
+      nid.dwInfoFlags = NIIF_WARNING;
+    else if (icon_kind == 3)
+      nid.dwInfoFlags = NIIF_ERROR;
+    else if (icon_kind == 0)
+      nid.dwInfoFlags = NIIF_NONE;
+    else
+      nid.dwInfoFlags = NIIF_INFO;
+    return Shell_NotifyIconW(NIM_MODIFY, &nid) ? 1 : 0;
+  }
+#endif
+  (void)icon_kind;
+  return 1;
+}
+
+void mylang_gui_tray_remove(void* wp) {
+  gui_tray_remove_internal((MylangGuiWindow*)wp);
+}
+
+int32_t mylang_gui_tray_is_active(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  return (win && win->tray_active) ? 1 : 0;
+}
+
+char* mylang_gui_tray_tooltip(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  return gui_strdup((win && win->tray_tooltip) ? win->tray_tooltip : "");
+}
+
+int32_t mylang_gui_tray_add_menu_item(void* wp, const char* label) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return 0;
+  int32_t item_id = win->next_id++;
+  gui_register_menu_item(win, item_id, label, -1, 0);
+  win->tray_menu_count++;
+#ifdef _WIN32
+  if (win->hwnd) {
+    if (!win->tray_hmenu) win->tray_hmenu = CreatePopupMenu();
+    if (win->tray_hmenu) {
+      wchar_t* wl = gui_utf8_to_wide(label ? label : "");
+      AppendMenuW(win->tray_hmenu, MF_STRING, (UINT_PTR)item_id, wl);
+      mylang_free(wl);
+    }
+  }
+#endif
+  return item_id;
+}
+
+void mylang_gui_tray_add_menu_separator(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+  win->tray_menu_count++;
+#ifdef _WIN32
+  if (win->hwnd) {
+    if (!win->tray_hmenu) win->tray_hmenu = CreatePopupMenu();
+    if (win->tray_hmenu) {
+      AppendMenuW(win->tray_hmenu, MF_SEPARATOR, 0, NULL);
+    }
+  }
+#endif
+}
+
+void mylang_gui_tray_clear_menu(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+  int32_t out_i = 0;
+  for (int32_t i = 0; i < win->mi_len; ++i) {
+    if (win->menu_items[i].owner_menu_id == -1) {
+      if (win->menu_items[i].label) mylang_free(win->menu_items[i].label);
+      continue;
+    }
+    if (out_i != i) win->menu_items[out_i] = win->menu_items[i];
+    out_i++;
+  }
+  win->mi_len = out_i;
+  win->tray_menu_count = 0;
+#ifdef _WIN32
+  if (win->tray_hmenu) {
+    while (GetMenuItemCount(win->tray_hmenu) > 0) {
+      DeleteMenu(win->tray_hmenu, 0, MF_BYPOSITION);
+    }
+  }
+#endif
+}
+
+void mylang_gui_tray_show_menu(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+#ifdef _WIN32
+  if (win->hwnd && win->tray_hmenu && win->tray_menu_count > 0) {
+    POINT pt;
+    GetCursorPos(&pt);
+    SetForegroundWindow(win->hwnd);
+    TrackPopupMenu(win->tray_hmenu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x,
+                   pt.y, 0, win->hwnd, NULL);
+    PostMessageW(win->hwnd, WM_NULL, 0, 0);
+  }
+#endif
+}
+
+void mylang_gui_tray_set_has_rclick_handler(void* wp, int32_t enabled) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+  win->has_tray_rclick_handler = enabled ? 1 : 0;
+}
+
+void mylang_gui_tray_simulate(void* wp, int32_t ev_id) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win || !win->tray_active) return;
+  gui_ev_push_ex(win, ev_id, GUI_EVK_TRAY);
 }
 
 void mylang_gui_set_has_close_handler(void* wp, int32_t enabled) {

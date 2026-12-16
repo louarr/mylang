@@ -1,0 +1,8 @@
+tray_created=1 active=1 tip=MyLang Agent
+tip_updated=1 tip=MyLang Agent (Idle)
+notified=1
+clip_set=1 clip_get=hello clipboard
+clip_cleared_len=0
+tray_events=1,1,1 menu_hits=1
+dropped=2:C:\tmp\a.myl|C:\tmp\b.txt
+tray_after_remove=0

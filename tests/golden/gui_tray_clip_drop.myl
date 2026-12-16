@@ -1,0 +1,71 @@
+import gui
+
+def main() -> int
+  let win = gui.window(title: "Tray Clip Drop Test", width: 400, height: 240, visible: false)
+
+  # --- System Tray ---
+  let created = win.tray_create("MyLang Agent")
+  print(f"tray_created={created} active={win.tray_is_active()} tip={win.tray_tooltip()}")
+
+  let updated = win.tray_set_tooltip("MyLang Agent (Idle)")
+  print(f"tip_updated={updated} tip={win.tray_tooltip()}")
+
+  let notified = win.tray_notify("Build Done", "All tests passed!", 1)
+  print(f"notified={notified}")
+
+  let clicks = 0
+  let dblclicks = 0
+  let rclicks = 0
+  let menu_hits = 0
+
+  win.on_tray_click(fn()
+    clicks += 1
+  end)
+  win.on_tray_dblclick(fn()
+    dblclicks += 1
+  end)
+  win.on_tray_right_click(fn()
+    rclicks += 1
+  end)
+
+  let mi_show = win.tray_add_menu_item("Show Window", fn()
+    menu_hits += 1
+  end)
+  win.tray_add_menu_separator()
+  let _mi_quit = win.tray_add_menu_item("Quit", fn()
+    win.close()
+  end)
+
+  # --- Clipboard ---
+  let cset = win.clipboard_set("hello clipboard")
+  let cget = win.clipboard_get()
+  print(f"clip_set={cset} clip_get={cget}")
+  win.clipboard_clear()
+  let cempty = win.clipboard_get()
+  print(f"clip_cleared_len={cempty.len()}")
+
+  # --- Drag and Drop ---
+  let dropped_summary = ""
+  win.on_drop_files(fn(files: [str])
+    dropped_summary = f"{files.len()}:{files[0]}|{files[1]}"
+  end)
+
+  # Queue simulated events in headless mode and process them via win.run()
+  win.simulate_tray_click()
+  win.simulate_tray_dblclick()
+  win.simulate_tray_right_click()
+  win.trigger_menu(mi_show)
+  win.simulate_drop_files(["C:\\tmp\\a.myl", "C:\\tmp\\b.txt"])
+  win.close()
+  win.run()
+
+  print(f"tray_events={clicks},{dblclicks},{rclicks} menu_hits={menu_hits}")
+  print(f"dropped={dropped_summary}")
+
+  win.tray_clear_menu()
+  win.tray_remove()
+  print(f"tray_after_remove={win.tray_is_active()}")
+
+  win.free()
+  return 0
+end

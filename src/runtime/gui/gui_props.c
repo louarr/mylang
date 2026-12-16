@@ -873,6 +873,17 @@ void mylang_gui_window_free(void* wp) {
     mylang_free(win->menu_items[i].label);
   }
   mylang_free(win->menu_items);
+  gui_tray_remove_internal(win);
+#ifdef _WIN32
+  if (win->tray_hmenu) {
+    DestroyMenu(win->tray_hmenu);
+    win->tray_hmenu = NULL;
+  }
+#endif
+  mylang_free(win->tray_tooltip);
+  mylang_free(win->tray_icon_path);
+  mylang_free(win->tray_last_notify_title);
+  mylang_free(win->tray_last_notify_body);
   gui_clear_drop_files(win);
   mylang_free(win->drop_files);
   mylang_free(win->headless_clip);

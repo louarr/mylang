@@ -446,6 +446,21 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
     }
     return (LRESULT)GetSysColorBrush(COLOR_BTNFACE);
   }
+  if (msg == GUI_WM_TRAYICON && win) {
+    UINT sub = (UINT)(lp & 0xFFFFu);
+    if (sub == WM_LBUTTONUP) {
+      gui_ev_push_ex(win, GUI_EV_TRAY_CLICK, GUI_EVK_TRAY);
+    } else if (sub == WM_LBUTTONDBLCLK) {
+      gui_ev_push_ex(win, GUI_EV_TRAY_DBLCLICK, GUI_EVK_TRAY);
+    } else if (sub == WM_RBUTTONUP || sub == WM_CONTEXTMENU) {
+      if (win->has_tray_rclick_handler) {
+        gui_ev_push_ex(win, GUI_EV_TRAY_RCLICK, GUI_EVK_TRAY);
+      } else if (win->tray_menu_count > 0) {
+        mylang_gui_tray_show_menu(win);
+      }
+    }
+    return 0;
+  }
   if (msg == WM_DROPFILES && win) {
     HDROP hdrop = (HDROP)wp;
     UINT count = DragQueryFileW(hdrop, 0xFFFFFFFFu, NULL, 0);
@@ -480,6 +495,7 @@ static LRESULT CALLBACK mylang_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp,
   }
   if (msg == WM_DESTROY) {
     if (win) {
+      gui_tray_remove_internal(win);
       for (int32_t i = 0; i < win->t_len; ++i) {
         if (win->timers[i].active) {
           KillTimer(hwnd, (UINT_PTR)win->timers[i].id);
