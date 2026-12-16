@@ -21,6 +21,8 @@ extern def random_hex as "mylang_crypto_random_hex"(num_bytes: int) -> str
 extern def random_token as "mylang_crypto_random_token"(num_bytes: int) -> str
 extern def random_u64 as "mylang_crypto_random_u64"() -> i64
 extern def uuid_v4 as "mylang_crypto_uuid_v4"() -> str
+extern def dpapi_protect as "mylang_crypto_dpapi_protect"(s: str) -> str
+extern def dpapi_unprotect as "mylang_crypto_dpapi_unprotect"(s: str) -> str
 
 enum CryptoResult
   Ok(str)

@@ -42,6 +42,11 @@ struct ImapHeader
   references: str
 end
 
+struct ImapFlagEntry
+  uid: i64
+  flags: str
+end
+
 struct ImapClient
   stream: net.TcpStream
   host: str
@@ -1022,6 +1027,35 @@ def ImapClient.uid_fetch_headers(self, uid_set: str) -> [ImapHeader]
     end
   end
   return out
+end
+
+# Lightweight two-way flag sync: fetch only UID and FLAGS for a UID set (e.g. "100:250")
+def ImapClient.uid_fetch_flags(self, uid_set: str) -> [ImapFlagEntry]
+  self.state["last_err"] = ""
+  let out: [ImapFlagEntry] = []
+  match run_tagged_cmd(self.stream, self.state, f"UID FETCH {uid_set} (UID FLAGS)")
+    case CmdResult.Err(_):
+      return out
+    case CmdResult.Ok(r):
+      if r.status != "OK"
+        self.state["last_err"] = "IMAP UID FETCH FLAGS failed: " + r.text
+        return out
+      end
+      let lines = r.untagged()
+      defer lines.free()
+      let i = 0
+      while i < len(lines)
+        let ln = lines[i]
+        if str.contains_ignore_case(ln, " FETCH ")
+          let u = parse_fetch_uid(ln)
+          if u > i64(0)
+            out.push(ImapFlagEntry(u, parse_fetch_flags(ln)))
+          end
+        end
+        i = i + 1
+      end
+      return out
+  end
 end
 
 # NUL-safe binary fetch of a full RFC 5322 message as [u8]

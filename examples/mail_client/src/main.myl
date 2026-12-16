@@ -12,13 +12,16 @@
 #   build-cpp\mylangc.exe run examples\mail_client -- --headless-check
 
 import args
+import crypto
 import fs
 import gui
 import json
 import os
 import path
+import process
 import sqlite
 import str
+import thread
 import webview
 import accounts
 import mock_server
@@ -54,6 +57,20 @@ def jstr_array(v: ptr, key: str) -> [str]
     let i = 0
     while i < n
       out.push(json.as_str(json.at(arr, i)))
+      i = i + 1
+    end
+  end
+  return out
+end
+
+def ji64_array(v: ptr, key: str) -> [i64]
+  let out: [i64] = []
+  if json.has(v, key)
+    let arr = json.get(v, key)
+    let n = json.len(arr)
+    let i = 0
+    while i < n
+      out.push(i64(json.as_int(json.at(arr, i))))
       i = i + 1
     end
   end
@@ -201,6 +218,66 @@ def run_headless_check(ports: mock_server.DevPorts) -> int
       let del2 = sync.delete_message(db, acct, ports.imap_port, "Trash", i64(102))
       check(str.contains(del2, "\"expunged\":true"), "permanent expunge ok: " + del2)
 
+      # 7. DPAPI credential protection round-trip & DB storage check
+      let dp_plain = "p@ssw0rd!_test_123"
+      let dp_enc = crypto.dpapi_protect(dp_plain)
+      check(str.starts_with(dp_enc, "dpapi:"), "dpapi_protect prefix: " + dp_enc)
+      check(crypto.dpapi_unprotect(dp_enc) == dp_plain, "dpapi_unprotect round-trip")
+      check(crypto.dpapi_unprotect("legacy-plain") == "legacy-plain", "dpapi legacy passthrough")
+
+      let test_acct = accounts.Account(i64(0), "DPAPI Test", "dpapi@mylang.local", "DPAPI", "dev", "127.0.0.1", ports.imap_port, "plain", "127.0.0.1", ports.smtp_port, "plain", "password", "dpapi@mylang.local", "secret-val-1", "dpapi@mylang.local", "secret-val-2", "Sent", "Archive", "Trash", "Drafts")
+      let new_aid = store.save_account(db, test_acct, true)
+      check(new_aid > i64(0), "saved DPAPI test account")
+      let loaded_acct = store.get_account(db, new_aid)
+      check(loaded_acct.secret == "secret-val-1" and loaded_acct.smtp_secret == "secret-val-2", "loaded decrypted secrets")
+      let raw_p: [sqlite.Value] = [sqlite.i64v(new_aid)]
+      defer raw_p.free()
+      match db.query_params_checked("SELECT secret FROM accounts WHERE id=?;", raw_p)
+        case sqlite.QueryResult.Ok(rrows):
+          check(len(rrows) > 0 and str.starts_with(rrows[0].get_by("secret"), "dpapi:"), "DB stores encrypted secret")
+        case sqlite.QueryResult.Err(_):
+          check(false, "query raw secret")
+      end
+      store.delete_account(db, new_aid)
+
+      # 8. Outbox inspect, edit-load, retry, and delete
+      let ob_id1 = store.enqueue_outbox(db, acct.id, "alice@mylang.local", "", "", "Outbox Inspect", "From: dev@mylang.local\r\nTo: alice@mylang.local\r\nSubject: Outbox Inspect\r\n\r\nQueued body text", os.time_ms())
+      check(ob_id1 > i64(0), "enqueued outbox item 1")
+      store.mark_outbox_failed(db, ob_id1, "Simulated timeout")
+      let ob_list = store.outbox_json(db, acct.id)
+      check(str.contains(ob_list, "Outbox Inspect") and str.contains(ob_list, "Simulated timeout"), "outbox_json includes status and error")
+      let ob_edit = store.outbox_item_edit_json(db, acct.id, ob_id1)
+      check(str.contains(ob_edit, "Queued body text"), "outbox_item_edit_json extracts body")
+      let ob_retry = sync.retry_outbox_item(db, acct, ports.imap_port, ports.smtp_port, ob_id1)
+      check(str.contains(ob_retry, "\"ok\":true"), "retry_outbox_item ok: " + ob_retry)
+      let ob_id2 = store.enqueue_outbox(db, acct.id, "bob@mylang.local", "", "", "Outbox Delete", "Subject: Outbox Delete\r\n\r\nBye", os.time_ms())
+      store.delete_outbox_item(db, acct.id, ob_id2)
+      check(store.pending_outbox_count(db, acct.id) == 0, "delete_outbox_item removes item")
+
+      # 9. Two-way flag/delete reconciliation + load_older + mark_all_read + bulk_action
+      store.update_flags(db, acct.id, "INBOX", i64(101), "")
+      let ghost_p: [sqlite.Value] = [sqlite.i64v(acct.id), sqlite.s("INBOX"), sqlite.i64v(i64(999)), sqlite.s("Ghost")]
+      defer ghost_p.free()
+      db.exec_params("INSERT OR REPLACE INTO messages_v2(account_id, mailbox, uid, subject) VALUES(?,?,?,?);", ghost_p)
+      let s3 = sync.sync_account(db, acct, ports.imap_port)
+      check(str.contains(s3, "\"ok\":true"), "reconcile sync ok: " + s3)
+      check(str.contains(store.get_cached_flags(db, acct.id, "INBOX", i64(101)), "\\Flagged"), "reconciled server flag onto local SQLite")
+      let after_rec = store.messages_json(db, acct.id, "INBOX", "", "all")
+      check(not str.contains(after_rec, "\"uid\":999"), "reconciled deleted ghost UID out of SQLite")
+
+      let lo_res = sync.load_older(db, acct, ports.imap_port, "INBOX", 50)
+      check(str.contains(lo_res, "\"ok\":true"), "load_older ok: " + lo_res)
+
+      let mar = sync.mark_all_read(db, acct, ports.imap_port, "INBOX")
+      check(str.contains(mar, "\"ok\":true"), "mark_all_read ok: " + mar)
+      check(str.contains(store.get_cached_flags(db, acct.id, "INBOX", i64(101)), "\\Seen"), "mark_all_read sets Seen")
+
+      let bulk_uids: [i64] = [i64(101)]
+      defer bulk_uids.free()
+      let ba = sync.bulk_action(db, acct, ports.imap_port, "INBOX", bulk_uids, "unread")
+      check(str.contains(ba, "\"ok\":true"), "bulk_action unread ok: " + ba)
+      check(not str.contains(store.get_cached_flags(db, acct.id, "INBOX", i64(101)), "\\Seen"), "bulk_action unread removed Seen")
+
       db.close()
       if fs.exists(db_path)
         fs.remove(db_path)
@@ -228,6 +305,30 @@ def resolve_db_path() -> str
     return "examples/mail_client/mail_cache.db"
   end
   return "mail_cache.db"
+end
+
+def resolve_webview_dir() -> str
+  let cfg = os.config_dir()
+  if len(cfg) > 0
+    let app_dir = path.join(cfg, "mylang_mail")
+    let marker = path.join(app_dir, ".dir")
+    fs.write_text_mkdir(marker, "1")
+    return path.join(app_dir, "webview2")
+  end
+  return ""
+end
+
+def spawn_job(job_mu: thread.Mutex, job_next: thread.AtomicInt, job_results: {str: str}, work: fn() -> str) -> str
+  let jid = job_next.inc()
+  let jkey = f"{jid}"
+  let t = thread.spawn(fn() -> void
+    let out = work()
+    job_mu.lock()
+    job_results[jkey] = out
+    job_mu.unlock()
+  end)
+  t.detach()
+  return f"{{\"async\":true,\"job_id\":{jid}}}"
 end
 
 def main() -> int
@@ -265,8 +366,36 @@ def main() -> int
       let html = fs.read_text_or(html_path, "<h1>Missing assets/ui.html</h1>")
       let imap_port = ports.imap_port
       let smtp_port = ports.smtp_port
+      let job_mu = thread.mutex()
+      let job_next = thread.atomic_int(i64(0))
+      let job_results: {str: str} = {}
 
-      let view = webview.WebView.create("Mylang Mail", 1260, 800)
+      let view = webview.WebView.create("Mylang Mail", 1260, 800, resolve_webview_dir())
+
+      view.bind("poll_job", fn(payload: str) -> str
+        let jid = 0
+        match json.parse(payload)
+          case json.JsonResult.Ok(v):
+            defer json.free(v)
+            jid = jint(v, "job_id")
+          case json.JsonResult.Err(_):
+            return "{\"done\":true,\"result\":{\"ok\":false,\"error\":\"Invalid job_id\"}}"
+        end
+        let jkey = f"{jid}"
+        let found = false
+        let res_json = ""
+        job_mu.lock()
+        if job_results.has(jkey)
+          res_json = job_results[jkey]
+          job_results.del(jkey)
+          found = true
+        end
+        job_mu.unlock()
+        if found
+          return "{\"done\":true,\"result\":" + res_json + "}"
+        end
+        return "{\"done\":false}"
+      end)
 
       view.bind("list_accounts", fn(payload: str) -> str
         return store.accounts_json(db)
@@ -317,7 +446,9 @@ def main() -> int
                 acct.smtp_secret = existing.smtp_secret
               end
             end
-            return accounts.test_connection(acct, imap_port, smtp_port)
+            return spawn_job(job_mu, job_next, job_results, fn() -> str
+              return accounts.test_connection(acct, imap_port, smtp_port)
+            end)
         end
       end)
 
@@ -337,7 +468,9 @@ def main() -> int
                 acct.smtp_secret = existing.smtp_secret
               end
             end
-            return accounts.test_smtp_connection(acct, smtp_port)
+            return spawn_job(job_mu, job_next, job_results, fn() -> str
+              return accounts.test_smtp_connection(acct, smtp_port)
+            end)
         end
       end)
 
@@ -354,7 +487,9 @@ def main() -> int
                 acct.secret = existing.secret
               end
             end
-            return accounts.test_imap_connection(acct, imap_port)
+            return spawn_job(job_mu, job_next, job_results, fn() -> str
+              return accounts.test_imap_connection(acct, imap_port)
+            end)
         end
       end)
 
@@ -370,8 +505,19 @@ def main() -> int
           case json.JsonResult.Err(_):
             # default account 1
         end
-        let acct = store.get_account(db, aid)
-        return sync.sync_account(db, acct, imap_port)
+        return spawn_job(job_mu, job_next, job_results, fn() -> str
+          match sqlite.open(db_path)
+            case sqlite.DbResult.Err(e):
+              return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+            case sqlite.DbResult.Ok(wdb):
+              wdb.enable_wal()
+              wdb.exec("PRAGMA busy_timeout=5000;")
+              let acct = store.get_account(wdb, aid)
+              let out = sync.sync_account(wdb, acct, imap_port)
+              wdb.close()
+              return out
+          end
+        end)
       end)
 
       view.bind("list_mailboxes", fn(payload: str) -> str
@@ -416,8 +562,21 @@ def main() -> int
             if aid <= i64(0)
               aid = i64(1)
             end
-            let acct = store.get_account(db, aid)
-            return sync.open_message(db, acct, imap_port, jstr(v, "mailbox"), i64(jint(v, "uid")))
+            let mb = jstr(v, "mailbox")
+            let uid_v = i64(jint(v, "uid"))
+            return spawn_job(job_mu, job_next, job_results, fn() -> str
+              match sqlite.open(db_path)
+                case sqlite.DbResult.Err(e):
+                  return "{\"error\":" + store.json_esc(e) + "}"
+                case sqlite.DbResult.Ok(wdb):
+                  wdb.enable_wal()
+                  wdb.exec("PRAGMA busy_timeout=5000;")
+                  let acct = store.get_account(wdb, aid)
+                  let out = sync.open_message(wdb, acct, imap_port, mb, uid_v)
+                  wdb.close()
+                  return out
+              end
+            end)
           case json.JsonResult.Err(e):
             return "{\"error\":" + store.json_esc(e) + "}"
         end
@@ -431,8 +590,23 @@ def main() -> int
             if aid <= i64(0)
               aid = i64(1)
             end
-            let acct = store.get_account(db, aid)
-            return sync.set_flag(db, acct, imap_port, jstr(v, "mailbox"), i64(jint(v, "uid")), jstr(v, "flag"), jbool(v, "add"))
+            let mb = jstr(v, "mailbox")
+            let uid_v = i64(jint(v, "uid"))
+            let fl_v = jstr(v, "flag")
+            let add_v = jbool(v, "add")
+            return spawn_job(job_mu, job_next, job_results, fn() -> str
+              match sqlite.open(db_path)
+                case sqlite.DbResult.Err(e):
+                  return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+                case sqlite.DbResult.Ok(wdb):
+                  wdb.enable_wal()
+                  wdb.exec("PRAGMA busy_timeout=5000;")
+                  let acct = store.get_account(wdb, aid)
+                  let out = sync.set_flag(wdb, acct, imap_port, mb, uid_v, fl_v, add_v)
+                  wdb.close()
+                  return out
+              end
+            end)
           case json.JsonResult.Err(e):
             return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
         end
@@ -446,8 +620,21 @@ def main() -> int
             if aid <= i64(0)
               aid = i64(1)
             end
-            let acct = store.get_account(db, aid)
-            return sync.move_message(db, acct, imap_port, jstr(v, "mailbox"), i64(jint(v, "uid")), acct.archive_mailbox)
+            let mb = jstr(v, "mailbox")
+            let uid_v = i64(jint(v, "uid"))
+            return spawn_job(job_mu, job_next, job_results, fn() -> str
+              match sqlite.open(db_path)
+                case sqlite.DbResult.Err(e):
+                  return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+                case sqlite.DbResult.Ok(wdb):
+                  wdb.enable_wal()
+                  wdb.exec("PRAGMA busy_timeout=5000;")
+                  let acct = store.get_account(wdb, aid)
+                  let out = sync.move_message(wdb, acct, imap_port, mb, uid_v, acct.archive_mailbox)
+                  wdb.close()
+                  return out
+              end
+            end)
           case json.JsonResult.Err(e):
             return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
         end
@@ -461,8 +648,21 @@ def main() -> int
             if aid <= i64(0)
               aid = i64(1)
             end
-            let acct = store.get_account(db, aid)
-            return sync.delete_message(db, acct, imap_port, jstr(v, "mailbox"), i64(jint(v, "uid")))
+            let mb = jstr(v, "mailbox")
+            let uid_v = i64(jint(v, "uid"))
+            return spawn_job(job_mu, job_next, job_results, fn() -> str
+              match sqlite.open(db_path)
+                case sqlite.DbResult.Err(e):
+                  return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+                case sqlite.DbResult.Ok(wdb):
+                  wdb.enable_wal()
+                  wdb.exec("PRAGMA busy_timeout=5000;")
+                  let acct = store.get_account(wdb, aid)
+                  let out = sync.delete_message(wdb, acct, imap_port, mb, uid_v)
+                  wdb.close()
+                  return out
+              end
+            end)
           case json.JsonResult.Err(e):
             return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
         end
@@ -476,10 +676,29 @@ def main() -> int
             if aid <= i64(0)
               aid = i64(1)
             end
-            let acct = store.get_account(db, aid)
+            let to_v = jstr(v, "to")
+            let cc_v = jstr(v, "cc")
+            let bcc_v = jstr(v, "bcc")
+            let subj_v = jstr(v, "subject")
+            let body_v = jstr(v, "body")
+            let rep_v = jstr(v, "in_reply_to")
+            let did_v = i64(jint(v, "draft_id"))
+            let rob_v = i64(jint(v, "replace_outbox_id"))
             let atts = jstr_array(v, "attachments")
-            defer atts.free()
-            return sync.send_mail(db, acct, imap_port, smtp_port, jstr(v, "to"), jstr(v, "cc"), jstr(v, "bcc"), jstr(v, "subject"), jstr(v, "body"), jstr(v, "in_reply_to"), atts, i64(jint(v, "draft_id")))
+            return spawn_job(job_mu, job_next, job_results, fn() -> str
+              defer atts.free()
+              match sqlite.open(db_path)
+                case sqlite.DbResult.Err(e):
+                  return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+                case sqlite.DbResult.Ok(wdb):
+                  wdb.enable_wal()
+                  wdb.exec("PRAGMA busy_timeout=5000;")
+                  let acct = store.get_account(wdb, aid)
+                  let out = sync.send_mail(wdb, acct, imap_port, smtp_port, to_v, cc_v, bcc_v, subj_v, body_v, rep_v, atts, did_v, rob_v)
+                  wdb.close()
+                  return out
+              end
+            end)
           case json.JsonResult.Err(e):
             return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
         end
@@ -497,8 +716,90 @@ def main() -> int
           case json.JsonResult.Err(_):
             # default
         end
-        let acct = store.get_account(db, aid)
-        return sync.retry_outbox(db, acct, imap_port, smtp_port)
+        return spawn_job(job_mu, job_next, job_results, fn() -> str
+          match sqlite.open(db_path)
+            case sqlite.DbResult.Err(e):
+              return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+            case sqlite.DbResult.Ok(wdb):
+              wdb.enable_wal()
+              wdb.exec("PRAGMA busy_timeout=5000;")
+              let acct = store.get_account(wdb, aid)
+              let out = sync.retry_outbox(wdb, acct, imap_port, smtp_port)
+              wdb.close()
+              return out
+          end
+        end)
+      end)
+
+      view.bind("list_outbox", fn(payload: str) -> str
+        let aid = i64(1)
+        match json.parse(payload)
+          case json.JsonResult.Ok(v):
+            defer json.free(v)
+            let p_id = jint(v, "account_id")
+            if p_id > 0
+              aid = i64(p_id)
+            end
+          case json.JsonResult.Err(_):
+            # default
+        end
+        return store.outbox_json(db, aid)
+      end)
+
+      view.bind("retry_outbox_item", fn(payload: str) -> str
+        match json.parse(payload)
+          case json.JsonResult.Ok(v):
+            defer json.free(v)
+            let aid = i64(jint(v, "account_id"))
+            if aid <= i64(0)
+              aid = i64(1)
+            end
+            let oid = i64(jint(v, "id"))
+            return spawn_job(job_mu, job_next, job_results, fn() -> str
+              match sqlite.open(db_path)
+                case sqlite.DbResult.Err(e):
+                  return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+                case sqlite.DbResult.Ok(wdb):
+                  wdb.enable_wal()
+                  wdb.exec("PRAGMA busy_timeout=5000;")
+                  let acct = store.get_account(wdb, aid)
+                  let out = sync.retry_outbox_item(wdb, acct, imap_port, smtp_port, oid)
+                  wdb.close()
+                  return out
+              end
+            end)
+          case json.JsonResult.Err(e):
+            return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+        end
+      end)
+
+      view.bind("delete_outbox_item", fn(payload: str) -> str
+        match json.parse(payload)
+          case json.JsonResult.Ok(v):
+            defer json.free(v)
+            let aid = i64(jint(v, "account_id"))
+            if aid <= i64(0)
+              aid = i64(1)
+            end
+            store.delete_outbox_item(db, aid, i64(jint(v, "id")))
+            return "{\"ok\":true}"
+          case json.JsonResult.Err(e):
+            return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+        end
+      end)
+
+      view.bind("get_outbox_edit", fn(payload: str) -> str
+        match json.parse(payload)
+          case json.JsonResult.Ok(v):
+            defer json.free(v)
+            let aid = i64(jint(v, "account_id"))
+            if aid <= i64(0)
+              aid = i64(1)
+            end
+            return store.outbox_item_edit_json(db, aid, i64(jint(v, "id")))
+          case json.JsonResult.Err(e):
+            return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+        end
       end)
 
       view.bind("clear_outbox", fn(payload: str) -> str
@@ -601,6 +902,131 @@ def main() -> int
               return "{\"ok\":false,\"cancelled\":true}"
             end
             return store.save_attachment_to_path(db, aid, jstr(v, "mailbox"), i64(jint(v, "uid")), jint(v, "index"), dest)
+        end
+      end)
+
+      view.bind("load_older", fn(payload: str) -> str
+        match json.parse(payload)
+          case json.JsonResult.Err(e):
+            return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+          case json.JsonResult.Ok(v):
+            defer json.free(v)
+            let aid = i64(jint(v, "account_id"))
+            if aid <= i64(0)
+              aid = i64(1)
+            end
+            let mb = jstr(v, "mailbox")
+            let ps = jint(v, "page_size")
+            if ps <= 0
+              ps = 50
+            end
+            return spawn_job(job_mu, job_next, job_results, fn() -> str
+              match sqlite.open(db_path)
+                case sqlite.DbResult.Err(e):
+                  return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+                case sqlite.DbResult.Ok(wdb):
+                  wdb.enable_wal()
+                  wdb.exec("PRAGMA busy_timeout=5000;")
+                  let acct = store.get_account(wdb, aid)
+                  let out = sync.load_older(wdb, acct, imap_port, mb, ps)
+                  wdb.close()
+                  return out
+              end
+            end)
+        end
+      end)
+
+      view.bind("mark_all_read", fn(payload: str) -> str
+        match json.parse(payload)
+          case json.JsonResult.Err(e):
+            return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+          case json.JsonResult.Ok(v):
+            defer json.free(v)
+            let aid = i64(jint(v, "account_id"))
+            if aid <= i64(0)
+              aid = i64(1)
+            end
+            let mb = jstr(v, "mailbox")
+            return spawn_job(job_mu, job_next, job_results, fn() -> str
+              match sqlite.open(db_path)
+                case sqlite.DbResult.Err(e):
+                  return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+                case sqlite.DbResult.Ok(wdb):
+                  wdb.enable_wal()
+                  wdb.exec("PRAGMA busy_timeout=5000;")
+                  let acct = store.get_account(wdb, aid)
+                  let out = sync.mark_all_read(wdb, acct, imap_port, mb)
+                  wdb.close()
+                  return out
+              end
+            end)
+        end
+      end)
+
+      view.bind("bulk_action", fn(payload: str) -> str
+        match json.parse(payload)
+          case json.JsonResult.Err(e):
+            return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+          case json.JsonResult.Ok(v):
+            defer json.free(v)
+            let aid = i64(jint(v, "account_id"))
+            if aid <= i64(0)
+              aid = i64(1)
+            end
+            let mb = jstr(v, "mailbox")
+            let act = jstr(v, "action")
+            let uids = ji64_array(v, "uids")
+            return spawn_job(job_mu, job_next, job_results, fn() -> str
+              defer uids.free()
+              match sqlite.open(db_path)
+                case sqlite.DbResult.Err(e):
+                  return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+                case sqlite.DbResult.Ok(wdb):
+                  wdb.enable_wal()
+                  wdb.exec("PRAGMA busy_timeout=5000;")
+                  let acct = store.get_account(wdb, aid)
+                  let out = sync.bulk_action(wdb, acct, imap_port, mb, uids, act)
+                  wdb.close()
+                  return out
+              end
+            end)
+        end
+      end)
+
+      view.bind("open_url", fn(payload: str) -> str
+        match json.parse(payload)
+          case json.JsonResult.Err(e):
+            return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+          case json.JsonResult.Ok(v):
+            defer json.free(v)
+            let url = str.trim(jstr(v, "url"))
+            if not (str.starts_with_ignore_case(url, "https://") or str.starts_with_ignore_case(url, "http://") or str.starts_with_ignore_case(url, "mailto:"))
+              return "{\"ok\":false,\"error\":\"Blocked unsupported URL scheme\"}"
+            end
+            let plat = os.platform()
+            if plat == "windows"
+              let c = process.cmd("rundll32.exe").arg("url.dll,FileProtocolHandler").arg(url).no_window(true)
+              match c.spawn()
+                case process.SpawnResult.Ok(ch):
+                  ch.free()
+                  return "{\"ok\":true}"
+                case process.SpawnResult.Err(se):
+                  return "{\"ok\":false,\"error\":" + store.json_esc(se) + "}"
+              end
+            else
+              let opener = "xdg-open"
+              if plat == "macos"
+                opener = "open"
+              end
+              let c = process.cmd(opener).arg(url)
+              match c.spawn()
+                case process.SpawnResult.Ok(ch):
+                  ch.free()
+                  return "{\"ok\":true}"
+                case process.SpawnResult.Err(se):
+                  return "{\"ok\":false,\"error\":" + store.json_esc(se) + "}"
+              end
+            end
         end
       end)
 

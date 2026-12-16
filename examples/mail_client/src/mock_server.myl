@@ -263,6 +263,37 @@ def start_dev_servers() -> DevPorts
                           k = k + 1
                         end
                         conn.write(tag + " OK UID FETCH completed\r\n")
+                      elif str.contains_ignore_case(rest, "(UID FLAGS)")
+                        let total = len(inbox_uids)
+                        if cur_box == "Sent"
+                          total = len(sent_uids)
+                        elif cur_box == "Archive"
+                          total = len(arch_uids)
+                        elif cur_box == "Trash"
+                          total = len(trash_uids)
+                        end
+                        let k = 0
+                        while k < total
+                          let u = i64(0)
+                          let fl = ""
+                          if cur_box == "Sent"
+                            u = sent_uids[k]
+                            fl = sent_flags[k]
+                          elif cur_box == "Archive"
+                            u = arch_uids[k]
+                            fl = arch_flags[k]
+                          elif cur_box == "Trash"
+                            u = trash_uids[k]
+                            fl = trash_flags[k]
+                          else
+                            u = inbox_uids[k]
+                            fl = inbox_flags[k]
+                          end
+                          let seq = k + 1
+                          conn.write(f"* {seq} FETCH (UID {u} FLAGS ({fl}))\r\n")
+                          k = k + 1
+                        end
+                        conn.write(tag + " OK UID FETCH completed\r\n")
                       else
                         # Single UID body fetch: UID FETCH <uid> (BODY.PEEK[])
                         let after = rest[10..len(rest)]
@@ -307,14 +338,18 @@ def start_dev_servers() -> DevPorts
                     elif str.starts_with_ignore_case(rest, "UID STORE ")
                       let after = rest[10..len(rest)]
                       let sp2 = str.find(after, " ")
-                      let want_uid = str.parse_i64_or(after[0..sp2], i64(0))
+                      let uid_spec = after[0..sp2]
+                      let match_all = uid_spec == "1:*"
+                      let want_uid = str.parse_i64_or(uid_spec, i64(0))
                       let add_seen = str.contains(rest, "+FLAGS") and str.contains(rest, "\\Seen")
                       let rem_seen = str.contains(rest, "-FLAGS") and str.contains(rest, "\\Seen")
                       let add_flag = str.contains(rest, "+FLAGS") and str.contains(rest, "\\Flagged")
                       let rem_flag = str.contains(rest, "-FLAGS") and str.contains(rest, "\\Flagged")
                       let k = 0
                       while k < len(inbox_uids)
-                        if inbox_uids[k] == want_uid
+                        let uid_s = f"{inbox_uids[k]}"
+                        let hit = match_all or inbox_uids[k] == want_uid or str.contains("," + uid_spec + ",", "," + uid_s + ",")
+                        if hit
                           let f = inbox_flags[k]
                           if add_seen and not str.contains(f, "\\Seen")
                             f = str.trim(f + " \\Seen")

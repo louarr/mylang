@@ -8,6 +8,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <wincrypt.h>
 #else
 #include <fcntl.h>
 #include <unistd.h>
@@ -534,4 +535,160 @@ char* mylang_crypto_uuid_v4(void) {
            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10],
            b[11], b[12], b[13], b[14], b[15]);
   return out;
+}
+
+#ifdef _WIN32
+typedef BOOL(WINAPI* FnCryptProtectData)(DATA_BLOB*, LPCWSTR, DATA_BLOB*, PVOID,
+                                         CRYPTPROTECT_PROMPTSTRUCT*, DWORD,
+                                         DATA_BLOB*);
+typedef BOOL(WINAPI* FnCryptUnprotectData)(DATA_BLOB*, LPWSTR*, DATA_BLOB*,
+                                           PVOID, CRYPTPROTECT_PROMPTSTRUCT*,
+                                           DWORD, DATA_BLOB*);
+
+static uint8_t* dpapi_b64_decode(const char* s, size_t* out_len) {
+  *out_len = 0;
+  if (!s) return NULL;
+  size_t n = strlen(s);
+  while (n > 0 && s[n - 1] == '=') n--;
+  if ((n % 4) == 1) return NULL;
+  size_t cap = (n * 3) / 4 + 4;
+  uint8_t* out = (uint8_t*)mylang_alloc(cap);
+  if (!out) exit(1);
+  size_t i = 0, j = 0;
+  while (i + 4 <= n) {
+    int a = b64_val((unsigned char)s[i], 0);
+    int b = b64_val((unsigned char)s[i + 1], 0);
+    int c = b64_val((unsigned char)s[i + 2], 0);
+    int d = b64_val((unsigned char)s[i + 3], 0);
+    if (a < 0 || b < 0 || c < 0 || d < 0) {
+      mylang_free(out);
+      return NULL;
+    }
+    uint32_t v = ((uint32_t)a << 18) | ((uint32_t)b << 12) | ((uint32_t)c << 6) |
+                 (uint32_t)d;
+    out[j++] = (uint8_t)((v >> 16) & 0xFF);
+    out[j++] = (uint8_t)((v >> 8) & 0xFF);
+    out[j++] = (uint8_t)(v & 0xFF);
+    i += 4;
+  }
+  size_t rem = n - i;
+  if (rem == 2) {
+    int a = b64_val((unsigned char)s[i], 0);
+    int b = b64_val((unsigned char)s[i + 1], 0);
+    if (a < 0 || b < 0) {
+      mylang_free(out);
+      return NULL;
+    }
+    uint32_t v = ((uint32_t)a << 18) | ((uint32_t)b << 12);
+    out[j++] = (uint8_t)((v >> 16) & 0xFF);
+  } else if (rem == 3) {
+    int a = b64_val((unsigned char)s[i], 0);
+    int b = b64_val((unsigned char)s[i + 1], 0);
+    int c = b64_val((unsigned char)s[i + 2], 0);
+    if (a < 0 || b < 0 || c < 0) {
+      mylang_free(out);
+      return NULL;
+    }
+    uint32_t v = ((uint32_t)a << 18) | ((uint32_t)b << 12) | ((uint32_t)c << 6);
+    out[j++] = (uint8_t)((v >> 16) & 0xFF);
+    out[j++] = (uint8_t)((v >> 8) & 0xFF);
+  }
+  *out_len = j;
+  return out;
+}
+#endif
+
+char* mylang_crypto_dpapi_protect(const char* s) {
+  g_crypto_err[0] = '\0';
+  if (!s || !s[0]) return crypto_strdup_n("", 0);
+#ifdef _WIN32
+  HMODULE mod = LoadLibraryA("crypt32.dll");
+  if (!mod) {
+    crypto_set_err("LoadLibraryA(crypt32.dll) failed");
+    return crypto_strdup_n(s, strlen(s));
+  }
+  FnCryptProtectData fn =
+      (FnCryptProtectData)(void*)GetProcAddress(mod, "CryptProtectData");
+  if (!fn) {
+    FreeLibrary(mod);
+    crypto_set_err("CryptProtectData not found");
+    return crypto_strdup_n(s, strlen(s));
+  }
+  DATA_BLOB in_blob;
+  in_blob.pbData = (BYTE*)s;
+  in_blob.cbData = (DWORD)strlen(s);
+  DATA_BLOB out_blob;
+  out_blob.pbData = NULL;
+  out_blob.cbData = 0;
+  BOOL ok = fn(&in_blob, NULL, NULL, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN,
+               &out_blob);
+  FreeLibrary(mod);
+  if (!ok || !out_blob.pbData) {
+    crypto_set_err("CryptProtectData failed");
+    return crypto_strdup_n(s, strlen(s));
+  }
+  static const char kStd[] =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  char* b64 = b64_encode_impl(out_blob.pbData, (size_t)out_blob.cbData, kStd, 1);
+  LocalFree(out_blob.pbData);
+  size_t blen = strlen(b64);
+  char* res = (char*)mylang_alloc(6 + blen + 1);
+  if (!res) exit(1);
+  memcpy(res, "dpapi:", 6);
+  memcpy(res + 6, b64, blen + 1);
+  mylang_free(b64);
+  return res;
+#else
+  return crypto_strdup_n(s, strlen(s));
+#endif
+}
+
+char* mylang_crypto_dpapi_unprotect(const char* s) {
+  g_crypto_err[0] = '\0';
+  if (!s || !s[0]) return crypto_strdup_n("", 0);
+  if (strncmp(s, "dpapi:", 6) != 0) {
+    return crypto_strdup_n(s, strlen(s));
+  }
+#ifdef _WIN32
+  size_t raw_len = 0;
+  uint8_t* raw = dpapi_b64_decode(s + 6, &raw_len);
+  if (!raw || raw_len == 0) {
+    if (raw) mylang_free(raw);
+    crypto_set_err("invalid dpapi base64 payload");
+    return crypto_strdup_n("", 0);
+  }
+  HMODULE mod = LoadLibraryA("crypt32.dll");
+  if (!mod) {
+    mylang_free(raw);
+    crypto_set_err("LoadLibraryA(crypt32.dll) failed");
+    return crypto_strdup_n("", 0);
+  }
+  FnCryptUnprotectData fn =
+      (FnCryptUnprotectData)(void*)GetProcAddress(mod, "CryptUnprotectData");
+  if (!fn) {
+    FreeLibrary(mod);
+    mylang_free(raw);
+    crypto_set_err("CryptUnprotectData not found");
+    return crypto_strdup_n("", 0);
+  }
+  DATA_BLOB in_blob;
+  in_blob.pbData = (BYTE*)raw;
+  in_blob.cbData = (DWORD)raw_len;
+  DATA_BLOB out_blob;
+  out_blob.pbData = NULL;
+  out_blob.cbData = 0;
+  BOOL ok = fn(&in_blob, NULL, NULL, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN,
+               &out_blob);
+  FreeLibrary(mod);
+  mylang_free(raw);
+  if (!ok || !out_blob.pbData) {
+    crypto_set_err("CryptUnprotectData failed");
+    return crypto_strdup_n("", 0);
+  }
+  char* plain = crypto_strdup_n((const char*)out_blob.pbData, (size_t)out_blob.cbData);
+  LocalFree(out_blob.pbData);
+  return plain;
+#else
+  return crypto_strdup_n(s, strlen(s));
+#endif
 }

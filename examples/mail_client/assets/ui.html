@@ -255,6 +255,57 @@
     padding: 0 2px;
   }
   .star-btn.starred { color: var(--star); }
+  .msg-check { cursor: pointer; accent-color: var(--accent); flex-shrink: 0; }
+  .thread-badge {
+    background: #eef1f4;
+    color: var(--muted);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 0 6px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .thread-badge:hover { background: #ddf4ff; color: var(--accent); border-color: var(--accent); }
+  .msg-row.thread-child {
+    padding-left: 28px;
+    background: #fafbfc;
+    border-left: 2px solid #d0d7de;
+  }
+  .msg-row.thread-child.selected {
+    background: #ddf4ff;
+    border-left: 3px solid var(--accent);
+    padding-left: 27px;
+  }
+  .bulk-bar {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 6px 10px;
+    background: #ddf4ff;
+    border-bottom: 1px solid #b6e3ff;
+    font-size: 12px;
+    flex-wrap: wrap;
+  }
+  .bulk-bar.show { display: flex; }
+  .load-older-wrap {
+    padding: 12px;
+    text-align: center;
+    border-top: 1px solid var(--border);
+  }
+  .remote-img-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 20px;
+    background: #fff8c5;
+    border-bottom: 1px solid #d4a72c66;
+    font-size: 12px;
+    color: #5c4300;
+  }
 
   /* Reader Pane */
   .reader-pane {
@@ -478,6 +529,18 @@
         <button class="pill active" data-filter="all">All</button>
         <button class="pill" data-filter="unread">Unread</button>
         <button class="pill" data-filter="starred">Starred</button>
+        <button class="pill active" id="btnThreadToggle" title="Toggle conversation threading">Threads</button>
+        <button class="pill" id="btnMarkAllRead" style="margin-left:auto" title="Mark all messages in this folder as read">✓ Read all</button>
+      </div>
+    </div>
+    <div class="bulk-bar" id="bulkBar">
+      <span id="bulkCount" style="font-weight:600;color:#0550ae">0 selected</span>
+      <div style="display:flex;gap:4px;flex-wrap:wrap">
+        <button class="btn-sm" id="btnBulkRead">Read</button>
+        <button class="btn-sm" id="btnBulkUnread">Unread</button>
+        <button class="btn-sm" id="btnBulkArchive">Archive</button>
+        <button class="btn-sm btn-danger" id="btnBulkDelete">Delete</button>
+        <button class="btn-sm" id="btnBulkClear" title="Clear selection">✕</button>
       </div>
     </div>
     <div class="msg-list" id="msgList"></div>
@@ -601,15 +664,23 @@
 <script>
   const state = {
     accounts: [],
+    mailboxes: [],
     accountId: 1,
     mailbox: "INBOX",
     viewingDrafts: false,
+    viewingOutbox: false,
     query: "",
     filter: "all",
+    threaded: true,
+    expandedThreads: new Set(),
+    selectedUids: new Set(),
+    remoteImgAllowed: new Set(),
+    noMoreOlder: new Set(),
     selectedUid: null,
     currentMsg: null,
     replyToId: "",
     draftId: 0,
+    replaceOutboxId: 0,
     attachments: [],
     editingAccountId: 0,
     editingMode: "real"
@@ -625,7 +696,16 @@
 
   async function rpc(name, payloadObj) {
     const raw = await window.mylang.invoke(name, payloadObj ? JSON.stringify(payloadObj) : "");
-    try { return JSON.parse(raw); } catch { return { error: raw }; }
+    let res;
+    try { res = JSON.parse(raw); } catch { return { error: raw }; }
+    while (res && res.async && res.job_id) {
+      await new Promise(r => setTimeout(r, 40));
+      const pollRaw = await window.mylang.invoke("poll_job", JSON.stringify({ job_id: res.job_id }));
+      let poll;
+      try { poll = JSON.parse(pollRaw); } catch { return { error: pollRaw }; }
+      if (poll && poll.done) return poll.result;
+    }
+    return res;
   }
 
   function escHtml(s) {
@@ -677,6 +757,7 @@
   async function loadMailboxes() {
     const res = await rpc("list_mailboxes", { account_id: state.accountId });
     const list = (res && res.mailboxes) || [];
+    state.mailboxes = list;
     const outN = (res && res.outbox_pending) || 0;
     const ob = document.getElementById("outboxBar");
     if (outN > 0) {
@@ -692,13 +773,16 @@
 
     list.forEach(mb => {
       const li = document.createElement("li");
-      li.className = "folder-item" + (!state.viewingDrafts && mb.name === state.mailbox ? " active" : "");
+      li.className = "folder-item" + (!state.viewingDrafts && !state.viewingOutbox && mb.name === state.mailbox ? " active" : "");
       li.innerHTML = `<span class="folder-name">${folderIcon(mb.role)} ${escHtml(mb.name)}</span>` +
         (mb.unseen > 0 ? `<span class="badge">${mb.unseen}</span>` : `<span style="color:#8b949e;font-size:12px">${mb.total}</span>`);
       li.onclick = () => {
         state.viewingDrafts = false;
+        state.viewingOutbox = false;
         state.mailbox = mb.name;
         state.selectedUid = null;
+        state.selectedUids.clear();
+        updateBulkBar();
         clearReader();
         loadMailboxes();
         loadMessages();
@@ -713,12 +797,28 @@
       (drafts.length > 0 ? `<span class="badge badge-warn">${drafts.length}</span>` : `<span style="color:#8b949e;font-size:12px">0</span>`);
     dli.onclick = () => {
       state.viewingDrafts = true;
+      state.viewingOutbox = false;
       state.selectedUid = null;
       clearReader();
       loadMailboxes();
       loadDraftsList();
     };
     ul.appendChild(dli);
+
+    // Outbox virtual folder
+    const oli = document.createElement("li");
+    oli.className = "folder-item" + (state.viewingOutbox ? " active" : "");
+    oli.innerHTML = `<span class="folder-name">📮 Outbox</span>` +
+      (outN > 0 ? `<span class="badge badge-warn">${outN}</span>` : `<span style="color:#8b949e;font-size:12px">0</span>`);
+    oli.onclick = () => {
+      state.viewingOutbox = true;
+      state.viewingDrafts = false;
+      state.selectedUid = null;
+      clearReader();
+      loadMailboxes();
+      loadOutboxList();
+    };
+    ul.appendChild(oli);
   }
 
   function clearReader() {
@@ -759,8 +859,160 @@
     });
   }
 
+  async function loadOutboxList() {
+    const items = await rpc("list_outbox", { account_id: state.accountId }) || [];
+    const list = document.getElementById("msgList");
+    list.innerHTML = "";
+    if (!items.length) {
+      list.innerHTML = `<div style="padding:24px;color:#656d76;text-align:center">Outbox is empty</div>`;
+      return;
+    }
+    items.forEach(it => {
+      const row = document.createElement("div");
+      row.className = "msg-row";
+      const errHtml = it.last_error
+        ? `<div style="font-size:11px;color:#cf222e;margin-top:2px;word-break:break-word">${escHtml(it.last_error)}</div>`
+        : "";
+      row.innerHTML = `
+        <div class="msg-top">
+          <div class="msg-sender">To: ${escHtml(it.to || "(no recipient)")}</div>
+          <span style="font-size:11px;font-weight:600;color:${it.status === "failed" ? "#cf222e" : "#9a6700"}">${escHtml(it.status)} (${it.attempts || 0})</span>
+        </div>
+        <div class="msg-subject">${escHtml(it.subject || "(no subject)")}</div>
+        ${errHtml}
+        <div style="display:flex;gap:6px;margin-top:6px">
+          <button class="btn-sm ob-retry">Retry</button>
+          <button class="btn-sm ob-edit">Edit</button>
+          <button class="btn-sm btn-danger ob-del">Delete</button>
+        </div>`;
+      row.querySelector(".ob-retry").onclick = async (ev) => {
+        ev.stopPropagation();
+        const btn = ev.currentTarget;
+        btn.disabled = true;
+        btn.textContent = "Sending...";
+        const r = await rpc("retry_outbox_item", { account_id: state.accountId, id: it.id });
+        if (r && r.ok) toast("Outbox message sent");
+        else toast((r && r.error) || "Retry failed");
+        await loadMailboxes();
+        await loadOutboxList();
+      };
+      row.querySelector(".ob-edit").onclick = async (ev) => {
+        ev.stopPropagation();
+        const r = await rpc("get_outbox_edit", { account_id: state.accountId, id: it.id });
+        if (r && r.ok) {
+          openCompose(r.to, r.subject, r.body, r.in_reply_to, r.cc, r.bcc, 0, r.id);
+        } else {
+          toast((r && r.error) || "Could not load message");
+        }
+      };
+      row.querySelector(".ob-del").onclick = async (ev) => {
+        ev.stopPropagation();
+        await rpc("delete_outbox_item", { account_id: state.accountId, id: it.id });
+        toast("Outbox item deleted");
+        await loadMailboxes();
+        await loadOutboxList();
+      };
+      list.appendChild(row);
+    });
+  }
+
+  function updateBulkBar() {
+    const bar = document.getElementById("bulkBar");
+    const n = state.selectedUids.size;
+    if (n > 0 && !state.viewingDrafts && !state.viewingOutbox) {
+      bar.classList.add("show");
+      document.getElementById("bulkCount").textContent = `${n} selected`;
+    } else {
+      bar.classList.remove("show");
+    }
+  }
+
+  function groupIntoThreads(msgs) {
+    const idToRoot = new Map();
+    const groups = new Map();
+    const getTokens = (m) => {
+      const toks = [];
+      if (m.message_id) toks.push(m.message_id.trim());
+      if (m.in_reply_to) toks.push(m.in_reply_to.trim());
+      if (m.references) {
+        m.references.split(/\s+/).forEach(t => { if (t.trim()) toks.push(t.trim()); });
+      }
+      return toks.filter(Boolean);
+    };
+    const asc = [...msgs].sort((a, b) => a.uid - b.uid);
+    asc.forEach(m => {
+      const toks = getTokens(m);
+      let rootKey = null;
+      for (const t of toks) {
+        if (idToRoot.has(t)) { rootKey = idToRoot.get(t); break; }
+      }
+      if (!rootKey) rootKey = toks[0] || `uid:${m.uid}`;
+      toks.forEach(t => idToRoot.set(t, rootKey));
+      if (!groups.has(rootKey)) groups.set(rootKey, { key: rootKey, msgs: [] });
+      groups.get(rootKey).msgs.push(m);
+    });
+    const out = Array.from(groups.values());
+    out.forEach(g => g.msgs.sort((a, b) => b.uid - a.uid));
+    out.sort((a, b) => b.msgs[0].uid - a.msgs[0].uid);
+    return out;
+  }
+
+  function buildMsgRow(m, opts = {}) {
+    const row = document.createElement("div");
+    const isChild = !!opts.isChild;
+    const threadCount = opts.threadCount || 1;
+    const threadKey = opts.threadKey || "";
+    const anyUnread = opts.anyUnread !== undefined ? opts.anyUnread : !m.seen;
+    const isExpanded = threadKey && state.expandedThreads.has(threadKey);
+    const checked = state.selectedUids.has(m.uid);
+    row.className = "msg-row" + (isChild ? " thread-child" : "") + (anyUnread ? " unread" : "") + (m.uid === state.selectedUid ? " selected" : "");
+    const badgeHtml = (!isChild && threadCount > 1)
+      ? `<button class="thread-badge" title="Expand/collapse thread">${isExpanded ? "▾" : "▸"} ${threadCount}</button>`
+      : "";
+    row.innerHTML = `
+      <div class="msg-top">
+        <div class="msg-sender">
+          <input type="checkbox" class="msg-check" ${checked ? "checked" : ""} title="Select" />
+          ${anyUnread ? '<span class="dot"></span>' : ''}
+          <span style="overflow:hidden;text-overflow:ellipsis">${escHtml(m.sender_name || m.from)}</span>
+          ${badgeHtml}
+        </div>
+        <button class="star-btn ${m.starred ? 'starred' : ''}" title="Star">★</button>
+      </div>
+      <div class="msg-subject">${escHtml(m.subject || "(no subject)")}</div>
+      <div class="msg-meta">
+        <span>${escHtml(formatShortDate(m.date))}</span>
+        <span>${Math.max(1, Math.round((m.size || 0) / 1024))} KB</span>
+      </div>`;
+    const chk = row.querySelector(".msg-check");
+    chk.onclick = (ev) => {
+      ev.stopPropagation();
+      if (chk.checked) state.selectedUids.add(m.uid);
+      else state.selectedUids.delete(m.uid);
+      updateBulkBar();
+    };
+    const tb = row.querySelector(".thread-badge");
+    if (tb) {
+      tb.onclick = (ev) => {
+        ev.stopPropagation();
+        if (state.expandedThreads.has(threadKey)) state.expandedThreads.delete(threadKey);
+        else state.expandedThreads.add(threadKey);
+        loadMessages();
+      };
+    }
+    row.querySelector(".star-btn").onclick = async (ev) => {
+      ev.stopPropagation();
+      await rpc("set_flag", { account_id: state.accountId, mailbox: state.mailbox, uid: m.uid, flag: "\\Flagged", add: !m.starred });
+      loadMessages();
+    };
+    row.onclick = () => openMessage(m.uid);
+    return row;
+  }
+
   async function loadMessages() {
-    if (state.viewingDrafts) { loadDraftsList(); return; }
+    if (state.viewingDrafts) { updateBulkBar(); loadDraftsList(); return; }
+    if (state.viewingOutbox) { updateBulkBar(); loadOutboxList(); return; }
+    updateBulkBar();
     const msgs = await rpc("list_messages", {
       account_id: state.accountId,
       mailbox: state.mailbox,
@@ -773,27 +1025,45 @@
       list.innerHTML = `<div style="padding:24px;color:#656d76;text-align:center">No messages</div>`;
       return;
     }
-    msgs.forEach(m => {
-      const row = document.createElement("div");
-      row.className = "msg-row" + (!m.seen ? " unread" : "") + (m.uid === state.selectedUid ? " selected" : "");
-      row.innerHTML = `
-        <div class="msg-top">
-          <div class="msg-sender">${!m.seen ? '<span class="dot"></span>' : ''}${escHtml(m.sender_name || m.from)}</div>
-          <button class="star-btn ${m.starred ? 'starred' : ''}" title="Star">★</button>
-        </div>
-        <div class="msg-subject">${escHtml(m.subject || "(no subject)")}</div>
-        <div class="msg-meta">
-          <span>${escHtml(formatShortDate(m.date))}</span>
-          <span>${Math.max(1, Math.round((m.size || 0) / 1024))} KB</span>
-        </div>`;
-      row.querySelector(".star-btn").onclick = async (ev) => {
-        ev.stopPropagation();
-        await rpc("set_flag", { account_id: state.accountId, mailbox: state.mailbox, uid: m.uid, flag: "\\Flagged", add: !m.starred });
-        loadMessages();
+    if (state.threaded) {
+      const threads = groupIntoThreads(msgs);
+      threads.forEach(th => {
+        const head = th.msgs[0];
+        const anyUnread = th.msgs.some(x => !x.seen);
+        list.appendChild(buildMsgRow(head, { threadCount: th.msgs.length, threadKey: th.key, anyUnread }));
+        if (th.msgs.length > 1 && state.expandedThreads.has(th.key)) {
+          for (let i = 1; i < th.msgs.length; i++) {
+            list.appendChild(buildMsgRow(th.msgs[i], { isChild: true }));
+          }
+        }
+      });
+    } else {
+      msgs.forEach(m => list.appendChild(buildMsgRow(m)));
+    }
+
+    const mbInfo = state.mailboxes.find(b => b.name === state.mailbox);
+    const mbKey = `${state.accountId}:${state.mailbox}`;
+    if (!state.query && state.filter === "all" && mbInfo && mbInfo.total > msgs.length && !state.noMoreOlder.has(mbKey)) {
+      const wrap = document.createElement("div");
+      wrap.className = "load-older-wrap";
+      wrap.innerHTML = `<button class="btn-sm" id="btnLoadOlder">Load Older Messages (${msgs.length} / ${mbInfo.total})</button>`;
+      wrap.querySelector("button").onclick = async (ev) => {
+        const btn = ev.currentTarget;
+        btn.disabled = true;
+        btn.textContent = "Loading older...";
+        const r = await rpc("load_older", { account_id: state.accountId, mailbox: state.mailbox, page_size: 50 });
+        if (r && r.ok) {
+          if (!r.has_more || r.loaded === 0) state.noMoreOlder.add(mbKey);
+          toast(r.loaded > 0 ? `Loaded ${r.loaded} older messages` : "No older messages on server");
+          await loadMessages();
+        } else {
+          btn.disabled = false;
+          btn.textContent = "Load Older Messages";
+          toast((r && r.error) || "Failed to load older messages");
+        }
       };
-      row.onclick = () => openMessage(m.uid);
-      list.appendChild(row);
-    });
+      list.appendChild(wrap);
+    }
   }
 
   async function openMessage(uid) {
@@ -811,6 +1081,13 @@
       ? `<div class="attachments">${msg.attachments.map(a =>
           `<button class="att-chip" data-idx="${a.index}" title="Click to save">📎 ${escHtml(a.filename || "attachment")} <small style="color:#656d76">(${a.size} B)</small></button>`
         ).join("")}</div>`
+      : "";
+    const msgKey = `${state.accountId}:${state.mailbox}:${msg.uid}`;
+    const rawHtml = msg.html || "";
+    const hasRemoteImgs = /<img\b[^>]*\bsrc\s*=\s*["']https?:\/\//i.test(rawHtml) || /url\(\s*["']?https?:\/\//i.test(rawHtml);
+    const allowRemote = state.remoteImgAllowed.has(msgKey);
+    const remoteBarHtml = (hasRemoteImgs && !allowRemote)
+      ? `<div class="remote-img-bar" id="remoteImgBar"><span>🛡️ Remote images blocked for privacy</span><button class="btn-sm" id="btnShowRemote">Show remote images</button></div>`
       : "";
     pane.innerHTML = `
       <div class="reader-header">
@@ -830,10 +1107,49 @@
           <span><strong>Date:</strong> ${escHtml(msg.date)}</span>
         </div>
       </div>
+      ${remoteBarHtml}
       ${attsHtml}
-      <iframe class="reader-frame" sandbox="" id="msgFrame"></iframe>
+      <iframe class="reader-frame" sandbox="allow-same-origin" id="msgFrame"></iframe>
     `;
-    document.getElementById("msgFrame").srcdoc = msg.html || "";
+    function renderMsgIframe(withRemote) {
+      const frame = document.getElementById("msgFrame");
+      if (!frame) return;
+      const imgPolicy = withRemote ? "data: cid: http: https:" : "data: cid:";
+      const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src ${imgPolicy}; font-src data:;">`;
+      const baseStyle = `<style>body{font-family:system-ui,-apple-system,sans-serif;margin:16px;word-break:break-word;}img{max-width:100%;height:auto;}a{color:#0969da;}</style>`;
+      frame.onload = () => {
+        try {
+          const doc = frame.contentDocument;
+          if (!doc) return;
+          doc.addEventListener("click", (ev) => {
+            const a = ev.target && ev.target.closest ? ev.target.closest("a[href]") : null;
+            if (!a) return;
+            const href = (a.getAttribute("href") || "").trim();
+            if (!href || href.startsWith("#")) return;
+            ev.preventDefault();
+            if (/^mailto:/i.test(href)) {
+              const addr = decodeURIComponent(href.replace(/^mailto:/i, "").split("?")[0]);
+              openCompose(addr);
+            } else if (/^https?:\/\//i.test(href)) {
+              rpc("open_url", { url: href });
+            } else {
+              toast("Blocked link with unsupported scheme");
+            }
+          });
+        } catch {}
+      };
+      frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8">${csp}${baseStyle}</head><body>${rawHtml}</body></html>`;
+    }
+    renderMsgIframe(allowRemote);
+    const btnRemote = document.getElementById("btnShowRemote");
+    if (btnRemote) {
+      btnRemote.onclick = () => {
+        state.remoteImgAllowed.add(msgKey);
+        const bar = document.getElementById("remoteImgBar");
+        if (bar) bar.remove();
+        renderMsgIframe(true);
+      };
+    }
     pane.querySelectorAll(".att-chip").forEach(btn => {
       btn.onclick = async () => {
         const idx = parseInt(btn.dataset.idx, 10);
@@ -904,12 +1220,13 @@
     });
   }
 
-  function openCompose(to = "", subject = "", body = "", replyToId = "", cc = "", bcc = "", draftId = 0) {
+  function openCompose(to = "", subject = "", body = "", replyToId = "", cc = "", bcc = "", draftId = 0, replaceOutboxId = 0) {
     state.replyToId = replyToId;
     state.draftId = draftId;
+    state.replaceOutboxId = replaceOutboxId;
     state.attachments = [];
     renderComposeAttachments();
-    document.getElementById("composeTitle").textContent = draftId ? "Edit Draft" : (replyToId ? "Reply" : "New Message");
+    document.getElementById("composeTitle").textContent = replaceOutboxId ? "Edit Outbox Message" : (draftId ? "Edit Draft" : (replyToId ? "Reply" : "New Message"));
     document.getElementById("cmpTo").value = to;
     document.getElementById("cmpCc").value = cc;
     document.getElementById("cmpBcc").value = bcc;
@@ -1023,6 +1340,7 @@
     state.accountId = parseInt(e.target.value, 10);
     state.mailbox = "INBOX";
     state.viewingDrafts = false;
+    state.viewingOutbox = false;
     state.selectedUid = null;
     clearReader();
     await doSync();
@@ -1181,11 +1499,13 @@
       body: document.getElementById("cmpBody").value,
       in_reply_to: state.replyToId,
       attachments: state.attachments.map(a => a.path),
-      draft_id: state.draftId
+      draft_id: state.draftId,
+      replace_outbox_id: state.replaceOutboxId
     });
     btn.disabled = false;
     btn.textContent = "Send";
     if (res && res.ok) {
+      state.replaceOutboxId = 0;
       closeCompose();
       toast("Message sent and saved to Sent");
       await loadMailboxes();
@@ -1193,6 +1513,7 @@
     } else {
       toast((res && res.error) || "Send failed (queued in Outbox)");
       await loadMailboxes();
+      if (state.viewingOutbox) await loadOutboxList();
     }
   };
 
@@ -1201,14 +1522,62 @@
     loadMessages();
   };
 
-  document.querySelectorAll(".pill").forEach(p => {
+  document.querySelectorAll(".pill[data-filter]").forEach(p => {
     p.onclick = () => {
-      document.querySelectorAll(".pill").forEach(x => x.classList.remove("active"));
+      document.querySelectorAll(".pill[data-filter]").forEach(x => x.classList.remove("active"));
       p.classList.add("active");
       state.filter = p.dataset.filter;
       loadMessages();
     };
   });
+
+  document.getElementById("btnThreadToggle").onclick = (e) => {
+    state.threaded = !state.threaded;
+    e.currentTarget.classList.toggle("active", state.threaded);
+    loadMessages();
+  };
+
+  document.getElementById("btnMarkAllRead").onclick = async () => {
+    if (state.viewingDrafts || state.viewingOutbox) return;
+    const btn = document.getElementById("btnMarkAllRead");
+    btn.disabled = true;
+    const r = await rpc("mark_all_read", { account_id: state.accountId, mailbox: state.mailbox });
+    btn.disabled = false;
+    if (r && r.ok) {
+      toast(`Marked all in ${state.mailbox} as read`);
+      await loadMailboxes();
+      await loadMessages();
+    } else {
+      toast((r && r.error) || "Mark all read failed");
+    }
+  };
+
+  async function runBulk(action) {
+    const uids = Array.from(state.selectedUids);
+    if (!uids.length) return;
+    const r = await rpc("bulk_action", { account_id: state.accountId, mailbox: state.mailbox, uids, action });
+    if (r && r.ok) {
+      state.selectedUids.clear();
+      if (action === "archive" || action === "delete") {
+        if (uids.includes(state.selectedUid)) { state.selectedUid = null; clearReader(); }
+      }
+      updateBulkBar();
+      toast(`Applied "${action}" to ${r.count || uids.length} message(s)`);
+      await loadMailboxes();
+      await loadMessages();
+    } else {
+      toast((r && r.error) || "Bulk action failed");
+    }
+  }
+  document.getElementById("btnBulkRead").onclick = () => runBulk("read");
+  document.getElementById("btnBulkUnread").onclick = () => runBulk("unread");
+  document.getElementById("btnBulkArchive").onclick = () => runBulk("archive");
+  document.getElementById("btnBulkDelete").onclick = () => runBulk("delete");
+  document.getElementById("btnBulkClear").onclick = () => {
+    state.selectedUids.clear();
+    updateBulkBar();
+    loadMessages();
+  };
 
   // Keyboard shortcuts
   window.addEventListener("keydown", (e) => {
