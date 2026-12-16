@@ -499,12 +499,71 @@
     z-index: 200;
   }
   .toast.show { opacity: 1; }
+
+  /* Address Book & Recipient Autocomplete */
+  .contact-list {
+    max-height: 310px;
+    overflow-y: auto;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+  .contact-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+  }
+  .contact-row:last-child { border-bottom: none; }
+  .contact-row:hover { background: #f6f8fa; }
+  .contact-info { min-width: 0; flex: 1; }
+  .contact-name { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .contact-email { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .contact-notes { font-size: 11px; color: #8c959f; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .contact-form {
+    display: none;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    background: #f6f8fa;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+  .contact-form.open { display: flex; }
+  .ac-wrap { position: relative; }
+  .ac-menu {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 100%;
+    margin-top: 2px;
+    background: #fff;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    box-shadow: 0 8px 20px rgba(0,0,0,0.14);
+    max-height: 180px;
+    overflow-y: auto;
+    z-index: 150;
+    display: none;
+  }
+  .ac-menu.open { display: block; }
+  .ac-item {
+    padding: 6px 10px;
+    cursor: pointer;
+    font-size: 12px;
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .ac-item:hover, .ac-item.active { background: #ddf4ff; color: #0550ae; }
 </style>
 </head>
 <body>
   <aside class="sidebar">
     <div class="acct-row">
       <select class="acct-select" id="acctSelect"></select>
+      <button class="btn-icon" id="btnContacts" title="Address Book">👥</button>
       <button class="btn-icon" id="btnAccounts" title="Manage Accounts">⚙</button>
     </div>
     <button class="btn-compose" id="btnCompose">+ Compose</button>
@@ -564,10 +623,10 @@
         <button class="btn-sync" id="btnCloseCompose">✕</button>
       </div>
       <div class="modal-body">
-        <input type="text" id="cmpTo" placeholder="To (e.g. alice@example.com)" />
+        <div class="ac-wrap"><input type="text" id="cmpTo" placeholder="To (e.g. alice@example.com)" autocomplete="off" /><div class="ac-menu" id="acTo"></div></div>
         <div class="grid-2">
-          <input type="text" id="cmpCc" placeholder="Cc (optional)" />
-          <input type="text" id="cmpBcc" placeholder="Bcc (optional)" />
+          <div class="ac-wrap"><input type="text" id="cmpCc" placeholder="Cc (optional)" autocomplete="off" /><div class="ac-menu" id="acCc"></div></div>
+          <div class="ac-wrap"><input type="text" id="cmpBcc" placeholder="Bcc (optional)" autocomplete="off" /><div class="ac-menu" id="acBcc"></div></div>
         </div>
         <input type="text" id="cmpSubject" placeholder="Subject" />
         <textarea id="cmpBody" placeholder="Write your message..."></textarea>
@@ -666,11 +725,46 @@
     </div>
   </div>
 
+  <!-- Address Book Modal -->
+  <div class="modal-backdrop" id="contactsModal">
+    <div class="modal">
+      <div class="modal-head">
+        <span>👥 Address Book</span>
+        <button class="btn-sync" id="btnCloseContacts">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="display:flex;gap:6px;align-items:center">
+          <input type="text" id="contactSearch" placeholder="Search contacts by name, email, or notes..." />
+          <button class="btn-sm" id="btnNewContact" style="white-space:nowrap">+ New</button>
+          <button class="btn-sm" id="btnImportContacts" style="white-space:nowrap" title="Import senders and recipients from cached emails">Import from Mail</button>
+        </div>
+        <div class="contact-form" id="contactForm">
+          <div class="grid-2">
+            <input type="text" id="cName" placeholder="Name (e.g. Alice Tanaka)" />
+            <input type="text" id="cEmail" placeholder="Email (e.g. alice@example.com)" />
+          </div>
+          <input type="text" id="cNotes" placeholder="Notes (optional, e.g. Design team)" />
+          <div style="display:flex;gap:6px;justify-content:flex-end">
+            <button class="btn-sm" id="btnCancelContact">Cancel</button>
+            <button class="btn-primary" id="btnSaveContact">Save Contact</button>
+          </div>
+        </div>
+        <div class="contact-list" id="contactList"></div>
+      </div>
+      <div class="modal-foot">
+        <span id="contactCount" style="font-size:12px;color:#656d76">0 contacts</span>
+        <button class="btn-sm" id="btnDoneContacts">Close</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
 <script>
   const state = {
     accounts: [],
+    contacts: [],
+    editingContactId: 0,
     mailboxes: [],
     accountId: 1,
     mailbox: "INBOX",
@@ -1214,7 +1308,7 @@
         </div>
         <div class="reader-subject" id="readerSubject">${escHtml(msg.subject || "(no subject)")}</div>
         <div class="reader-meta">
-          <span><strong>From:</strong> ${escHtml(msg.from)}</span>
+          <span><strong>From:</strong> ${escHtml(msg.from)} <button class="btn-sm" id="btnAddSenderContact" style="padding:1px 6px;font-size:11px;margin-left:4px" title="Save sender to Address Book">+ Contact</button></span>
           <span><strong>To:</strong> ${escHtml(msg.to)}</span>
           ${msg.cc ? `<span><strong>Cc:</strong> ${escHtml(msg.cc)}</span>` : ""}
           <span><strong>Date:</strong> ${escHtml(msg.date)}</span>
@@ -1345,6 +1439,21 @@
         else if (!r || !r.cancelled) toast((r && r.error) || "Save failed");
       };
     });
+    const btnAddSender = document.getElementById("btnAddSenderContact");
+    if (btnAddSender) {
+      btnAddSender.onclick = async () => {
+        const em = extractEmailAddr(msg.from);
+        const nm = (msg.from || "").replace(/<[^>]+>/g, "").replace(/^["'\s]+|["'\s]+$/g, "").trim();
+        if (!em) { toast("No sender email found"); return; }
+        const r = await rpc("save_contact", { id: 0, name: nm === em ? "" : nm, email: em, notes: "" });
+        if (r && r.ok) {
+          state.contacts = r.contacts || state.contacts;
+          toast(`Saved ${nm || em} to Address Book`);
+        } else {
+          toast((r && r.error) || "Could not save contact");
+        }
+      };
+    }
     const quoteBody = `\n\n--- Original Message ---\nFrom: ${msg.from}\nDate: ${msg.date}\nSubject: ${msg.subject}\n\n${msg.text || ""}`;
     document.getElementById("btnReply").onclick = () => {
       const subj = msg.subject || "";
@@ -1810,6 +1919,7 @@
       state.replaceOutboxId = 0;
       closeCompose(true);
       toast("Message sent and saved to Sent");
+      loadContacts();
       await loadMailboxes();
       await loadMessages();
     } else {
@@ -1906,10 +2016,189 @@
     loadMessages();
   };
 
+  // Address Book & Recipient Autocomplete
+  function formatContactAddr(c) {
+    return c.name ? `${c.name} <${c.email}>` : c.email;
+  }
+
+  async function loadContacts(query = "") {
+    const list = await rpc("list_contacts", { query });
+    if (Array.isArray(list)) {
+      if (!query) state.contacts = list;
+      return list;
+    }
+    return [];
+  }
+
+  function renderContactList(items) {
+    const box = document.getElementById("contactList");
+    document.getElementById("contactCount").textContent = `${items.length} contact${items.length === 1 ? "" : "s"}`;
+    box.innerHTML = "";
+    if (!items.length) {
+      box.innerHTML = `<div style="padding:20px;text-align:center;color:#656d76;font-size:13px">No contacts yet. Click <b>+ New</b> or <b>Import from Mail</b>.</div>`;
+      return;
+    }
+    items.forEach(c => {
+      const row = document.createElement("div");
+      row.className = "contact-row";
+      row.innerHTML = `
+        <div class="contact-info">
+          <div class="contact-name">${escHtml(c.name || c.email)}</div>
+          <div class="contact-email">${escHtml(c.email)}</div>
+          ${c.notes ? `<div class="contact-notes">${escHtml(c.notes)}</div>` : ""}
+        </div>
+        <div style="display:flex;gap:4px;flex-shrink:0">
+          <button class="btn-sm c-compose" title="Compose email">✉</button>
+          <button class="btn-sm c-edit">Edit</button>
+          <button class="btn-sm btn-danger c-del" title="Delete contact">✕</button>
+        </div>`;
+      row.querySelector(".c-compose").onclick = () => {
+        document.getElementById("contactsModal").classList.remove("open");
+        openCompose(formatContactAddr(c));
+      };
+      row.querySelector(".c-edit").onclick = () => {
+        state.editingContactId = c.id;
+        document.getElementById("cName").value = c.name || "";
+        document.getElementById("cEmail").value = c.email || "";
+        document.getElementById("cNotes").value = c.notes || "";
+        document.getElementById("contactForm").classList.add("open");
+        document.getElementById("cName").focus();
+      };
+      row.querySelector(".c-del").onclick = async () => {
+        if (!confirm(`Delete contact "${c.name || c.email}"?`)) return;
+        const r = await rpc("delete_contact", { id: c.id });
+        if (r && r.ok) {
+          state.contacts = r.contacts || [];
+          toast("Contact deleted");
+          const q = document.getElementById("contactSearch").value.trim();
+          renderContactList(q ? await loadContacts(q) : state.contacts);
+        }
+      };
+      box.appendChild(row);
+    });
+  }
+
+  function openContactForm(c = null) {
+    state.editingContactId = c ? c.id : 0;
+    document.getElementById("cName").value = c ? (c.name || "") : "";
+    document.getElementById("cEmail").value = c ? (c.email || "") : "";
+    document.getElementById("cNotes").value = c ? (c.notes || "") : "";
+    document.getElementById("contactForm").classList.add("open");
+    document.getElementById("cName").focus();
+  }
+
+  document.getElementById("btnContacts").onclick = async () => {
+    document.getElementById("contactSearch").value = "";
+    document.getElementById("contactForm").classList.remove("open");
+    document.getElementById("contactsModal").classList.add("open");
+    const items = await loadContacts("");
+    renderContactList(items);
+    document.getElementById("contactSearch").focus();
+  };
+  document.getElementById("btnCloseContacts").onclick = () => document.getElementById("contactsModal").classList.remove("open");
+  document.getElementById("btnDoneContacts").onclick = () => document.getElementById("contactsModal").classList.remove("open");
+  document.getElementById("btnNewContact").onclick = () => openContactForm(null);
+  document.getElementById("btnCancelContact").onclick = () => document.getElementById("contactForm").classList.remove("open");
+  document.getElementById("contactSearch").oninput = async (e) => {
+    const q = e.target.value.trim();
+    const items = await loadContacts(q);
+    renderContactList(items);
+  };
+  document.getElementById("btnSaveContact").onclick = async () => {
+    const email = document.getElementById("cEmail").value.trim();
+    if (!email || !email.includes("@")) { toast("Please enter a valid email address"); return; }
+    const r = await rpc("save_contact", {
+      id: state.editingContactId,
+      name: document.getElementById("cName").value.trim(),
+      email,
+      notes: document.getElementById("cNotes").value.trim()
+    });
+    if (r && r.ok) {
+      state.contacts = r.contacts || [];
+      document.getElementById("contactForm").classList.remove("open");
+      toast("Contact saved");
+      const q = document.getElementById("contactSearch").value.trim();
+      renderContactList(q ? await loadContacts(q) : state.contacts);
+    } else {
+      toast((r && r.error) || "Could not save contact");
+    }
+  };
+  document.getElementById("btnImportContacts").onclick = async () => {
+    const r = await rpc("import_contacts_from_mail");
+    if (r && r.ok) {
+      state.contacts = r.contacts || [];
+      renderContactList(state.contacts);
+      toast(r.added > 0 ? `Imported ${r.added} new contact(s)` : "All cached contacts already in Address Book");
+    }
+  };
+
+  function wireRecipientAutocomplete(inputId, menuId) {
+    const inp = document.getElementById(inputId);
+    const menu = document.getElementById(menuId);
+    let activeIdx = 0;
+    let curMatches = [];
+
+    function hide() {
+      menu.classList.remove("open");
+      menu.innerHTML = "";
+      curMatches = [];
+      activeIdx = 0;
+    }
+
+    function applyChoice(c) {
+      const val = inp.value;
+      const lastComma = val.lastIndexOf(",");
+      const prefix = lastComma >= 0 ? val.slice(0, lastComma + 1) + " " : "";
+      inp.value = prefix + formatContactAddr(c) + ", ";
+      hide();
+      scheduleAutoSaveDraft();
+      inp.focus();
+    }
+
+    function renderMenu() {
+      menu.innerHTML = "";
+      if (!curMatches.length) { hide(); return; }
+      curMatches.forEach((c, idx) => {
+        const div = document.createElement("div");
+        div.className = "ac-item" + (idx === activeIdx ? " active" : "");
+        div.innerHTML = `<span>${escHtml(c.name || c.email)}</span><span style="color:#656d76">${escHtml(c.email)}</span>`;
+        div.onmousedown = (ev) => { ev.preventDefault(); applyChoice(c); };
+        menu.appendChild(div);
+      });
+      menu.classList.add("open");
+    }
+
+    inp.addEventListener("input", () => {
+      const val = inp.value;
+      const lastComma = val.lastIndexOf(",");
+      const token = (lastComma >= 0 ? val.slice(lastComma + 1) : val).trim().toLowerCase();
+      if (!token || !state.contacts.length) { hide(); return; }
+      curMatches = state.contacts
+        .filter(c => (c.name || "").toLowerCase().includes(token) || (c.email || "").toLowerCase().includes(token))
+        .slice(0, 6);
+      activeIdx = 0;
+      renderMenu();
+    });
+
+    inp.addEventListener("keydown", (e) => {
+      if (!menu.classList.contains("open") || !curMatches.length) return;
+      if (e.key === "ArrowDown") { e.preventDefault(); activeIdx = (activeIdx + 1) % curMatches.length; renderMenu(); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); activeIdx = (activeIdx - 1 + curMatches.length) % curMatches.length; renderMenu(); }
+      else if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); applyChoice(curMatches[activeIdx]); }
+      else if (e.key === "Escape") { e.stopPropagation(); hide(); }
+    });
+
+    inp.addEventListener("blur", () => setTimeout(hide, 120));
+  }
+  wireRecipientAutocomplete("cmpTo", "acTo");
+  wireRecipientAutocomplete("cmpCc", "acCc");
+  wireRecipientAutocomplete("cmpBcc", "acBcc");
+
   // Keyboard shortcuts
   window.addEventListener("keydown", async (e) => {
     const composeOpen = document.getElementById("composeModal").classList.contains("open");
     const acctOpen = document.getElementById("acctModal").classList.contains("open");
+    const contactsOpen = document.getElementById("contactsModal").classList.contains("open");
     if (composeOpen && (e.ctrlKey || e.metaKey) && e.key === "Enter") {
       e.preventDefault();
       document.getElementById("btnSend").click();
@@ -1920,9 +2209,10 @@
     if (e.key === "Escape") {
       if (composeOpen) closeCompose();
       if (acctOpen) document.getElementById("acctModal").classList.remove("open");
+      if (contactsOpen) document.getElementById("contactsModal").classList.remove("open");
       return;
     }
-    if (inInput || composeOpen || acctOpen) return;
+    if (inInput || composeOpen || acctOpen || contactsOpen) return;
     if (e.key === "j" || e.key === "ArrowDown") {
       if (!state.visibleUids.length) return;
       e.preventDefault();
@@ -1983,6 +2273,9 @@
 
   window.addEventListener("DOMContentLoaded", async () => {
     await loadAccounts();
+    loadContacts();
+    await loadMailboxes();
+    await loadMessages();
     await doSync(false);
     // Background periodic incremental sync across all accounts every 60s
     setInterval(() => doSync(true), 60000);

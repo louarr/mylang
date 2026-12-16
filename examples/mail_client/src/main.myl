@@ -442,6 +442,19 @@ def run_headless_check(ports: mock_server.DevPorts) -> int
       let gtx_parsed = parse_gtx_response(gtx_sample)
       check(gtx_parsed.ok and gtx_parsed.text == "Hello world" and gtx_parsed.src_lang == "ja", "parse_gtx_response ok: " + gtx_parsed.text)
 
+      # 11. Address Book: auto-recorded sent contacts + CRUD + import from mail cache
+      let c_after_send = store.contacts_json(db, "alice@mylang.local")
+      check(str.contains(c_after_send, "alice@mylang.local"), "sent recipient auto-recorded in contacts: " + c_after_send)
+      let cid1 = store.save_contact(db, i64(0), "Carol Dev", "carol@mylang.local", "Engineering", os.time_ms())
+      check(cid1 > i64(0), "save_contact created")
+      let c_find = store.contacts_json(db, "Engineering")
+      check(str.contains(c_find, "Carol Dev") and str.contains(c_find, "carol@mylang.local"), "contacts_json search works: " + c_find)
+      store.save_contact(db, cid1, "Carol Lead", "carol@mylang.local", "Staff Eng", os.time_ms())
+      check(str.contains(store.contacts_json(db, "carol"), "Carol Lead"), "save_contact update works")
+      store.import_contacts_from_cache(db, os.time_ms())
+      store.delete_contact(db, cid1)
+      check(not str.contains(store.contacts_json(db, "carol@mylang.local"), "carol@mylang.local"), "delete_contact removes contact")
+
       db.close()
       if fs.exists(db_path)
         fs.remove(db_path)
@@ -1259,6 +1272,48 @@ def main() -> int
               return translate_text(txt, tl, subj)
             end)
         end
+      end)
+
+      view.bind("list_contacts", fn(payload: str) -> str
+        let q = ""
+        match json.parse(payload)
+          case json.JsonResult.Ok(v):
+            defer json.free(v)
+            q = jstr(v, "query")
+          case json.JsonResult.Err(_):
+            q = ""
+        end
+        return store.contacts_json(db, q)
+      end)
+
+      view.bind("save_contact", fn(payload: str) -> str
+        match json.parse(payload)
+          case json.JsonResult.Err(e):
+            return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+          case json.JsonResult.Ok(v):
+            defer json.free(v)
+            let cid = store.save_contact(db, i64(jint(v, "id")), jstr(v, "name"), jstr(v, "email"), jstr(v, "notes"), os.time_ms())
+            if cid <= i64(0)
+              return "{\"ok\":false,\"error\":\"Email address is required\"}"
+            end
+            return f"{{\"ok\":true,\"id\":{cid},\"contacts\":" + store.contacts_json(db, "") + "}"
+        end
+      end)
+
+      view.bind("delete_contact", fn(payload: str) -> str
+        match json.parse(payload)
+          case json.JsonResult.Err(e):
+            return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+          case json.JsonResult.Ok(v):
+            defer json.free(v)
+            store.delete_contact(db, i64(jint(v, "id")))
+            return "{\"ok\":true,\"contacts\":" + store.contacts_json(db, "") + "}"
+        end
+      end)
+
+      view.bind("import_contacts_from_mail", fn(payload: str) -> str
+        let added = store.import_contacts_from_cache(db, os.time_ms())
+        return f"{{\"ok\":true,\"added\":{added},\"contacts\":" + store.contacts_json(db, "") + "}"
       end)
 
       view.bind("open_url", fn(payload: str) -> str
