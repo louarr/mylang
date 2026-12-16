@@ -521,7 +521,7 @@ def send_mail(db: sqlite.Db, acct: accounts.Account, dev_imap_port: int, dev_smt
   end
   let now_ms = os.time_ms()
   let oid = store.enqueue_outbox(db, acct.id, to_addr, cc_addr, bcc_addr, subject, raw_eml, now_ms)
-  store.record_sent_contacts(db, to_addr, cc_addr, bcc_addr, now_ms)
+  store.record_sent_contacts(db, acct.id, to_addr, cc_addr, bcc_addr, now_ms)
   if draft_id > i64(0)
     store.delete_draft(db, acct.id, draft_id)
   end

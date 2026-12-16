@@ -49,6 +49,10 @@
   }
   .acct-select {
     flex: 1;
+    min-width: 0;
+    width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     background: #21262d;
     color: #e6edf3;
     border: 1px solid #30363d;
@@ -59,11 +63,12 @@
     outline: none;
   }
   .btn-icon {
+    flex-shrink: 0;
     background: #21262d;
     color: #c9d1d9;
     border: 1px solid #30363d;
     border-radius: 6px;
-    padding: 6px 9px;
+    padding: 6px 8px;
     cursor: pointer;
     font-size: 13px;
   }
@@ -729,14 +734,21 @@
   <div class="modal-backdrop" id="contactsModal">
     <div class="modal">
       <div class="modal-head">
-        <span>👥 Address Book</span>
+        <span id="contactsTitle">👥 Address Book</span>
         <button class="btn-sync" id="btnCloseContacts">✕</button>
       </div>
       <div class="modal-body">
         <div style="display:flex;gap:6px;align-items:center">
           <input type="text" id="contactSearch" placeholder="Search contacts by name, email, or notes..." />
           <button class="btn-sm" id="btnNewContact" style="white-space:nowrap">+ New</button>
-          <button class="btn-sm" id="btnImportContacts" style="white-space:nowrap" title="Import senders and recipients from cached emails">Import from Mail</button>
+          <button class="btn-sm" id="btnImportContacts" style="white-space:nowrap" title="Import senders and recipients from the current account's cached emails (skips noreply/automated)">Import from Mail</button>
+          <button class="btn-sm" id="btnUndoImport" style="display:none;white-space:nowrap;background:#fff8c5;border-color:#d4a72c" title="Undo the last Import from Mail">Undo Import</button>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:#656d76">
+          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+            <input type="checkbox" id="chkAllContacts" style="width:auto" /> Select all shown
+          </label>
+          <button class="btn-sm btn-danger" id="btnDeleteSelectedContacts" style="display:none">Delete Selected (0)</button>
         </div>
         <div class="contact-form" id="contactForm">
           <div class="grid-2">
@@ -753,7 +765,10 @@
       </div>
       <div class="modal-foot">
         <span id="contactCount" style="font-size:12px;color:#656d76">0 contacts</span>
-        <button class="btn-sm" id="btnDoneContacts">Close</button>
+        <div style="display:flex;gap:6px">
+          <button class="btn-sm btn-danger" id="btnClearAllContacts">Clear All</button>
+          <button class="btn-sm" id="btnDoneContacts">Close</button>
+        </div>
       </div>
     </div>
   </div>
@@ -764,6 +779,9 @@
   const state = {
     accounts: [],
     contacts: [],
+    selectedContactIds: new Set(),
+    shownContacts: [],
+    lastImportBatchTs: "",
     editingContactId: 0,
     mailboxes: [],
     accountId: 1,
@@ -1445,7 +1463,7 @@
         const em = extractEmailAddr(msg.from);
         const nm = (msg.from || "").replace(/<[^>]+>/g, "").replace(/^["'\s]+|["'\s]+$/g, "").trim();
         if (!em) { toast("No sender email found"); return; }
-        const r = await rpc("save_contact", { id: 0, name: nm === em ? "" : nm, email: em, notes: "" });
+        const r = await rpc("save_contact", { account_id: state.accountId, id: 0, name: nm === em ? "" : nm, email: em, notes: "" });
         if (r && r.ok) {
           state.contacts = r.contacts || state.contacts;
           toast(`Saved ${nm || em} to Address Book`);
@@ -1738,8 +1756,11 @@
     state.viewingOutbox = false;
     state.selectedUid = null;
     state.selectedUids.clear();
+    state.selectedContactIds.clear();
+    state.lastImportBatchTs = "";
     updateBulkBar();
     clearReader();
+    loadContacts();
     // Immediately show cached folders & messages for the selected account before syncing
     await loadMailboxes();
     await loadMessages();
@@ -2022,7 +2043,7 @@
   }
 
   async function loadContacts(query = "") {
-    const list = await rpc("list_contacts", { query });
+    const list = await rpc("list_contacts", { account_id: state.accountId, query });
     if (Array.isArray(list)) {
       if (!query) state.contacts = list;
       return list;
@@ -2030,10 +2051,21 @@
     return [];
   }
 
+  function updateContactSelectionUI() {
+    const n = state.selectedContactIds.size;
+    const delBtn = document.getElementById("btnDeleteSelectedContacts");
+    delBtn.style.display = n > 0 ? "" : "none";
+    delBtn.textContent = `Delete Selected (${n})`;
+    const chkAll = document.getElementById("chkAllContacts");
+    chkAll.checked = state.shownContacts.length > 0 && state.shownContacts.every(c => state.selectedContactIds.has(c.id));
+  }
+
   function renderContactList(items) {
+    state.shownContacts = items;
     const box = document.getElementById("contactList");
     document.getElementById("contactCount").textContent = `${items.length} contact${items.length === 1 ? "" : "s"}`;
     box.innerHTML = "";
+    updateContactSelectionUI();
     if (!items.length) {
       box.innerHTML = `<div style="padding:20px;text-align:center;color:#656d76;font-size:13px">No contacts yet. Click <b>+ New</b> or <b>Import from Mail</b>.</div>`;
       return;
@@ -2041,7 +2073,9 @@
     items.forEach(c => {
       const row = document.createElement("div");
       row.className = "contact-row";
+      const isChecked = state.selectedContactIds.has(c.id);
       row.innerHTML = `
+        <input type="checkbox" class="c-check" style="width:auto;cursor:pointer;flex-shrink:0" ${isChecked ? "checked" : ""} />
         <div class="contact-info">
           <div class="contact-name">${escHtml(c.name || c.email)}</div>
           <div class="contact-email">${escHtml(c.email)}</div>
@@ -2052,6 +2086,11 @@
           <button class="btn-sm c-edit">Edit</button>
           <button class="btn-sm btn-danger c-del" title="Delete contact">✕</button>
         </div>`;
+      row.querySelector(".c-check").onchange = (ev) => {
+        if (ev.target.checked) state.selectedContactIds.add(c.id);
+        else state.selectedContactIds.delete(c.id);
+        updateContactSelectionUI();
+      };
       row.querySelector(".c-compose").onclick = () => {
         document.getElementById("contactsModal").classList.remove("open");
         openCompose(formatContactAddr(c));
@@ -2065,11 +2104,11 @@
         document.getElementById("cName").focus();
       };
       row.querySelector(".c-del").onclick = async () => {
-        if (!confirm(`Delete contact "${c.name || c.email}"?`)) return;
-        const r = await rpc("delete_contact", { id: c.id });
+        const r = await rpc("delete_contact", { account_id: state.accountId, id: c.id });
         if (r && r.ok) {
+          state.selectedContactIds.delete(c.id);
           state.contacts = r.contacts || [];
-          toast("Contact deleted");
+          toast(`Deleted ${c.name || c.email}`);
           const q = document.getElementById("contactSearch").value.trim();
           renderContactList(q ? await loadContacts(q) : state.contacts);
         }
@@ -2088,8 +2127,12 @@
   }
 
   document.getElementById("btnContacts").onclick = async () => {
+    const curAcct = state.accounts.find(a => a.id === state.accountId);
+    document.getElementById("contactsTitle").textContent = curAcct ? `👥 Address Book — ${curAcct.name}` : "👥 Address Book";
     document.getElementById("contactSearch").value = "";
     document.getElementById("contactForm").classList.remove("open");
+    state.selectedContactIds.clear();
+    document.getElementById("btnUndoImport").style.display = state.lastImportBatchTs ? "" : "none";
     document.getElementById("contactsModal").classList.add("open");
     const items = await loadContacts("");
     renderContactList(items);
@@ -2108,6 +2151,7 @@
     const email = document.getElementById("cEmail").value.trim();
     if (!email || !email.includes("@")) { toast("Please enter a valid email address"); return; }
     const r = await rpc("save_contact", {
+      account_id: state.accountId,
       id: state.editingContactId,
       name: document.getElementById("cName").value.trim(),
       email,
@@ -2124,11 +2168,61 @@
     }
   };
   document.getElementById("btnImportContacts").onclick = async () => {
-    const r = await rpc("import_contacts_from_mail");
+    const r = await rpc("import_contacts_from_mail", { account_id: state.accountId });
     if (r && r.ok) {
       state.contacts = r.contacts || [];
+      if (r.added > 0 && r.batch_ts) {
+        state.lastImportBatchTs = r.batch_ts;
+        document.getElementById("btnUndoImport").style.display = "";
+      }
       renderContactList(state.contacts);
-      toast(r.added > 0 ? `Imported ${r.added} new contact(s)` : "All cached contacts already in Address Book");
+      toast(r.added > 0 ? `Imported ${r.added} new contact(s) — click Undo Import to revert` : "No new contacts to import");
+    }
+  };
+  document.getElementById("btnUndoImport").onclick = async () => {
+    if (!state.lastImportBatchTs) return;
+    const r = await rpc("undo_contact_import", { account_id: state.accountId, batch_ts: state.lastImportBatchTs });
+    if (r && r.ok) {
+      state.lastImportBatchTs = "";
+      state.selectedContactIds.clear();
+      document.getElementById("btnUndoImport").style.display = "none";
+      state.contacts = r.contacts || [];
+      renderContactList(state.contacts);
+      toast(`Reverted import (${r.removed || 0} contact(s) removed)`);
+    }
+  };
+  document.getElementById("chkAllContacts").onchange = (ev) => {
+    if (ev.target.checked) {
+      state.shownContacts.forEach(c => state.selectedContactIds.add(c.id));
+    } else {
+      state.shownContacts.forEach(c => state.selectedContactIds.delete(c.id));
+    }
+    renderContactList(state.shownContacts);
+  };
+  document.getElementById("btnDeleteSelectedContacts").onclick = async () => {
+    const ids = Array.from(state.selectedContactIds);
+    if (!ids.length) return;
+    if (!confirm(`Delete ${ids.length} selected contact(s)?`)) return;
+    const r = await rpc("delete_contacts_bulk", { account_id: state.accountId, ids });
+    if (r && r.ok) {
+      state.selectedContactIds.clear();
+      state.contacts = r.contacts || [];
+      toast(`Deleted ${r.deleted || ids.length} contact(s)`);
+      const q = document.getElementById("contactSearch").value.trim();
+      renderContactList(q ? await loadContacts(q) : state.contacts);
+    }
+  };
+  document.getElementById("btnClearAllContacts").onclick = async () => {
+    if (!state.contacts.length) return;
+    if (!confirm(`Delete all ${state.contacts.length} contacts from this account's Address Book? This cannot be undone.`)) return;
+    const r = await rpc("clear_all_contacts", { account_id: state.accountId });
+    if (r && r.ok) {
+      state.selectedContactIds.clear();
+      state.lastImportBatchTs = "";
+      document.getElementById("btnUndoImport").style.display = "none";
+      state.contacts = [];
+      renderContactList([]);
+      toast("Address Book cleared");
     }
   };
 

@@ -60,7 +60,8 @@ def init_db(path: str) -> sqlite.DbResult
       db.exec("CREATE INDEX IF NOT EXISTS idx_messages_v2_box ON messages_v2(account_id, mailbox, uid DESC);")
       db.exec("CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL, to_addr TEXT DEFAULT '', cc_addr TEXT DEFAULT '', bcc_addr TEXT DEFAULT '', subject TEXT DEFAULT '', raw_eml TEXT NOT NULL, status TEXT DEFAULT 'pending', attempts INTEGER DEFAULT 0, last_error TEXT DEFAULT '', created_at INTEGER DEFAULT 0);")
       db.exec("CREATE TABLE IF NOT EXISTS drafts (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL, to_addr TEXT DEFAULT '', cc_addr TEXT DEFAULT '', bcc_addr TEXT DEFAULT '', subject TEXT DEFAULT '', body_text TEXT DEFAULT '', in_reply_to TEXT DEFAULT '', updated_at INTEGER DEFAULT 0);")
-      db.exec("CREATE TABLE IF NOT EXISTS contacts (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT DEFAULT '', email TEXT NOT NULL UNIQUE COLLATE NOCASE, notes TEXT DEFAULT '', use_count INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0);")
+      db.exec("CREATE TABLE IF NOT EXISTS contacts_v2 (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL DEFAULT 1, name TEXT DEFAULT '', email TEXT NOT NULL COLLATE NOCASE, notes TEXT DEFAULT '', use_count INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0, UNIQUE(account_id, email));")
+      db.exec("CREATE INDEX IF NOT EXISTS idx_contacts_v2_acct ON contacts_v2(account_id, use_count DESC, name ASC);")
 
       # Seed built-in Local Dev account if accounts table is empty
       let empty_p: [sqlite.Value] = []
@@ -200,6 +201,7 @@ def delete_account(db: sqlite.Db, account_id: i64) -> void
   db.exec_params("DELETE FROM mailboxes_v2 WHERE account_id=?;", p1)
   db.exec_params("DELETE FROM outbox WHERE account_id=?;", p1)
   db.exec_params("DELETE FROM drafts WHERE account_id=?;", p1)
+  db.exec_params("DELETE FROM contacts_v2 WHERE account_id=?;", p1)
   db.exec_params("DELETE FROM accounts WHERE id=?;", p1)
 end
 
@@ -843,8 +845,8 @@ def drafts_json(db: sqlite.Db, account_id: i64) -> str
   end
 end
 
-# Address Book (Contacts)
-def save_contact(db: sqlite.Db, contact_id: i64, name: str, email: str, notes: str, now_ms: i64) -> i64
+# Per-account Address Book (Contacts)
+def save_contact(db: sqlite.Db, account_id: i64, contact_id: i64, name: str, email: str, notes: str, now_ms: i64) -> i64
   let em = str.trim(email)
   let nm = str.trim(name)
   let nt = str.trim(notes)
@@ -852,17 +854,17 @@ def save_contact(db: sqlite.Db, contact_id: i64, name: str, email: str, notes: s
     return i64(0)
   end
   if contact_id > i64(0)
-    let p: [sqlite.Value] = [sqlite.s(nm), sqlite.s(em), sqlite.s(nt), sqlite.i64v(now_ms), sqlite.i64v(contact_id)]
+    let p: [sqlite.Value] = [sqlite.s(nm), sqlite.s(em), sqlite.s(nt), sqlite.i64v(now_ms), sqlite.i64v(contact_id), sqlite.i64v(account_id)]
     defer p.free()
-    db.exec_params("UPDATE contacts SET name=?, email=?, notes=?, updated_at=? WHERE id=?;", p)
+    db.exec_params("UPDATE contacts_v2 SET name=?, email=?, notes=?, updated_at=? WHERE id=? AND account_id=?;", p)
     return contact_id
   else
-    let p: [sqlite.Value] = [sqlite.s(nm), sqlite.s(em), sqlite.s(nt), sqlite.i64v(now_ms)]
+    let p: [sqlite.Value] = [sqlite.i64v(account_id), sqlite.s(nm), sqlite.s(em), sqlite.s(nt), sqlite.i64v(now_ms)]
     defer p.free()
-    db.exec_params("INSERT INTO contacts(name, email, notes, use_count, updated_at) VALUES(?,?,?,0,?) ON CONFLICT(email) DO UPDATE SET name=CASE WHEN excluded.name!='' THEN excluded.name ELSE contacts.name END, notes=CASE WHEN excluded.notes!='' THEN excluded.notes ELSE contacts.notes END, updated_at=excluded.updated_at;", p)
-    let qp: [sqlite.Value] = [sqlite.s(em)]
+    db.exec_params("INSERT INTO contacts_v2(account_id, name, email, notes, use_count, updated_at) VALUES(?,?,?,?,0,?) ON CONFLICT(account_id, email) DO UPDATE SET name=CASE WHEN excluded.name!='' THEN excluded.name ELSE contacts_v2.name END, notes=CASE WHEN excluded.notes!='' THEN excluded.notes ELSE contacts_v2.notes END, updated_at=excluded.updated_at;", p)
+    let qp: [sqlite.Value] = [sqlite.i64v(account_id), sqlite.s(em)]
     defer qp.free()
-    match db.query_params_checked("SELECT id FROM contacts WHERE email=? COLLATE NOCASE;", qp)
+    match db.query_params_checked("SELECT id FROM contacts_v2 WHERE account_id=? AND email=? COLLATE NOCASE;", qp)
       case sqlite.QueryResult.Ok(rows):
         if len(rows) > 0
           return rows[0].get_i64_by("id")
@@ -874,13 +876,87 @@ def save_contact(db: sqlite.Db, contact_id: i64, name: str, email: str, notes: s
   end
 end
 
-def delete_contact(db: sqlite.Db, contact_id: i64) -> void
-  let p: [sqlite.Value] = [sqlite.i64v(contact_id)]
+def delete_contact(db: sqlite.Db, account_id: i64, contact_id: i64) -> void
+  let p: [sqlite.Value] = [sqlite.i64v(contact_id), sqlite.i64v(account_id)]
   defer p.free()
-  db.exec_params("DELETE FROM contacts WHERE id=?;", p)
+  db.exec_params("DELETE FROM contacts_v2 WHERE id=? AND account_id=?;", p)
 end
 
-def upsert_contact_usage(db: sqlite.Db, name: str, email: str, bump_usage: bool, now_ms: i64) -> void
+def delete_contacts_bulk(db: sqlite.Db, account_id: i64, ids: [i64]) -> int
+  let n = len(ids)
+  if n == 0
+    return 0
+  end
+  let i = 0
+  while i < n
+    delete_contact(db, account_id, ids[i])
+    i = i + 1
+  end
+  return n
+end
+
+def delete_contacts_by_batch(db: sqlite.Db, account_id: i64, batch_ts: i64) -> int
+  if batch_ts <= i64(0)
+    return 0
+  end
+  let p: [sqlite.Value] = [sqlite.i64v(account_id), sqlite.i64v(batch_ts)]
+  defer p.free()
+  let cnt = 0
+  match db.query_params_checked("SELECT COUNT(*) AS c FROM contacts_v2 WHERE account_id=? AND updated_at=? AND use_count=0;", p)
+    case sqlite.QueryResult.Ok(rows):
+      if len(rows) > 0
+        cnt = rows[0].get_int_by("c")
+      end
+    case sqlite.QueryResult.Err(_):
+      cnt = 0
+  end
+  db.exec_params("DELETE FROM contacts_v2 WHERE account_id=? AND updated_at=? AND use_count=0;", p)
+  return cnt
+end
+
+def clear_all_contacts(db: sqlite.Db, account_id: i64) -> void
+  let p: [sqlite.Value] = [sqlite.i64v(account_id)]
+  defer p.free()
+  db.exec_params("DELETE FROM contacts_v2 WHERE account_id=?;", p)
+end
+
+def is_automated_email(em: str) -> bool
+  let low = str.to_lower(em)
+  return str.contains(low, "noreply") or str.contains(low, "no-reply") or str.contains(low, "donotreply") or str.contains(low, "do-not-reply") or str.contains(low, "mailer-daemon") or str.contains(low, "bounces@") or str.contains(low, "notifications@")
+end
+
+def insert_imported_contact(db: sqlite.Db, account_id: i64, name: str, email: str, batch_ts: i64) -> void
+  let em = str.trim(email)
+  let nm = str.trim(name)
+  if len(em) == 0 or not str.contains(em, "@") or is_automated_email(em)
+    return
+  end
+  let p: [sqlite.Value] = [sqlite.i64v(account_id), sqlite.s(nm), sqlite.s(em), sqlite.i64v(batch_ts)]
+  defer p.free()
+  db.exec_params("INSERT OR IGNORE INTO contacts_v2(account_id, name, email, notes, use_count, updated_at) VALUES(?,?,?,'',0,?);", p)
+end
+
+def import_header_contacts(db: sqlite.Db, account_id: i64, hdr: str, batch_ts: i64) -> void
+  let raw = str.trim(hdr)
+  if len(raw) == 0
+    return
+  end
+  let addrs = mime.parse_addresses(raw)
+  let i = 0
+  while i < len(addrs)
+    insert_imported_contact(db, account_id, addrs[i].name, addrs[i].email, batch_ts)
+    i = i + 1
+  end
+  if len(addrs) == 0
+    let em = mime.extract_email(raw)
+    let nm = mime.extract_name(raw)
+    if len(em) > 0
+      insert_imported_contact(db, account_id, nm, em, batch_ts)
+    end
+  end
+end
+
+def upsert_contact_usage(db: sqlite.Db, account_id: i64, name: str, email: str, bump_usage: bool, now_ms: i64) -> void
   let em = str.trim(email)
   let nm = str.trim(name)
   if len(em) == 0 or not str.contains(em, "@")
@@ -890,12 +966,12 @@ def upsert_contact_usage(db: sqlite.Db, name: str, email: str, bump_usage: bool,
   if bump_usage
     inc = 1
   end
-  let p: [sqlite.Value] = [sqlite.s(nm), sqlite.s(em), sqlite.i(inc), sqlite.i64v(now_ms), sqlite.i(inc)]
+  let p: [sqlite.Value] = [sqlite.i64v(account_id), sqlite.s(nm), sqlite.s(em), sqlite.i(inc), sqlite.i64v(now_ms), sqlite.i(inc)]
   defer p.free()
-  db.exec_params("INSERT INTO contacts(name, email, notes, use_count, updated_at) VALUES(?,?,'',?,?) ON CONFLICT(email) DO UPDATE SET name=CASE WHEN contacts.name='' AND excluded.name!='' THEN excluded.name ELSE contacts.name END, use_count=contacts.use_count+?, updated_at=excluded.updated_at;", p)
+  db.exec_params("INSERT INTO contacts_v2(account_id, name, email, notes, use_count, updated_at) VALUES(?,?,?,'',?,?) ON CONFLICT(account_id, email) DO UPDATE SET name=CASE WHEN contacts_v2.name='' AND excluded.name!='' THEN excluded.name ELSE contacts_v2.name END, use_count=contacts_v2.use_count+?, updated_at=excluded.updated_at;", p)
 end
 
-def record_contacts_from_header(db: sqlite.Db, hdr: str, bump_usage: bool, now_ms: i64) -> void
+def record_contacts_from_header(db: sqlite.Db, account_id: i64, hdr: str, bump_usage: bool, now_ms: i64) -> void
   let raw = str.trim(hdr)
   if len(raw) == 0
     return
@@ -903,29 +979,29 @@ def record_contacts_from_header(db: sqlite.Db, hdr: str, bump_usage: bool, now_m
   let addrs = mime.parse_addresses(raw)
   let i = 0
   while i < len(addrs)
-    upsert_contact_usage(db, addrs[i].name, addrs[i].email, bump_usage, now_ms)
+    upsert_contact_usage(db, account_id, addrs[i].name, addrs[i].email, bump_usage, now_ms)
     i = i + 1
   end
   if len(addrs) == 0
     let em = mime.extract_email(raw)
     let nm = mime.extract_name(raw)
     if len(em) > 0
-      upsert_contact_usage(db, nm, em, bump_usage, now_ms)
+      upsert_contact_usage(db, account_id, nm, em, bump_usage, now_ms)
     end
   end
 end
 
-def record_sent_contacts(db: sqlite.Db, to_addr: str, cc_addr: str, bcc_addr: str, now_ms: i64) -> void
-  record_contacts_from_header(db, to_addr, true, now_ms)
-  record_contacts_from_header(db, cc_addr, true, now_ms)
-  record_contacts_from_header(db, bcc_addr, true, now_ms)
+def record_sent_contacts(db: sqlite.Db, account_id: i64, to_addr: str, cc_addr: str, bcc_addr: str, now_ms: i64) -> void
+  record_contacts_from_header(db, account_id, to_addr, true, now_ms)
+  record_contacts_from_header(db, account_id, cc_addr, true, now_ms)
+  record_contacts_from_header(db, account_id, bcc_addr, true, now_ms)
 end
 
-def import_contacts_from_cache(db: sqlite.Db, now_ms: i64) -> int
-  let p: [sqlite.Value] = []
-  defer p.free()
+def import_contacts_from_cache(db: sqlite.Db, account_id: i64, now_ms: i64) -> int
+  let mp: [sqlite.Value] = [sqlite.i64v(account_id)]
+  defer mp.free()
   let before = 0
-  match db.query_params_checked("SELECT COUNT(*) AS c FROM contacts;", p)
+  match db.query_params_checked("SELECT COUNT(*) AS c FROM contacts_v2 WHERE account_id=?;", mp)
     case sqlite.QueryResult.Ok(rows):
       if len(rows) > 0
         before = rows[0].get_int_by("c")
@@ -933,19 +1009,19 @@ def import_contacts_from_cache(db: sqlite.Db, now_ms: i64) -> int
     case sqlite.QueryResult.Err(_):
       before = 0
   end
-  match db.query_params_checked("SELECT DISTINCT from_addr, to_addr FROM messages_v2 LIMIT 1000;", p)
+  match db.query_params_checked("SELECT DISTINCT from_addr, to_addr FROM messages_v2 WHERE account_id=? LIMIT 1000;", mp)
     case sqlite.QueryResult.Ok(rows):
       let i = 0
       while i < len(rows)
-        record_contacts_from_header(db, rows[i].get_by("from_addr"), false, now_ms)
-        record_contacts_from_header(db, rows[i].get_by("to_addr"), false, now_ms)
+        import_header_contacts(db, account_id, rows[i].get_by("from_addr"), now_ms)
+        import_header_contacts(db, account_id, rows[i].get_by("to_addr"), now_ms)
         i = i + 1
       end
     case sqlite.QueryResult.Err(_):
       # ignore
   end
   let after = before
-  match db.query_params_checked("SELECT COUNT(*) AS c FROM contacts;", p)
+  match db.query_params_checked("SELECT COUNT(*) AS c FROM contacts_v2 WHERE account_id=?;", mp)
     case sqlite.QueryResult.Ok(rows):
       if len(rows) > 0
         after = rows[0].get_int_by("c")
@@ -956,18 +1032,18 @@ def import_contacts_from_cache(db: sqlite.Db, now_ms: i64) -> int
   return after - before
 end
 
-def contacts_json(db: sqlite.Db, query: str = "") -> str
+def contacts_json(db: sqlite.Db, account_id: i64, query: str = "") -> str
   let q = str.trim(query)
   let res = sqlite.QueryResult.Err("init")
   if len(q) > 0
     let like = "%" + q + "%"
-    let p: [sqlite.Value] = [sqlite.s(like), sqlite.s(like), sqlite.s(like)]
+    let p: [sqlite.Value] = [sqlite.i64v(account_id), sqlite.s(like), sqlite.s(like), sqlite.s(like)]
     defer p.free()
-    res = db.query_params_checked("SELECT id, name, email, notes, use_count, updated_at FROM contacts WHERE name LIKE ? OR email LIKE ? OR notes LIKE ? ORDER BY use_count DESC, name ASC, email ASC LIMIT 300;", p)
+    res = db.query_params_checked("SELECT id, name, email, notes, use_count, updated_at FROM contacts_v2 WHERE account_id=? AND (name LIKE ? OR email LIKE ? OR notes LIKE ?) ORDER BY use_count DESC, name ASC, email ASC LIMIT 300;", p)
   else
-    let p: [sqlite.Value] = []
+    let p: [sqlite.Value] = [sqlite.i64v(account_id)]
     defer p.free()
-    res = db.query_params_checked("SELECT id, name, email, notes, use_count, updated_at FROM contacts ORDER BY use_count DESC, name ASC, email ASC LIMIT 300;", p)
+    res = db.query_params_checked("SELECT id, name, email, notes, use_count, updated_at FROM contacts_v2 WHERE account_id=? ORDER BY use_count DESC, name ASC, email ASC LIMIT 300;", p)
   end
   match res
     case sqlite.QueryResult.Err(_):
