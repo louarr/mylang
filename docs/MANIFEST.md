@@ -40,7 +40,7 @@ lib_paths = ["vendor", "../shared/lib"]
 | `output` | `str` | `out/<name>.exe` | Output executable path for `mylangc build`. |
 | `gui` | `bool` | `false` | Build as a Windows GUI subsystem app without a console window (same as `--gui`). |
 | `debug` | `bool` | `false` | Emit debug trace support (same as `--debug`). |
-| `dynamic_crt` | `bool` | `false` | Link against the dynamic C runtime (`ucrt` / `msvcrt`) for smaller binaries (same as `--dynamic-crt`; CLI). |
+| `dynamic_crt` | `bool` | `false` | Link MSVC builds with Hybrid CRT (dynamic Windows UCRT + static `libvcruntime`) for smaller binaries without needing `VCRUNTIME140.dll` (same as `--dynamic-crt`; CLI). |
 | `optimize_size` | `bool` | `false` | Optimize for smallest binary size (`-Oz`, same as `--size`; alias: `size`; CLI). |
 | `toolchain` | `str` | `"auto"` | Select Windows Clang toolchain: `"auto"` (use `MYLANG_CLANG` or default), `"mingw"` (prefer `llvm-mingw` / MinGW clang), or `"msvc"` (prefer LLVM-MSVC clang). Same as `--toolchain`. |
 | `clang` | `str` | `""` | Explicit path to the `clang` executable (overrides `MYLANG_CLANG` and toolchain auto-discovery; same as `--clang`). |

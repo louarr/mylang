@@ -1249,7 +1249,7 @@ static std::string runtime_cache_key(const fs::path& rt_file,
   h = fnv1a_str(h, clang);
   h = fnv1a_str(h, opt_flag);
   h = fnv1a_str(h, is_mingw ? "mingw" : "native");
-  h = fnv1a_str(h, dynamic_crt ? "dll_crt" : "static_crt");
+  h = fnv1a_str(h, dynamic_crt ? "hybrid_crt" : "static_crt");
 
   std::error_code ec;
   fs::path clang_p(clang);
@@ -1330,13 +1330,7 @@ static fs::path ensure_cached_runtime_object(const fs::path& tmp_dir,
   fs::path tmp_obj = cache_dir / (unique_temp_stem("rt") + obj_ext);
   std::vector<std::string> compile_args = {opt_flag, "-ffunction-sections",
                                            "-fdata-sections"};
-#ifdef _WIN32
-  if (!is_mingw && dynamic_crt) {
-    compile_args.push_back("-fms-runtime-lib=dll");
-  }
-#else
   (void)dynamic_crt;
-#endif
   compile_args.push_back("-c");
   compile_args.push_back(rt_file.string());
   compile_args.push_back("-o");
@@ -1509,13 +1503,10 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
     if (!debug_trace) link_args.push_back("-Wl,-s");
   } else {
     if (dynamic_crt) {
-      link_args.push_back("-fms-runtime-lib=dll");
-      link_args.push_back("-Wl,/NODEFAULTLIB:libcmt");
+      // Hybrid CRT: dynamic Windows UCRT (built into Win10/11) + static
+      // libcmt/libvcruntime so binaries stay small without needing VCRUNTIME140.dll.
       link_args.push_back("-Wl,/NODEFAULTLIB:libucrt");
-      link_args.push_back("-Wl,/NODEFAULTLIB:libvcruntime");
-      link_args.push_back("-lmsvcrt");
       link_args.push_back("-lucrt");
-      link_args.push_back("-lvcruntime");
     }
     link_args.push_back("-Wl,/OPT:REF");
     if (!debug_trace) link_args.push_back("-Wl,/OPT:ICF");
