@@ -1,6 +1,6 @@
 # Mylang Standard Library Reference (`lib/`)
 
-All 37 standard library modules live in `lib/` and are resolved globally from any directory using bare imports:
+All 38 standard library modules live in `lib/` and are resolved globally from any directory using bare imports:
 
 ```mylang
 import str
@@ -17,7 +17,7 @@ Any module can also be aliased with `as` (for example, `import mylang_syntax as 
 | :--- | :--- |
 | **Core, Collections & Text** | [`str`](#str), [`regex`](#regex), [`iter`](#iter), [`result`](#result), [`math`](#math) |
 | **Filesystem, OS & CLI** | [`fs`](#fs), [`path`](#path), [`os`](#os), [`sys`](#sys), [`process`](#process), [`args`](#args), [`time`](#time), [`datetime`](#datetime), [`log`](#log) |
-| **Data Formats & Documents** | [`json`](#json), [`toml`](#toml), [`yaml`](#yaml), [`csv`](#csv), [`xlsx`](#xlsx), [`md`](#md), [`soup`](#soup), [`zip`](#zip), [`sqlite`](#sqlite), [`crypto`](#crypto) |
+| **Data Formats & Documents** | [`json`](#json), [`toml`](#toml), [`yaml`](#yaml), [`xml`](#xml), [`csv`](#csv), [`xlsx`](#xlsx), [`md`](#md), [`soup`](#soup), [`zip`](#zip), [`sqlite`](#sqlite), [`crypto`](#crypto) |
 | **Networking & Web** | [`http`](#http), [`http_server`](#http_server) |
 | **GUI, Graphics & Terminal** | [`gui`](#gui), [`webview`](#webview), [`plot`](#plot), [`term`](#term), [`mylang_syntax`](#mylang_syntax) |
 | **Concurrency & Testing** | [`thread`](#thread), [`test`](#test) |
@@ -297,6 +297,24 @@ match yaml.parse_doc("server:\n  host: localhost\n  port: 8080\n")
     defer doc.free()
     print(f"{doc.get_str("server.host")}:{doc.get_int("server.port")}")
   case yaml.DocResult.Err(err):
+    print(err)
+end
+```
+
+### `xml`
+Strict XML 1.0 parser, mutable DOM, namespace-aware tag/path queries, entity escaping, and compact/pretty serializer (`lib/xml.myl`).
+
+- **Types:** `XmlNode`, `XmlKind`, `XmlResult`, `DocResult`
+- **API:** `parse`, `parse_file`, `parse_doc`, `parse_doc_file`, `save_file`, `stringify`, `stringify_pretty`, `escape`, `unescape`, `element`, `text_node`, `cdata_node`, `comment_node`, `pi_node`; `XmlNode.tag`, `local_name`, `prefix`, `text`, `own_text`, `attr`, `has_attr`, `attr_count`, `attr_name_at`, `attr_val_at`, `child_count`, `child_at`, `elem_count`, `elem_at`, `find`, `find_all`, `find_descendant`, `find_path`, `text_at`, `set_attr`, `remove_attr`, `add_child`, `add_text`, `add_cdata`, `add_comment`, `set_text`, `remove_child`, `clear_children`, `clone`, `equals`, `to_str`, `to_pretty`, `free`
+
+```mylang
+import xml
+
+match xml.parse_doc("<feed><title>Mylang &amp; Friends</title></feed>")
+  case xml.DocResult.Ok(doc):
+    defer doc.free()
+    print(doc.text_at("title"))
+  case xml.DocResult.Err(err):
     print(err)
 end
 ```

@@ -1,0 +1,19 @@
+root=rss ver=2.0
+chan_title=Mylang & Friends
+link_tag=atom:link prefix=atom local=link href=https://example.com/feed?a=1&b=2
+items=2 id0=1 id1=2
+t0=First "Post" A
+s0=Raw <tag> & text
+t1=Second Post
+desc=Raw <tag> & text
+roundtrip_eq=1
+strict_err=line 1: mismatched closing tag </a>, expected </b>
+built=<config env="prod"><port>8080</port><empty/></config>
+pretty:
+<?xml version="1.0" encoding="UTF-8"?>
+<config env="prod">
+  <port>8080</port>
+  <empty/>
+</config>
+
+esc=&lt;a &amp; &quot;b&quot;&gt; unesc=<a & "b">

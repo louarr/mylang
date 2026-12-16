@@ -1,0 +1,76 @@
+import xml
+
+def main() -> int
+  let src = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE rss>
+<!-- Sample RSS feed -->
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>Mylang &amp; Friends</title>
+    <atom:link href="https://example.com/feed?a=1&amp;b=2" rel="self"/>
+    <item id="1">
+      <title>First &quot;Post&quot; &#65;</title>
+      <summary><![CDATA[Raw <tag> & text]]></summary>
+    </item>
+    <item id="2">
+      <title>Second Post</title>
+    </item>
+  </channel>
+</rss>
+"""
+
+  match xml.parse_doc(src)
+    case xml.DocResult.Err(e):
+      print("PARSE_ERR: " + e)
+      return 1
+    case xml.DocResult.Ok(doc):
+      defer doc.free()
+      print(f"root={doc.tag()} ver={doc.attr("version")}")
+      print("chan_title=" + doc.text_at("channel/title"))
+
+      let lnk = doc.find_path("channel/link")
+      print(f"link_tag={lnk.tag()} prefix={lnk.prefix()} local={lnk.local_name()} href={lnk.attr("href")}")
+
+      let ch = doc.find("channel")
+      let items = ch.find_all("item")
+      defer items.free()
+      print(f"items={len(items)} id0={items[0].attr("id")} id1={items[1].attr("id")}")
+      print("t0=" + doc.text_at("channel/item[0]/title"))
+      print("s0=" + doc.text_at("channel/item[0]/summary"))
+      print("t1=" + doc.text_at("channel/item[1]/title"))
+
+      let desc = doc.find_descendant("summary")
+      print("desc=" + desc.text())
+
+      # Round-trip compact stringify -> parse -> equals
+      let compact = doc.to_str()
+      match xml.parse_doc(compact)
+        case xml.DocResult.Err(e2):
+          print("RT_ERR: " + e2)
+          return 1
+        case xml.DocResult.Ok(rt):
+          defer rt.free()
+          print(f"roundtrip_eq={doc.equals(rt)}")
+      end
+  end
+
+  # Mismatched closing tag must fail strictly
+  match xml.parse_doc("<a><b></a>")
+    case xml.DocResult.Ok(bad):
+      bad.free()
+      print("UNEXPECTED_OK")
+    case xml.DocResult.Err(e):
+      print("strict_err=" + e)
+  end
+
+  # Builder + pretty print + escape/unescape
+  let root = xml.element("config").set_attr("env", "prod")
+  defer root.free()
+  root.add_child(xml.element("port").set_text("8080"))
+  root.add_child(xml.element("empty"))
+  print("built=" + root.to_str())
+  print("pretty:\n" + root.to_pretty(2, true))
+  print("esc=" + xml.escape("<a & \"b\">") + " unesc=" + xml.unescape("&lt;a &amp; &quot;b&quot;&gt;"))
+
+  return 0
+end
