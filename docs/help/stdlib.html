@@ -1,43 +1,50 @@
 <title>Standard Library Reference — mylang Help</title>
-<h1>Standard Library Reference (<code>import lib.*</code>)</h1>
-<p>All 28 modules in <code>lib/</code> resolve globally from any working directory.</p>
+<h1>Standard Library Reference (35 Modules)</h1>
+<p>All 35 modules in <code>lib/</code> resolve globally from any working directory using bare imports (for example, <code>import fs</code>, <code>import path</code>, <code>import gui</code>, or <code>import mylang_syntax as syn</code>). See <code>docs/STDLIB.md</code> for runnable sample usage of every module.</p>
 
-<h2 id="core-modules">Core, Text &amp; Data Modules</h2>
+<h2 id="core-modules">Core, Text &amp; Data Formats</h2>
 <table border="1" width="100%">
   <tr><th>Module</th><th>Purpose &amp; Key APIs</th></tr>
-  <tr><td><code>lib.args</code></td><td>CLI parser: <code>new_parser</code>, <code>.positional</code>, <code>.option</code>, <code>.flag</code>, <code>.version</code>, <code>.parse_os_or_exit</code></td></tr>
-  <tr><td><code>lib.str</code></td><td><code>trim</code>, <code>split</code>, <code>lines</code>, <code>join</code>, <code>replace</code>, <code>starts_with</code>, <code>contains</code>, <code>find_from</code>, <code>to_lower</code>, <code>parse_i64</code>, <code>parse_float</code></td></tr>
-  <tr><td><code>lib.fs</code></td><td><code>read_text_or</code>, <code>try_read_text</code>, <code>try_read_u8</code>, <code>write_text</code>, <code>exists</code>, <code>try_open</code></td></tr>
-  <tr><td><code>lib.path</code></td><td><code>join</code>, <code>dirname</code>, <code>basename</code>, <code>stem</code>, <code>has_ext</code>, <code>is_file</code>, <code>is_dir</code>, <code>is_abs</code>, <code>list_dir</code></td></tr>
-  <tr><td><code>lib.json</code></td><td>JSON parser and serializer: <code>parse</code>, <code>stringify</code>, <code>stringify_pretty</code></td></tr>
-  <tr><td><code>lib.csv</code></td><td>CSV reading and writing with quoting</td></tr>
-  <tr><td><code>lib.toml</code></td><td>TOML configuration parsing</td></tr>
-  <tr><td><code>lib.regex</code></td><td>Regular expression match, search, and replace</td></tr>
-  <tr><td><code>lib.soup</code></td><td>HTML/XML parsing and querying</td></tr>
-  <tr><td><code>lib.zip</code></td><td>ZIP archive reading and writing</td></tr>
-  <tr><td><code>lib.math</code></td><td>Math functions and constants</td></tr>
-  <tr><td><code>lib.iter</code></td><td>Functional iteration helpers</td></tr>
-  <tr><td><code>lib.result</code></td><td>Result and error-handling helpers</td></tr>
+  <tr><td><code>str</code></td><td><code>trim</code>, <code>split</code>, <code>lines</code>, <code>join</code>, <code>replace</code>, <code>starts_with</code>, <code>contains</code>, <code>find_from</code>, <code>to_lower</code>, <code>parse_i64</code>, <code>parse_float</code></td></tr>
+  <tr><td><code>regex</code></td><td>Regular expression <code>compile</code>, <code>is_match</code>, <code>find</code>, <code>find_all</code>, <code>replace_all</code></td></tr>
+  <tr><td><code>iter</code></td><td>Functional iteration helpers (<code>map_int</code>, <code>filter_int</code>, <code>fold_int</code>, <code>any_int</code>, <code>all_int</code>)</td></tr>
+  <tr><td><code>result</code></td><td>Generic <code>Result</code> / <code>Option</code> helpers</td></tr>
+  <tr><td><code>math</code></td><td><code>PI</code>, <code>FLAG_MASK</code>, <code>square</code>, <code>cube</code></td></tr>
+  <tr><td><code>json</code></td><td>JSON parser and serializer: <code>parse</code>, <code>stringify</code>, <code>stringify_pretty</code></td></tr>
+  <tr><td><code>toml</code></td><td>TOML document parsing, querying, and saving (<code>load_file</code>, <code>new_table</code>, <code>save_file</code>)</td></tr>
+  <tr><td><code>csv</code></td><td>RFC 4180 CSV reading and writing with quoting and headers</td></tr>
+  <tr><td><code>xlsx</code></td><td>Excel <code>.xlsx</code> workbook reader and writer (sheets, cell values, formulas)</td></tr>
+  <tr><td><code>md</code></td><td>GitHub-Flavored Markdown parser &amp; HTML renderer (tables, fenced code, task lists)</td></tr>
+  <tr><td><code>soup</code></td><td>HTML/XML DOM parsing and CSS-like querying</td></tr>
+  <tr><td><code>zip</code></td><td>ZIP archive reading, listing, extracting, and writing</td></tr>
+  <tr><td><code>sqlite</code></td><td>Embedded SQLite3 database wrapper (prepared statements, bindings, transactions)</td></tr>
+  <tr><td><code>crypto</code></td><td>SHA-256, HMAC-SHA256, hex, and Base64 encoding/decoding</td></tr>
 </table>
 
-<h2 id="system-modules">System, Concurrency, Network &amp; UI Modules</h2>
+<h2 id="system-modules">Filesystem, OS, Network, UI &amp; FFI</h2>
 <table border="1" width="100%">
   <tr><th>Module</th><th>Purpose &amp; Key APIs</th></tr>
-  <tr><td><code>lib.os</code></td><td><code>args()</code>, <code>env(name)</code>, <code>cwd()</code>, <code>clock_ms()</code></td></tr>
-  <tr><td><code>lib.sys</code></td><td><code>version()</code> and compiler/host metadata</td></tr>
-  <tr><td><code>lib.mem</code></td><td><code>arena_push</code>, <code>arena_pop</code>, <code>arena_reset</code>, <code>persist_str</code>, <code>live_allocs</code>, <code>live_bytes</code></td></tr>
-  <tr><td><code>lib.time</code></td><td>Timestamps, monotonic clocks, sleep, formatting</td></tr>
-  <tr><td><code>lib.process</code></td><td>Subprocess execution and stdout/stderr capture</td></tr>
-  <tr><td><code>lib.thread</code></td><td>Threads, mutexes, and concurrency primitives</td></tr>
-  <tr><td><code>lib.http</code></td><td>HTTP client requests and responses</td></tr>
-  <tr><td><code>lib.crypto</code></td><td>Hashing and encoding utilities</td></tr>
-  <tr><td><code>lib.log</code></td><td>Structured leveled logging</td></tr>
-  <tr><td><code>lib.test</code></td><td>Unit test assertions and helpers</td></tr>
-  <tr><td><code>lib.gui</code></td><td>Native Win32 GUI toolkit (see <a href="topic:gui">GUI, Canvas &amp; HTML Lite</a>)</td></tr>
-  <tr><td><code>lib.plot</code></td><td>2D charting built on <code>lib.gui</code></td></tr>
-  <tr><td><code>lib.ffi</code></td><td>Higher-level FFI helpers</td></tr>
-  <tr><td><code>lib.c_rt</code></td><td>C runtime FFI bindings</td></tr>
-  <tr><td><code>lib.user32</code></td><td>Direct Win32 <code>user32.dll</code> bindings</td></tr>
+  <tr><td><code>fs</code></td><td><code>read_text_or</code>, <code>try_read_text</code>, <code>try_read_u8</code>, <code>write_text</code>, <code>write_text_mkdir</code>, <code>exists</code></td></tr>
+  <tr><td><code>path</code></td><td><code>join</code>, <code>dirname</code>, <code>basename</code>, <code>stem</code>, <code>expand</code>, <code>expand_tilde</code>, <code>contract_tilde</code>, <code>expand_vars</code>, <code>list_dir</code></td></tr>
+  <tr><td><code>os</code></td><td><code>args()</code>, <code>env(name)</code>, <code>cwd()</code>, <code>clock_ms()</code></td></tr>
+  <tr><td><code>sys</code></td><td><code>version()</code>, platform &amp; architecture metadata</td></tr>
+  <tr><td><code>process</code></td><td>Subprocess execution (<code>cmd</code>, <code>output</code>, <code>spawn</code>, <code>which</code>)</td></tr>
+  <tr><td><code>args</code></td><td>CLI parser: <code>new_parser</code>, <code>.positional</code>, <code>.option</code>, <code>.flag</code>, <code>.parse_os_or_exit</code></td></tr>
+  <tr><td><code>time</code></td><td>Timestamps, monotonic clocks, sleep, formatting</td></tr>
+  <tr><td><code>log</code></td><td>Structured leveled logging (debug, info, warn, error)</td></tr>
+  <tr><td><code>http</code></td><td>HTTP/HTTPS client requests and responses</td></tr>
+  <tr><td><code>http_server</code></td><td>Multi-threaded HTTP server (router, middleware, groups, JSON/forms, static files)</td></tr>
+  <tr><td><code>gui</code></td><td>Native Win32 GUI toolkit (see <a href="topic:gui">GUI, Canvas &amp; HTML Lite</a>)</td></tr>
+  <tr><td><code>webview</code></td><td>Embedded Microsoft Edge WebView2 browser control &amp; JS bridge</td></tr>
+  <tr><td><code>plot</code></td><td>2D charting (line, bar, scatter, pie) built on <code>gui</code></td></tr>
+  <tr><td><code>term</code></td><td>Cross-platform ANSI/VT terminal &amp; TUI library (colors, box drawing, raw input)</td></tr>
+  <tr><td><code>mylang_syntax</code></td><td>Syntax highlighter, gap-buffer editor, themes, and token spans</td></tr>
+  <tr><td><code>thread</code></td><td>Threads, mutexes, channels, and concurrency primitives</td></tr>
+  <tr><td><code>test</code></td><td>Closure-driven unit test suites (<code>suite</code>, <code>.it</code>, <code>.eq_int</code>, <code>.eq_str</code>, <code>.finish</code>)</td></tr>
+  <tr><td><code>mem</code></td><td><code>arena_push</code>, <code>arena_pop</code>, <code>arena_reset</code>, <code>persist_str</code>, <code>live_allocs</code>, <code>live_bytes</code></td></tr>
+  <tr><td><code>ffi</code></td><td>Dynamic library loading and FFI pointer helpers</td></tr>
+  <tr><td><code>c_rt</code></td><td>C runtime FFI bindings (<code>malloc</code>, <code>free</code>, <code>puts</code>)</td></tr>
+  <tr><td><code>user32</code></td><td>Direct Win32 <code>user32.dll</code> FFI bindings (<code>MessageBoxA</code>)</td></tr>
 </table>
 
 <p><a href="topic:memory_ffi">&larr; Memory &amp; FFI</a> | <a href="topic:index">Index</a> | <a href="topic:gui">Next: Native GUI, Canvas &amp; HTML Lite &rarr;</a></p>

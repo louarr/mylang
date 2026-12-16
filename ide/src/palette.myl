@@ -194,6 +194,8 @@ def default_commands() -> [PaletteItem]
   cmds.push(PaletteItem("build.build", "Build: Build Executable", "F6", KIND_COMMAND, "", 0))
   cmds.push(PaletteItem("build.run_project", "Build: Run Project (mylang.toml)", "", KIND_COMMAND, "", 0))
   cmds.push(PaletteItem("build.build_project", "Build: Build Project (mylang.toml)", "", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("build.test_project", "Build: Test Project (mylangc test)", "", KIND_COMMAND, "", 0))
+  cmds.push(PaletteItem("build.settings", "Build: Build & Toolchain Settings...", "", KIND_COMMAND, "", 0))
   cmds.push(PaletteItem("debug.start", "Debug: Start / Continue", "F9", KIND_COMMAND, "", 0))
   cmds.push(PaletteItem("debug.stop", "Debug: Stop Debugging", "Shift+F5", KIND_COMMAND, "", 0))
   cmds.push(PaletteItem("debug.breakpoint", "Debug: Toggle Breakpoint", "Ctrl+B", KIND_COMMAND, "", 0))

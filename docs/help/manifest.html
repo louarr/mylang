@@ -1,0 +1,48 @@
+<title>Project Manifest (mylang.toml) — mylang Help</title>
+<h1>Project Manifest (<code>mylang.toml</code>)</h1>
+<p><code>mylang.toml</code> defines project metadata, entry point, output binary, build flags, toolchain overrides, and extra module search paths for both <code>mylangc</code> and the Mylang IDE.</p>
+
+<h2 id="discovery">Discovery &amp; Paths</h2>
+<p>Both <code>mylangc</code> and the IDE search upward from the starting directory up to <b>16 parent directories</b> for <code>mylang.toml</code>. Relative paths (<code>entry</code>, <code>output</code>, <code>lib_paths</code>) resolve relative to the manifest directory. You can also pass a project folder or <code>mylang.toml</code> path directly to <code>build</code>, <code>run</code>, <code>test</code>, <code>check</code>, or <code>ir</code> from outside the project.</p>
+
+<h2 id="schema">Schema &amp; Keys</h2>
+<pre>[project]
+name = "my_app"
+version = "0.1.0"
+entry = "src/main.myl"
+
+[build]
+output = "out/my_app.exe"
+gui = false
+debug = false
+dynamic_crt = true
+optimize_size = true        # alias: size = true
+toolchain = "auto"          # "auto" | "mingw" | "msvc"
+clang = ""                  # optional explicit clang path
+verbose = false
+lib_paths = ["vendor", "../shared/lib"]</pre>
+
+<table border="1" width="100%">
+  <tr><th>Key</th><th>Type</th><th>Default</th><th>Description</th></tr>
+  <tr><td><code>name</code></td><td><code>str</code></td><td><code>"app"</code></td><td>Project name and default executable stem (<code>out/&lt;name&gt;.exe</code>).</td></tr>
+  <tr><td><code>version</code></td><td><code>str</code></td><td><code>"0.1.0"</code></td><td>Project version string.</td></tr>
+  <tr><td><code>entry</code></td><td><code>str</code></td><td><code>"src/main.myl"</code></td><td>Main <code>.myl</code> entry file.</td></tr>
+  <tr><td><code>output</code></td><td><code>str</code></td><td><code>out/&lt;name&gt;.exe</code></td><td>Output executable path for <code>mylangc build</code>.</td></tr>
+  <tr><td><code>gui</code></td><td><code>bool</code></td><td><code>false</code></td><td>Windows GUI subsystem (no console window; same as <code>--gui</code>).</td></tr>
+  <tr><td><code>debug</code></td><td><code>bool</code></td><td><code>false</code></td><td>Emit debug trace support (same as <code>--debug</code>).</td></tr>
+  <tr><td><code>dynamic_crt</code></td><td><code>bool</code></td><td><code>false</code></td><td>MSVC Hybrid CRT (dynamic Windows UCRT + static <code>libvcruntime</code>, no <code>VCRUNTIME140.dll</code>).</td></tr>
+  <tr><td><code>optimize_size</code></td><td><code>bool</code></td><td><code>false</code></td><td>Optimize for smallest binary size (<code>-Oz</code>; alias: <code>size</code>).</td></tr>
+  <tr><td><code>toolchain</code></td><td><code>str</code></td><td><code>"auto"</code></td><td>Select <code>"auto"</code>, <code>"mingw"</code> (<code>llvm-mingw</code>), or <code>"msvc"</code>.</td></tr>
+  <tr><td><code>clang</code></td><td><code>str</code></td><td><code>""</code></td><td>Explicit path to <code>clang</code> executable (overrides <code>MYLANG_CLANG</code>).</td></tr>
+  <tr><td><code>verbose</code></td><td><code>bool</code></td><td><code>false</code></td><td>Print resolved <code>clang</code>, target triple, runtime cache, and link command (<code>-v</code>).</td></tr>
+  <tr><td><code>lib_paths</code></td><td><code>[str]</code></td><td><code>[]</code></td><td>Additional module search directories for <code>import</code>.</td></tr>
+</table>
+
+<h2 id="commands">Project Commands</h2>
+<pre>mylangc init my_app              # scaffold CLI project (--cli, --gui, or --lib)
+mylangc build                    # build entry -&gt; output using mylang.toml
+mylangc run -- --help            # run entry with arguments
+mylangc test                     # discover and run tests/*_test.myl
+mylangc build path/to/my_app     # build from outside the project directory</pre>
+
+<p><a href="topic:cli">&larr; Compiler CLI</a> | <a href="topic:index">Index</a> | <a href="topic:syntax">Next: Syntax, Keywords &amp; Imports &rarr;</a></p>

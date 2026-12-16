@@ -3468,6 +3468,36 @@ def main() -> int
     ed.focus()
   end
 
+  let effective_build_opts = fn(m: manif.ProjectManifest, use_manifest: bool) -> runner.BuildOpts
+    let opts = runner.default_build_opts()
+    opts.dynamic_crt = ide_cfg.build_dynamic_crt
+    opts.optimize_size = ide_cfg.build_optimize_size
+    opts.verbose = ide_cfg.build_verbose
+    opts.toolchain = ide_cfg.build_toolchain
+    opts.clang = ide_cfg.build_clang
+    if use_manifest and m.found
+      if m.gui
+        opts.gui = true
+      end
+      if m.dynamic_crt
+        opts.dynamic_crt = true
+      end
+      if m.optimize_size
+        opts.optimize_size = true
+      end
+      if m.verbose
+        opts.verbose = true
+      end
+      if (opts.toolchain.len() == 0 or opts.toolchain == "auto") and m.toolchain.len() > 0
+        opts.toolchain = m.toolchain
+      end
+      if opts.clang.len() == 0 and m.clang.len() > 0
+        opts.clang = m.clang
+      end
+    end
+    return opts
+  end
+
   let do_run = fn()
     if not ensure_saved_for_compiler()
       return
@@ -3475,17 +3505,20 @@ def main() -> int
     active_manifest = manif.load_manifest(project_root)
     let target = current_path
     let run_cwd = project_root
+    let use_m = false
     if active_manifest.found and not str.contains(gb.to_str(), "def main(")
       let ent = manif.resolve_entry_path(active_manifest)
       if ent.len() > 0 and fs.exists(ent)
         target = ent
         run_cwd = active_manifest.root_dir
+        use_m = true
       end
     end
+    let opts = effective_build_opts(active_manifest, use_m)
     dock_st.activate_panel(dock.PANEL_OUTPUT)
     apply_dock_layout()
     out_box.set_text(f"Running {target}...")
-    let res = runner.run_file(compiler_path, target, run_cwd)
+    let res = runner.run_file_opts(compiler_path, target, opts, run_cwd)
     show_run_result(res)
     ed.focus()
   end
@@ -3497,8 +3530,8 @@ def main() -> int
     active_manifest = manif.load_manifest(project_root)
     let target = current_path
     let out_exe = path.join(project_root, f"out/{path.stem(current_path)}.exe")
-    let gui_app = false
     let bld_cwd = project_root
+    let use_m = false
     if active_manifest.found
       let ent = manif.resolve_entry_path(active_manifest)
       let is_entry = ent.len() > 0 and str.to_lower(path.clean(current_path)) == str.to_lower(path.clean(ent))
@@ -3506,15 +3539,16 @@ def main() -> int
         if ent.len() > 0 and fs.exists(ent)
           target = ent
           out_exe = manif.resolve_output_path(active_manifest)
-          gui_app = active_manifest.gui
           bld_cwd = active_manifest.root_dir
+          use_m = true
         end
       end
     end
+    let opts = effective_build_opts(active_manifest, use_m)
     dock_st.activate_panel(dock.PANEL_OUTPUT)
     apply_dock_layout()
     out_box.set_text(f"Building {target} -> {out_exe}...")
-    let res = runner.run_build(compiler_path, target, out_exe, gui_app, bld_cwd)
+    let res = runner.run_build_opts(compiler_path, target, out_exe, opts, bld_cwd)
     show_run_result(res)
     ed.focus()
   end
@@ -3529,10 +3563,11 @@ def main() -> int
       return
     end
     let ent = manif.resolve_entry_path(active_manifest)
+    let opts = effective_build_opts(active_manifest, true)
     dock_st.activate_panel(dock.PANEL_OUTPUT)
     apply_dock_layout()
     out_box.set_text(f"Running project {active_manifest.name} ({ent})...")
-    let res = runner.run_file(compiler_path, ent, active_manifest.root_dir)
+    let res = runner.run_file_opts(compiler_path, ent, opts, active_manifest.root_dir)
     show_run_result(res)
     ed.focus()
   end
@@ -3548,10 +3583,29 @@ def main() -> int
     end
     let ent = manif.resolve_entry_path(active_manifest)
     let out_exe = manif.resolve_output_path(active_manifest)
+    let opts = effective_build_opts(active_manifest, true)
     dock_st.activate_panel(dock.PANEL_OUTPUT)
     apply_dock_layout()
     out_box.set_text(f"Building project {active_manifest.name} -> {out_exe}...")
-    let res = runner.run_build(compiler_path, ent, out_exe, active_manifest.gui, active_manifest.root_dir)
+    let res = runner.run_build_opts(compiler_path, ent, out_exe, opts, active_manifest.root_dir)
+    show_run_result(res)
+    ed.focus()
+  end
+
+  let do_test_project = fn()
+    if not ensure_saved_for_compiler()
+      return
+    end
+    active_manifest = manif.load_manifest(project_root)
+    let test_root = project_root
+    if active_manifest.found
+      test_root = active_manifest.root_dir
+    end
+    let opts = effective_build_opts(active_manifest, active_manifest.found)
+    dock_st.activate_panel(dock.PANEL_OUTPUT)
+    apply_dock_layout()
+    out_box.set_text(f"Running tests in {test_root}...")
+    let res = runner.run_tests(compiler_path, test_root, opts, test_root)
     show_run_result(res)
     ed.focus()
   end
@@ -4118,6 +4172,111 @@ def main() -> int
   win.add_menu_separator(m_build)
   let _mi_run_proj = win.add_menu_item(m_build, "Run Project (mylang.toml)", fn() do_run_project() end)
   let _mi_bld_proj = win.add_menu_item(m_build, "Build Project (mylang.toml)", fn() do_build_project() end)
+  let _mi_tst_proj = win.add_menu_item(m_build, "Test Project (mylangc test)", fn() do_test_project() end)
+  win.add_menu_separator(m_build)
+  let mi_tc_auto = 0
+  let mi_tc_mingw = 0
+  let mi_tc_msvc = 0
+  let mi_bld_dcrt = 0
+  let mi_bld_size = 0
+  let mi_bld_verb = 0
+  let sync_build_menu_checks = fn()
+    let tc = ide_cfg.build_toolchain
+    if tc.len() == 0
+      tc = "auto"
+    end
+    win.set_menu_item_checked(mi_tc_auto, tc == "auto")
+    win.set_menu_item_checked(mi_tc_mingw, tc == "mingw")
+    win.set_menu_item_checked(mi_tc_msvc, tc == "msvc")
+    win.set_menu_item_checked(mi_bld_dcrt, ide_cfg.build_dynamic_crt)
+    win.set_menu_item_checked(mi_bld_size, ide_cfg.build_optimize_size)
+    win.set_menu_item_checked(mi_bld_verb, ide_cfg.build_verbose)
+  end
+  mi_tc_auto = win.add_menu_item(m_build, "Toolchain: Auto", fn()
+    ide_cfg.build_toolchain = "auto"
+    sync_build_menu_checks()
+    persist_settings()
+  end)
+  mi_tc_mingw = win.add_menu_item(m_build, "Toolchain: MinGW (llvm-mingw)", fn()
+    ide_cfg.build_toolchain = "mingw"
+    sync_build_menu_checks()
+    persist_settings()
+  end)
+  mi_tc_msvc = win.add_menu_item(m_build, "Toolchain: MSVC (Hybrid CRT)", fn()
+    ide_cfg.build_toolchain = "msvc"
+    sync_build_menu_checks()
+    persist_settings()
+  end)
+  win.add_menu_separator(m_build)
+  mi_bld_dcrt = win.add_menu_item(m_build, "Dynamic / Hybrid CRT (--dynamic-crt)", fn()
+    ide_cfg.build_dynamic_crt = not ide_cfg.build_dynamic_crt
+    sync_build_menu_checks()
+    persist_settings()
+  end)
+  mi_bld_size = win.add_menu_item(m_build, "Optimize Size (--size / -Oz)", fn()
+    ide_cfg.build_optimize_size = not ide_cfg.build_optimize_size
+    sync_build_menu_checks()
+    persist_settings()
+  end)
+  mi_bld_verb = win.add_menu_item(m_build, "Verbose Build Output (-v)", fn()
+    ide_cfg.build_verbose = not ide_cfg.build_verbose
+    sync_build_menu_checks()
+    persist_settings()
+  end)
+  let open_build_settings = fn()
+    let dlg = gui.window(title: "Build & Toolchain Settings", width: 520, height: 290, resizable: false)
+    dlg.set_padding(16, 10)
+    dlg.set_dark_mode(theme.name != "Light")
+    dlg.center()
+
+    let _l_tc = dlg.label("Toolchain (overrides mylang.toml when not Auto):", width: 480, height: 20, bold: true)
+    let tc_items: [str] = ["auto", "mingw", "msvc"]
+    let tc_idx = 0
+    if ide_cfg.build_toolchain == "mingw"
+      tc_idx = 1
+    elif ide_cfg.build_toolchain == "msvc"
+      tc_idx = 2
+    end
+    let sel_tc = dlg.select(tc_items, selected: tc_idx, width: 480)
+
+    let _l_cl = dlg.label("Explicit Clang Path (optional, overrides MYLANG_CLANG):", width: 480, height: 20, bold: true)
+    let inp_cl = dlg.input(ide_cfg.build_clang, placeholder: "Leave empty to auto-detect...", width: 480)
+
+    let cb_dcrt = dlg.checkbox("Dynamic / Hybrid CRT (--dynamic-crt)", checked: ide_cfg.build_dynamic_crt, width: 480)
+    let cb_size = dlg.checkbox("Optimize Binary Size (--size / -Oz)", checked: ide_cfg.build_optimize_size, width: 480)
+    let cb_verb = dlg.checkbox("Verbose Build Output (-v)", checked: ide_cfg.build_verbose, width: 480)
+
+    dlg.begin_row(8)
+    let btn_save = dlg.button("Save", width: 110, height: 30)
+    let btn_cancel = dlg.button("Cancel", width: 110, height: 30)
+    dlg.end_row()
+
+    dlg.on_click(btn_save, fn()
+      let si = sel_tc.selected()
+      if si == 1
+        ide_cfg.build_toolchain = "mingw"
+      elif si == 2
+        ide_cfg.build_toolchain = "msvc"
+      else
+        ide_cfg.build_toolchain = "auto"
+      end
+      ide_cfg.build_clang = str.trim(inp_cl.text())
+      ide_cfg.build_dynamic_crt = cb_dcrt.checked()
+      ide_cfg.build_optimize_size = cb_size.checked()
+      ide_cfg.build_verbose = cb_verb.checked()
+      sync_build_menu_checks()
+      persist_settings()
+      dlg.close()
+    end)
+    dlg.on_click(btn_cancel, fn() dlg.close() end)
+
+    dlg.run()
+    dlg.free()
+    ed.focus()
+  end
+  win.add_menu_separator(m_build)
+  let _mi_bld_cfg = win.add_menu_item(m_build, "Build & Toolchain Settings...", fn() open_build_settings() end)
+  sync_build_menu_checks()
 
   let m_debug = win.add_menu("Debug")
   let _mi_dbg_go = win.add_menu_item(m_debug, "Start / Continue (F9)", fn() do_debug_start_or_continue() end)
@@ -4197,6 +4356,10 @@ def main() -> int
       do_run_project()
     elif cmd_id == "build.build_project"
       do_build_project()
+    elif cmd_id == "build.test_project"
+      do_test_project()
+    elif cmd_id == "build.settings"
+      open_build_settings()
     elif cmd_id == "debug.start"
       do_debug_start_or_continue()
     elif cmd_id == "debug.stop"

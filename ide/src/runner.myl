@@ -23,6 +23,19 @@ struct RunResult
   diagnostics: [Diagnostic]
 end
 
+struct BuildOpts
+  gui: bool
+  dynamic_crt: bool
+  optimize_size: bool
+  verbose: bool
+  toolchain: str
+  clang: str
+end
+
+def default_build_opts() -> BuildOpts
+  return BuildOpts(false, false, false, false, "auto", "")
+end
+
 def find_compiler_in_ancestors(start_dir: str) -> str
   if start_dir.len() == 0
     return ""
@@ -255,19 +268,78 @@ def run_check(compiler: str, file_path: str, cwd: str) -> RunResult
   return run_compiler(compiler, ["check", file_path], cwd, f"mylangc check {path.basename(file_path)}")
 end
 
-def run_file(compiler: str, file_path: str, cwd: str) -> RunResult
-  return run_compiler(compiler, ["run", file_path], cwd, f"mylangc run {path.basename(file_path)}")
+def run_file_opts(compiler: str, file_path: str, opts: BuildOpts, cwd: str) -> RunResult
+  let args: [str] = ["run"]
+  if opts.toolchain.len() > 0 and opts.toolchain != "auto"
+    args.push("--toolchain")
+    args.push(opts.toolchain)
+  end
+  if opts.clang.len() > 0
+    args.push("--clang")
+    args.push(opts.clang)
+  end
+  if opts.verbose
+    args.push("-v")
+  end
+  args.push(file_path)
+  return run_compiler(compiler, args, cwd, f"mylangc run {path.basename(file_path)}")
 end
 
-def run_build(compiler: str, file_path: str, out_path: str, gui_app: bool, cwd: str) -> RunResult
+def run_file(compiler: str, file_path: str, cwd: str) -> RunResult
+  return run_file_opts(compiler, file_path, default_build_opts(), cwd)
+end
+
+def run_build_opts(compiler: str, file_path: str, out_path: str, opts: BuildOpts, cwd: str) -> RunResult
   let args: [str] = ["build"]
-  if gui_app
+  if opts.gui
     args.push("--gui")
+  end
+  if opts.dynamic_crt
+    args.push("--dynamic-crt")
+  end
+  if opts.optimize_size
+    args.push("--size")
+  end
+  if opts.toolchain.len() > 0 and opts.toolchain != "auto"
+    args.push("--toolchain")
+    args.push(opts.toolchain)
+  end
+  if opts.clang.len() > 0
+    args.push("--clang")
+    args.push(opts.clang)
+  end
+  if opts.verbose
+    args.push("-v")
   end
   args.push(file_path)
   args.push("-o")
   args.push(out_path)
   return run_compiler(compiler, args, cwd, f"mylangc build {path.basename(file_path)} -> {path.basename(out_path)}")
+end
+
+def run_build(compiler: str, file_path: str, out_path: str, gui_app: bool, cwd: str) -> RunResult
+  let opts = default_build_opts()
+  opts.gui = gui_app
+  return run_build_opts(compiler, file_path, out_path, opts, cwd)
+end
+
+def run_tests(compiler: str, target_dir: str, opts: BuildOpts, cwd: str) -> RunResult
+  let args: [str] = ["test"]
+  if opts.toolchain.len() > 0 and opts.toolchain != "auto"
+    args.push("--toolchain")
+    args.push(opts.toolchain)
+  end
+  if opts.clang.len() > 0
+    args.push("--clang")
+    args.push(opts.clang)
+  end
+  if opts.verbose
+    args.push("-v")
+  end
+  if target_dir.len() > 0
+    args.push(target_dir)
+  end
+  return run_compiler(compiler, args, cwd, "mylangc test")
 end
 
 def run_build_debug(compiler: str, file_path: str, out_path: str, cwd: str) -> RunResult

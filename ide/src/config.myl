@@ -30,6 +30,11 @@ struct IdeConfig
   dock_right_size: int
   dock_bottom_size: int
   format_on_save: bool
+  build_toolchain: str
+  build_clang: str
+  build_verbose: bool
+  build_dynamic_crt: bool
+  build_optimize_size: bool
   recent_files: [str]
   recent_folders: [str]
 end
@@ -130,6 +135,11 @@ def default_config() -> IdeConfig
     240,
     155,
     false,
+    "auto",
+    "",
+    false,
+    false,
+    false,
     rf,
     rd,
   )
@@ -204,6 +214,11 @@ def load_config(path: str) -> IdeConfig
   cfg.dock_right_size = doc.get_int("dock_right_size", cfg.dock_right_size)
   cfg.dock_bottom_size = doc.get_int("dock_bottom_size", cfg.dock_bottom_size)
   cfg.format_on_save = doc.get_bool("format_on_save", cfg.format_on_save)
+  cfg.build_toolchain = "" + doc.get_str("build_toolchain", cfg.build_toolchain)
+  cfg.build_clang = "" + doc.get_str("build_clang", cfg.build_clang)
+  cfg.build_verbose = doc.get_bool("build_verbose", cfg.build_verbose)
+  cfg.build_dynamic_crt = doc.get_bool("build_dynamic_crt", cfg.build_dynamic_crt)
+  cfg.build_optimize_size = doc.get_bool("build_optimize_size", cfg.build_optimize_size)
   cfg.recent_files = parse_recent("" + doc.get_str("recent_files", ""), 10)
   cfg.recent_folders = parse_recent("" + doc.get_str("recent_folders", ""), 10)
   doc.free()
@@ -236,6 +251,11 @@ def save_config(path: str, cfg: IdeConfig) -> bool
   t.set_int("dock_right_size", cfg.dock_right_size)
   t.set_int("dock_bottom_size", cfg.dock_bottom_size)
   t.set_bool("format_on_save", cfg.format_on_save)
+  t.set_str("build_toolchain", cfg.build_toolchain)
+  t.set_str("build_clang", cfg.build_clang)
+  t.set_bool("build_verbose", cfg.build_verbose)
+  t.set_bool("build_dynamic_crt", cfg.build_dynamic_crt)
+  t.set_bool("build_optimize_size", cfg.build_optimize_size)
   t.set_str("recent_files", serialize_recent(cfg.recent_files))
   t.set_str("recent_folders", serialize_recent(cfg.recent_folders))
   let ok = t.save_file(path)

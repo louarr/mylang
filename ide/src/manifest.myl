@@ -15,12 +15,17 @@ struct ProjectManifest
   output: str
   gui: bool
   debug: bool
+  dynamic_crt: bool
+  optimize_size: bool
+  verbose: bool
+  toolchain: str
+  clang: str
   lib_paths: [str]
 end
 
 def empty_manifest() -> ProjectManifest
   let empty_lp: [str] = []
-  return ProjectManifest(false, "", "", "", "", "", "", false, false, empty_lp)
+  return ProjectManifest(false, "", "", "", "", "", "", false, false, false, false, false, "", "", empty_lp)
 end
 
 def find_manifest(start_path: str) -> str
@@ -133,6 +138,11 @@ def load_manifest(start_path: str) -> ProjectManifest
   let output = ""
   let gui_flag = false
   let debug_flag = false
+  let dynamic_crt_flag = false
+  let optimize_size_flag = false
+  let verbose_flag = false
+  let toolchain_val = ""
+  let clang_val = ""
 
   let raw = fs.read_text_or(mpath, "")
   let section = ""
@@ -169,6 +179,16 @@ def load_manifest(start_path: str) -> ProjectManifest
             gui_flag = (val == "true")
           elif key == "debug"
             debug_flag = (val == "true")
+          elif key == "dynamic_crt"
+            dynamic_crt_flag = (val == "true")
+          elif key == "optimize_size" or key == "size"
+            optimize_size_flag = (val == "true")
+          elif key == "verbose"
+            verbose_flag = (val == "true")
+          elif key == "toolchain"
+            toolchain_val = unquote_toml_str(val)
+          elif key == "clang"
+            clang_val = unquote_toml_str(val)
           end
         end
       end
@@ -177,7 +197,7 @@ def load_manifest(start_path: str) -> ProjectManifest
   end
 
   let lps = parse_lib_paths_from_text(raw)
-  return ProjectManifest(true, mpath, root, name, version, entry, output, gui_flag, debug_flag, lps)
+  return ProjectManifest(true, mpath, root, name, version, entry, output, gui_flag, debug_flag, dynamic_crt_flag, optimize_size_flag, verbose_flag, toolchain_val, clang_val, lps)
 end
 
 def resolve_entry_path(m: ProjectManifest) -> str

@@ -2,6 +2,7 @@
 # Format: Category | topic_id | Title | filename
 Getting Started | index | Overview & Topic Index | index.html
 Getting Started | cli | Compiler CLI & Toolchain | cli.html
+Getting Started | manifest | Project Manifest (mylang.toml) | manifest.html
 Core Language | syntax | Syntax, Keywords & Imports | syntax.html
 Core Language | types | Type System & Inference | types.html
 Core Language | collections | Arrays, Strings & Dicts | collections.html
@@ -9,6 +10,6 @@ Core Language | control_flow | Control Flow & defer | control_flow.html
 Core Language | structs_enums | Structs, Enums & match | structs_enums.html
 Core Language | functions_builtins | Functions & Builtins | functions_builtins.html
 Systems & Native | memory_ffi | Memory, Arenas & FFI | memory_ffi.html
-Libraries & UI | stdlib | Standard Library (28 Modules) | stdlib.html
+Libraries & UI | stdlib | Standard Library (35 Modules) | stdlib.html
 Libraries & UI | gui | Native GUI, Canvas & HTML Lite | gui.html
 Reference | examples | Curated Examples & Docs | examples.html

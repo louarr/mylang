@@ -6,6 +6,7 @@
 <div class="callout">
   <b>Contents:</b>
   <a href="#cli">1. Compiler CLI</a> |
+  <a href="#manifest">1b. Project Manifest (mylang.toml)</a> |
   <a href="#syntax">2. Syntax &amp; Keywords</a> |
   <a href="#types">3. Types</a> |
   <a href="#collections">4. Arrays, Strings &amp; Dicts</a> |
@@ -14,7 +15,7 @@
   <a href="#functions">7. Functions &amp; Builtins</a> |
   <a href="#memory">8. Memory &amp; Arenas</a> |
   <a href="#ffi">9. Native FFI</a> |
-  <a href="#stdlib">10. Standard Library (28 Modules)</a> |
+  <a href="#stdlib">10. Standard Library (35 Modules)</a> |
   <a href="#gui">11. Native GUI, Canvas &amp; HTML Lite</a> |
   <a href="#examples">12. Examples &amp; Docs</a>
 </div>
@@ -24,15 +25,18 @@
 
 <table border="1" width="100%">
   <tr><th>Command</th><th>Purpose</th></tr>
-  <tr><td><code>mylangc build &lt;file.myl&gt; -o &lt;out.exe&gt;</code></td><td>Compile and link a console native executable</td></tr>
-  <tr><td><code>mylangc build --gui &lt;file.myl&gt; -o &lt;out.exe&gt;</code></td><td>Compile and link a Windows GUI subsystem executable (no console window)</td></tr>
-  <tr><td><code>mylangc build &lt;file.myl&gt; -o &lt;out.exe&gt; --emit-ir &lt;out.ll&gt;</code></td><td>Build executable and also save the generated LLVM IR</td></tr>
-  <tr><td><code>mylangc ir &lt;file.myl&gt; [-o &lt;out.ll&gt;]</code></td><td>Emit LLVM IR only</td></tr>
-  <tr><td><code>mylangc run &lt;file.myl&gt;</code></td><td>Compile to a temporary executable, run it, and return its exit code</td></tr>
-  <tr><td><code>mylangc check &lt;file.myl&gt;</code></td><td>Parse, resolve imports, and typecheck only (prints <code>ok</code>)</td></tr>
+  <tr><td><code>mylangc init [&lt;dir&gt;] [--cli|--gui|--lib]</code></td><td>Scaffold a new <code>mylang.toml</code> project with starter source and tests</td></tr>
+  <tr><td><code>mylangc build [&lt;file|project_dir&gt;] [-o &lt;out.exe&gt;]</code></td><td>Compile and link a native executable (supports <code>--gui</code>, <code>--debug</code>, <code>--dynamic-crt</code>, <code>--size</code>, <code>--toolchain auto|mingw|msvc</code>, <code>--clang</code>, <code>-v</code>)</td></tr>
+  <tr><td><code>mylangc run [&lt;file|project_dir&gt;] [-- args...]</code></td><td>Compile to a temporary executable, run it, and return its exit code</td></tr>
+  <tr><td><code>mylangc test [&lt;dir|file&gt;] [--filter &lt;sub&gt;]</code></td><td>Discover and run <code>tests/*_test.myl</code> suites using <code>import test</code></td></tr>
+  <tr><td><code>mylangc check [&lt;file|project_dir&gt;]</code></td><td>Parse, resolve imports, and typecheck only (prints <code>ok</code>)</td></tr>
+  <tr><td><code>mylangc ir [&lt;file|project_dir&gt;] [-o &lt;out.ll&gt;]</code></td><td>Emit LLVM IR only</td></tr>
 </table>
 
-<p><b>Environment Variables:</b> <code>MYLANG_CLANG</code> overrides the <code>clang</code> binary path; <code>MYLANG_LDFLAGS</code> appends extra linker flags after <code>link</code> directives.</p>
+<p><b>Environment Variables:</b> <code>MYLANG_CLANG</code> (plus <code>MYLANG_CLANG_MINGW</code> / <code>MYLANG_CLANG_MSVC</code>) overrides the <code>clang</code> binary path; <code>MYLANG_VERBOSE=1</code> enables verbose build output; <code>MYLANG_LDFLAGS</code> appends extra linker flags.</p>
+
+<h2 id="manifest">1b. Project Manifest (<code>mylang.toml</code>)</h2>
+<p><code>mylangc</code> and the Mylang IDE search upward up to 16 directories for <code>mylang.toml</code> (or accept a project directory directly). Supported <code>[project]</code> / <code>[build]</code> keys: <code>name</code>, <code>version</code>, <code>entry</code>, <code>output</code>, <code>gui</code>, <code>debug</code>, <code>dynamic_crt</code> (MSVC Hybrid CRT: dynamic Windows UCRT + static <code>libvcruntime</code>), <code>optimize_size</code> (<code>size</code>), <code>toolchain</code> (<code>auto</code>/<code>mingw</code>/<code>msvc</code>), <code>clang</code>, <code>verbose</code>, and <code>lib_paths</code>. See <a href="MANIFEST.md">MANIFEST.md</a>.</p>
 <p><a href="#top">Back to top</a></p>
 
 <h2 id="syntax">2. Lexical Structure, Keywords &amp; Imports</h2>
@@ -221,8 +225,8 @@ extern dyn def DynAdd(a: int, b: int) -&gt; int</pre>
 </table>
 <p><a href="#top">Back to top</a></p>
 
-<h2 id="stdlib">10. Standard Library Reference (<code>import lib.*</code>)</h2>
-<p>All 28 modules in <code>lib/</code> resolve globally from any working directory.</p>
+<h2 id="stdlib">10. Standard Library Reference (35 Modules)</h2>
+<p>All 35 modules in <code>lib/</code> resolve globally from any working directory using bare imports (e.g. <code>import fs</code>, <code>import path</code>, <code>import gui</code>). See <a href="STDLIB.md">STDLIB.md</a> for sample usage of every module.</p>
 
 <table border="1" width="100%">
   <tr><th>Module</th><th>Purpose &amp; Key Highlights</th></tr>
@@ -254,6 +258,13 @@ extern dyn def DynAdd(a: int, b: int) -&gt; int</pre>
   <tr><td><code>lib.ffi</code></td><td>Higher-level FFI wrappers and pointer helpers</td></tr>
   <tr><td><code>lib.c_rt</code></td><td>C runtime FFI bindings (<code>malloc</code>, <code>free</code>, <code>puts</code>, etc.)</td></tr>
   <tr><td><code>lib.user32</code></td><td>Direct Win32 <code>user32.dll</code> FFI declarations</td></tr>
+  <tr><td><code>xlsx</code></td><td>Excel <code>.xlsx</code> workbook reader and writer</td></tr>
+  <tr><td><code>md</code></td><td>GitHub-Flavored Markdown parser &amp; HTML renderer</td></tr>
+  <tr><td><code>sqlite</code></td><td>Embedded SQLite3 database wrapper (prepared statements, transactions)</td></tr>
+  <tr><td><code>http_server</code></td><td>Multi-threaded HTTP server (router, middleware, route groups, JSON/forms, static files)</td></tr>
+  <tr><td><code>webview</code></td><td>Embedded Microsoft Edge WebView2 browser control &amp; JS bridge</td></tr>
+  <tr><td><code>term</code></td><td>Cross-platform ANSI/VT terminal &amp; TUI library</td></tr>
+  <tr><td><code>mylang_syntax</code></td><td>Syntax highlighter, gap-buffer editor, themes, and token spans</td></tr>
 </table>
 <p><a href="#top">Back to top</a></p>
 
@@ -292,13 +303,20 @@ extern dyn def DynAdd(a: int, b: int) -&gt; int</pre>
   <tr><td><code>examples/gui_showcase.myl</code></td><td>Broad widget and layout gallery</td></tr>
   <tr><td><code>examples/gui_explorer.myl</code></td><td>Multi-tab GUI explorer including Canvas &amp; HtmlView demos</td></tr>
   <tr><td><code>examples/help_viewer.myl</code></td><td>Native HTML Lite Help Viewer with navigation, search &amp; CLI flags</td></tr>
+  <tr><td><code>examples/notepad.myl</code></td><td>Multi-tab native Win32 editor with syntax coloring</td></tr>
+  <tr><td><code>examples/spreadsheet.myl</code></td><td>Native spreadsheet supporting CSV &amp; Excel (<code>.xlsx</code>)</td></tr>
+  <tr><td><code>examples/md_notes.myl</code></td><td>Markdown Notes &amp; Docs Viewer (<code>sqlite</code> + <code>md</code> + WebView2)</td></tr>
+  <tr><td><code>examples/mylserve.myl</code></td><td>Static file &amp; mock API HTTP server using <code>http_server</code></td></tr>
+  <tr><td><code>examples/term_showcase.myl</code></td><td>Interactive ANSI/TUI terminal showcase using <code>term</code></td></tr>
   <tr><td><code>examples/win32_messagebox.myl</code></td><td>Direct Win32 FFI <code>MessageBoxA</code> demo</td></tr>
   <tr><td><code>examples/win32_hello_window.myl</code></td><td>Low-level Win32 window &amp; message loop via FFI</td></tr>
 </table>
 
 <div class="callout">
   <b>Related Docs in <code>docs/</code>:</b>
-  Open <a href="LANGUAGE.md">Canonical Language Specification (LANGUAGE.md)</a> or
-  <a href="HELP_VIEWER.md">Help Viewer Authoring &amp; CLI Guide (HELP_VIEWER.md)</a>.
+  Open <a href="STDLIB.md">Standard Library Reference (STDLIB.md)</a>,
+  <a href="MANIFEST.md">Project Manifest Guide (MANIFEST.md)</a>,
+  <a href="LANGUAGE.md">Canonical Language Specification (LANGUAGE.md)</a>, or
+  <a href="HELP_VIEWER.md">Help Viewer Guide (HELP_VIEWER.md)</a>.
 </div>
 <p><a href="#top">Back to top</a></p>
