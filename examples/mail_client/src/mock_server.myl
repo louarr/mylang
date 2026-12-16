@@ -115,6 +115,9 @@ def start_dev_servers() -> DevPorts
         let arch_uids: [i64] = []
         let arch_emls: [str] = []
         let arch_flags: [str] = []
+        let trash_uids: [i64] = []
+        let trash_emls: [str] = []
+        let trash_flags: [str] = []
         let next_uid = i64(300)
 
         while true
@@ -144,6 +147,7 @@ def start_dev_servers() -> DevPorts
                       conn.write("* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n")
                       conn.write("* LIST (\\HasNoChildren \\Sent) \"/\" \"Sent\"\r\n")
                       conn.write("* LIST (\\HasNoChildren \\Archive) \"/\" \"Archive\"\r\n")
+                      conn.write("* LIST (\\HasNoChildren \\Trash) \"/\" \"Trash\"\r\n")
                       conn.write(tag + " OK LIST completed\r\n")
                     elif str.starts_with_ignore_case(rest, "STATUS ")
                       let box = "INBOX"
@@ -155,6 +159,9 @@ def start_dev_servers() -> DevPorts
                       elif str.contains(rest, "\"Archive\"")
                         box = "Archive"
                         cnt = len(arch_uids)
+                      elif str.contains(rest, "\"Trash\"")
+                        box = "Trash"
+                        cnt = len(trash_uids)
                       else
                         let k = 0
                         while k < len(inbox_flags)
@@ -173,6 +180,9 @@ def start_dev_servers() -> DevPorts
                       elif str.contains(rest, "\"Archive\"")
                         cur_box = "Archive"
                         conn.write(f"* {len(arch_uids)} EXISTS\r\n")
+                      elif str.contains(rest, "\"Trash\"")
+                        cur_box = "Trash"
+                        conn.write(f"* {len(trash_uids)} EXISTS\r\n")
                       else
                         cur_box = "INBOX"
                         conn.write(f"* {len(inbox_uids)} EXISTS\r\n")
@@ -197,6 +207,12 @@ def start_dev_servers() -> DevPorts
                           sb.append(f" {arch_uids[k]}")
                           k = k + 1
                         end
+                      elif cur_box == "Trash"
+                        let k = 0
+                        while k < len(trash_uids)
+                          sb.append(f" {trash_uids[k]}")
+                          k = k + 1
+                        end
                       else
                         let k = 0
                         while k < len(inbox_uids)
@@ -215,6 +231,8 @@ def start_dev_servers() -> DevPorts
                           total = len(sent_uids)
                         elif cur_box == "Archive"
                           total = len(arch_uids)
+                        elif cur_box == "Trash"
+                          total = len(trash_uids)
                         end
                         while k < total
                           let u = i64(0)
@@ -228,6 +246,10 @@ def start_dev_servers() -> DevPorts
                             u = arch_uids[k]
                             fl = arch_flags[k]
                             em = arch_emls[k]
+                          elif cur_box == "Trash"
+                            u = trash_uids[k]
+                            fl = trash_flags[k]
+                            em = trash_emls[k]
                           else
                             u = inbox_uids[k]
                             fl = inbox_flags[k]
@@ -265,6 +287,13 @@ def start_dev_servers() -> DevPorts
                         while k < len(arch_uids)
                           if arch_uids[k] == want_uid
                             found_em = arch_emls[k]
+                          end
+                          k = k + 1
+                        end
+                        k = 0
+                        while k < len(trash_uids)
+                          if trash_uids[k] == want_uid
+                            found_em = trash_emls[k]
                           end
                           k = k + 1
                         end
@@ -308,12 +337,19 @@ def start_dev_servers() -> DevPorts
                       let after = rest[9..len(rest)]
                       let sp2 = str.find(after, " ")
                       let want_uid = str.parse_i64_or(after[0..sp2], i64(0))
+                      let to_trash = str.contains_ignore_case(rest, "Trash")
                       let k = 0
                       while k < len(inbox_uids)
                         if inbox_uids[k] == want_uid
-                          arch_uids.push(inbox_uids[k])
-                          arch_emls.push(inbox_emls[k])
-                          arch_flags.push(inbox_flags[k])
+                          if to_trash
+                            trash_uids.push(inbox_uids[k])
+                            trash_emls.push(inbox_emls[k])
+                            trash_flags.push(inbox_flags[k])
+                          else
+                            arch_uids.push(inbox_uids[k])
+                            arch_emls.push(inbox_emls[k])
+                            arch_flags.push(inbox_flags[k])
+                          end
                           inbox_uids[k] = i64(-1)
                         end
                         k = k + 1
@@ -335,6 +371,25 @@ def start_dev_servers() -> DevPorts
                       inbox_emls = ne
                       inbox_flags = nf
                       conn.write(tag + " OK UID MOVE completed\r\n")
+                    elif str.starts_with_ignore_case(rest, "UID EXPUNGE ")
+                      let after = str.trim(rest[12..len(rest)])
+                      let want_uid = str.parse_i64_or(after, i64(0))
+                      let tu: [i64] = []
+                      let te: [str] = []
+                      let tf: [str] = []
+                      let k = 0
+                      while k < len(trash_uids)
+                        if trash_uids[k] != want_uid
+                          tu.push(trash_uids[k])
+                          te.push(trash_emls[k])
+                          tf.push(trash_flags[k])
+                        end
+                        k = k + 1
+                      end
+                      trash_uids = tu
+                      trash_emls = te
+                      trash_flags = tf
+                      conn.write(tag + " OK UID EXPUNGE completed\r\n")
                     elif str.starts_with_ignore_case(rest, "APPEND ")
                       let lb = str.rfind(rest, "{")
                       let rb = str.rfind(rest, "}")

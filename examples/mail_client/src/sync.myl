@@ -1,0 +1,433 @@
+# Real IMAP incremental sync engine, SMTP outbox delivery, flag/move/delete ops for examples/mail_client.
+
+import imap
+import smtp
+import mime
+import sqlite
+import fs
+import os
+import path
+import str
+import accounts
+import store
+
+def guess_mime_type(filename: str) -> str
+  let low = str.to_lower(filename)
+  if str.ends_with(low, ".png")
+    return "image/png"
+  elif str.ends_with(low, ".jpg") or str.ends_with(low, ".jpeg")
+    return "image/jpeg"
+  elif str.ends_with(low, ".gif")
+    return "image/gif"
+  elif str.ends_with(low, ".pdf")
+    return "application/pdf"
+  elif str.ends_with(low, ".txt") or str.ends_with(low, ".log") or str.ends_with(low, ".md")
+    return "text/plain"
+  elif str.ends_with(low, ".html") or str.ends_with(low, ".htm")
+    return "text/html"
+  elif str.ends_with(low, ".json")
+    return "application/json"
+  elif str.ends_with(low, ".csv")
+    return "text/csv"
+  elif str.ends_with(low, ".zip")
+    return "application/zip"
+  end
+  return "application/octet-stream"
+end
+
+def sync_account(db: sqlite.Db, acct: accounts.Account, dev_imap_port: int) -> str
+  match accounts.connect_imap(acct, dev_imap_port)
+    case imap.ImapResult.Err(e):
+      return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+    case imap.ImapResult.Ok(c):
+      let boxes = c.list("", "*")
+      let det_sent = acct.sent_mailbox
+      let det_arch = acct.archive_mailbox
+      let det_trash = acct.trash_mailbox
+      let det_drafts = acct.drafts_mailbox
+
+      let i = 0
+      while i < len(boxes)
+        let mb = boxes[i]
+        if not str.contains_ignore_case(mb.flags, "\\Noselect")
+          let role = accounts.detect_mailbox_role(mb.name, mb.flags)
+          if role == "sent"
+            det_sent = mb.name
+          elif role == "archive"
+            det_arch = mb.name
+          elif role == "trash"
+            det_trash = mb.name
+          elif role == "drafts"
+            det_drafts = mb.name
+          end
+
+          let prev = store.get_mailbox_sync_state(db, acct.id, mb.name)
+          let st_exists = 0
+          let st_unseen = 0
+          let st_uv = i64(0)
+          let st_un = i64(0)
+          match c.status(mb.name)
+            case imap.SelectResult.Ok(st):
+              st_exists = st.exists
+              st_unseen = st.unseen
+              st_uv = st.uid_validity
+              st_un = st.uid_next
+            case imap.SelectResult.Err(_):
+              # keep defaults
+          end
+          store.upsert_mailbox(db, acct.id, mb.name, mb.flags, role, st_exists, st_unseen, st_uv, st_un)
+
+          # Reset mailbox cache if UIDVALIDITY changed
+          let max_uid = prev.max_uid
+          if st_uv > i64(0) and prev.uid_validity > i64(0) and st_uv != prev.uid_validity
+            store.clear_mailbox_messages(db, acct.id, mb.name)
+            max_uid = i64(0)
+          end
+
+          match c.select(mb.name)
+            case imap.SelectResult.Ok(sel):
+              if sel.exists > 0
+                let search_crit = "ALL"
+                if max_uid > i64(0)
+                  let next_u = max_uid + i64(1)
+                  search_crit = f"UID {next_u}:*"
+                end
+                let raw_uids = c.uid_search(search_crit)
+                # Filter out UIDs <= max_uid (RFC 3501 UID n:* always includes the highest UID)
+                let new_uids: [i64] = []
+                let u = 0
+                while u < len(raw_uids)
+                  if raw_uids[u] > max_uid
+                    new_uids.push(raw_uids[u])
+                  end
+                  u = u + 1
+                end
+
+                # Cap initial full sync to latest 100 messages per folder for fast startup on large mailboxes
+                let start_idx = 0
+                if max_uid == i64(0) and len(new_uids) > 100
+                  start_idx = len(new_uids) - 100
+                end
+
+                # Fetch headers in chunks of 40
+                let pos = start_idx
+                while pos < len(new_uids)
+                  let chunk_end = pos + 40
+                  if chunk_end > len(new_uids)
+                    chunk_end = len(new_uids)
+                  end
+                  let uid_set = str.builder()
+                  let k = pos
+                  while k < chunk_end
+                    if k > pos
+                      uid_set.append(",")
+                    end
+                    let uv = new_uids[k]
+                    uid_set.append(f"{uv}")
+                    k = k + 1
+                  end
+                  let uid_set_s = uid_set.to_str()
+                  uid_set.free()
+                  let hdrs = c.uid_fetch_headers(uid_set_s)
+                  let h = 0
+                  while h < len(hdrs)
+                    store.upsert_header(db, acct.id, mb.name, hdrs[h])
+                    h = h + 1
+                  end
+                  pos = chunk_end
+                end
+                new_uids.free()
+              end
+            case imap.SelectResult.Err(_):
+              # skip unreadable mailbox
+          end
+        end
+        i = i + 1
+      end
+
+      store.update_account_special_folders(db, acct.id, det_sent, det_arch, det_trash, det_drafts)
+      c.logout()
+      let outbox_n = store.pending_outbox_count(db, acct.id)
+      return "{\"ok\":true,\"outbox_pending\":" + f"{outbox_n}" + ",\"mailboxes\":" + store.mailboxes_json(db, acct.id) + "}"
+  end
+end
+
+def open_message(db: sqlite.Db, acct: accounts.Account, dev_imap_port: int, mailbox: str, uid: i64) -> str
+  let raw = store.get_cached_raw(db, acct.id, mailbox, uid)
+  let flags = store.get_cached_flags(db, acct.id, mailbox, uid)
+  let need_seen = not str.contains_ignore_case(flags, "\\Seen")
+  if len(raw) == 0 or need_seen
+    match accounts.connect_imap(acct, dev_imap_port)
+      case imap.ImapResult.Err(e):
+        if len(raw) == 0
+          return "{\"error\":" + store.json_esc(e) + "}"
+        end
+      case imap.ImapResult.Ok(c):
+        c.select(mailbox)
+        if len(raw) == 0
+          let fetched = c.uid_fetch_bytes(uid)
+          if len(fetched) > 0
+            let sb = str.builder()
+            defer sb.free()
+            let k = 0
+            while k < len(fetched)
+              sb.append_byte(fetched[k])
+              k = k + 1
+            end
+            raw = sb.to_str()
+            store.cache_raw_eml(db, acct.id, mailbox, uid, raw)
+          end
+          fetched.free()
+        end
+        if need_seen
+          c.mark_seen(uid)
+          if len(flags) > 0
+            flags = flags + " \\Seen"
+          else
+            flags = "\\Seen"
+          end
+          store.update_flags(db, acct.id, mailbox, uid, flags)
+          match c.status(mailbox)
+            case imap.SelectResult.Ok(st):
+              let role = accounts.detect_mailbox_role(mailbox, "")
+              store.upsert_mailbox(db, acct.id, mailbox, "", role, st.exists, st.unseen, st.uid_validity, st.uid_next)
+            case imap.SelectResult.Err(_):
+              # ignore
+          end
+        end
+        c.logout()
+    end
+  end
+  if len(raw) == 0
+    return "{\"error\":\"Message body unavailable\"}"
+  end
+  return store.render_message_json(mailbox, uid, flags, raw)
+end
+
+def set_flag(db: sqlite.Db, acct: accounts.Account, dev_imap_port: int, mailbox: str, uid: i64, flag: str, add: bool) -> str
+  match accounts.connect_imap(acct, dev_imap_port)
+    case imap.ImapResult.Err(e):
+      return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+    case imap.ImapResult.Ok(c):
+      c.select(mailbox)
+      let uid_s = f"{uid}"
+      if add
+        c.uid_add_flags(uid_s, flag)
+      else
+        c.uid_remove_flags(uid_s, flag)
+      end
+      let cur = store.get_cached_flags(db, acct.id, mailbox, uid)
+      let next_fl = cur
+      if add
+        if not str.contains_ignore_case(cur, flag)
+          if len(cur) > 0
+            next_fl = cur + " " + flag
+          else
+            next_fl = flag
+          end
+        end
+      else
+        next_fl = str.trim(str.replace(cur, flag, ""))
+      end
+      store.update_flags(db, acct.id, mailbox, uid, next_fl)
+      match c.status(mailbox)
+        case imap.SelectResult.Ok(st):
+          let role = accounts.detect_mailbox_role(mailbox, "")
+          store.upsert_mailbox(db, acct.id, mailbox, "", role, st.exists, st.unseen, st.uid_validity, st.uid_next)
+        case imap.SelectResult.Err(_):
+          # ignore
+      end
+      c.logout()
+      return "{\"ok\":true,\"flags\":" + store.json_esc(next_fl) + "}"
+  end
+end
+
+def move_message(db: sqlite.Db, acct: accounts.Account, dev_imap_port: int, mailbox: str, uid: i64, dest_mailbox: str) -> str
+  match accounts.connect_imap(acct, dev_imap_port)
+    case imap.ImapResult.Err(e):
+      return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+    case imap.ImapResult.Ok(c):
+      c.select(mailbox)
+      let uid_s = f"{uid}"
+      let mres = c.uid_move(uid_s, dest_mailbox)
+      c.logout()
+      match mres
+        case imap.CmdResult.Err(e):
+          return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+        case imap.CmdResult.Ok(_):
+          store.remove_message(db, acct.id, mailbox, uid)
+          sync_account(db, acct, dev_imap_port)
+          return "{\"ok\":true}"
+      end
+  end
+end
+
+def delete_message(db: sqlite.Db, acct: accounts.Account, dev_imap_port: int, mailbox: str, uid: i64) -> str
+  let trash_box = acct.trash_mailbox
+  if len(trash_box) == 0
+    trash_box = "Trash"
+  end
+  if str.eq_ignore_case(mailbox, trash_box)
+    match accounts.connect_imap(acct, dev_imap_port)
+      case imap.ImapResult.Err(e):
+        return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+      case imap.ImapResult.Ok(c):
+        c.select(mailbox)
+        let uid_s = f"{uid}"
+        c.mark_deleted(uid)
+        c.uid_expunge(uid_s)
+        c.logout()
+        store.remove_message(db, acct.id, mailbox, uid)
+        sync_account(db, acct, dev_imap_port)
+        return "{\"ok\":true,\"expunged\":true}"
+    end
+  end
+  return move_message(db, acct, dev_imap_port, mailbox, uid, trash_box)
+end
+
+def collect_recipients(to_addr: str, cc_addr: str, bcc_addr: str) -> [str]
+  let rcpts: [str] = []
+  let fields: [str] = [to_addr, cc_addr, bcc_addr]
+  defer fields.free()
+  let f = 0
+  while f < len(fields)
+    let raw = str.trim(fields[f])
+    if len(raw) > 0
+      let addrs = mime.parse_addresses(raw)
+      let j = 0
+      while j < len(addrs)
+        let em = str.trim(addrs[j].email)
+        if len(em) > 0
+          rcpts.push(em)
+        end
+        j = j + 1
+      end
+      if len(addrs) == 0
+        let em = mime.extract_email(raw)
+        if len(em) > 0
+          rcpts.push(em)
+        else
+          rcpts.push(raw)
+        end
+      end
+    end
+    f = f + 1
+  end
+  return rcpts
+end
+
+def deliver_outbox_item(db: sqlite.Db, acct: accounts.Account, dev_imap_port: int, dev_smtp_port: int, item: store.OutboxItem) -> str
+  let rcpts = collect_recipients(item.to_addr, item.cc_addr, item.bcc_addr)
+  defer rcpts.free()
+  if len(rcpts) == 0
+    store.mark_outbox_failed(db, item.id, "No valid recipients")
+    return "{\"ok\":false,\"error\":\"No valid recipients\"}"
+  end
+
+  match accounts.connect_smtp(acct, dev_smtp_port)
+    case smtp.SmtpResult.Err(e):
+      store.mark_outbox_failed(db, item.id, e)
+      return "{\"ok\":false,\"queued\":true,\"error\":" + store.json_esc(e) + "}"
+    case smtp.SmtpResult.Ok(sc):
+      let from_em = mime.extract_email(acct.email)
+      if len(from_em) == 0
+        from_em = acct.email
+      end
+      let send_res = sc.send_raw(from_em, rcpts, item.raw_eml)
+      sc.quit()
+      match send_res
+        case smtp.SendResult.Ok(_):
+          store.mark_outbox_sent(db, item.id)
+          # Append copy to account's Sent mailbox
+          let sent_box = acct.sent_mailbox
+          if len(sent_box) == 0
+            sent_box = "Sent"
+          end
+          match accounts.connect_imap(acct, dev_imap_port)
+            case imap.ImapResult.Ok(ic):
+              ic.append(sent_box, item.raw_eml, "\\Seen")
+              ic.logout()
+            case imap.ImapResult.Err(_):
+              # SMTP succeeded; skip append failure
+          end
+          sync_account(db, acct, dev_imap_port)
+          return "{\"ok\":true}"
+        case smtp.SendResult.Err(se):
+          store.mark_outbox_failed(db, item.id, se.message)
+          return "{\"ok\":false,\"queued\":true,\"error\":" + store.json_esc(se.message) + "}"
+      end
+  end
+end
+
+def send_mail(db: sqlite.Db, acct: accounts.Account, dev_imap_port: int, dev_smtp_port: int, to_addr: str, cc_addr: str, bcc_addr: str, subject: str, body_text: str, in_reply_to: str, att_paths: [str], draft_id: i64) -> str
+  let m = mime.new_message()
+  defer m.free()
+  let from_hdr = acct.email
+  if len(acct.display_name) > 0
+    from_hdr = acct.display_name + " <" + acct.email + ">"
+  end
+  m.set_from(from_hdr)
+  m.set_to(to_addr)
+  if len(str.trim(cc_addr)) > 0
+    m.set_cc(cc_addr)
+  end
+  if len(str.trim(bcc_addr)) > 0
+    m.set_bcc(bcc_addr)
+  end
+  m.set_subject(subject)
+
+  let dom = "mylang.local"
+  let at_i = str.find(acct.email, "@")
+  if at_i >= 0 and at_i + 1 < len(acct.email)
+    dom = acct.email[at_i + 1..len(acct.email)]
+  end
+  m.set_message_id(mime.generate_message_id(dom))
+  if len(in_reply_to) > 0
+    m.set_in_reply_to(in_reply_to)
+    m.set_references(in_reply_to)
+  end
+  m.set_text(body_text)
+
+  # Attach files from disk
+  let i = 0
+  while i < len(att_paths)
+    let fp = str.trim(att_paths[i])
+    if len(fp) > 0
+      match fs.try_read_u8(fp)
+        case fs.BytesResult.Ok(raw_bytes):
+          let fname = path.basename(fp)
+          let ctype = guess_mime_type(fname)
+          m.add_attachment(fname, raw_bytes, ctype)
+        case fs.BytesResult.Err(fe):
+          return "{\"ok\":false,\"error\":" + store.json_esc("Attachment read failed (" + fp + "): " + fe) + "}"
+      end
+    end
+    i = i + 1
+  end
+
+  let raw_eml = m.build()
+  let oid = store.enqueue_outbox(db, acct.id, to_addr, cc_addr, bcc_addr, subject, raw_eml, os.time_ms())
+  if draft_id > i64(0)
+    store.delete_draft(db, acct.id, draft_id)
+  end
+
+  let item = store.OutboxItem(oid, acct.id, to_addr, cc_addr, bcc_addr, subject, raw_eml, "pending", 0, "")
+  return deliver_outbox_item(db, acct, dev_imap_port, dev_smtp_port, item)
+end
+
+def retry_outbox(db: sqlite.Db, acct: accounts.Account, dev_imap_port: int, dev_smtp_port: int) -> str
+  let items = store.list_pending_outbox(db, acct.id)
+  let sent_cnt = 0
+  let fail_cnt = 0
+  let i = 0
+  while i < len(items)
+    let r = deliver_outbox_item(db, acct, dev_imap_port, dev_smtp_port, items[i])
+    if str.contains(r, "\"ok\":true")
+      sent_cnt = sent_cnt + 1
+    else
+      fail_cnt = fail_cnt + 1
+    end
+    i = i + 1
+  end
+  return f"{{\"ok\":true,\"sent\":{sent_cnt},\"failed\":{fail_cnt}}}"
+end

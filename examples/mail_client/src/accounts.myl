@@ -1,0 +1,230 @@
+# Multi-account configuration & real IMAP/SMTP connection factory for examples/mail_client.
+# Supports Local Dev loopback as well as real TLS / STARTTLS IMAP & SMTP servers (Password & XOAUTH2).
+
+import imap
+import smtp
+import str
+
+struct Account
+  id: i64
+  name: str
+  email: str
+  display_name: str
+  mode: str           # "dev" or "real"
+  imap_host: str
+  imap_port: int
+  imap_tls: str       # "tls", "starttls", "plain"
+  smtp_host: str
+  smtp_port: int
+  smtp_tls: str       # "tls", "starttls", "plain"
+  auth_type: str      # "password" or "xoauth2"
+  username: str
+  secret: str
+  sent_mailbox: str
+  archive_mailbox: str
+  trash_mailbox: str
+  drafts_mailbox: str
+end
+
+def json_esc(s: str) -> str
+  let r = str.replace(s, "\\", "\\\\")
+  r = str.replace(r, "\"", "\\\"")
+  r = str.replace(r, "\r", "\\r")
+  r = str.replace(r, "\n", "\\n")
+  r = str.replace(r, "\t", "\\t")
+  return "\"" + r + "\""
+end
+
+def default_dev_account() -> Account
+  return Account(i64(1), "Local Dev", "me@mylang.local", "You", "dev", "127.0.0.1", 143, "plain", "127.0.0.1", 587, "plain", "password", "dev@mylang.local", "dev", "Sent", "Archive", "Trash", "Drafts")
+end
+
+def detect_mailbox_role(name: str, flags: str) -> str
+  if str.eq_ignore_case(name, "INBOX")
+    return "inbox"
+  end
+  if str.contains_ignore_case(flags, "\\Sent") or str.eq_ignore_case(name, "Sent") or str.eq_ignore_case(name, "Sent Items") or str.eq_ignore_case(name, "Sent Mail") or str.contains_ignore_case(name, "Sent Mail")
+    return "sent"
+  end
+  if str.contains_ignore_case(flags, "\\Drafts") or str.eq_ignore_case(name, "Drafts")
+    return "drafts"
+  end
+  if str.contains_ignore_case(flags, "\\Archive") or str.contains_ignore_case(flags, "\\All") or str.eq_ignore_case(name, "Archive") or str.eq_ignore_case(name, "All Mail")
+    return "archive"
+  end
+  if str.contains_ignore_case(flags, "\\Trash") or str.eq_ignore_case(name, "Trash") or str.eq_ignore_case(name, "Deleted Items") or str.eq_ignore_case(name, "Bin")
+    return "trash"
+  end
+  if str.contains_ignore_case(flags, "\\Junk") or str.eq_ignore_case(name, "Spam") or str.eq_ignore_case(name, "Junk")
+    return "junk"
+  end
+  return "other"
+end
+
+def connect_imap(acct: Account, dev_imap_port: int) -> imap.ImapResult
+  let host = acct.imap_host
+  let port = acct.imap_port
+  let tls_mode = acct.imap_tls
+  let user = acct.username
+  let sec = acct.secret
+  if acct.mode == "dev"
+    host = "127.0.0.1"
+    port = dev_imap_port
+    tls_mode = "plain"
+    user = "dev@mylang.local"
+    sec = "dev"
+  end
+
+  let conn_res = imap.ImapResult.Err("unsupported tls mode")
+  if tls_mode == "tls"
+    conn_res = imap.connect_tls(host, port, 15000, true)
+  elif tls_mode == "starttls"
+    conn_res = imap.connect_starttls(host, port, 15000, true)
+  else
+    conn_res = imap.connect(host, port, 15000)
+  end
+
+  match conn_res
+    case imap.ImapResult.Err(e):
+      return imap.ImapResult.Err("IMAP connect (" + host + "): " + e)
+    case imap.ImapResult.Ok(c):
+      let auth_res = imap.CmdResult.Err("auth not run")
+      if acct.auth_type == "xoauth2"
+        auth_res = c.auth_xoauth2(user, sec)
+      else
+        auth_res = c.login(user, sec)
+      end
+      match auth_res
+        case imap.CmdResult.Ok(_):
+          return imap.ImapResult.Ok(c)
+        case imap.CmdResult.Err(e):
+          c.close()
+          return imap.ImapResult.Err("IMAP auth failed: " + e)
+      end
+  end
+end
+
+def connect_smtp(acct: Account, dev_smtp_port: int) -> smtp.SmtpResult
+  let host = acct.smtp_host
+  let port = acct.smtp_port
+  let tls_mode = acct.smtp_tls
+  let user = acct.username
+  let sec = acct.secret
+  if acct.mode == "dev"
+    host = "127.0.0.1"
+    port = dev_smtp_port
+    tls_mode = "plain"
+    user = "dev@mylang.local"
+    sec = "dev"
+  end
+
+  let domain = "localhost"
+  let at_idx = str.find(acct.email, "@")
+  if at_idx >= 0 and at_idx + 1 < len(acct.email)
+    domain = acct.email[at_idx + 1..len(acct.email)]
+  end
+
+  let conn_res = smtp.SmtpResult.Err("unsupported tls mode")
+  if tls_mode == "tls"
+    conn_res = smtp.connect_tls(host, port, 15000, domain, true)
+  elif tls_mode == "starttls"
+    conn_res = smtp.connect_starttls(host, port, 15000, domain, true)
+  else
+    conn_res = smtp.connect(host, port, 15000, domain)
+  end
+
+  match conn_res
+    case smtp.SmtpResult.Err(e):
+      return smtp.SmtpResult.Err("SMTP connect (" + host + "): " + e)
+    case smtp.SmtpResult.Ok(sc):
+      if len(user) > 0 or len(sec) > 0
+        if acct.auth_type == "xoauth2"
+          match sc.auth_xoauth2(user, sec)
+            case smtp.SendResult.Ok(_):
+              return smtp.SmtpResult.Ok(sc)
+            case smtp.SendResult.Err(se):
+              sc.close()
+              return smtp.SmtpResult.Err("SMTP auth failed: " + se.message)
+          end
+        else
+          match sc.auth(user, sec)
+            case smtp.SendResult.Ok(_):
+              return smtp.SmtpResult.Ok(sc)
+            case smtp.SendResult.Err(se):
+              sc.close()
+              return smtp.SmtpResult.Err("SMTP auth failed: " + se.message)
+          end
+        end
+      end
+      return smtp.SmtpResult.Ok(sc)
+  end
+end
+
+def test_connection(acct: Account, dev_imap_port: int, dev_smtp_port: int) -> str
+  let imap_msg = ""
+  match connect_imap(acct, dev_imap_port)
+    case imap.ImapResult.Err(e):
+      return "{\"ok\":false,\"error\":" + json_esc(e) + "}"
+    case imap.ImapResult.Ok(c):
+      let boxes = c.list("", "*")
+      let n = len(boxes)
+      imap_msg = f"IMAP OK ({n} folders)"
+      c.logout()
+  end
+
+  match connect_smtp(acct, dev_smtp_port)
+    case smtp.SmtpResult.Err(e):
+      return "{\"ok\":false,\"imap\":" + json_esc(imap_msg) + ",\"error\":" + json_esc(e) + "}"
+    case smtp.SmtpResult.Ok(sc):
+      sc.quit()
+      return "{\"ok\":true,\"imap\":" + json_esc(imap_msg) + ",\"smtp\":\"SMTP OK\"}"
+  end
+end
+
+def account_to_json(a: Account, include_secret: bool = false) -> str
+  let sb = str.builder()
+  defer sb.free()
+  let aid = a.id
+  let iport = a.imap_port
+  let sport = a.smtp_port
+  sb.append(f"{{\"id\":{aid},\"name\":")
+  sb.append(json_esc(a.name))
+  sb.append(",\"email\":")
+  sb.append(json_esc(a.email))
+  sb.append(",\"display_name\":")
+  sb.append(json_esc(a.display_name))
+  sb.append(",\"mode\":")
+  sb.append(json_esc(a.mode))
+  sb.append(",\"imap_host\":")
+  sb.append(json_esc(a.imap_host))
+  sb.append(f",\"imap_port\":{iport},\"imap_tls\":")
+  sb.append(json_esc(a.imap_tls))
+  sb.append(",\"smtp_host\":")
+  sb.append(json_esc(a.smtp_host))
+  sb.append(f",\"smtp_port\":{sport},\"smtp_tls\":")
+  sb.append(json_esc(a.smtp_tls))
+  sb.append(",\"auth_type\":")
+  sb.append(json_esc(a.auth_type))
+  sb.append(",\"username\":")
+  sb.append(json_esc(a.username))
+  if include_secret
+    sb.append(",\"secret\":")
+    sb.append(json_esc(a.secret))
+  else
+    let has_sec = "false"
+    if len(a.secret) > 0
+      has_sec = "true"
+    end
+    sb.append(f",\"has_secret\":{has_sec}")
+  end
+  sb.append(",\"sent_mailbox\":")
+  sb.append(json_esc(a.sent_mailbox))
+  sb.append(",\"archive_mailbox\":")
+  sb.append(json_esc(a.archive_mailbox))
+  sb.append(",\"trash_mailbox\":")
+  sb.append(json_esc(a.trash_mailbox))
+  sb.append(",\"drafts_mailbox\":")
+  sb.append(json_esc(a.drafts_mailbox))
+  sb.append("}")
+  return sb.to_str()
+end

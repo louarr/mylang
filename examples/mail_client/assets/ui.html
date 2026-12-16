@@ -16,6 +16,7 @@
     --muted: #656d76;
     --accent: #0969da;
     --accent-hover: #0550ae;
+    --danger: #cf222e;
     --unread-bg: #f0f6ff;
     --star: #d4a72c;
   }
@@ -26,7 +27,7 @@
     color: var(--text);
     height: 100vh;
     display: grid;
-    grid-template-columns: 220px 340px 1fr;
+    grid-template-columns: 236px 350px 1fr;
     overflow: hidden;
     font-size: 14px;
   }
@@ -37,59 +38,75 @@
     color: #e6edf3;
     display: flex;
     flex-direction: column;
-    padding: 16px 12px;
-    gap: 12px;
+    padding: 14px 12px;
+    gap: 10px;
+    overflow: hidden;
   }
-  .brand {
+  .acct-row {
     display: flex;
+    gap: 6px;
     align-items: center;
-    justify-content: space-between;
-    padding: 0 6px;
-    font-weight: 700;
-    font-size: 16px;
-    letter-spacing: -0.2px;
   }
-  .brand small {
-    font-size: 11px;
-    font-weight: 500;
-    color: #8b949e;
+  .acct-select {
+    flex: 1;
     background: #21262d;
-    padding: 2px 6px;
-    border-radius: 10px;
+    color: #e6edf3;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    padding: 6px 8px;
+    font-size: 13px;
+    font-weight: 600;
+    outline: none;
   }
+  .btn-icon {
+    background: #21262d;
+    color: #c9d1d9;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    padding: 6px 9px;
+    cursor: pointer;
+    font-size: 13px;
+  }
+  .btn-icon:hover { background: #30363d; color: #fff; }
   .btn-compose {
     background: var(--sidebar-active);
     color: #fff;
     border: none;
     border-radius: 8px;
-    padding: 10px 14px;
+    padding: 9px 14px;
     font-weight: 600;
     font-size: 14px;
     cursor: pointer;
-    transition: background 0.15s;
   }
   .btn-compose:hover { background: #388bfd; }
   .folder-list {
     list-style: none;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 3px;
     flex: 1;
+    overflow-y: auto;
   }
   .folder-item {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 8px 10px;
+    padding: 7px 10px;
     border-radius: 6px;
     cursor: pointer;
     color: #c9d1d9;
     font-weight: 500;
+    font-size: 13px;
   }
   .folder-item:hover { background: var(--sidebar-hover); }
-  .folder-item.active {
-    background: rgba(31, 111, 235, 0.25);
-    color: #fff;
+  .folder-item.active { background: rgba(31, 111, 235, 0.25); color: #fff; }
+  .folder-name {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .badge {
     background: var(--sidebar-active);
@@ -99,6 +116,19 @@
     padding: 1px 7px;
     border-radius: 10px;
   }
+  .badge-warn { background: #d29922; color: #161b22; }
+  .outbox-bar {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    background: rgba(210, 153, 34, 0.16);
+    border: 1px solid rgba(210, 153, 34, 0.4);
+    border-radius: 6px;
+    padding: 6px 9px;
+    font-size: 12px;
+    color: #e3b341;
+  }
+  .outbox-bar.show { display: flex; }
   .sidebar-footer {
     border-top: 1px solid #30363d;
     padding-top: 10px;
@@ -128,30 +158,48 @@
     overflow: hidden;
   }
   .search-bar {
-    padding: 12px;
+    padding: 10px 12px 8px;
     border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
   }
   .search-bar input {
     width: 100%;
-    padding: 8px 10px;
+    padding: 7px 10px;
     border: 1px solid var(--border);
     border-radius: 6px;
     font-size: 13px;
     outline: none;
   }
   .search-bar input:focus { border-color: var(--accent); }
-  .msg-list {
-    flex: 1;
-    overflow-y: auto;
+  .filter-pills {
+    display: flex;
+    gap: 6px;
   }
+  .pill {
+    background: #f6f8fa;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 3px 10px;
+    font-size: 12px;
+    cursor: pointer;
+    color: var(--muted);
+    font-weight: 500;
+  }
+  .pill.active {
+    background: var(--accent);
+    color: #fff;
+    border-color: var(--accent);
+  }
+  .msg-list { flex: 1; overflow-y: auto; }
   .msg-row {
-    padding: 12px 14px;
+    padding: 11px 14px;
     border-bottom: 1px solid var(--border);
     cursor: pointer;
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    transition: background 0.1s;
+    gap: 3px;
   }
   .msg-row:hover { background: #f6f8fa; }
   .msg-row.unread { background: var(--unread-bg); }
@@ -218,13 +266,16 @@
   .reader-empty {
     flex: 1;
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
+    gap: 8px;
     color: var(--muted);
-    font-size: 15px;
+    font-size: 14px;
   }
+  .kbd-hint { font-size: 12px; color: #8c959f; }
   .reader-header {
-    padding: 18px 22px 14px;
+    padding: 16px 22px 12px;
     border-bottom: 1px solid var(--border);
     display: flex;
     flex-direction: column;
@@ -237,7 +288,7 @@
     gap: 12px;
   }
   .reader-subject { font-size: 18px; font-weight: 700; line-height: 1.3; }
-  .reader-actions { display: flex; gap: 6px; flex-shrink: 0; }
+  .reader-actions { display: flex; flex-wrap: wrap; gap: 6px; flex-shrink: 0; }
   .btn-sm {
     background: #f6f8fa;
     border: 1px solid var(--border);
@@ -249,19 +300,21 @@
     color: var(--text);
   }
   .btn-sm:hover { background: #eaeef2; }
+  .btn-danger { color: var(--danger); }
+  .btn-danger:hover { background: #ffebe9; border-color: #ff8182; }
   .reader-meta {
     font-size: 12px;
     color: var(--muted);
     display: flex;
     flex-wrap: wrap;
-    gap: 12px;
+    gap: 10px 16px;
   }
   .reader-meta strong { color: var(--text); }
   .attachments {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
-    padding: 10px 22px;
+    padding: 9px 22px;
     border-bottom: 1px solid var(--border);
     background: #fafbfc;
   }
@@ -272,21 +325,18 @@
     background: #fff;
     border: 1px solid var(--border);
     border-radius: 16px;
-    padding: 4px 10px;
+    padding: 4px 11px;
     font-size: 12px;
+    cursor: pointer;
   }
-  .reader-frame {
-    flex: 1;
-    border: none;
-    width: 100%;
-    background: #fff;
-  }
+  .att-chip:hover { border-color: var(--accent); color: var(--accent); }
+  .reader-frame { flex: 1; border: none; width: 100%; background: #fff; }
 
-  /* Compose Modal */
+  /* Modals */
   .modal-backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.45);
+    background: rgba(0, 0, 0, 0.48);
     display: none;
     align-items: center;
     justify-content: center;
@@ -295,10 +345,11 @@
   .modal-backdrop.open { display: flex; }
   .modal {
     background: #fff;
-    width: 560px;
-    max-width: 92vw;
+    width: 620px;
+    max-width: 94vw;
+    max-height: 92vh;
     border-radius: 10px;
-    box-shadow: 0 16px 40px rgba(0,0,0,0.25);
+    box-shadow: 0 16px 40px rgba(0,0,0,0.28);
     overflow: hidden;
     display: flex;
     flex-direction: column;
@@ -317,8 +368,9 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
+    overflow-y: auto;
   }
-  .modal-body input, .modal-body textarea {
+  .modal-body input, .modal-body select, .modal-body textarea {
     width: 100%;
     padding: 8px 10px;
     border: 1px solid var(--border);
@@ -326,14 +378,20 @@
     font-family: inherit;
     font-size: 13px;
   }
-  .modal-body textarea { min-height: 180px; resize: vertical; }
+  .modal-body textarea { min-height: 200px; resize: vertical; }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .grid-3 { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 8px; }
+  .field-label { font-size: 11px; font-weight: 600; color: var(--muted); margin-bottom: 3px; display: block; }
+  .preset-bar { display: flex; flex-wrap: wrap; gap: 6px; }
   .modal-foot {
     padding: 12px 16px;
     border-top: 1px solid var(--border);
     display: flex;
-    justify-content: flex-end;
+    justify-content: space-between;
+    align-items: center;
     gap: 8px;
   }
+  .modal-foot-right { display: flex; gap: 8px; }
   .btn-primary {
     background: var(--accent);
     color: #fff;
@@ -344,6 +402,21 @@
     cursor: pointer;
   }
   .btn-primary:hover { background: var(--accent-hover); }
+  .cmp-atts { display: flex; flex-wrap: wrap; gap: 6px; }
+  .cmp-att {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: #f6f8fa;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 3px 9px;
+    font-size: 12px;
+  }
+  .cmp-att button { background: none; border: none; cursor: pointer; color: var(--muted); font-weight: 700; }
+  .test-status { font-size: 12px; padding: 6px 10px; border-radius: 6px; display: none; }
+  .test-status.ok { display: block; background: #dafbe1; color: #116329; }
+  .test-status.err { display: block; background: #ffebe9; color: #cf222e; }
 
   /* Toast */
   .toast {
@@ -365,11 +438,15 @@
 </head>
 <body>
   <aside class="sidebar">
-    <div class="brand">
-      <span>Mylang Mail</span>
-      <small>Local Dev</small>
+    <div class="acct-row">
+      <select class="acct-select" id="acctSelect"></select>
+      <button class="btn-icon" id="btnAccounts" title="Manage Accounts">⚙</button>
     </div>
     <button class="btn-compose" id="btnCompose">+ Compose</button>
+    <div class="outbox-bar" id="outboxBar">
+      <span id="outboxText">0 queued</span>
+      <button class="btn-sync" id="btnRetryOutbox">Retry</button>
+    </div>
     <ul class="folder-list" id="folderList"></ul>
     <div class="sidebar-footer">
       <span id="syncStatus">Ready</span>
@@ -379,15 +456,24 @@
 
   <section class="list-pane">
     <div class="search-bar">
-      <input type="text" id="searchInput" placeholder="Search subject or sender..." />
+      <input type="text" id="searchInput" placeholder="Search subject, sender, recipient... (/)" />
+      <div class="filter-pills">
+        <button class="pill active" data-filter="all">All</button>
+        <button class="pill" data-filter="unread">Unread</button>
+        <button class="pill" data-filter="starred">Starred</button>
+      </div>
     </div>
     <div class="msg-list" id="msgList"></div>
   </section>
 
   <main class="reader-pane" id="readerPane">
-    <div class="reader-empty">Select a message to read</div>
+    <div class="reader-empty">
+      <div>Select a message to read</div>
+      <div class="kbd-hint">Shortcuts: <b>c</b> compose · <b>r</b> reply · <b>e</b> archive · <b>#</b> delete · <b>/</b> search</div>
+    </div>
   </main>
 
+  <!-- Compose Modal -->
   <div class="modal-backdrop" id="composeModal">
     <div class="modal">
       <div class="modal-head">
@@ -395,13 +481,94 @@
         <button class="btn-sync" id="btnCloseCompose">✕</button>
       </div>
       <div class="modal-body">
-        <input type="text" id="cmpTo" placeholder="To (e.g. alice@mylang.local)" />
+        <input type="text" id="cmpTo" placeholder="To (e.g. alice@example.com)" />
+        <div class="grid-2">
+          <input type="text" id="cmpCc" placeholder="Cc (optional)" />
+          <input type="text" id="cmpBcc" placeholder="Bcc (optional)" />
+        </div>
         <input type="text" id="cmpSubject" placeholder="Subject" />
         <textarea id="cmpBody" placeholder="Write your message..."></textarea>
+        <div class="cmp-atts" id="cmpAtts"></div>
       </div>
       <div class="modal-foot">
-        <button class="btn-sm" id="btnCancelCompose">Cancel</button>
-        <button class="btn-primary" id="btnSend">Send</button>
+        <div>
+          <button class="btn-sm" id="btnAttach">📎 Attach Files</button>
+          <button class="btn-sm" id="btnSaveDraft">Save Draft</button>
+        </div>
+        <div class="modal-foot-right">
+          <button class="btn-sm" id="btnCancelCompose">Cancel</button>
+          <button class="btn-primary" id="btnSend">Send</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Account Settings Modal -->
+  <div class="modal-backdrop" id="acctModal">
+    <div class="modal">
+      <div class="modal-head">
+        <span>Account Settings</span>
+        <button class="btn-sync" id="btnCloseAcct">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="preset-bar">
+          <button class="btn-sm" onclick="applyPreset('gmail')">Gmail</button>
+          <button class="btn-sm" onclick="applyPreset('outlook')">Outlook / 365</button>
+          <button class="btn-sm" onclick="applyPreset('fastmail')">Fastmail</button>
+          <button class="btn-sm" onclick="applyPreset('icloud')">iCloud</button>
+          <button class="btn-sm" onclick="applyPreset('custom')">Custom IMAP</button>
+          <button class="btn-sm" onclick="newAccountForm()">+ New Account</button>
+        </div>
+        <div class="grid-2">
+          <div><label class="field-label">Account Name</label><input id="aName" placeholder="Personal Gmail" /></div>
+          <div><label class="field-label">Display Name</label><input id="aDisplay" placeholder="Your Name" /></div>
+        </div>
+        <div class="grid-2">
+          <div><label class="field-label">Email Address</label><input id="aEmail" placeholder="you@gmail.com" /></div>
+          <div><label class="field-label">Auth Type</label>
+            <select id="aAuthType">
+              <option value="password">Password / App Password</option>
+              <option value="xoauth2">OAuth2 Access Token (XOAUTH2)</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div><label class="field-label">Username</label><input id="aUser" placeholder="you@gmail.com" /></div>
+          <div><label class="field-label">Password / App Password / Token</label><input id="aSecret" type="password" placeholder="(leave blank to keep saved)" /></div>
+        </div>
+        <div class="grid-3">
+          <div><label class="field-label">IMAP Host</label><input id="aImapHost" placeholder="imap.gmail.com" /></div>
+          <div><label class="field-label">IMAP Port</label><input id="aImapPort" type="number" value="993" /></div>
+          <div><label class="field-label">IMAP Security</label>
+            <select id="aImapTls">
+              <option value="tls">TLS (993)</option>
+              <option value="starttls">STARTTLS (143)</option>
+              <option value="plain">Plain</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid-3">
+          <div><label class="field-label">SMTP Host</label><input id="aSmtpHost" placeholder="smtp.gmail.com" /></div>
+          <div><label class="field-label">SMTP Port</label><input id="aSmtpPort" type="number" value="465" /></div>
+          <div><label class="field-label">SMTP Security</label>
+            <select id="aSmtpTls">
+              <option value="tls">TLS (465)</option>
+              <option value="starttls">STARTTLS (587)</option>
+              <option value="plain">Plain</option>
+            </select>
+          </div>
+        </div>
+        <div class="test-status" id="acctTestStatus"></div>
+      </div>
+      <div class="modal-foot">
+        <div>
+          <button class="btn-sm" id="btnTestAcct">Test Connection</button>
+          <button class="btn-sm btn-danger" id="btnDeleteAcct">Delete</button>
+        </div>
+        <div class="modal-foot-right">
+          <button class="btn-sm" id="btnCancelAcct">Cancel</button>
+          <button class="btn-primary" id="btnSaveAcct">Save Account</button>
+        </div>
       </div>
     </div>
   </div>
@@ -410,11 +577,19 @@
 
 <script>
   const state = {
+    accounts: [],
+    accountId: 1,
     mailbox: "INBOX",
+    viewingDrafts: false,
     query: "",
+    filter: "all",
     selectedUid: null,
     currentMsg: null,
-    replyToId: ""
+    replyToId: "",
+    draftId: 0,
+    attachments: [],
+    editingAccountId: 0,
+    editingMode: "real"
   };
 
   function toast(msg) {
@@ -422,7 +597,7 @@
     el.textContent = msg;
     el.classList.add("show");
     clearTimeout(window._toastTimer);
-    window._toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+    window._toastTimer = setTimeout(() => el.classList.remove("show"), 2800);
   }
 
   async function rpc(name, payloadObj) {
@@ -434,28 +609,127 @@
     return (s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
 
+  function folderIcon(role) {
+    switch (role) {
+      case "inbox": return "📥";
+      case "drafts": return "📝";
+      case "sent": return "📤";
+      case "archive": return "🗄️";
+      case "trash": return "🗑️";
+      case "junk": return "🚫";
+      default: return "📁";
+    }
+  }
+
+  async function loadAccounts() {
+    state.accounts = await rpc("list_accounts") || [];
+    const sel = document.getElementById("acctSelect");
+    sel.innerHTML = "";
+    state.accounts.forEach(a => {
+      const opt = document.createElement("option");
+      opt.value = a.id;
+      opt.textContent = a.name + (a.mode === "dev" ? " (Dev)" : "");
+      sel.appendChild(opt);
+    });
+    if (!state.accounts.find(a => a.id === state.accountId) && state.accounts.length > 0) {
+      state.accountId = state.accounts[0].id;
+    }
+    sel.value = state.accountId;
+  }
+
   async function loadMailboxes() {
-    const list = await rpc("list_mailboxes");
+    const res = await rpc("list_mailboxes", { account_id: state.accountId });
+    const list = (res && res.mailboxes) || [];
+    const outN = (res && res.outbox_pending) || 0;
+    const ob = document.getElementById("outboxBar");
+    if (outN > 0) {
+      ob.classList.add("show");
+      document.getElementById("outboxText").textContent = `${outN} queued in Outbox`;
+    } else {
+      ob.classList.remove("show");
+    }
+
+    const drafts = await rpc("list_drafts", { account_id: state.accountId }) || [];
     const ul = document.getElementById("folderList");
     ul.innerHTML = "";
-    (list || []).forEach(mb => {
+
+    list.forEach(mb => {
       const li = document.createElement("li");
-      li.className = "folder-item" + (mb.name === state.mailbox ? " active" : "");
-      li.innerHTML = `<span>${escHtml(mb.name)}</span>` +
+      li.className = "folder-item" + (!state.viewingDrafts && mb.name === state.mailbox ? " active" : "");
+      li.innerHTML = `<span class="folder-name">${folderIcon(mb.role)} ${escHtml(mb.name)}</span>` +
         (mb.unseen > 0 ? `<span class="badge">${mb.unseen}</span>` : `<span style="color:#8b949e;font-size:12px">${mb.total}</span>`);
       li.onclick = () => {
+        state.viewingDrafts = false;
         state.mailbox = mb.name;
         state.selectedUid = null;
-        document.getElementById("readerPane").innerHTML = `<div class="reader-empty">Select a message to read</div>`;
+        clearReader();
         loadMailboxes();
         loadMessages();
       };
       ul.appendChild(li);
     });
+
+    // Local Drafts virtual folder
+    const dli = document.createElement("li");
+    dli.className = "folder-item" + (state.viewingDrafts ? " active" : "");
+    dli.innerHTML = `<span class="folder-name">📝 Local Drafts</span>` +
+      (drafts.length > 0 ? `<span class="badge badge-warn">${drafts.length}</span>` : `<span style="color:#8b949e;font-size:12px">0</span>`);
+    dli.onclick = () => {
+      state.viewingDrafts = true;
+      state.selectedUid = null;
+      clearReader();
+      loadMailboxes();
+      loadDraftsList();
+    };
+    ul.appendChild(dli);
+  }
+
+  function clearReader() {
+    state.currentMsg = null;
+    document.getElementById("readerPane").innerHTML = `
+      <div class="reader-empty">
+        <div>Select a message to read</div>
+        <div class="kbd-hint">Shortcuts: <b>c</b> compose · <b>r</b> reply · <b>e</b> archive · <b>#</b> delete · <b>/</b> search</div>
+      </div>`;
+  }
+
+  async function loadDraftsList() {
+    const drafts = await rpc("list_drafts", { account_id: state.accountId }) || [];
+    const list = document.getElementById("msgList");
+    list.innerHTML = "";
+    if (!drafts.length) {
+      list.innerHTML = `<div style="padding:24px;color:#656d76;text-align:center">No saved drafts</div>`;
+      return;
+    }
+    drafts.forEach(d => {
+      const row = document.createElement("div");
+      row.className = "msg-row";
+      row.innerHTML = `
+        <div class="msg-top">
+          <div class="msg-sender">To: ${escHtml(d.to || "(no recipient)")}</div>
+          <button class="btn-sm btn-danger" title="Delete draft">✕</button>
+        </div>
+        <div class="msg-subject">${escHtml(d.subject || "(no subject)")}</div>
+        <div class="msg-meta"><span>Draft #${d.id}</span><span>Click to resume</span></div>`;
+      row.querySelector("button").onclick = async (ev) => {
+        ev.stopPropagation();
+        await rpc("delete_draft", { account_id: state.accountId, id: d.id });
+        loadMailboxes();
+        loadDraftsList();
+      };
+      row.onclick = () => openCompose(d.to, d.subject, d.body, d.in_reply_to, d.cc, d.bcc, d.id);
+      list.appendChild(row);
+    });
   }
 
   async function loadMessages() {
-    const msgs = await rpc("list_messages", { mailbox: state.mailbox, query: state.query });
+    if (state.viewingDrafts) { loadDraftsList(); return; }
+    const msgs = await rpc("list_messages", {
+      account_id: state.accountId,
+      mailbox: state.mailbox,
+      query: state.query,
+      filter: state.filter
+    });
     const list = document.getElementById("msgList");
     list.innerHTML = "";
     if (!msgs || msgs.length === 0) {
@@ -477,7 +751,7 @@
         </div>`;
       row.querySelector(".star-btn").onclick = async (ev) => {
         ev.stopPropagation();
-        await rpc("set_flag", { mailbox: state.mailbox, uid: m.uid, flag: "\\Flagged", add: !m.starred });
+        await rpc("set_flag", { account_id: state.accountId, mailbox: state.mailbox, uid: m.uid, flag: "\\Flagged", add: !m.starred });
         loadMessages();
       };
       row.onclick = () => openMessage(m.uid);
@@ -490,7 +764,7 @@
     loadMessages();
     const pane = document.getElementById("readerPane");
     pane.innerHTML = `<div class="reader-empty">Loading message...</div>`;
-    const msg = await rpc("get_message", { mailbox: state.mailbox, uid });
+    const msg = await rpc("get_message", { account_id: state.accountId, mailbox: state.mailbox, uid });
     if (msg.error) {
       pane.innerHTML = `<div class="reader-empty">Error: ${escHtml(msg.error)}</div>`;
       return;
@@ -498,7 +772,7 @@
     state.currentMsg = msg;
     const attsHtml = (msg.attachments && msg.attachments.length)
       ? `<div class="attachments">${msg.attachments.map(a =>
-          `<span class="att-chip">📎 ${escHtml(a.filename || "attachment")} <small style="color:#656d76">(${a.size} B)</small></span>`
+          `<button class="att-chip" data-idx="${a.index}" title="Click to save">📎 ${escHtml(a.filename || "attachment")} <small style="color:#656d76">(${a.size} B)</small></button>`
         ).join("")}</div>`
       : "";
     pane.innerHTML = `
@@ -507,13 +781,17 @@
           <div class="reader-subject">${escHtml(msg.subject || "(no subject)")}</div>
           <div class="reader-actions">
             <button class="btn-sm" id="btnReply">Reply</button>
-            <button class="btn-sm" id="btnUnread">Mark Unread</button>
-            ${state.mailbox !== "Archive" ? '<button class="btn-sm" id="btnArchive">Archive</button>' : ''}
+            <button class="btn-sm" id="btnReplyAll">Reply All</button>
+            <button class="btn-sm" id="btnForward">Forward</button>
+            <button class="btn-sm" id="btnUnread">Unread</button>
+            <button class="btn-sm" id="btnArchive">Archive</button>
+            <button class="btn-sm btn-danger" id="btnDelete">Delete</button>
           </div>
         </div>
         <div class="reader-meta">
           <span><strong>From:</strong> ${escHtml(msg.from)}</span>
           <span><strong>To:</strong> ${escHtml(msg.to)}</span>
+          ${msg.cc ? `<span><strong>Cc:</strong> ${escHtml(msg.cc)}</span>` : ""}
           <span><strong>Date:</strong> ${escHtml(msg.date)}</span>
         </div>
       </div>
@@ -521,77 +799,297 @@
       <iframe class="reader-frame" sandbox="" id="msgFrame"></iframe>
     `;
     document.getElementById("msgFrame").srcdoc = msg.html || "";
+    pane.querySelectorAll(".att-chip").forEach(btn => {
+      btn.onclick = async () => {
+        const idx = parseInt(btn.dataset.idx, 10);
+        const r = await rpc("save_attachment", { account_id: state.accountId, mailbox: state.mailbox, uid: msg.uid, index: idx });
+        if (r && r.ok) toast(`Saved ${r.bytes} bytes`);
+        else if (!r || !r.cancelled) toast((r && r.error) || "Save failed");
+      };
+    });
+    const quoteBody = `\n\n--- Original Message ---\nFrom: ${msg.from}\nDate: ${msg.date}\nSubject: ${msg.subject}\n\n${msg.text || ""}`;
     document.getElementById("btnReply").onclick = () => {
       const subj = msg.subject || "";
-      openCompose(msg.from, subj.startsWith("Re:") ? subj : "Re: " + subj, "", msg.message_id || "");
+      openCompose(msg.from, subj.startsWith("Re:") ? subj : "Re: " + subj, quoteBody, msg.message_id || "");
+    };
+    document.getElementById("btnReplyAll").onclick = () => {
+      const subj = msg.subject || "";
+      openCompose(msg.from, subj.startsWith("Re:") ? subj : "Re: " + subj, quoteBody, msg.message_id || "", msg.cc || "");
+    };
+    document.getElementById("btnForward").onclick = () => {
+      const subj = msg.subject || "";
+      openCompose("", subj.startsWith("Fwd:") ? subj : "Fwd: " + subj, quoteBody, "");
     };
     document.getElementById("btnUnread").onclick = async () => {
-      await rpc("set_flag", { mailbox: state.mailbox, uid: msg.uid, flag: "\\Seen", add: false });
+      await rpc("set_flag", { account_id: state.accountId, mailbox: state.mailbox, uid: msg.uid, flag: "\\Seen", add: false });
       await loadMailboxes();
       await loadMessages();
       toast("Marked as unread");
     };
-    const btnArch = document.getElementById("btnArchive");
-    if (btnArch) {
-      btnArch.onclick = async () => {
-        await rpc("archive_message", { mailbox: state.mailbox, uid: msg.uid });
-        state.selectedUid = null;
-        pane.innerHTML = `<div class="reader-empty">Archived</div>`;
-        await loadMailboxes();
-        await loadMessages();
-        toast("Moved to Archive");
-      };
-    }
+    document.getElementById("btnArchive").onclick = () => doArchive(msg.uid);
+    document.getElementById("btnDelete").onclick = () => doDelete(msg.uid);
     loadMailboxes();
     loadMessages();
   }
 
-  function openCompose(to = "", subject = "", body = "", replyToId = "") {
+  async function doArchive(uid) {
+    const r = await rpc("archive_message", { account_id: state.accountId, mailbox: state.mailbox, uid });
+    if (r && r.ok) {
+      state.selectedUid = null;
+      clearReader();
+      await loadMailboxes();
+      await loadMessages();
+      toast("Archived");
+    } else toast((r && r.error) || "Archive failed");
+  }
+
+  async function doDelete(uid) {
+    const r = await rpc("delete_message", { account_id: state.accountId, mailbox: state.mailbox, uid });
+    if (r && r.ok) {
+      state.selectedUid = null;
+      clearReader();
+      await loadMailboxes();
+      await loadMessages();
+      toast(r.expunged ? "Permanently deleted" : "Moved to Trash");
+    } else toast((r && r.error) || "Delete failed");
+  }
+
+  function renderComposeAttachments() {
+    const box = document.getElementById("cmpAtts");
+    box.innerHTML = "";
+    state.attachments.forEach((a, idx) => {
+      const el = document.createElement("span");
+      el.className = "cmp-att";
+      el.innerHTML = `📎 ${escHtml(a.name)} <small>(${Math.max(1, Math.round(a.size / 1024))} KB)</small> <button title="Remove">×</button>`;
+      el.querySelector("button").onclick = () => {
+        state.attachments.splice(idx, 1);
+        renderComposeAttachments();
+      };
+      box.appendChild(el);
+    });
+  }
+
+  function openCompose(to = "", subject = "", body = "", replyToId = "", cc = "", bcc = "", draftId = 0) {
     state.replyToId = replyToId;
-    document.getElementById("composeTitle").textContent = replyToId ? "Reply" : "New Message";
+    state.draftId = draftId;
+    state.attachments = [];
+    renderComposeAttachments();
+    document.getElementById("composeTitle").textContent = draftId ? "Edit Draft" : (replyToId ? "Reply" : "New Message");
     document.getElementById("cmpTo").value = to;
+    document.getElementById("cmpCc").value = cc;
+    document.getElementById("cmpBcc").value = bcc;
     document.getElementById("cmpSubject").value = subject;
     document.getElementById("cmpBody").value = body;
     document.getElementById("composeModal").classList.add("open");
   }
 
-  function closeCompose() {
-    document.getElementById("composeModal").classList.remove("open");
+  function closeCompose() { document.getElementById("composeModal").classList.remove("open"); }
+
+  // Account Settings Modal
+  function populateAccountForm(a) {
+    state.editingAccountId = a ? a.id : 0;
+    state.editingMode = a ? a.mode : "real";
+    document.getElementById("aName").value = a ? a.name : "";
+    document.getElementById("aDisplay").value = a ? a.display_name : "";
+    document.getElementById("aEmail").value = a ? a.email : "";
+    document.getElementById("aAuthType").value = a ? a.auth_type : "password";
+    document.getElementById("aUser").value = a ? a.username : "";
+    document.getElementById("aSecret").value = "";
+    document.getElementById("aImapHost").value = a ? a.imap_host : "";
+    document.getElementById("aImapPort").value = a ? a.imap_port : 993;
+    document.getElementById("aImapTls").value = a ? a.imap_tls : "tls";
+    document.getElementById("aSmtpHost").value = a ? a.smtp_host : "";
+    document.getElementById("aSmtpPort").value = a ? a.smtp_port : 465;
+    document.getElementById("aSmtpTls").value = a ? a.smtp_tls : "tls";
+    const st = document.getElementById("acctTestStatus");
+    st.className = "test-status";
+    st.textContent = "";
+  }
+
+  function newAccountForm() { populateAccountForm(null); }
+
+  function applyPreset(p) {
+    state.editingMode = "real";
+    if (p === "gmail") {
+      document.getElementById("aName").value = "Gmail";
+      document.getElementById("aImapHost").value = "imap.gmail.com";
+      document.getElementById("aImapPort").value = 993;
+      document.getElementById("aImapTls").value = "tls";
+      document.getElementById("aSmtpHost").value = "smtp.gmail.com";
+      document.getElementById("aSmtpPort").value = 465;
+      document.getElementById("aSmtpTls").value = "tls";
+    } else if (p === "outlook") {
+      document.getElementById("aName").value = "Outlook";
+      document.getElementById("aImapHost").value = "outlook.office365.com";
+      document.getElementById("aImapPort").value = 993;
+      document.getElementById("aImapTls").value = "tls";
+      document.getElementById("aSmtpHost").value = "smtp.office365.com";
+      document.getElementById("aSmtpPort").value = 587;
+      document.getElementById("aSmtpTls").value = "starttls";
+    } else if (p === "fastmail") {
+      document.getElementById("aName").value = "Fastmail";
+      document.getElementById("aImapHost").value = "imap.fastmail.com";
+      document.getElementById("aImapPort").value = 993;
+      document.getElementById("aImapTls").value = "tls";
+      document.getElementById("aSmtpHost").value = "smtp.fastmail.com";
+      document.getElementById("aSmtpPort").value = 465;
+      document.getElementById("aSmtpTls").value = "tls";
+    } else if (p === "icloud") {
+      document.getElementById("aName").value = "iCloud Mail";
+      document.getElementById("aImapHost").value = "imap.mail.me.com";
+      document.getElementById("aImapPort").value = 993;
+      document.getElementById("aImapTls").value = "tls";
+      document.getElementById("aSmtpHost").value = "smtp.mail.me.com";
+      document.getElementById("aSmtpPort").value = 587;
+      document.getElementById("aSmtpTls").value = "starttls";
+    } else {
+      newAccountForm();
+    }
+  }
+
+  function readAccountForm() {
+    return {
+      id: state.editingAccountId,
+      mode: state.editingMode,
+      name: document.getElementById("aName").value.trim() || "Mail Account",
+      display_name: document.getElementById("aDisplay").value.trim(),
+      email: document.getElementById("aEmail").value.trim(),
+      auth_type: document.getElementById("aAuthType").value,
+      username: document.getElementById("aUser").value.trim() || document.getElementById("aEmail").value.trim(),
+      secret: document.getElementById("aSecret").value,
+      imap_host: document.getElementById("aImapHost").value.trim(),
+      imap_port: parseInt(document.getElementById("aImapPort").value, 10) || 993,
+      imap_tls: document.getElementById("aImapTls").value,
+      smtp_host: document.getElementById("aSmtpHost").value.trim(),
+      smtp_port: parseInt(document.getElementById("aSmtpPort").value, 10) || 465,
+      smtp_tls: document.getElementById("aSmtpTls").value
+    };
   }
 
   async function doSync() {
     const st = document.getElementById("syncStatus");
     st.textContent = "Syncing...";
-    const res = await rpc("sync_all");
+    const res = await rpc("sync_all", { account_id: state.accountId });
     if (res && res.ok) {
       st.textContent = "Synced";
       await loadMailboxes();
       await loadMessages();
     } else {
       st.textContent = "Sync error";
-      toast(res && res.error ? res.error : "Sync failed");
+      toast((res && res.error) || "Sync failed");
     }
   }
+
+  document.getElementById("acctSelect").onchange = async (e) => {
+    state.accountId = parseInt(e.target.value, 10);
+    state.mailbox = "INBOX";
+    state.viewingDrafts = false;
+    state.selectedUid = null;
+    clearReader();
+    await doSync();
+  };
+
+  document.getElementById("btnAccounts").onclick = () => {
+    const cur = state.accounts.find(a => a.id === state.accountId);
+    populateAccountForm(cur);
+    document.getElementById("acctModal").classList.add("open");
+  };
+  document.getElementById("btnCloseAcct").onclick = () => document.getElementById("acctModal").classList.remove("open");
+  document.getElementById("btnCancelAcct").onclick = () => document.getElementById("acctModal").classList.remove("open");
+
+  document.getElementById("btnTestAcct").onclick = async () => {
+    const st = document.getElementById("acctTestStatus");
+    st.className = "test-status ok";
+    st.textContent = "Testing IMAP & SMTP connection...";
+    const r = await rpc("test_account", readAccountForm());
+    if (r && r.ok) {
+      st.className = "test-status ok";
+      st.textContent = `✓ ${r.imap} · ${r.smtp}`;
+    } else {
+      st.className = "test-status err";
+      st.textContent = `✗ ${(r && r.error) || "Connection failed"}`;
+    }
+  };
+
+  document.getElementById("btnSaveAcct").onclick = async () => {
+    const payload = readAccountForm();
+    if (!payload.email) { toast("Please enter an email address"); return; }
+    const r = await rpc("save_account", payload);
+    if (r && r.ok) {
+      state.accountId = r.id;
+      document.getElementById("acctModal").classList.remove("open");
+      await loadAccounts();
+      toast("Account saved");
+      await doSync();
+    } else toast((r && r.error) || "Save failed");
+  };
+
+  document.getElementById("btnDeleteAcct").onclick = async () => {
+    if (!state.editingAccountId) return;
+    const r = await rpc("delete_account", { id: state.editingAccountId });
+    if (r && r.ok) {
+      document.getElementById("acctModal").classList.remove("open");
+      await loadAccounts();
+      toast("Account deleted");
+      await doSync();
+    } else toast((r && r.error) || "Delete failed");
+  };
 
   document.getElementById("btnCompose").onclick = () => openCompose();
   document.getElementById("btnCloseCompose").onclick = closeCompose;
   document.getElementById("btnCancelCompose").onclick = closeCompose;
   document.getElementById("btnSync").onclick = doSync;
 
-  document.getElementById("searchInput").oninput = (e) => {
-    state.query = e.target.value;
-    loadMessages();
+  document.getElementById("btnRetryOutbox").onclick = async () => {
+    const r = await rpc("retry_outbox", { account_id: state.accountId });
+    toast(`Outbox: ${r.sent || 0} sent, ${r.failed || 0} failed`);
+    await loadMailboxes();
+    await loadMessages();
+  };
+
+  document.getElementById("btnAttach").onclick = async () => {
+    const picked = await rpc("pick_attachments");
+    if (Array.isArray(picked) && picked.length) {
+      picked.forEach(f => state.attachments.push(f));
+      renderComposeAttachments();
+    }
+  };
+
+  document.getElementById("btnSaveDraft").onclick = async () => {
+    const r = await rpc("save_draft", {
+      account_id: state.accountId,
+      id: state.draftId,
+      to: document.getElementById("cmpTo").value.trim(),
+      cc: document.getElementById("cmpCc").value.trim(),
+      bcc: document.getElementById("cmpBcc").value.trim(),
+      subject: document.getElementById("cmpSubject").value.trim(),
+      body: document.getElementById("cmpBody").value,
+      in_reply_to: state.replyToId
+    });
+    if (r && r.ok) {
+      state.draftId = r.id;
+      toast("Draft saved");
+      loadMailboxes();
+    }
   };
 
   document.getElementById("btnSend").onclick = async () => {
     const to = document.getElementById("cmpTo").value.trim();
-    const subject = document.getElementById("cmpSubject").value.trim();
-    const body = document.getElementById("cmpBody").value;
     if (!to) { toast("Please enter a recipient"); return; }
     const btn = document.getElementById("btnSend");
     btn.disabled = true;
     btn.textContent = "Sending...";
-    const res = await rpc("send_mail", { to, subject, body, in_reply_to: state.replyToId });
+    const res = await rpc("send_mail", {
+      account_id: state.accountId,
+      to,
+      cc: document.getElementById("cmpCc").value.trim(),
+      bcc: document.getElementById("cmpBcc").value.trim(),
+      subject: document.getElementById("cmpSubject").value.trim(),
+      body: document.getElementById("cmpBody").value,
+      in_reply_to: state.replyToId,
+      attachments: state.attachments.map(a => a.path),
+      draft_id: state.draftId
+    });
     btn.disabled = false;
     btn.textContent = "Send";
     if (res && res.ok) {
@@ -600,11 +1098,48 @@
       await loadMailboxes();
       await loadMessages();
     } else {
-      toast(res && res.error ? res.error : "Send failed");
+      toast((res && res.error) || "Send failed (queued in Outbox)");
+      await loadMailboxes();
     }
   };
 
-  window.addEventListener("DOMContentLoaded", () => doSync());
+  document.getElementById("searchInput").oninput = (e) => {
+    state.query = e.target.value;
+    loadMessages();
+  };
+
+  document.querySelectorAll(".pill").forEach(p => {
+    p.onclick = () => {
+      document.querySelectorAll(".pill").forEach(x => x.classList.remove("active"));
+      p.classList.add("active");
+      state.filter = p.dataset.filter;
+      loadMessages();
+    };
+  });
+
+  // Keyboard shortcuts
+  window.addEventListener("keydown", (e) => {
+    const tag = (e.target && e.target.tagName) || "";
+    const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    if (e.key === "Escape") {
+      closeCompose();
+      document.getElementById("acctModal").classList.remove("open");
+      return;
+    }
+    if (inInput) return;
+    if (e.key === "c") { e.preventDefault(); openCompose(); }
+    else if (e.key === "/") { e.preventDefault(); document.getElementById("searchInput").focus(); }
+    else if (e.key === "r" && state.currentMsg) { e.preventDefault(); document.getElementById("btnReply")?.click(); }
+    else if (e.key === "e" && state.currentMsg) { e.preventDefault(); doArchive(state.currentMsg.uid); }
+    else if (e.key === "#" && state.currentMsg) { e.preventDefault(); doDelete(state.currentMsg.uid); }
+  });
+
+  window.addEventListener("DOMContentLoaded", async () => {
+    await loadAccounts();
+    await doSync();
+    // Background periodic incremental sync every 60s
+    setInterval(() => doSync(), 60000);
+  });
 </script>
 </body>
 </html>
