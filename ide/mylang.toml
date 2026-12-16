@@ -2,6 +2,10 @@
 name = "mylang_ide"
 version = "0.8.1"
 entry = "src/main.myl"
+
+[build]
 output = "out/mylang_ide.exe"
 gui = true
+dynamic_crt = true
+optimize_size = true
 lib_paths = ["src"]

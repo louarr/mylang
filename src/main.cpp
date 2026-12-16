@@ -12,12 +12,31 @@ namespace fs = std::filesystem;
 static void usage() {
   std::cerr
       << "mylangc — mylang compiler (C++)\n"
-      << "  mylangc build [<input.myl>] [-o <out.exe>] [-I <dir>] [--emit-ir <out.ll>] [--gui] [--debug] [--dynamic-crt] [--size]\n"
-      << "  mylangc ir [<input.myl>] [-o <out.ll>] [-I <dir>]\n"
-      << "  mylangc run [-I <dir>] [<input.myl>] [-- args...]\n"
-      << "  mylangc check [-I <dir>] [<input.myl>]\n"
+      << "  mylangc build [<input.myl|project_dir>] [-o <out.exe>] [-I <dir>] [--emit-ir <out.ll>] [--gui] [--debug] [--dynamic-crt] [--size]\n"
+      << "  mylangc ir [<input.myl|project_dir>] [-o <out.ll>] [-I <dir>]\n"
+      << "  mylangc run [-I <dir>] [<input.myl|project_dir>] [-- args...]\n"
+      << "  mylangc check [-I <dir>] [<input.myl|project_dir>]\n"
       << "  mylangc lsp [-I <dir>]\n"
-      << "  (omit <input.myl> to use mylang.toml in the current or parent directory)\n";
+      << "  (omit target or pass a project directory / mylang.toml to use a project manifest)\n";
+}
+
+static bool is_project_target(const fs::path& p) {
+  if (p.empty()) return true;
+  std::error_code ec;
+  if (fs::is_directory(p, ec)) return true;
+  if (p.filename() == "mylang.toml") return true;
+  return false;
+}
+
+static ProjectManifest load_project_target(const fs::path& target) {
+  fs::path start = target.empty() ? fs::current_path() : target;
+  ProjectManifest m = find_and_load_manifest(start);
+  if (!m.found) {
+    if (target.empty())
+      throw std::runtime_error("no input file given and no mylang.toml found");
+    throw std::runtime_error("no mylang.toml found in: " + target.string());
+  }
+  return m;
 }
 
 static fs::path resolve_manifest_entry(const ProjectManifest& m) {
@@ -70,8 +89,8 @@ int main(int argc, char** argv) {
           throw std::runtime_error("unexpected argument: " + args[i]);
         }
       }
-      if (input.empty()) {
-        input = resolve_manifest_entry(find_and_load_manifest(fs::current_path()));
+      if (is_project_target(input)) {
+        input = resolve_manifest_entry(load_project_target(input));
       }
       check_program(input);
       std::cout << "ok\n";
@@ -107,8 +126,8 @@ int main(int argc, char** argv) {
         else
           throw std::runtime_error("unexpected argument: " + args[i]);
       }
-      if (input.empty()) {
-        ProjectManifest m = find_and_load_manifest(fs::current_path());
+      if (is_project_target(input)) {
+        ProjectManifest m = load_project_target(input);
         input = resolve_manifest_entry(m);
         if (output.empty()) output = resolve_manifest_output(m);
         if (m.gui) gui_subsystem = true;
@@ -141,8 +160,8 @@ int main(int argc, char** argv) {
         else
           throw std::runtime_error("unexpected argument: " + args[i]);
       }
-      if (input.empty()) {
-        input = resolve_manifest_entry(find_and_load_manifest(fs::current_path()));
+      if (is_project_target(input)) {
+        input = resolve_manifest_entry(load_project_target(input));
       }
       auto ll = compile_to_llir_file(input);
       if (!output.empty()) {
@@ -169,8 +188,8 @@ int main(int argc, char** argv) {
           break;
         }
       }
-      if (input.empty()) {
-        input = resolve_manifest_entry(find_and_load_manifest(fs::current_path()));
+      if (is_project_target(input)) {
+        input = resolve_manifest_entry(load_project_target(input));
       }
       if (i < args.size() && args[i] == "--") ++i;
       for (; i < args.size(); ++i) prog_args.push_back(args[i]);
