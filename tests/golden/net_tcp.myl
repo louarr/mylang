@@ -1,0 +1,99 @@
+import net
+import thread
+
+def main() -> int
+  match net.tcp_listen("127.0.0.1", 0)
+    case net.ListenerResult.Err(e):
+      print("LISTEN_ERR: " + e)
+      return 1
+    case net.ListenerResult.Ok(ln):
+      defer ln.free()
+      let port = ln.local_port()
+      print(f"listening={port > 0}")
+
+      let srv = thread.spawn(fn() -> void
+        match ln.accept(5000)
+          case net.StreamResult.Err(_):
+            return
+          case net.StreamResult.Ok(conn):
+            defer conn.free()
+            conn.set_nodelay(true)
+            conn.write_line("220 mylang.local ESMTP ready")
+            let cmd1 = conn.read_line()
+            conn.write_line("250-Hello " + cmd1)
+            conn.write_line("")
+            conn.write_line("250 OK")
+            let cmd2 = conn.read_line()
+            if cmd2 == "BIN4"
+              let raw = conn.read_exact_bytes(4)
+              defer raw.free()
+              conn.write_bytes(raw)
+            end
+            # Delay briefly to trigger client read timeout, then send final line
+            thread.sleep_ms(120)
+            conn.write_line("221 Bye")
+            conn.close()
+        end
+      end)
+
+      match net.tcp_connect("127.0.0.1", port, 5000)
+        case net.StreamResult.Err(e):
+          print("CONN_ERR: " + e)
+          srv.join()
+          return 1
+        case net.StreamResult.Ok(cli):
+          defer cli.free()
+          cli.set_nodelay(true)
+          print(f"peer={cli.peer_addr()} tls={cli.is_tls()}")
+          print("greet=" + cli.read_line())
+          cli.write_line("EHLO client")
+          print("r1=" + cli.read_line())
+          match cli.try_read_line()
+            case net.ReadResult.Ok(blank):
+              print(f"blank_ok=1 blank_len={len(blank)}")
+            case _:
+              print("blank_ok=0")
+          end
+          print("r2=" + cli.read_line())
+
+          # Binary NUL-safe round-trip
+          cli.write_line("BIN4")
+          let payload: [u8] = [u8(0), u8(65), u8(0), u8(255)]
+          defer payload.free()
+          cli.write_bytes(payload)
+          let got = cli.read_exact_bytes(4)
+          defer got.free()
+          print(f"bin={len(got)}:{int(got[0])},{int(got[1])},{int(got[2])},{int(got[3])}")
+
+          # Non-fatal timeout, then wait_readable + final line + EOF
+          cli.set_timeout(40)
+          match cli.try_read_line()
+            case net.ReadResult.Timeout:
+              print(f"timeout_ok=1 eof={cli.eof()}")
+            case _:
+              print("timeout_ok=0")
+          end
+          let ready = cli.wait_readable(2000)
+          cli.set_timeout(2000)
+          match cli.try_read_line()
+            case net.ReadResult.Ok(bye):
+              print(f"after_timeout={ready}:{bye}")
+            case _:
+              print("after_timeout=FAIL")
+          end
+          match cli.try_read_line()
+            case net.ReadResult.Eof:
+              print("eof_ok=1")
+            case _:
+              print("eof_ok=0")
+          end
+          cli.close()
+      end
+      srv.join()
+  end
+
+  let ips = net.dns_lookup("localhost")
+  defer ips.free()
+  print(f"dns_localhost={len(ips) > 0}")
+  return 0
+end

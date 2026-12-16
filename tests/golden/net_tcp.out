@@ -1,0 +1,11 @@
+listening=1
+peer=127.0.0.1 tls=0
+greet=220 mylang.local ESMTP ready
+r1=250-Hello EHLO client
+blank_ok=1 blank_len=0
+r2=250 OK
+bin=4:0,65,0,255
+timeout_ok=1 eof=0
+after_timeout=1:221 Bye
+eof_ok=1
+dns_localhost=1

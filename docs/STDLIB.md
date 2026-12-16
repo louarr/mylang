@@ -1,6 +1,6 @@
 # Mylang Standard Library Reference (`lib/`)
 
-All 38 standard library modules live in `lib/` and are resolved globally from any directory using bare imports:
+All 39 standard library modules live in `lib/` and are resolved globally from any directory using bare imports:
 
 ```mylang
 import str
@@ -18,7 +18,7 @@ Any module can also be aliased with `as` (for example, `import mylang_syntax as 
 | **Core, Collections & Text** | [`str`](#str), [`regex`](#regex), [`iter`](#iter), [`result`](#result), [`math`](#math) |
 | **Filesystem, OS & CLI** | [`fs`](#fs), [`path`](#path), [`os`](#os), [`sys`](#sys), [`process`](#process), [`args`](#args), [`time`](#time), [`datetime`](#datetime), [`log`](#log) |
 | **Data Formats & Documents** | [`json`](#json), [`toml`](#toml), [`yaml`](#yaml), [`xml`](#xml), [`csv`](#csv), [`xlsx`](#xlsx), [`md`](#md), [`soup`](#soup), [`zip`](#zip), [`sqlite`](#sqlite), [`crypto`](#crypto) |
-| **Networking & Web** | [`http`](#http), [`http_server`](#http_server) |
+| **Networking & Web** | [`net`](#net), [`http`](#http), [`http_server`](#http_server) |
 | **GUI, Graphics & Terminal** | [`gui`](#gui), [`webview`](#webview), [`plot`](#plot), [`term`](#term), [`mylang_syntax`](#mylang_syntax) |
 | **Concurrency & Testing** | [`thread`](#thread), [`test`](#test) |
 | **Memory & Low-Level FFI** | [`mem`](#mem), [`ffi`](#ffi), [`c_rt`](#c_rt), [`user32`](#user32) |
@@ -441,6 +441,25 @@ print(crypto.uuid_v4())
 ```
 
 ## Networking & Web
+
+### `net`
+Portable TCP client/server, DNS lookup, and Win32 SChannel TLS (`tls_connect` + in-place `STARTTLS` via `upgrade_tls`) (`lib/net.myl`).
+
+- **Types:** `TcpStream`, `TcpListener`, `StreamResult`, `ListenerResult`, `ReadResult`
+- **API:** `tcp_connect`, `tls_connect`, `tls_connect_insecure`, `tcp_listen`, `dns_lookup`, `last_error`; `TcpStream.is_tls`, `upgrade_tls`, `write`, `write_line`, `write_bytes`, `read`, `try_read`, `read_line`, `try_read_line`, `read_exact`, `read_bytes`, `read_exact_bytes`, `wait_readable`, `set_nodelay`, `shutdown_write`, `eof`, `timed_out`, `has_error`, `peer_addr`, `peer_port`, `set_timeout`, `close`, `free`; `TcpListener.local_port`, `accept`, `close`, `free`
+
+```mylang
+import net
+
+match net.tls_connect("example.com", 443, 10000)
+  case net.StreamResult.Ok(s):
+    defer s.free()
+    s.write("HEAD / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
+    print(s.read_line())
+  case net.StreamResult.Err(err):
+    print(err)
+end
+```
 
 ### `http`
 Portable HTTP/1.1 + HTTPS client, low-level server, URL parser, and query helpers (`lib/http.myl`).

@@ -1,0 +1,17 @@
+import net
+
+def main() -> int
+  match net.tls_connect("example.com", 443, 10000)
+    case net.StreamResult.Err(e):
+      print("TLS_ERR: " + e)
+      return 1
+    case net.StreamResult.Ok(s):
+      defer s.free()
+      print(f"connected tls={s.is_tls()} peer={s.peer_addr()}:{s.peer_port()}")
+      s.write("HEAD / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
+      let status = s.read_line()
+      print("status=" + status)
+      s.close()
+  end
+  return 0
+end
