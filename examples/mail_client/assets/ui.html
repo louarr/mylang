@@ -683,6 +683,9 @@
     selectedUids: new Set(),
     remoteImgAllowed: new Set(),
     noMoreOlder: new Set(),
+    translations: new Map(),
+    translateLang: "en",
+    showingTranslation: false,
     visibleUids: [],
     serverSearchMsgs: null,
     composeDirty: false,
@@ -709,13 +712,17 @@
   async function rpc(name, payloadObj) {
     const raw = await window.mylang.invoke(name, payloadObj ? JSON.stringify(payloadObj) : "");
     let res;
-    try { res = JSON.parse(raw); } catch { return { error: raw }; }
+    try { res = JSON.parse(raw); } catch { return { error: raw || "Empty response" }; }
+    const startMs = Date.now();
     while (res && res.async && res.job_id) {
+      if (Date.now() - startMs > 45000) {
+        return { error: `Request "${name}" timed out` };
+      }
       await new Promise(r => setTimeout(r, 40));
       const pollRaw = await window.mylang.invoke("poll_job", JSON.stringify({ job_id: res.job_id }));
       let poll;
-      try { poll = JSON.parse(pollRaw); } catch { return { error: pollRaw }; }
-      if (poll && poll.done) return poll.result;
+      try { poll = JSON.parse(pollRaw); } catch { return { error: pollRaw || "Invalid poll response" }; }
+      if (poll && poll.done) return poll.result || { error: "Empty job result" };
     }
     return res;
   }
@@ -789,7 +796,7 @@
       li.className = "folder-item" + (!state.viewingDrafts && !state.viewingOutbox && mb.name === state.mailbox ? " active" : "");
       li.innerHTML = `<span class="folder-name">${folderIcon(mb.role)} ${escHtml(mb.name)}</span>` +
         (mb.unseen > 0 ? `<span class="badge">${mb.unseen}</span>` : `<span style="color:#8b949e;font-size:12px">${mb.total}</span>`);
-      li.onclick = () => {
+      li.onclick = async () => {
         state.viewingDrafts = false;
         state.viewingOutbox = false;
         state.mailbox = mb.name;
@@ -798,8 +805,9 @@
         state.selectedUids.clear();
         updateBulkBar();
         clearReader();
-        loadMailboxes();
-        loadMessages();
+        await loadMailboxes();
+        await loadMessages();
+        syncCurrentMailbox(mb.name);
       };
       ul.appendChild(li);
     });
@@ -1151,13 +1159,25 @@
     loadMessages();
     const pane = document.getElementById("readerPane");
     pane.innerHTML = `<div class="reader-empty">Loading message...</div>`;
-    const msg = await rpc("get_message", { account_id: state.accountId, mailbox: state.mailbox, uid });
-    if (state.selectedUid !== uid) return;
-    if (msg.error) {
-      pane.innerHTML = `<div class="reader-empty">Error: ${escHtml(msg.error)}</div>`;
+    let msg;
+    try {
+      msg = await rpc("get_message", { account_id: state.accountId, mailbox: state.mailbox, uid });
+    } catch (err) {
+      if (state.selectedUid !== uid) return;
+      pane.innerHTML = `<div class="reader-empty"><div>Error: ${escHtml(String(err))}</div><button class="btn-sm" id="btnRetryMsg">Retry</button></div>`;
+      document.getElementById("btnRetryMsg").onclick = () => openMessage(uid);
       return;
     }
+    if (state.selectedUid !== uid) return;
+    if (!msg || msg.error) {
+      pane.innerHTML = `<div class="reader-empty"><div>Error: ${escHtml((msg && msg.error) || "Unknown error")}</div><button class="btn-sm" id="btnRetryMsg">Retry</button></div>`;
+      document.getElementById("btnRetryMsg").onclick = () => openMessage(uid);
+      return;
+    }
+    try {
     state.currentMsg = msg;
+    state.showingTranslation = false;
+    const savedLang = state.translateLang || "en";
     const attsHtml = (msg.attachments && msg.attachments.length)
       ? `<div class="attachments">${msg.attachments.map(a =>
           `<button class="att-chip" data-idx="${a.index}" title="Click to save">📎 ${escHtml(a.filename || "attachment")} <small style="color:#656d76">(${a.size} B)</small></button>`
@@ -1179,8 +1199,20 @@
           <button class="btn-sm" id="btnUnread">Unread</button>
           <button class="btn-sm" id="btnArchive">Archive</button>
           <button class="btn-sm btn-danger" id="btnDelete">Delete</button>
+          <span style="margin-left:auto;display:inline-flex;gap:4px;align-items:center">
+            <select class="btn-sm" id="selTranslateLang" title="Target translation language">
+              <option value="en">EN</option>
+              <option value="ja">JA</option>
+              <option value="es">ES</option>
+              <option value="fr">FR</option>
+              <option value="de">DE</option>
+              <option value="zh-CN">ZH</option>
+              <option value="ko">KO</option>
+            </select>
+            <button class="btn-sm" id="btnTranslate" title="Translate email body">🌐 Translate</button>
+          </span>
         </div>
-        <div class="reader-subject">${escHtml(msg.subject || "(no subject)")}</div>
+        <div class="reader-subject" id="readerSubject">${escHtml(msg.subject || "(no subject)")}</div>
         <div class="reader-meta">
           <span><strong>From:</strong> ${escHtml(msg.from)}</span>
           <span><strong>To:</strong> ${escHtml(msg.to)}</span>
@@ -1189,12 +1221,17 @@
         </div>
       </div>
       ${remoteBarHtml}
+      <div class="remote-img-bar" id="translateBar" style="display:none;background:#ddf4ff;border-bottom-color:#b6e3ff;color:#0550ae">
+        <span id="translateInfo">Translated</span>
+        <button class="btn-sm" id="btnShowOriginal">Show Original</button>
+      </div>
       ${attsHtml}
       <iframe class="reader-frame" sandbox="allow-same-origin" id="msgFrame"></iframe>
     `;
-    function renderMsgIframe(withRemote) {
+    function renderMsgIframe(withRemote, overrideBodyHtml = null) {
       const frame = document.getElementById("msgFrame");
       if (!frame) return;
+      const bodyToRender = overrideBodyHtml !== null ? overrideBodyHtml : rawHtml;
       const imgPolicy = withRemote ? "data: cid: http: https:" : "data: cid:";
       const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src ${imgPolicy}; font-src data:;">`;
       const baseStyle = `<style>body{font-family:system-ui,-apple-system,sans-serif;margin:16px;word-break:break-word;}img{max-width:100%;height:auto;}a{color:#0969da;}</style>`;
@@ -1219,9 +1256,78 @@
           });
         } catch {}
       };
-      frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8">${csp}${baseStyle}</head><body>${rawHtml}</body></html>`;
+      frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8">${csp}${baseStyle}</head><body>${bodyToRender}</body></html>`;
     }
     renderMsgIframe(allowRemote);
+    const selLang = document.getElementById("selTranslateLang");
+    const btnTrans = document.getElementById("btnTranslate");
+    const transBar = document.getElementById("translateBar");
+    selLang.value = savedLang;
+
+    function showOriginalView() {
+      state.showingTranslation = false;
+      transBar.style.display = "none";
+      btnTrans.textContent = "🌐 Translate";
+      const subjEl = document.getElementById("readerSubject");
+      if (subjEl) subjEl.textContent = msg.subject || "(no subject)";
+      renderMsgIframe(state.remoteImgAllowed.has(msgKey));
+    }
+
+    function showTranslatedView(tr, tl) {
+      state.showingTranslation = true;
+      const srcLabel = tr.src_lang ? tr.src_lang.toUpperCase() : "auto";
+      document.getElementById("translateInfo").textContent = `🌐 Translated (${srcLabel} → ${tl.toUpperCase()})`;
+      transBar.style.display = "flex";
+      btnTrans.textContent = "Show Original";
+      const subjEl = document.getElementById("readerSubject");
+      if (subjEl) subjEl.textContent = tr.subject || msg.subject || "(no subject)";
+      const htmlOut = `<pre style="font-family:system-ui,-apple-system,sans-serif;white-space:pre-wrap;line-height:1.55;margin:0">${escHtml(tr.text)}</pre>`;
+      renderMsgIframe(false, htmlOut);
+    }
+
+    async function runTranslate() {
+      const tl = selLang.value || "en";
+      state.translateLang = tl;
+      const cacheKey = `${msgKey}:${tl}`;
+      if (state.translations.has(cacheKey)) {
+        showTranslatedView(state.translations.get(cacheKey), tl);
+        return;
+      }
+      let srcText = (msg.text || "").trim();
+      if (!srcText) {
+        try {
+          const doc = document.getElementById("msgFrame")?.contentDocument;
+          srcText = (doc && doc.body ? doc.body.innerText : "").trim();
+        } catch {}
+      }
+      if (!srcText) {
+        srcText = rawHtml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+      }
+      if (!srcText && !(msg.subject || "").trim()) { toast("No text to translate"); return; }
+      btnTrans.disabled = true;
+      btnTrans.textContent = "Translating...";
+      const r = await rpc("translate_text", { subject: msg.subject || "", text: srcText, target: tl });
+      btnTrans.disabled = false;
+      if (state.selectedUid !== msg.uid) return;
+      if (r && r.ok) {
+        const entry = { subject: r.subject || "", text: r.text || "", src_lang: r.src_lang || "" };
+        state.translations.set(cacheKey, entry);
+        showTranslatedView(entry, tl);
+      } else {
+        btnTrans.textContent = "🌐 Translate";
+        toast((r && r.error) || "Translation failed");
+      }
+    }
+
+    btnTrans.onclick = () => {
+      if (state.showingTranslation) showOriginalView();
+      else runTranslate();
+    };
+    document.getElementById("btnShowOriginal").onclick = showOriginalView;
+    selLang.onchange = () => {
+      state.translateLang = selLang.value || "en";
+      if (state.showingTranslation) runTranslate();
+    };
     const btnRemote = document.getElementById("btnShowRemote");
     if (btnRemote) {
       btnRemote.onclick = () => {
@@ -1262,6 +1368,10 @@
     document.getElementById("btnDelete").onclick = () => doDelete(msg.uid);
     loadMailboxes();
     loadMessages();
+    } catch (renderErr) {
+      pane.innerHTML = `<div class="reader-empty"><div>Render error: ${escHtml(String(renderErr))}</div><button class="btn-sm" id="btnRetryMsg">Retry</button></div>`;
+      document.getElementById("btnRetryMsg").onclick = () => openMessage(uid);
+    }
   }
 
   async function doArchive(uid) {
@@ -1469,15 +1579,34 @@
     };
   }
 
+  async function syncCurrentMailbox(mbName) {
+    const reqAid = state.accountId;
+    const st = document.getElementById("syncStatus");
+    const prev = st.textContent;
+    st.textContent = `Syncing ${mbName}...`;
+    const res = await rpc("sync_mailbox", { account_id: reqAid, mailbox: mbName });
+    if (state.accountId !== reqAid) return;
+    if (res && res.ok) {
+      st.textContent = "Synced";
+      await loadAccounts();
+      await loadMailboxes();
+      if (state.mailbox === mbName) await loadMessages();
+    } else {
+      st.textContent = prev || "Ready";
+    }
+  }
+
   async function doSync(allAccounts = false) {
     if (state.syncing) return;
     state.syncing = true;
+    const reqAid = state.accountId;
+    const reqMb = state.mailbox || "INBOX";
     const st = document.getElementById("syncStatus");
     st.textContent = allAccounts && state.accounts.length > 1 ? "Syncing all..." : "Syncing...";
     try {
       const res = (allAccounts && state.accounts.length > 1)
         ? await rpc("sync_all_accounts")
-        : await rpc("sync_all", { account_id: state.accountId });
+        : await rpc("sync_all", { account_id: reqAid, mailbox: reqMb });
       if (res && res.ok) {
         st.textContent = "Synced";
         await loadAccounts();
@@ -1499,8 +1628,16 @@
     state.viewingDrafts = false;
     state.viewingOutbox = false;
     state.selectedUid = null;
+    state.selectedUids.clear();
+    updateBulkBar();
     clearReader();
-    await doSync();
+    // Immediately show cached folders & messages for the selected account before syncing
+    await loadMailboxes();
+    await loadMessages();
+    if (!state.mailboxes.length) {
+      document.getElementById("msgList").innerHTML = `<div style="padding:24px;color:#656d76;text-align:center">Syncing INBOX from server...</div>`;
+    }
+    await doSync(false);
   };
 
   document.getElementById("btnAccounts").onclick = () => {

@@ -35,7 +35,157 @@ def guess_mime_type(filename: str) -> str
   return "application/octet-stream"
 end
 
-def sync_account(db: sqlite.Db, acct: accounts.Account, dev_imap_port: int) -> str
+def sync_mailbox_open(db: sqlite.Db, acct: accounts.Account, c: imap.ImapClient, mb_name: str, mb_flags: str, role: str) -> void
+  let prev = store.get_mailbox_sync_state(db, acct.id, mb_name)
+  let st_exists = 0
+  let st_unseen = 0
+  let st_uv = i64(0)
+  let st_un = i64(0)
+  match c.status(mb_name)
+    case imap.SelectResult.Ok(st):
+      st_exists = st.exists
+      st_unseen = st.unseen
+      st_uv = st.uid_validity
+      st_un = st.uid_next
+    case imap.SelectResult.Err(_):
+      # keep defaults
+  end
+  store.upsert_mailbox(db, acct.id, mb_name, mb_flags, role, st_exists, st_unseen, st_uv, st_un)
+
+  # Reset mailbox cache if UIDVALIDITY changed
+  let max_uid = prev.max_uid
+  if st_uv > i64(0) and prev.uid_validity > i64(0) and st_uv != prev.uid_validity
+    store.clear_mailbox_messages(db, acct.id, mb_name)
+    max_uid = i64(0)
+  end
+
+  match c.select(mb_name)
+    case imap.SelectResult.Ok(sel):
+      if sel.exists == 0
+        store.clear_mailbox_messages(db, acct.id, mb_name)
+      else
+        let cached = store.get_cached_uid_flags(db, acct.id, mb_name, 200)
+        let search_crit = "ALL"
+        if max_uid > i64(0) and len(cached) > 0
+          let min_c = cached[len(cached) - 1].uid
+          if min_c > i64(1)
+            search_crit = f"UID {min_c}:*"
+          end
+        end
+        let all_uids = c.uid_search(search_crit)
+        let server_set: {str: bool} = {}
+        let u = 0
+        while u < len(all_uids)
+          let uv = all_uids[u]
+          server_set[f"{uv}"] = true
+          u = u + 1
+        end
+
+        # Two-way delete & flag reconciliation for cached window (only when UID SEARCH returned results)
+        if len(all_uids) > 0
+          let cached_flags: {str: str} = {}
+          let min_alive = i64(0)
+          let max_alive = i64(0)
+          let alive_cnt = 0
+          let ci = 0
+          while ci < len(cached)
+            let cu = cached[ci].uid
+            let ck = f"{cu}"
+            if not server_set.has(ck)
+              store.remove_message(db, acct.id, mb_name, cu)
+            else
+              cached_flags[ck] = cached[ci].flags
+              if alive_cnt < 100
+                if min_alive == i64(0) or cu < min_alive
+                  min_alive = cu
+                end
+                if cu > max_alive
+                  max_alive = cu
+                end
+                alive_cnt = alive_cnt + 1
+              end
+            end
+            ci = ci + 1
+          end
+
+          if min_alive > i64(0)
+            let srv_flags = c.uid_fetch_flags(f"{min_alive}:{max_alive}")
+            let fi = 0
+            while fi < len(srv_flags)
+              let fe = srv_flags[fi]
+              let fk = f"{fe.uid}"
+              if cached_flags.has(fk) and cached_flags[fk] != fe.flags
+                store.update_flags(db, acct.id, mb_name, fe.uid, fe.flags)
+              end
+              fi = fi + 1
+            end
+          end
+        end
+
+        # Fetch new messages with UID > max_uid
+        let new_uids: [i64] = []
+        u = 0
+        while u < len(all_uids)
+          if all_uids[u] > max_uid
+            new_uids.push(all_uids[u])
+          end
+          u = u + 1
+        end
+
+        # Cap initial full sync to latest 100 messages per folder for fast startup on large mailboxes
+        let start_idx = 0
+        if max_uid == i64(0) and len(new_uids) > 100
+          start_idx = len(new_uids) - 100
+        end
+
+        # Fetch headers in chunks of 40
+        let pos = start_idx
+        while pos < len(new_uids)
+          let chunk_end = pos + 40
+          if chunk_end > len(new_uids)
+            chunk_end = len(new_uids)
+          end
+          let uid_set = str.builder()
+          let k = pos
+          while k < chunk_end
+            if k > pos
+              uid_set.append(",")
+            end
+            let uv = new_uids[k]
+            uid_set.append(f"{uv}")
+            k = k + 1
+          end
+          let uid_set_s = uid_set.to_str()
+          uid_set.free()
+          let hdrs = c.uid_fetch_headers(uid_set_s)
+          let h = 0
+          while h < len(hdrs)
+            store.upsert_header(db, acct.id, mb_name, hdrs[h])
+            h = h + 1
+          end
+          pos = chunk_end
+        end
+        new_uids.free()
+      end
+    case imap.SelectResult.Err(_):
+      # skip unreadable mailbox
+  end
+end
+
+def sync_mailbox(db: sqlite.Db, acct: accounts.Account, dev_imap_port: int, mailbox: str) -> str
+  match accounts.connect_imap(acct, dev_imap_port)
+    case imap.ImapResult.Err(e):
+      return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+    case imap.ImapResult.Ok(c):
+      let role = accounts.detect_mailbox_role(mailbox, "")
+      sync_mailbox_open(db, acct, c, mailbox, "", role)
+      c.logout()
+      let outbox_n = store.pending_outbox_count(db, acct.id)
+      return "{\"ok\":true,\"outbox_pending\":" + f"{outbox_n}" + ",\"mailboxes\":" + store.mailboxes_json(db, acct.id) + "}"
+  end
+end
+
+def sync_account(db: sqlite.Db, acct: accounts.Account, dev_imap_port: int, active_mailbox: str = "INBOX") -> str
   match accounts.connect_imap(acct, dev_imap_port)
     case imap.ImapResult.Err(e):
       return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
@@ -45,6 +195,8 @@ def sync_account(db: sqlite.Db, acct: accounts.Account, dev_imap_port: int) -> s
       let det_arch = acct.archive_mailbox
       let det_trash = acct.trash_mailbox
       let det_drafts = acct.drafts_mailbox
+      let is_dev = acct.mode == "dev"
+      let many_boxes = len(boxes) > 12
 
       let i = 0
       while i < len(boxes)
@@ -61,132 +213,30 @@ def sync_account(db: sqlite.Db, acct: accounts.Account, dev_imap_port: int) -> s
             det_drafts = mb.name
           end
 
-          let prev = store.get_mailbox_sync_state(db, acct.id, mb.name)
-          let st_exists = 0
-          let st_unseen = 0
-          let st_uv = i64(0)
-          let st_un = i64(0)
-          match c.status(mb.name)
-            case imap.SelectResult.Ok(st):
-              st_exists = st.exists
-              st_unseen = st.unseen
-              st_uv = st.uid_validity
-              st_un = st.uid_next
-            case imap.SelectResult.Err(_):
-              # keep defaults
-          end
-          store.upsert_mailbox(db, acct.id, mb.name, mb.flags, role, st_exists, st_unseen, st_uv, st_un)
-
-          # Reset mailbox cache if UIDVALIDITY changed
-          let max_uid = prev.max_uid
-          if st_uv > i64(0) and prev.uid_validity > i64(0) and st_uv != prev.uid_validity
-            store.clear_mailbox_messages(db, acct.id, mb.name)
-            max_uid = i64(0)
-          end
-
-          match c.select(mb.name)
-            case imap.SelectResult.Ok(sel):
-              if sel.exists == 0
-                store.clear_mailbox_messages(db, acct.id, mb.name)
-              else
-                let all_uids = c.uid_search("ALL")
-                let server_set: {str: bool} = {}
-                let u = 0
-                while u < len(all_uids)
-                  let uv = all_uids[u]
-                  server_set[f"{uv}"] = true
-                  u = u + 1
-                end
-
-                # Two-way delete & flag reconciliation for cached window (only when UID SEARCH returned results)
-                if len(all_uids) > 0
-                  let cached = store.get_cached_uid_flags(db, acct.id, mb.name, 200)
-                  let cached_flags: {str: str} = {}
-                  let min_alive = i64(0)
-                  let max_alive = i64(0)
-                  let alive_cnt = 0
-                  let ci = 0
-                  while ci < len(cached)
-                    let cu = cached[ci].uid
-                    let ck = f"{cu}"
-                    if not server_set.has(ck)
-                      store.remove_message(db, acct.id, mb.name, cu)
-                    else
-                      cached_flags[ck] = cached[ci].flags
-                      if alive_cnt < 100
-                        if min_alive == i64(0) or cu < min_alive
-                          min_alive = cu
-                        end
-                        if cu > max_alive
-                          max_alive = cu
-                        end
-                        alive_cnt = alive_cnt + 1
-                      end
-                    end
-                    ci = ci + 1
-                  end
-
-                  if min_alive > i64(0)
-                    let srv_flags = c.uid_fetch_flags(f"{min_alive}:{max_alive}")
-                    let fi = 0
-                    while fi < len(srv_flags)
-                      let fe = srv_flags[fi]
-                      let fk = f"{fe.uid}"
-                      if cached_flags.has(fk) and cached_flags[fk] != fe.flags
-                        store.update_flags(db, acct.id, mb.name, fe.uid, fe.flags)
-                      end
-                      fi = fi + 1
-                    end
-                  end
-                end
-
-                # Fetch new messages with UID > max_uid
-                let new_uids: [i64] = []
-                u = 0
-                while u < len(all_uids)
-                  if all_uids[u] > max_uid
-                    new_uids.push(all_uids[u])
-                  end
-                  u = u + 1
-                end
-
-                # Cap initial full sync to latest 100 messages per folder for fast startup on large mailboxes
-                let start_idx = 0
-                if max_uid == i64(0) and len(new_uids) > 100
-                  start_idx = len(new_uids) - 100
-                end
-
-                # Fetch headers in chunks of 40
-                let pos = start_idx
-                while pos < len(new_uids)
-                  let chunk_end = pos + 40
-                  if chunk_end > len(new_uids)
-                    chunk_end = len(new_uids)
-                  end
-                  let uid_set = str.builder()
-                  let k = pos
-                  while k < chunk_end
-                    if k > pos
-                      uid_set.append(",")
-                    end
-                    let uv = new_uids[k]
-                    uid_set.append(f"{uv}")
-                    k = k + 1
-                  end
-                  let uid_set_s = uid_set.to_str()
-                  uid_set.free()
-                  let hdrs = c.uid_fetch_headers(uid_set_s)
-                  let h = 0
-                  while h < len(hdrs)
-                    store.upsert_header(db, acct.id, mb.name, hdrs[h])
-                    h = h + 1
-                  end
-                  pos = chunk_end
-                end
-                new_uids.free()
+          let is_target = str.eq_ignore_case(mb.name, "INBOX") or (len(active_mailbox) > 0 and str.eq_ignore_case(mb.name, active_mailbox))
+          if is_dev or is_target
+            sync_mailbox_open(db, acct, c, mb.name, mb.flags, role)
+          else
+            # Register folder in sidebar immediately; fetch STATUS only for primary folders or small accounts
+            let prev = store.get_mailbox_sync_state(db, acct.id, mb.name)
+            if not many_boxes or role != "other"
+              let st_exists = 0
+              let st_unseen = 0
+              let st_uv = prev.uid_validity
+              let st_un = i64(0)
+              match c.status(mb.name)
+                case imap.SelectResult.Ok(st):
+                  st_exists = st.exists
+                  st_unseen = st.unseen
+                  st_uv = st.uid_validity
+                  st_un = st.uid_next
+                case imap.SelectResult.Err(_):
+                  # keep defaults
               end
-            case imap.SelectResult.Err(_):
-              # skip unreadable mailbox
+              store.upsert_mailbox(db, acct.id, mb.name, mb.flags, role, st_exists, st_unseen, st_uv, st_un)
+            else
+              store.upsert_mailbox(db, acct.id, mb.name, mb.flags, role, 0, 0, prev.uid_validity, i64(0))
+            end
           end
         end
         i = i + 1

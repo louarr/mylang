@@ -15,6 +15,7 @@ import args
 import crypto
 import fs
 import gui
+import http
 import json
 import os
 import path
@@ -85,6 +86,135 @@ def ji64_array(v: ptr, key: str) -> [i64]
     end
   end
   return out
+end
+
+struct TranslateOut
+  ok: bool
+  text: str
+  src_lang: str
+  error: str
+end
+
+def parse_gtx_response(body: str) -> TranslateOut
+  match json.parse(body)
+    case json.JsonResult.Err(e):
+      return TranslateOut(false, "", "", "Invalid translation response: " + e)
+    case json.JsonResult.Ok(root):
+      defer json.free(root)
+      if json.kind(root) != json.JsonKind.Array or json.len(root) == 0
+        return TranslateOut(false, "", "", "Unexpected translation response")
+      end
+      let segs = json.at(root, 0)
+      if is_null(segs) or json.kind(segs) != json.JsonKind.Array
+        return TranslateOut(false, "", "", "Missing translation segments")
+      end
+      let sb = str.builder()
+      defer sb.free()
+      let n = json.len(segs)
+      let i = 0
+      while i < n
+        let seg = json.at(segs, i)
+        if not is_null(seg) and json.kind(seg) == json.JsonKind.Array and json.len(seg) > 0
+          let p0 = json.at(seg, 0)
+          if not is_null(p0) and json.kind(p0) == json.JsonKind.String
+            sb.append(own_str(json.as_str(p0)))
+          end
+        end
+        i = i + 1
+      end
+      let src_lang = ""
+      if json.len(root) > 2
+        let sl_node = json.at(root, 2)
+        if not is_null(sl_node) and json.kind(sl_node) == json.JsonKind.String
+          src_lang = own_str(json.as_str(sl_node))
+        end
+      end
+      return TranslateOut(true, sb.to_str(), src_lang, "")
+  end
+end
+
+def translate_chunk(chunk: str, target_lang: str) -> TranslateOut
+  let url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=" + http.url_encode(target_lang) + "&dt=t"
+  let body = "q=" + http.url_encode(chunk)
+  let req = http.new_request("POST", url).header("Content-Type", "application/x-www-form-urlencoded").body_str(body).timeout(15000)
+  match req.send()
+    case http.HttpResult.Err(e):
+      return TranslateOut(false, "", "", "Translate request failed: " + e)
+    case http.HttpResult.Ok(resp):
+      let st = resp.status()
+      let rbody = own_str(resp.body())
+      resp.free()
+      if st < 200 or st >= 300
+        return TranslateOut(false, "", "", f"Translate HTTP {st}")
+      end
+      return parse_gtx_response(rbody)
+  end
+end
+
+def translate_text(text: str, target_lang: str, subject: str = "") -> str
+  let tl = str.trim(target_lang)
+  if len(tl) == 0
+    tl = "en"
+  end
+  let tr_subj = ""
+  let detected = ""
+  if len(str.trim(subject)) > 0
+    let sres = translate_chunk(subject, tl)
+    if sres.ok
+      tr_subj = sres.text
+      if len(sres.src_lang) > 0
+        detected = sres.src_lang
+      end
+    end
+  end
+  if len(str.trim(text)) == 0
+    return "{\"ok\":true,\"subject\":" + store.json_esc(tr_subj) + ",\"text\":\"\",\"src_lang\":" + store.json_esc(detected) + "}"
+  end
+  let total = len(text)
+  let pos = 0
+  let out_sb = str.builder()
+  defer out_sb.free()
+  while pos < total
+    let end_idx = pos + 2500
+    if end_idx >= total
+      end_idx = total
+    else
+      # Prefer breaking on newline or space, and never split a UTF-8 sequence
+      let nl = -1
+      let sp = -1
+      let k = end_idx
+      while k > pos + 500
+        let b = text[k - 1]
+        if b == u8(10) and nl < 0
+          nl = k
+          break
+        elif b == u8(32) and sp < 0
+          sp = k
+        end
+        k = k - 1
+      end
+      if nl > pos
+        end_idx = nl
+      elif sp > pos
+        end_idx = sp
+      else
+        while end_idx > pos and (int(text[end_idx]) & 192) == 128
+          end_idx = end_idx - 1
+        end
+      end
+    end
+    let chunk = text[pos..end_idx]
+    let res = translate_chunk(chunk, tl)
+    if not res.ok
+      return "{\"ok\":false,\"error\":" + store.json_esc(res.error) + "}"
+    end
+    out_sb.append(res.text)
+    if len(detected) == 0 and len(res.src_lang) > 0
+      detected = res.src_lang
+    end
+    pos = end_idx
+  end
+  return "{\"ok\":true,\"subject\":" + store.json_esc(tr_subj) + ",\"text\":" + store.json_esc(out_sb.to_str()) + ",\"src_lang\":" + store.json_esc(detected) + "}"
 end
 
 def parse_account_from_json(v: ptr) -> accounts.Account
@@ -308,6 +438,10 @@ def run_headless_check(ports: mock_server.DevPorts) -> int
       let all_sync = sync.sync_all_accounts(db, ports.imap_port)
       check(str.contains(all_sync, "\"ok\":true") and str.contains(all_sync, "\"unseen\":"), "sync_all_accounts ok: " + all_sync)
 
+      let gtx_sample = "[[[\"Hello \",\"こんにちは\",null,null,1],[\"world\",\"世界\",null,null,1]],null,\"ja\"]"
+      let gtx_parsed = parse_gtx_response(gtx_sample)
+      check(gtx_parsed.ok and gtx_parsed.text == "Hello world" and gtx_parsed.src_lang == "ja", "parse_gtx_response ok: " + gtx_parsed.text)
+
       db.close()
       if fs.exists(db_path)
         fs.remove(db_path)
@@ -525,12 +659,17 @@ def main() -> int
 
       view.bind("sync_all", fn(payload: str) -> str
         let aid = i64(1)
+        let active_mb = "INBOX"
         match json.parse(payload)
           case json.JsonResult.Ok(v):
             defer json.free(v)
             let p_id = jint(v, "account_id")
             if p_id > 0
               aid = i64(p_id)
+            end
+            let mb_v = jstr(v, "mailbox")
+            if len(mb_v) > 0
+              active_mb = mb_v
             end
           case json.JsonResult.Err(_):
             # default account 1
@@ -542,7 +681,38 @@ def main() -> int
             case sqlite.DbResult.Ok(wdb):
               wdb.busy_timeout(10000)
               let acct = store.get_account(wdb, aid)
-              let out = sync.sync_account(wdb, acct, imap_port)
+              let out = sync.sync_account(wdb, acct, imap_port, active_mb)
+              wdb.close()
+              return out
+          end
+        end)
+      end)
+
+      view.bind("sync_mailbox", fn(payload: str) -> str
+        let aid = i64(1)
+        let mb = "INBOX"
+        match json.parse(payload)
+          case json.JsonResult.Ok(v):
+            defer json.free(v)
+            let p_id = jint(v, "account_id")
+            if p_id > 0
+              aid = i64(p_id)
+            end
+            let mb_v = jstr(v, "mailbox")
+            if len(mb_v) > 0
+              mb = mb_v
+            end
+          case json.JsonResult.Err(_):
+            # default
+        end
+        return spawn_job(job_mu, job_next, job_results, fn() -> str
+          match sqlite.open(db_path)
+            case sqlite.DbResult.Err(e):
+              return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+            case sqlite.DbResult.Ok(wdb):
+              wdb.busy_timeout(10000)
+              let acct = store.get_account(wdb, aid)
+              let out = sync.sync_mailbox(wdb, acct, imap_port, mb)
               wdb.close()
               return out
           end
@@ -1072,6 +1242,21 @@ def main() -> int
                   wdb.close()
                   return out
               end
+            end)
+        end
+      end)
+
+      view.bind("translate_text", fn(payload: str) -> str
+        match json.parse(payload)
+          case json.JsonResult.Err(e):
+            return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+          case json.JsonResult.Ok(v):
+            defer json.free(v)
+            let txt = jstr(v, "text")
+            let subj = jstr(v, "subject")
+            let tl = jstr(v, "target")
+            return spawn_job(job_mu, job_next, job_results, fn() -> str
+              return translate_text(txt, tl, subj)
             end)
         end
       end)
