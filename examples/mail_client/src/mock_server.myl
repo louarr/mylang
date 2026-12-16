@@ -192,36 +192,53 @@ def start_dev_servers() -> DevPorts
                       conn.write(f"* OK [UIDNEXT {next_uid}] Next UID\r\n")
                       conn.write(tag + " OK [READ-WRITE] SELECT completed\r\n")
                     elif str.starts_with_ignore_case(rest, "UID SEARCH ")
+                      let text_needle = ""
+                      let tpos = str.find(str.to_upper(rest), "TEXT ")
+                      if tpos >= 0
+                        let raw_q = str.trim(rest[tpos + 5..len(rest)])
+                        if len(raw_q) >= 2 and str.starts_with(raw_q, "\"") and str.ends_with(raw_q, "\"")
+                          raw_q = raw_q[1..len(raw_q) - 1]
+                        end
+                        text_needle = raw_q
+                      end
                       let sb = str.builder()
-                      defer sb.free()
                       sb.append("* SEARCH")
                       if cur_box == "Sent"
                         let k = 0
                         while k < len(sent_uids)
-                          sb.append(f" {sent_uids[k]}")
+                          if len(text_needle) == 0 or str.contains_ignore_case(sent_emls[k], text_needle)
+                            sb.append(f" {sent_uids[k]}")
+                          end
                           k = k + 1
                         end
                       elif cur_box == "Archive"
                         let k = 0
                         while k < len(arch_uids)
-                          sb.append(f" {arch_uids[k]}")
+                          if len(text_needle) == 0 or str.contains_ignore_case(arch_emls[k], text_needle)
+                            sb.append(f" {arch_uids[k]}")
+                          end
                           k = k + 1
                         end
                       elif cur_box == "Trash"
                         let k = 0
                         while k < len(trash_uids)
-                          sb.append(f" {trash_uids[k]}")
+                          if len(text_needle) == 0 or str.contains_ignore_case(trash_emls[k], text_needle)
+                            sb.append(f" {trash_uids[k]}")
+                          end
                           k = k + 1
                         end
                       else
                         let k = 0
                         while k < len(inbox_uids)
-                          sb.append(f" {inbox_uids[k]}")
+                          if len(text_needle) == 0 or str.contains_ignore_case(inbox_emls[k], text_needle)
+                            sb.append(f" {inbox_uids[k]}")
+                          end
                           k = k + 1
                         end
                       end
                       sb.append("\r\n")
                       conn.write(sb.to_str())
+                      sb.free()
                       conn.write(tag + " OK UID SEARCH completed\r\n")
                     elif str.starts_with_ignore_case(rest, "UID FETCH ")
                       if str.contains(rest, "BODY.PEEK[HEADER.FIELDS")

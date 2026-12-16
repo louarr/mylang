@@ -524,7 +524,10 @@
 
   <section class="list-pane">
     <div class="search-bar">
-      <input type="text" id="searchInput" placeholder="Search subject, sender, recipient... (/)" />
+      <div style="display:flex;gap:6px;align-items:center">
+        <input type="text" id="searchInput" placeholder="Search subject, sender, recipient, body... (/)" />
+        <button class="btn-sm" id="btnSearchServer" style="display:none;white-space:nowrap" title="Search uncached messages on IMAP server">Server</button>
+      </div>
       <div class="filter-pills">
         <button class="pill active" data-filter="all">All</button>
         <button class="pill" data-filter="unread">Unread</button>
@@ -549,7 +552,7 @@
   <main class="reader-pane" id="readerPane">
     <div class="reader-empty">
       <div>Select a message to read</div>
-      <div class="kbd-hint">Shortcuts: <b>c</b> compose · <b>r</b> reply · <b>e</b> archive · <b>#</b> delete · <b>/</b> search</div>
+      <div class="kbd-hint">Shortcuts: <b>j/k</b> navigate · <b>c</b> compose · <b>r</b> reply · <b>a</b> reply all · <b>s</b> star · <b>u</b> unread · <b>e</b> archive · <b>#</b> delete · <b>/</b> search</div>
     </div>
   </main>
 
@@ -557,7 +560,7 @@
   <div class="modal-backdrop" id="composeModal">
     <div class="modal">
       <div class="modal-head">
-        <span id="composeTitle">New Message</span>
+        <span><span id="composeTitle">New Message</span><span id="composeStatus" style="font-size:11px;color:#8b949e;margin-left:8px;font-weight:400"></span></span>
         <button class="btn-sync" id="btnCloseCompose">✕</button>
       </div>
       <div class="modal-body">
@@ -577,7 +580,7 @@
         </div>
         <div class="modal-foot-right">
           <button class="btn-sm" id="btnCancelCompose">Cancel</button>
-          <button class="btn-primary" id="btnSend">Send</button>
+          <button class="btn-primary" id="btnSend" title="Send (Ctrl+Enter)">Send</button>
         </div>
       </div>
     </div>
@@ -642,6 +645,10 @@
           <div><label class="field-label">SMTP Username <span style="font-weight:400">(optional, defaults to IMAP)</span></label><input id="aSmtpUser" placeholder="Same as IMAP username" /></div>
           <div><label class="field-label">SMTP Password / Token <span style="font-weight:400">(optional, defaults to IMAP)</span></label><input id="aSmtpSecret" type="password" placeholder="Same as IMAP (or leave blank to keep saved)" /></div>
         </div>
+        <div>
+          <label class="field-label">Email Signature <span style="font-weight:400">(optional)</span></label>
+          <textarea id="aSignature" style="min-height:64px" placeholder="Optional signature appended to outgoing messages..."></textarea>
+        </div>
         <div class="test-status" id="acctTestStatus"></div>
       </div>
       <div class="modal-foot">
@@ -676,6 +683,10 @@
     selectedUids: new Set(),
     remoteImgAllowed: new Set(),
     noMoreOlder: new Set(),
+    visibleUids: [],
+    serverSearchMsgs: null,
+    composeDirty: false,
+    composeAutoSaveTimer: null,
     selectedUid: null,
     syncing: false,
     currentMsg: null,
@@ -746,7 +757,8 @@
     state.accounts.forEach(a => {
       const opt = document.createElement("option");
       opt.value = a.id;
-      opt.textContent = a.name + (a.mode === "dev" ? " (Dev)" : "");
+      const uns = a.unseen > 0 ? ` (${a.unseen})` : "";
+      opt.textContent = a.name + (a.mode === "dev" ? " (Dev)" : "") + uns;
       sel.appendChild(opt);
     });
     if (!state.accounts.find(a => a.id === state.accountId) && state.accounts.length > 0) {
@@ -781,6 +793,7 @@
         state.viewingDrafts = false;
         state.viewingOutbox = false;
         state.mailbox = mb.name;
+        state.serverSearchMsgs = null;
         state.selectedUid = null;
         state.selectedUids.clear();
         updateBulkBar();
@@ -827,7 +840,7 @@
     document.getElementById("readerPane").innerHTML = `
       <div class="reader-empty">
         <div>Select a message to read</div>
-        <div class="kbd-hint">Shortcuts: <b>c</b> compose · <b>r</b> reply · <b>e</b> archive · <b>#</b> delete · <b>/</b> search</div>
+        <div class="kbd-hint">Shortcuts: <b>j/k</b> navigate · <b>c</b> compose · <b>r</b> reply · <b>a</b> reply all · <b>s</b> star · <b>u</b> unread · <b>e</b> archive · <b>#</b> delete · <b>/</b> search</div>
       </div>`;
   }
 
@@ -960,6 +973,7 @@
 
   function buildMsgRow(m, opts = {}) {
     const row = document.createElement("div");
+    row.dataset.uid = String(m.uid);
     const isChild = !!opts.isChild;
     const threadCount = opts.threadCount || 1;
     const threadKey = opts.threadKey || "";
@@ -1010,18 +1024,29 @@
     return row;
   }
 
+  function updateServerSearchBtn() {
+    const btn = document.getElementById("btnSearchServer");
+    if (!btn) return;
+    const show = !state.viewingDrafts && !state.viewingOutbox && state.query.trim().length > 0;
+    btn.style.display = show ? "" : "none";
+  }
+
   async function loadMessages() {
-    if (state.viewingDrafts) { updateBulkBar(); loadDraftsList(); return; }
-    if (state.viewingOutbox) { updateBulkBar(); loadOutboxList(); return; }
+    updateServerSearchBtn();
+    if (state.viewingDrafts) { state.visibleUids = []; updateBulkBar(); loadDraftsList(); return; }
+    if (state.viewingOutbox) { state.visibleUids = []; updateBulkBar(); loadOutboxList(); return; }
     updateBulkBar();
-    const msgs = await rpc("list_messages", {
-      account_id: state.accountId,
-      mailbox: state.mailbox,
-      query: state.query,
-      filter: state.filter
-    });
+    const msgs = state.serverSearchMsgs !== null
+      ? state.serverSearchMsgs
+      : await rpc("list_messages", {
+          account_id: state.accountId,
+          mailbox: state.mailbox,
+          query: state.query,
+          filter: state.filter
+        });
     const list = document.getElementById("msgList");
     list.innerHTML = "";
+    state.visibleUids = [];
     if (!msgs || msgs.length === 0) {
       list.innerHTML = `<div style="padding:24px;color:#656d76;text-align:center">No messages</div>`;
       return;
@@ -1031,15 +1056,20 @@
       threads.forEach(th => {
         const head = th.msgs[0];
         const anyUnread = th.msgs.some(x => !x.seen);
+        state.visibleUids.push(head.uid);
         list.appendChild(buildMsgRow(head, { threadCount: th.msgs.length, threadKey: th.key, anyUnread }));
         if (th.msgs.length > 1 && state.expandedThreads.has(th.key)) {
           for (let i = 1; i < th.msgs.length; i++) {
+            state.visibleUids.push(th.msgs[i].uid);
             list.appendChild(buildMsgRow(th.msgs[i], { isChild: true }));
           }
         }
       });
     } else {
-      msgs.forEach(m => list.appendChild(buildMsgRow(m)));
+      msgs.forEach(m => {
+        state.visibleUids.push(m.uid);
+        list.appendChild(buildMsgRow(m));
+      });
     }
 
     const mbInfo = state.mailboxes.find(b => b.name === state.mailbox);
@@ -1065,6 +1095,55 @@
       };
       list.appendChild(wrap);
     }
+  }
+
+  function extractEmailAddr(s) {
+    if (!s) return "";
+    const m = s.match(/<([^>]+)>/);
+    return (m ? m[1] : s).trim().toLowerCase();
+  }
+
+  function splitAddressList(raw) {
+    if (!raw) return [];
+    const out = [];
+    let cur = "", inQuotes = false;
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw[i];
+      if (ch === '"') inQuotes = !inQuotes;
+      if (ch === ',' && !inQuotes) {
+        if (cur.trim()) out.push(cur.trim());
+        cur = "";
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+  }
+
+  function buildReplyAllCc(msg) {
+    const curAcct = state.accounts.find(a => a.id === state.accountId);
+    const exclude = new Set();
+    if (curAcct && curAcct.email) exclude.add(extractEmailAddr(curAcct.email));
+    if (msg.from) exclude.add(extractEmailAddr(msg.from));
+    const seen = new Set();
+    const kept = [];
+    const combined = [...splitAddressList(msg.to), ...splitAddressList(msg.cc)];
+    combined.forEach(entry => {
+      const em = extractEmailAddr(entry);
+      if (!em || exclude.has(em) || seen.has(em)) return;
+      seen.add(em);
+      kept.push(entry);
+    });
+    return kept.join(", ");
+  }
+
+  function isTrashMailbox() {
+    const mbInfo = state.mailboxes.find(b => b.name === state.mailbox);
+    if (mbInfo && mbInfo.role === "trash") return true;
+    const curAcct = state.accounts.find(a => a.id === state.accountId);
+    const tb = (curAcct && curAcct.trash_mailbox) || "Trash";
+    return state.mailbox.toLowerCase() === tb.toLowerCase();
   }
 
   async function openMessage(uid) {
@@ -1167,7 +1246,7 @@
     };
     document.getElementById("btnReplyAll").onclick = () => {
       const subj = msg.subject || "";
-      openCompose(msg.from, subj.startsWith("Re:") ? subj : "Re: " + subj, quoteBody, msg.message_id || "", msg.cc || "");
+      openCompose(msg.from, subj.startsWith("Re:") ? subj : "Re: " + subj, quoteBody, msg.message_id || "", buildReplyAllCc(msg));
     };
     document.getElementById("btnForward").onclick = () => {
       const subj = msg.subject || "";
@@ -1197,6 +1276,9 @@
   }
 
   async function doDelete(uid) {
+    if (isTrashMailbox()) {
+      if (!confirm("Permanently delete this message? This cannot be undone.")) return;
+    }
     const r = await rpc("delete_message", { account_id: state.accountId, mailbox: state.mailbox, uid });
     if (r && r.ok) {
       state.selectedUid = null;
@@ -1227,17 +1309,78 @@
     state.draftId = draftId;
     state.replaceOutboxId = replaceOutboxId;
     state.attachments = [];
+    state.composeDirty = false;
+    clearTimeout(state.composeAutoSaveTimer);
     renderComposeAttachments();
+    const curAcct = state.accounts.find(a => a.id === state.accountId);
+    const sig = (curAcct && curAcct.signature) ? curAcct.signature.trim() : "";
+    let finalBody = body;
+    if (!draftId && !replaceOutboxId && sig) {
+      const sigBlock = `\n\n-- \n${sig}`;
+      if (finalBody.startsWith("\n\n--- Original Message ---")) {
+        finalBody = sigBlock + finalBody;
+      } else {
+        finalBody = finalBody + sigBlock;
+      }
+    }
     document.getElementById("composeTitle").textContent = replaceOutboxId ? "Edit Outbox Message" : (draftId ? "Edit Draft" : (replyToId ? "Reply" : "New Message"));
+    document.getElementById("composeStatus").textContent = "";
     document.getElementById("cmpTo").value = to;
     document.getElementById("cmpCc").value = cc;
     document.getElementById("cmpBcc").value = bcc;
     document.getElementById("cmpSubject").value = subject;
-    document.getElementById("cmpBody").value = body;
+    document.getElementById("cmpBody").value = finalBody;
     document.getElementById("composeModal").classList.add("open");
+    if (!to) document.getElementById("cmpTo").focus();
+    else {
+      const bodyEl = document.getElementById("cmpBody");
+      bodyEl.focus();
+      bodyEl.setSelectionRange(0, 0);
+    }
   }
 
-  function closeCompose() { document.getElementById("composeModal").classList.remove("open"); }
+  function closeCompose(force = false) {
+    const modal = document.getElementById("composeModal");
+    if (!modal.classList.contains("open")) return;
+    if (!force && state.composeDirty) {
+      if (!confirm("You have unsaved changes. Close without saving?")) return;
+    }
+    clearTimeout(state.composeAutoSaveTimer);
+    state.composeDirty = false;
+    modal.classList.remove("open");
+  }
+
+  function scheduleAutoSaveDraft() {
+    state.composeDirty = true;
+    const st = document.getElementById("composeStatus");
+    if (st) st.textContent = "Unsaved";
+    clearTimeout(state.composeAutoSaveTimer);
+    if (state.replaceOutboxId) return;
+    state.composeAutoSaveTimer = setTimeout(async () => {
+      const modal = document.getElementById("composeModal");
+      if (!modal.classList.contains("open") || !state.composeDirty) return;
+      const to = document.getElementById("cmpTo").value.trim();
+      const subj = document.getElementById("cmpSubject").value.trim();
+      const body = document.getElementById("cmpBody").value;
+      if (!to && !subj && !body.trim()) return;
+      const r = await rpc("save_draft", {
+        account_id: state.accountId,
+        id: state.draftId,
+        to,
+        cc: document.getElementById("cmpCc").value.trim(),
+        bcc: document.getElementById("cmpBcc").value.trim(),
+        subject: subj,
+        body,
+        in_reply_to: state.replyToId
+      });
+      if (r && r.ok) {
+        state.draftId = r.id;
+        state.composeDirty = false;
+        if (st) st.textContent = "Draft saved";
+        loadMailboxes();
+      }
+    }, 2500);
+  }
 
   // Account Settings Modal
   function populateAccountForm(a) {
@@ -1257,6 +1400,7 @@
     document.getElementById("aSmtpHost").value = a ? a.smtp_host : "";
     document.getElementById("aSmtpPort").value = a ? a.smtp_port : 465;
     document.getElementById("aSmtpTls").value = a ? a.smtp_tls : "tls";
+    document.getElementById("aSignature").value = a ? (a.signature || "") : "";
     const st = document.getElementById("acctTestStatus");
     st.className = "test-status";
     st.textContent = "";
@@ -1320,19 +1464,23 @@
       imap_tls: document.getElementById("aImapTls").value,
       smtp_host: document.getElementById("aSmtpHost").value.trim(),
       smtp_port: parseInt(document.getElementById("aSmtpPort").value, 10) || 465,
-      smtp_tls: document.getElementById("aSmtpTls").value
+      smtp_tls: document.getElementById("aSmtpTls").value,
+      signature: document.getElementById("aSignature").value
     };
   }
 
-  async function doSync() {
+  async function doSync(allAccounts = false) {
     if (state.syncing) return;
     state.syncing = true;
     const st = document.getElementById("syncStatus");
-    st.textContent = "Syncing...";
+    st.textContent = allAccounts && state.accounts.length > 1 ? "Syncing all..." : "Syncing...";
     try {
-      const res = await rpc("sync_all", { account_id: state.accountId });
+      const res = (allAccounts && state.accounts.length > 1)
+        ? await rpc("sync_all_accounts")
+        : await rpc("sync_all", { account_id: state.accountId });
       if (res && res.ok) {
         st.textContent = "Synced";
+        await loadAccounts();
         await loadMailboxes();
         await loadMessages();
       } else {
@@ -1347,6 +1495,7 @@
   document.getElementById("acctSelect").onchange = async (e) => {
     state.accountId = parseInt(e.target.value, 10);
     state.mailbox = "INBOX";
+    state.serverSearchMsgs = null;
     state.viewingDrafts = false;
     state.viewingOutbox = false;
     state.selectedUid = null;
@@ -1427,6 +1576,7 @@
 
   document.getElementById("btnDeleteAcct").onclick = async () => {
     if (!state.editingAccountId) return;
+    if (!confirm("Delete this account and its local cache?")) return;
     const r = await rpc("delete_account", { id: state.editingAccountId });
     if (r && r.ok) {
       document.getElementById("acctModal").classList.remove("open");
@@ -1437,9 +1587,12 @@
   };
 
   document.getElementById("btnCompose").onclick = () => openCompose();
-  document.getElementById("btnCloseCompose").onclick = closeCompose;
-  document.getElementById("btnCancelCompose").onclick = closeCompose;
-  document.getElementById("btnSync").onclick = doSync;
+  document.getElementById("btnCloseCompose").onclick = () => closeCompose();
+  document.getElementById("btnCancelCompose").onclick = () => closeCompose();
+  ["cmpTo", "cmpCc", "cmpBcc", "cmpSubject", "cmpBody"].forEach(id => {
+    document.getElementById(id).addEventListener("input", scheduleAutoSaveDraft);
+  });
+  document.getElementById("btnSync").onclick = () => doSync(false);
 
   document.getElementById("btnRetryOutbox").onclick = async () => {
     const btn = document.getElementById("btnRetryOutbox");
@@ -1461,9 +1614,11 @@
   };
 
   document.getElementById("btnClearOutbox").onclick = async () => {
+    if (!confirm("Discard all queued messages in Outbox? This cannot be undone.")) return;
     await rpc("clear_outbox", { account_id: state.accountId });
     toast("Outbox cleared");
     await loadMailboxes();
+    if (state.viewingOutbox) await loadOutboxList();
   };
 
   document.getElementById("btnAttach").onclick = async () => {
@@ -1487,6 +1642,8 @@
     });
     if (r && r.ok) {
       state.draftId = r.id;
+      state.composeDirty = false;
+      document.getElementById("composeStatus").textContent = "Draft saved";
       toast("Draft saved");
       loadMailboxes();
     }
@@ -1514,7 +1671,7 @@
     btn.textContent = "Send";
     if (res && res.ok) {
       state.replaceOutboxId = 0;
-      closeCompose();
+      closeCompose(true);
       toast("Message sent and saved to Sent");
       await loadMailboxes();
       await loadMessages();
@@ -1527,7 +1684,26 @@
 
   document.getElementById("searchInput").oninput = (e) => {
     state.query = e.target.value;
+    state.serverSearchMsgs = null;
     loadMessages();
+  };
+
+  document.getElementById("btnSearchServer").onclick = async () => {
+    const q = state.query.trim();
+    if (!q) return;
+    const btn = document.getElementById("btnSearchServer");
+    btn.disabled = true;
+    btn.textContent = "...";
+    const r = await rpc("search_server", { account_id: state.accountId, mailbox: state.mailbox, query: q });
+    btn.disabled = false;
+    btn.textContent = "Server";
+    if (r && r.ok) {
+      state.serverSearchMsgs = r.messages || [];
+      toast(`Server search: ${r.count || 0} match(es)`);
+      await loadMessages();
+    } else {
+      toast((r && r.error) || "Server search failed");
+    }
   };
 
   document.querySelectorAll(".pill[data-filter]").forEach(p => {
@@ -1563,6 +1739,12 @@
   async function runBulk(action) {
     const uids = Array.from(state.selectedUids);
     if (!uids.length) return;
+    if (action === "delete") {
+      const promptMsg = isTrashMailbox()
+        ? `Permanently delete ${uids.length} selected message(s)? This cannot be undone.`
+        : `Move ${uids.length} selected message(s) to Trash?`;
+      if (!confirm(promptMsg)) return;
+    }
     const r = await rpc("bulk_action", { account_id: state.accountId, mailbox: state.mailbox, uids, action });
     if (r && r.ok) {
       state.selectedUids.clear();
@@ -1588,27 +1770,85 @@
   };
 
   // Keyboard shortcuts
-  window.addEventListener("keydown", (e) => {
+  window.addEventListener("keydown", async (e) => {
+    const composeOpen = document.getElementById("composeModal").classList.contains("open");
+    const acctOpen = document.getElementById("acctModal").classList.contains("open");
+    if (composeOpen && (e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      document.getElementById("btnSend").click();
+      return;
+    }
     const tag = (e.target && e.target.tagName) || "";
     const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
     if (e.key === "Escape") {
-      closeCompose();
-      document.getElementById("acctModal").classList.remove("open");
+      if (composeOpen) closeCompose();
+      if (acctOpen) document.getElementById("acctModal").classList.remove("open");
       return;
     }
-    if (inInput) return;
-    if (e.key === "c") { e.preventDefault(); openCompose(); }
-    else if (e.key === "/") { e.preventDefault(); document.getElementById("searchInput").focus(); }
-    else if (e.key === "r" && state.currentMsg) { e.preventDefault(); document.getElementById("btnReply")?.click(); }
-    else if (e.key === "e" && state.currentMsg) { e.preventDefault(); doArchive(state.currentMsg.uid); }
-    else if (e.key === "#" && state.currentMsg) { e.preventDefault(); doDelete(state.currentMsg.uid); }
+    if (inInput || composeOpen || acctOpen) return;
+    if (e.key === "j" || e.key === "ArrowDown") {
+      if (!state.visibleUids.length) return;
+      e.preventDefault();
+      const idx = state.visibleUids.indexOf(state.selectedUid);
+      const nextUid = state.visibleUids[Math.min(state.visibleUids.length - 1, idx + 1)];
+      if (nextUid !== undefined) {
+        await openMessage(nextUid);
+        document.querySelector(`.msg-row[data-uid="${nextUid}"]`)?.scrollIntoView({ block: "nearest" });
+      }
+    } else if (e.key === "k" || e.key === "ArrowUp") {
+      if (!state.visibleUids.length) return;
+      e.preventDefault();
+      const idx = state.visibleUids.indexOf(state.selectedUid);
+      const prevUid = idx <= 0 ? state.visibleUids[0] : state.visibleUids[idx - 1];
+      if (prevUid !== undefined) {
+        await openMessage(prevUid);
+        document.querySelector(`.msg-row[data-uid="${prevUid}"]`)?.scrollIntoView({ block: "nearest" });
+      }
+    } else if (e.key === "c") {
+      e.preventDefault();
+      openCompose();
+    } else if (e.key === "/") {
+      e.preventDefault();
+      document.getElementById("searchInput").focus();
+    } else if (e.key === "r" && state.currentMsg) {
+      e.preventDefault();
+      document.getElementById("btnReply")?.click();
+    } else if (e.key === "a" && state.currentMsg) {
+      e.preventDefault();
+      document.getElementById("btnReplyAll")?.click();
+    } else if (e.key === "s" && state.currentMsg) {
+      e.preventDefault();
+      const isStarred = (state.currentMsg.flags || "").toLowerCase().includes("\\flagged");
+      const r = await rpc("set_flag", { account_id: state.accountId, mailbox: state.mailbox, uid: state.currentMsg.uid, flag: "\\Flagged", add: !isStarred });
+      if (r && r.ok) {
+        state.currentMsg.flags = r.flags || "";
+        await loadMessages();
+        toast(!isStarred ? "Starred" : "Unstarred");
+      }
+    } else if (e.key === "u" && state.currentMsg) {
+      e.preventDefault();
+      const isSeen = (state.currentMsg.flags || "").toLowerCase().includes("\\seen");
+      const r = await rpc("set_flag", { account_id: state.accountId, mailbox: state.mailbox, uid: state.currentMsg.uid, flag: "\\Seen", add: !isSeen });
+      if (r && r.ok) {
+        state.currentMsg.flags = r.flags || "";
+        await loadMailboxes();
+        await loadMessages();
+        toast(!isSeen ? "Marked as read" : "Marked as unread");
+      }
+    } else if (e.key === "e" && state.currentMsg) {
+      e.preventDefault();
+      doArchive(state.currentMsg.uid);
+    } else if (e.key === "#" && state.currentMsg) {
+      e.preventDefault();
+      doDelete(state.currentMsg.uid);
+    }
   });
 
   window.addEventListener("DOMContentLoaded", async () => {
     await loadAccounts();
-    await doSync();
-    // Background periodic incremental sync every 60s
-    setInterval(() => doSync(), 60000);
+    await doSync(false);
+    // Background periodic incremental sync across all accounts every 60s
+    setInterval(() => doSync(true), 60000);
   });
 </script>
 </body>

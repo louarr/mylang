@@ -711,3 +711,98 @@ def bulk_action(db: sqlite.Db, acct: accounts.Account, dev_imap_port: int, mailb
       return "{\"ok\":false,\"error\":\"Unknown bulk action\"}"
   end
 end
+
+def search_server(db: sqlite.Db, acct: accounts.Account, dev_imap_port: int, mailbox: str, query: str) -> str
+  let q = str.trim(query)
+  if len(q) == 0
+    return "{\"ok\":true,\"count\":0,\"fetched\":0,\"messages\":[]}"
+  end
+  let safe_q = str.replace(q, "\\", "\\\\")
+  safe_q = str.replace(safe_q, "\"", "\\\"")
+  safe_q = str.replace(safe_q, "\r", " ")
+  safe_q = str.replace(safe_q, "\n", " ")
+
+  match accounts.connect_imap(acct, dev_imap_port)
+    case imap.ImapResult.Err(e):
+      return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+    case imap.ImapResult.Ok(c):
+      c.set_timeout(20000)
+      match c.select(mailbox)
+        case imap.SelectResult.Err(se):
+          c.logout()
+          return "{\"ok\":false,\"error\":" + store.json_esc(se) + "}"
+        case imap.SelectResult.Ok(_):
+          let matched = c.uid_search("TEXT \"" + safe_q + "\"")
+          let total = len(matched)
+          if total == 0
+            c.logout()
+            return "{\"ok\":true,\"count\":0,\"fetched\":0,\"messages\":[]}"
+          end
+          let start_idx = 0
+          if total > 50
+            start_idx = total - 50
+          end
+          let window_uids: [i64] = []
+          defer window_uids.free()
+          let missing_uids: [i64] = []
+          defer missing_uids.free()
+          let i = start_idx
+          while i < total
+            let u = matched[i]
+            window_uids.push(u)
+            if not store.has_message(db, acct.id, mailbox, u)
+              missing_uids.push(u)
+            end
+            i = i + 1
+          end
+          let fetched = 0
+          let pos = 0
+          while pos < len(missing_uids)
+            let chunk_end = pos + 40
+            if chunk_end > len(missing_uids)
+              chunk_end = len(missing_uids)
+            end
+            let uid_set = str.builder()
+            let k = pos
+            while k < chunk_end
+              if k > pos
+                uid_set.append(",")
+              end
+              let uv = missing_uids[k]
+              uid_set.append(f"{uv}")
+              k = k + 1
+            end
+            let uid_set_s = uid_set.to_str()
+            uid_set.free()
+            let hdrs = c.uid_fetch_headers(uid_set_s)
+            let h = 0
+            while h < len(hdrs)
+              store.upsert_header(db, acct.id, mailbox, hdrs[h])
+              fetched = fetched + 1
+              h = h + 1
+            end
+            pos = chunk_end
+          end
+          c.logout()
+          let msgs_json = store.messages_by_uids_json(db, acct.id, mailbox, window_uids)
+          return f"{{\"ok\":true,\"count\":{total},\"fetched\":{fetched},\"messages\":" + msgs_json + "}"
+      end
+  end
+end
+
+def sync_all_accounts(db: sqlite.Db, dev_imap_port: int) -> str
+  let accts = store.list_accounts(db)
+  let synced = 0
+  let failed = 0
+  let i = 0
+  while i < len(accts)
+    let r = sync_account(db, accts[i], dev_imap_port)
+    if str.contains(r, "\"ok\":true")
+      synced = synced + 1
+    else
+      failed = failed + 1
+    end
+    i = i + 1
+  end
+  return f"{{\"ok\":true,\"synced\":{synced},\"failed\":{failed},\"accounts\":" + store.accounts_json(db) + "}"
+end

@@ -26,19 +26,54 @@ struct Account
   archive_mailbox: str
   trash_mailbox: str
   drafts_mailbox: str
+  signature: str
+end
+
+def hex_nibble(n: int) -> u8
+  if n < 10
+    return u8(48 + n)
+  end
+  return u8(87 + n)
 end
 
 def json_esc(s: str) -> str
-  let r = str.replace(s, "\\", "\\\\")
-  r = str.replace(r, "\"", "\\\"")
-  r = str.replace(r, "\r", "\\r")
-  r = str.replace(r, "\n", "\\n")
-  r = str.replace(r, "\t", "\\t")
-  return "\"" + r + "\""
+  let sb = str.builder()
+  defer sb.free()
+  sb.append_byte(u8(34))
+  let n = len(s)
+  let i = 0
+  while i < n
+    let b = s[i]
+    if b == u8(34)
+      sb.append("\\\"")
+    elif b == u8(92)
+      sb.append("\\\\")
+    elif b == u8(8)
+      sb.append("\\b")
+    elif b == u8(12)
+      sb.append("\\f")
+    elif b == u8(10)
+      sb.append("\\n")
+    elif b == u8(13)
+      sb.append("\\r")
+    elif b == u8(9)
+      sb.append("\\t")
+    elif b < u8(32)
+      sb.append("\\u00")
+      let bi = int(b)
+      sb.append_byte(hex_nibble(bi / 16))
+      sb.append_byte(hex_nibble(bi % 16))
+    else
+      sb.append_byte(b)
+    end
+    i = i + 1
+  end
+  sb.append_byte(u8(34))
+  return sb.to_str()
 end
 
 def default_dev_account() -> Account
-  return Account(i64(1), "Local Dev", "me@mylang.local", "You", "dev", "127.0.0.1", 143, "plain", "127.0.0.1", 587, "plain", "password", "dev@mylang.local", "dev", "", "", "Sent", "Archive", "Trash", "Drafts")
+  return Account(i64(1), "Local Dev", "me@mylang.local", "You", "dev", "127.0.0.1", 143, "plain", "127.0.0.1", 587, "plain", "password", "dev@mylang.local", "dev", "", "", "Sent", "Archive", "Trash", "Drafts", "")
 end
 
 def mailbox_leaf(name: str) -> str
@@ -312,13 +347,13 @@ def test_connection(acct: Account, dev_imap_port: int, dev_smtp_port: int) -> st
   end
 end
 
-def account_to_json(a: Account, include_secret: bool = false) -> str
+def account_to_json(a: Account, include_secret: bool = false, unseen: int = 0) -> str
   let sb = str.builder()
   defer sb.free()
   let aid = a.id
   let iport = a.imap_port
   let sport = a.smtp_port
-  sb.append(f"{{\"id\":{aid},\"name\":")
+  sb.append(f"{{\"id\":{aid},\"unseen\":{unseen},\"name\":")
   sb.append(json_esc(a.name))
   sb.append(",\"email\":")
   sb.append(json_esc(a.email))
@@ -364,6 +399,8 @@ def account_to_json(a: Account, include_secret: bool = false) -> str
   sb.append(json_esc(a.trash_mailbox))
   sb.append(",\"drafts_mailbox\":")
   sb.append(json_esc(a.drafts_mailbox))
+  sb.append(",\"signature\":")
+  sb.append(json_esc(a.signature))
   sb.append("}")
   return sb.to_str()
 end

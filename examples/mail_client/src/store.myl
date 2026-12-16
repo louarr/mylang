@@ -49,12 +49,14 @@ def init_db(path: str) -> sqlite.DbResult
     case sqlite.DbResult.Ok(db):
       db.busy_timeout(10000)
       db.enable_wal()
-      db.exec("CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT NOT NULL, display_name TEXT DEFAULT '', mode TEXT DEFAULT 'real', imap_host TEXT DEFAULT '', imap_port INTEGER DEFAULT 993, imap_tls TEXT DEFAULT 'tls', smtp_host TEXT DEFAULT '', smtp_port INTEGER DEFAULT 465, smtp_tls TEXT DEFAULT 'tls', auth_type TEXT DEFAULT 'password', username TEXT DEFAULT '', secret TEXT DEFAULT '', smtp_username TEXT DEFAULT '', smtp_secret TEXT DEFAULT '', sent_mailbox TEXT DEFAULT 'Sent', archive_mailbox TEXT DEFAULT 'Archive', trash_mailbox TEXT DEFAULT 'Trash', drafts_mailbox TEXT DEFAULT 'Drafts');")
-      # Safe additive migration for existing DBs created before separate SMTP credentials
+      db.exec("CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT NOT NULL, display_name TEXT DEFAULT '', mode TEXT DEFAULT 'real', imap_host TEXT DEFAULT '', imap_port INTEGER DEFAULT 993, imap_tls TEXT DEFAULT 'tls', smtp_host TEXT DEFAULT '', smtp_port INTEGER DEFAULT 465, smtp_tls TEXT DEFAULT 'tls', auth_type TEXT DEFAULT 'password', username TEXT DEFAULT '', secret TEXT DEFAULT '', smtp_username TEXT DEFAULT '', smtp_secret TEXT DEFAULT '', sent_mailbox TEXT DEFAULT 'Sent', archive_mailbox TEXT DEFAULT 'Archive', trash_mailbox TEXT DEFAULT 'Trash', drafts_mailbox TEXT DEFAULT 'Drafts', signature TEXT DEFAULT '');")
+      # Safe additive migrations for existing DBs
       db.exec("ALTER TABLE accounts ADD COLUMN smtp_username TEXT DEFAULT '';")
       db.exec("ALTER TABLE accounts ADD COLUMN smtp_secret TEXT DEFAULT '';")
+      db.exec("ALTER TABLE accounts ADD COLUMN signature TEXT DEFAULT '';")
       db.exec("CREATE TABLE IF NOT EXISTS mailboxes_v2 (account_id INTEGER NOT NULL, name TEXT NOT NULL, flags TEXT DEFAULT '', role TEXT DEFAULT 'other', total INTEGER DEFAULT 0, unseen INTEGER DEFAULT 0, uid_validity INTEGER DEFAULT 0, uid_next INTEGER DEFAULT 0, PRIMARY KEY(account_id, name));")
-      db.exec("CREATE TABLE IF NOT EXISTS messages_v2 (account_id INTEGER NOT NULL, mailbox TEXT NOT NULL, uid INTEGER NOT NULL, flags TEXT DEFAULT '', size INTEGER DEFAULT 0, internal_date TEXT DEFAULT '', date_str TEXT DEFAULT '', from_addr TEXT DEFAULT '', to_addr TEXT DEFAULT '', cc_addr TEXT DEFAULT '', subject TEXT DEFAULT '', message_id TEXT DEFAULT '', in_reply_to TEXT DEFAULT '', references_hdr TEXT DEFAULT '', raw_eml TEXT DEFAULT '', body_fetched INTEGER DEFAULT 0, PRIMARY KEY(account_id, mailbox, uid));")
+      db.exec("CREATE TABLE IF NOT EXISTS messages_v2 (account_id INTEGER NOT NULL, mailbox TEXT NOT NULL, uid INTEGER NOT NULL, flags TEXT DEFAULT '', size INTEGER DEFAULT 0, internal_date TEXT DEFAULT '', date_str TEXT DEFAULT '', from_addr TEXT DEFAULT '', to_addr TEXT DEFAULT '', cc_addr TEXT DEFAULT '', subject TEXT DEFAULT '', message_id TEXT DEFAULT '', in_reply_to TEXT DEFAULT '', references_hdr TEXT DEFAULT '', raw_eml TEXT DEFAULT '', body_text TEXT DEFAULT '', body_fetched INTEGER DEFAULT 0, PRIMARY KEY(account_id, mailbox, uid));")
+      db.exec("ALTER TABLE messages_v2 ADD COLUMN body_text TEXT DEFAULT '';")
       db.exec("CREATE INDEX IF NOT EXISTS idx_messages_v2_box ON messages_v2(account_id, mailbox, uid DESC);")
       db.exec("CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL, to_addr TEXT DEFAULT '', cc_addr TEXT DEFAULT '', bcc_addr TEXT DEFAULT '', subject TEXT DEFAULT '', raw_eml TEXT NOT NULL, status TEXT DEFAULT 'pending', attempts INTEGER DEFAULT 0, last_error TEXT DEFAULT '', created_at INTEGER DEFAULT 0);")
       db.exec("CREATE TABLE IF NOT EXISTS drafts (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL, to_addr TEXT DEFAULT '', cc_addr TEXT DEFAULT '', bcc_addr TEXT DEFAULT '', subject TEXT DEFAULT '', body_text TEXT DEFAULT '', in_reply_to TEXT DEFAULT '', updated_at INTEGER DEFAULT 0);")
@@ -76,14 +78,14 @@ def init_db(path: str) -> sqlite.DbResult
 end
 
 def row_to_account(r: sqlite.Row) -> accounts.Account
-  return accounts.Account(r.get_i64_by("id"), r.get_by("name"), r.get_by("email"), r.get_by("display_name"), r.get_by("mode"), r.get_by("imap_host"), r.get_int_by("imap_port"), r.get_by("imap_tls"), r.get_by("smtp_host"), r.get_int_by("smtp_port"), r.get_by("smtp_tls"), r.get_by("auth_type"), r.get_by("username"), crypto.dpapi_unprotect(r.get_by("secret")), r.get_by("smtp_username"), crypto.dpapi_unprotect(r.get_by("smtp_secret")), r.get_by("sent_mailbox"), r.get_by("archive_mailbox"), r.get_by("trash_mailbox"), r.get_by("drafts_mailbox"))
+  return accounts.Account(r.get_i64_by("id"), r.get_by("name"), r.get_by("email"), r.get_by("display_name"), r.get_by("mode"), r.get_by("imap_host"), r.get_int_by("imap_port"), r.get_by("imap_tls"), r.get_by("smtp_host"), r.get_int_by("smtp_port"), r.get_by("smtp_tls"), r.get_by("auth_type"), r.get_by("username"), crypto.dpapi_unprotect(r.get_by("secret")), r.get_by("smtp_username"), crypto.dpapi_unprotect(r.get_by("smtp_secret")), r.get_by("sent_mailbox"), r.get_by("archive_mailbox"), r.get_by("trash_mailbox"), r.get_by("drafts_mailbox"), r.get_by("signature"))
 end
 
 def list_accounts(db: sqlite.Db) -> [accounts.Account]
   let out: [accounts.Account] = []
   let p: [sqlite.Value] = []
   defer p.free()
-  match db.query_params_checked("SELECT id, name, email, display_name, mode, imap_host, imap_port, imap_tls, smtp_host, smtp_port, smtp_tls, auth_type, username, secret, smtp_username, smtp_secret, sent_mailbox, archive_mailbox, trash_mailbox, drafts_mailbox FROM accounts ORDER BY id ASC;", p)
+  match db.query_params_checked("SELECT id, name, email, display_name, mode, imap_host, imap_port, imap_tls, smtp_host, smtp_port, smtp_tls, auth_type, username, secret, smtp_username, smtp_secret, sent_mailbox, archive_mailbox, trash_mailbox, drafts_mailbox, signature FROM accounts ORDER BY id ASC;", p)
     case sqlite.QueryResult.Ok(rows):
       let i = 0
       while i < len(rows)
@@ -99,7 +101,7 @@ end
 def get_account(db: sqlite.Db, account_id: i64) -> accounts.Account
   let p: [sqlite.Value] = [sqlite.i64v(account_id)]
   defer p.free()
-  match db.query_params_checked("SELECT id, name, email, display_name, mode, imap_host, imap_port, imap_tls, smtp_host, smtp_port, smtp_tls, auth_type, username, secret, smtp_username, smtp_secret, sent_mailbox, archive_mailbox, trash_mailbox, drafts_mailbox FROM accounts WHERE id=?;", p)
+  match db.query_params_checked("SELECT id, name, email, display_name, mode, imap_host, imap_port, imap_tls, smtp_host, smtp_port, smtp_tls, auth_type, username, secret, smtp_username, smtp_secret, sent_mailbox, archive_mailbox, trash_mailbox, drafts_mailbox, signature FROM accounts WHERE id=?;", p)
     case sqlite.QueryResult.Ok(rows):
       if len(rows) > 0
         return row_to_account(rows[0])
@@ -114,6 +116,20 @@ def get_account(db: sqlite.Db, account_id: i64) -> accounts.Account
   return accounts.default_dev_account()
 end
 
+def account_unseen_count(db: sqlite.Db, account_id: i64) -> int
+  let p: [sqlite.Value] = [sqlite.i64v(account_id)]
+  defer p.free()
+  match db.query_params_checked("SELECT COALESCE(SUM(unseen), 0) AS u FROM mailboxes_v2 WHERE account_id=? AND role='inbox';", p)
+    case sqlite.QueryResult.Ok(rows):
+      if len(rows) > 0
+        return rows[0].get_int_by("u")
+      end
+    case sqlite.QueryResult.Err(_):
+      return 0
+  end
+  return 0
+end
+
 def accounts_json(db: sqlite.Db) -> str
   let list = list_accounts(db)
   let sb = str.builder()
@@ -124,7 +140,8 @@ def accounts_json(db: sqlite.Db) -> str
     if i > 0
       sb.append(",")
     end
-    sb.append(accounts.account_to_json(list[i], false))
+    let uns = account_unseen_count(db, list[i].id)
+    sb.append(accounts.account_to_json(list[i], false, uns))
     i = i + 1
   end
   sb.append("]")
@@ -135,9 +152,9 @@ def save_account(db: sqlite.Db, a: accounts.Account, is_new: bool) -> i64
   if is_new or a.id <= i64(0)
     let enc_sec = crypto.dpapi_protect(a.secret)
     let enc_ssec = crypto.dpapi_protect(a.smtp_secret)
-    let p: [sqlite.Value] = [sqlite.s(a.name), sqlite.s(a.email), sqlite.s(a.display_name), sqlite.s(a.mode), sqlite.s(a.imap_host), sqlite.i(a.imap_port), sqlite.s(a.imap_tls), sqlite.s(a.smtp_host), sqlite.i(a.smtp_port), sqlite.s(a.smtp_tls), sqlite.s(a.auth_type), sqlite.s(a.username), sqlite.s(enc_sec), sqlite.s(a.smtp_username), sqlite.s(enc_ssec), sqlite.s(a.sent_mailbox), sqlite.s(a.archive_mailbox), sqlite.s(a.trash_mailbox), sqlite.s(a.drafts_mailbox)]
+    let p: [sqlite.Value] = [sqlite.s(a.name), sqlite.s(a.email), sqlite.s(a.display_name), sqlite.s(a.mode), sqlite.s(a.imap_host), sqlite.i(a.imap_port), sqlite.s(a.imap_tls), sqlite.s(a.smtp_host), sqlite.i(a.smtp_port), sqlite.s(a.smtp_tls), sqlite.s(a.auth_type), sqlite.s(a.username), sqlite.s(enc_sec), sqlite.s(a.smtp_username), sqlite.s(enc_ssec), sqlite.s(a.sent_mailbox), sqlite.s(a.archive_mailbox), sqlite.s(a.trash_mailbox), sqlite.s(a.drafts_mailbox), sqlite.s(a.signature)]
     defer p.free()
-    db.exec_params("INSERT INTO accounts(name, email, display_name, mode, imap_host, imap_port, imap_tls, smtp_host, smtp_port, smtp_tls, auth_type, username, secret, smtp_username, smtp_secret, sent_mailbox, archive_mailbox, trash_mailbox, drafts_mailbox) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);", p)
+    db.exec_params("INSERT INTO accounts(name, email, display_name, mode, imap_host, imap_port, imap_tls, smtp_host, smtp_port, smtp_tls, auth_type, username, secret, smtp_username, smtp_secret, sent_mailbox, archive_mailbox, trash_mailbox, drafts_mailbox, signature) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);", p)
     let ep: [sqlite.Value] = []
     defer ep.free()
     match db.query_params_checked("SELECT last_insert_rowid() AS id;", ep)
@@ -162,9 +179,9 @@ def save_account(db: sqlite.Db, a: accounts.Account, is_new: bool) -> i64
     end
     let enc_sec = crypto.dpapi_protect(sec)
     let enc_ssec = crypto.dpapi_protect(ssec)
-    let p: [sqlite.Value] = [sqlite.s(a.name), sqlite.s(a.email), sqlite.s(a.display_name), sqlite.s(a.mode), sqlite.s(a.imap_host), sqlite.i(a.imap_port), sqlite.s(a.imap_tls), sqlite.s(a.smtp_host), sqlite.i(a.smtp_port), sqlite.s(a.smtp_tls), sqlite.s(a.auth_type), sqlite.s(a.username), sqlite.s(enc_sec), sqlite.s(a.smtp_username), sqlite.s(enc_ssec), sqlite.s(a.sent_mailbox), sqlite.s(a.archive_mailbox), sqlite.s(a.trash_mailbox), sqlite.s(a.drafts_mailbox), sqlite.i64v(a.id)]
+    let p: [sqlite.Value] = [sqlite.s(a.name), sqlite.s(a.email), sqlite.s(a.display_name), sqlite.s(a.mode), sqlite.s(a.imap_host), sqlite.i(a.imap_port), sqlite.s(a.imap_tls), sqlite.s(a.smtp_host), sqlite.i(a.smtp_port), sqlite.s(a.smtp_tls), sqlite.s(a.auth_type), sqlite.s(a.username), sqlite.s(enc_sec), sqlite.s(a.smtp_username), sqlite.s(enc_ssec), sqlite.s(a.sent_mailbox), sqlite.s(a.archive_mailbox), sqlite.s(a.trash_mailbox), sqlite.s(a.drafts_mailbox), sqlite.s(a.signature), sqlite.i64v(a.id)]
     defer p.free()
-    db.exec_params("UPDATE accounts SET name=?, email=?, display_name=?, mode=?, imap_host=?, imap_port=?, imap_tls=?, smtp_host=?, smtp_port=?, smtp_tls=?, auth_type=?, username=?, secret=?, smtp_username=?, smtp_secret=?, sent_mailbox=?, archive_mailbox=?, trash_mailbox=?, drafts_mailbox=? WHERE id=?;", p)
+    db.exec_params("UPDATE accounts SET name=?, email=?, display_name=?, mode=?, imap_host=?, imap_port=?, imap_tls=?, smtp_host=?, smtp_port=?, smtp_tls=?, auth_type=?, username=?, secret=?, smtp_username=?, smtp_secret=?, sent_mailbox=?, archive_mailbox=?, trash_mailbox=?, drafts_mailbox=?, signature=? WHERE id=?;", p)
     return a.id
   end
 end
@@ -228,9 +245,34 @@ def upsert_header(db: sqlite.Db, account_id: i64, mailbox: str, h: imap.ImapHead
 end
 
 def cache_raw_eml(db: sqlite.Db, account_id: i64, mailbox: str, uid: i64, raw_eml: str) -> void
-  let p: [sqlite.Value] = [sqlite.s(raw_eml), sqlite.i64v(account_id), sqlite.s(mailbox), sqlite.i64v(uid)]
+  let btxt = ""
+  match mime.parse(raw_eml)
+    case mime.MimeResult.Ok(msg):
+      defer msg.free()
+      btxt = msg.text_body()
+      if len(btxt) == 0
+        btxt = msg.html_body()
+      end
+      if len(btxt) > 65536
+        btxt = btxt[0..65536]
+      end
+    case mime.MimeResult.Err(_):
+      # keep empty
+  end
+  let p: [sqlite.Value] = [sqlite.s(raw_eml), sqlite.s(btxt), sqlite.i64v(account_id), sqlite.s(mailbox), sqlite.i64v(uid)]
   defer p.free()
-  db.exec_params("UPDATE messages_v2 SET raw_eml=?, body_fetched=1 WHERE account_id=? AND mailbox=? AND uid=?;", p)
+  db.exec_params("UPDATE messages_v2 SET raw_eml=?, body_text=?, body_fetched=1 WHERE account_id=? AND mailbox=? AND uid=?;", p)
+end
+
+def has_message(db: sqlite.Db, account_id: i64, mailbox: str, uid: i64) -> bool
+  let p: [sqlite.Value] = [sqlite.i64v(account_id), sqlite.s(mailbox), sqlite.i64v(uid)]
+  defer p.free()
+  match db.query_params_checked("SELECT 1 AS ok FROM messages_v2 WHERE account_id=? AND mailbox=? AND uid=?;", p)
+    case sqlite.QueryResult.Ok(rows):
+      return len(rows) > 0
+    case sqlite.QueryResult.Err(_):
+      return false
+  end
 end
 
 def update_flags(db: sqlite.Db, account_id: i64, mailbox: str, uid: i64, flags: str) -> void
@@ -315,14 +357,77 @@ def mailboxes_json(db: sqlite.Db, account_id: i64) -> str
   end
 end
 
+def rows_to_messages_json(rows: [sqlite.Row], filter_mode: str) -> str
+  let sb = str.builder()
+  defer sb.free()
+  sb.append("[")
+  let emitted = 0
+  let i = 0
+  while i < len(rows)
+    let r = rows[i]
+    let fl = r.get_by("flags")
+    let seen = str.contains_ignore_case(fl, "\\Seen")
+    let starred = str.contains_ignore_case(fl, "\\Flagged")
+    let keep = true
+    if filter_mode == "unread" and seen
+      keep = false
+    elif filter_mode == "starred" and not starred
+      keep = false
+    end
+    if keep
+      if emitted > 0
+        sb.append(",")
+      end
+      let from_s = r.get_by("from_addr")
+      let sender_name = mime.extract_name(from_s)
+      if len(sender_name) == 0
+        sender_name = mime.extract_email(from_s)
+      end
+      let uid_v = r.get_i64_by("uid")
+      let sz_v = r.get_int_by("size")
+      let seen_s = "false"
+      if seen
+        seen_s = "true"
+      end
+      let star_s = "false"
+      if starred
+        star_s = "true"
+      end
+      sb.append(f"{{\"uid\":{uid_v},\"size\":{sz_v},\"seen\":{seen_s},\"starred\":{star_s},\"flags\":")
+      sb.append(json_esc(fl))
+      sb.append(",\"date\":")
+      sb.append(json_esc(r.get_by("date_str")))
+      sb.append(",\"from\":")
+      sb.append(json_esc(from_s))
+      sb.append(",\"sender_name\":")
+      sb.append(json_esc(sender_name))
+      sb.append(",\"to\":")
+      sb.append(json_esc(r.get_by("to_addr")))
+      sb.append(",\"subject\":")
+      sb.append(json_esc(r.get_by("subject")))
+      sb.append(",\"message_id\":")
+      sb.append(json_esc(r.get_by("message_id")))
+      sb.append(",\"in_reply_to\":")
+      sb.append(json_esc(r.get_by("in_reply_to")))
+      sb.append(",\"references\":")
+      sb.append(json_esc(r.get_by("references_hdr")))
+      sb.append("}")
+      emitted = emitted + 1
+    end
+    i = i + 1
+  end
+  sb.append("]")
+  return sb.to_str()
+end
+
 def messages_json(db: sqlite.Db, account_id: i64, mailbox: str, query: str = "", filter_mode: str = "all") -> str
   let q = str.trim(query)
   let res = sqlite.QueryResult.Err("init")
   if len(q) > 0
     let like = "%" + q + "%"
-    let p: [sqlite.Value] = [sqlite.i64v(account_id), sqlite.s(mailbox), sqlite.s(like), sqlite.s(like), sqlite.s(like)]
+    let p: [sqlite.Value] = [sqlite.i64v(account_id), sqlite.s(mailbox), sqlite.s(like), sqlite.s(like), sqlite.s(like), sqlite.s(like)]
     defer p.free()
-    res = db.query_params_checked("SELECT uid, flags, size, date_str, from_addr, to_addr, subject, message_id, in_reply_to, references_hdr FROM messages_v2 WHERE account_id=? AND mailbox=? AND (subject LIKE ? OR from_addr LIKE ? OR to_addr LIKE ?) ORDER BY uid DESC LIMIT 500;", p)
+    res = db.query_params_checked("SELECT uid, flags, size, date_str, from_addr, to_addr, subject, message_id, in_reply_to, references_hdr FROM messages_v2 WHERE account_id=? AND mailbox=? AND (subject LIKE ? OR from_addr LIKE ? OR to_addr LIKE ? OR body_text LIKE ?) ORDER BY uid DESC LIMIT 500;", p)
   else
     let p: [sqlite.Value] = [sqlite.i64v(account_id), sqlite.s(mailbox)]
     defer p.free()
@@ -332,66 +437,33 @@ def messages_json(db: sqlite.Db, account_id: i64, mailbox: str, query: str = "",
     case sqlite.QueryResult.Err(_):
       return "[]"
     case sqlite.QueryResult.Ok(rows):
-      let sb = str.builder()
-      defer sb.free()
-      sb.append("[")
-      let emitted = 0
-      let i = 0
-      while i < len(rows)
-        let r = rows[i]
-        let fl = r.get_by("flags")
-        let seen = str.contains_ignore_case(fl, "\\Seen")
-        let starred = str.contains_ignore_case(fl, "\\Flagged")
-        let keep = true
-        if filter_mode == "unread" and seen
-          keep = false
-        elif filter_mode == "starred" and not starred
-          keep = false
-        end
-        if keep
-          if emitted > 0
-            sb.append(",")
-          end
-          let from_s = r.get_by("from_addr")
-          let sender_name = mime.extract_name(from_s)
-          if len(sender_name) == 0
-            sender_name = mime.extract_email(from_s)
-          end
-          let uid_v = r.get_i64_by("uid")
-          let sz_v = r.get_int_by("size")
-          let seen_s = "false"
-          if seen
-            seen_s = "true"
-          end
-          let star_s = "false"
-          if starred
-            star_s = "true"
-          end
-          sb.append(f"{{\"uid\":{uid_v},\"size\":{sz_v},\"seen\":{seen_s},\"starred\":{star_s},\"flags\":")
-          sb.append(json_esc(fl))
-          sb.append(",\"date\":")
-          sb.append(json_esc(r.get_by("date_str")))
-          sb.append(",\"from\":")
-          sb.append(json_esc(from_s))
-          sb.append(",\"sender_name\":")
-          sb.append(json_esc(sender_name))
-          sb.append(",\"to\":")
-          sb.append(json_esc(r.get_by("to_addr")))
-          sb.append(",\"subject\":")
-          sb.append(json_esc(r.get_by("subject")))
-          sb.append(",\"message_id\":")
-          sb.append(json_esc(r.get_by("message_id")))
-          sb.append(",\"in_reply_to\":")
-          sb.append(json_esc(r.get_by("in_reply_to")))
-          sb.append(",\"references\":")
-          sb.append(json_esc(r.get_by("references_hdr")))
-          sb.append("}")
-          emitted = emitted + 1
-        end
-        i = i + 1
-      end
-      sb.append("]")
-      return sb.to_str()
+      return rows_to_messages_json(rows, filter_mode)
+  end
+end
+
+def messages_by_uids_json(db: sqlite.Db, account_id: i64, mailbox: str, uids: [i64]) -> str
+  if len(uids) == 0
+    return "[]"
+  end
+  let in_sb = str.builder()
+  defer in_sb.free()
+  let i = 0
+  while i < len(uids)
+    if i > 0
+      in_sb.append(",")
+    end
+    let uv = uids[i]
+    in_sb.append(f"{uv}")
+    i = i + 1
+  end
+  let sql = "SELECT uid, flags, size, date_str, from_addr, to_addr, subject, message_id, in_reply_to, references_hdr FROM messages_v2 WHERE account_id=? AND mailbox=? AND uid IN (" + in_sb.to_str() + ") ORDER BY uid DESC LIMIT 500;"
+  let p: [sqlite.Value] = [sqlite.i64v(account_id), sqlite.s(mailbox)]
+  defer p.free()
+  match db.query_params_checked(sql, p)
+    case sqlite.QueryResult.Err(_):
+      return "[]"
+    case sqlite.QueryResult.Ok(rows):
+      return rows_to_messages_json(rows, "all")
   end
 end
 
