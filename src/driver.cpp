@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iostream>
 #include <map>
 #include <set>
 #include <sstream>
@@ -171,6 +172,9 @@ ProjectManifest find_and_load_manifest(const fs::path& start_path) {
     else if (key == "debug") m.debug = (trim_ascii(val) == "true");
     else if (key == "dynamic_crt") m.dynamic_crt = (trim_ascii(val) == "true");
     else if (key == "optimize_size" || key == "size") m.optimize_size = (trim_ascii(val) == "true");
+    else if (key == "verbose") m.verbose = (trim_ascii(val) == "true");
+    else if (key == "toolchain") m.toolchain = unquote_toml_str(val);
+    else if (key == "clang") m.clang = unquote_toml_str(val);
     else if (key == "lib_paths") m.lib_paths = parse_toml_str_array(val);
   };
 
@@ -301,27 +305,161 @@ static std::string module_name_from_spec(const std::string& spec) {
   return spec.substr(pos + 1);
 }
 
-static std::string find_clang() {
-  if (const char* env = std::getenv("MYLANG_CLANG")) return env;
-#ifdef _WIN32
-  const char* def = "C:\\Program Files\\LLVM\\bin\\clang.exe";
-  if (fs::exists(def)) return def;
-#endif
-  return "clang";
+static bool env_flag_enabled(const char* name) {
+  const char* v = std::getenv(name);
+  if (!v || !*v) return false;
+  std::string s = trim_ascii(v);
+  return !s.empty() && s != "0" && s != "false" && s != "FALSE";
 }
 
+static std::string clang_target_triple(const std::string& clang_exe) {
 #ifdef _WIN32
-static bool clang_is_mingw_target(const std::string& clang_exe) {
   std::string cmd = "\"" + clang_exe + "\" -dumpmachine";
   FILE* fp = _popen(cmd.c_str(), "r");
-  if (!fp) return false;
+#else
+  std::string cmd = "'" + clang_exe + "' -dumpmachine";
+  FILE* fp = popen(cmd.c_str(), "r");
+#endif
+  if (!fp) return "";
   char buf[256];
   std::string out;
   while (std::fgets(buf, sizeof(buf), fp)) out += buf;
+#ifdef _WIN32
   _pclose(fp);
-  return out.find("mingw") != std::string::npos ||
-         out.find("windows-gnu") != std::string::npos;
+#else
+  pclose(fp);
+#endif
+  return trim_ascii(out);
 }
+
+static bool is_mingw_triple(const std::string& triple) {
+  return triple.find("mingw") != std::string::npos ||
+         triple.find("windows-gnu") != std::string::npos;
+}
+
+static std::string resolve_clang(const std::string& toolchain,
+                                 const std::string& clang_override,
+                                 std::string& out_triple,
+                                 bool& out_is_mingw) {
+  std::string tc = trim_ascii(toolchain);
+  for (char& c : tc) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  if (tc.empty()) tc = "auto";
+  if (tc != "auto" && tc != "mingw" && tc != "msvc") {
+    diag::fail(0, 0, "unknown toolchain '" + toolchain +
+                         "' (expected auto, mingw, or msvc)");
+  }
+
+  auto try_candidate = [&](const std::string& cand, std::string& triple,
+                           bool& mingw) -> bool {
+    if (cand.empty()) return false;
+    if (cand != "clang" && cand != "clang.exe") {
+      std::error_code ec;
+      if (!fs::exists(fs::path(cand), ec)) return false;
+    }
+    triple = clang_target_triple(cand);
+    if (triple.empty()) return false;
+    mingw = is_mingw_triple(triple);
+    return true;
+  };
+
+  if (!clang_override.empty()) {
+    std::string triple = clang_target_triple(clang_override);
+    bool mingw = is_mingw_triple(triple);
+    if (tc == "mingw" && !mingw) {
+      diag::fail(0, 0, "--clang '" + clang_override + "' targets '" + triple +
+                           "', not mingw");
+    }
+    if (tc == "msvc" && mingw) {
+      diag::fail(0, 0, "--clang '" + clang_override + "' targets '" + triple +
+                           "', not msvc");
+    }
+    out_triple = triple;
+    out_is_mingw = mingw;
+    return clang_override;
+  }
+
+  auto non_empty_env = [](const char* name) -> std::string {
+    const char* v = std::getenv(name);
+    return (v && *v) ? std::string(v) : std::string();
+  };
+
+  if (tc == "auto") {
+    std::string chosen;
+    std::string env_c = non_empty_env("MYLANG_CLANG");
+    if (!env_c.empty()) {
+      chosen = env_c;
+    } else {
+#ifdef _WIN32
+      const char* def = "C:\\Program Files\\LLVM\\bin\\clang.exe";
+      std::error_code ec;
+      if (fs::exists(def, ec))
+        chosen = def;
+      else
+        chosen = "clang";
+#else
+      chosen = "clang";
+#endif
+    }
+    out_triple = clang_target_triple(chosen);
+    out_is_mingw = is_mingw_triple(out_triple);
+    return chosen;
+  }
+
+  std::vector<std::string> candidates;
+  if (tc == "msvc") {
+    if (auto v = non_empty_env("MYLANG_CLANG_MSVC"); !v.empty())
+      candidates.push_back(v);
+#ifdef _WIN32
+    candidates.push_back("C:\\Program Files\\LLVM\\bin\\clang.exe");
+#endif
+    if (auto v = non_empty_env("MYLANG_CLANG"); !v.empty())
+      candidates.push_back(v);
+    candidates.push_back("clang");
+
+    for (const auto& c : candidates) {
+      std::string triple;
+      bool mingw = false;
+      if (try_candidate(c, triple, mingw) && !mingw) {
+        out_triple = triple;
+        out_is_mingw = false;
+        return c;
+      }
+    }
+    diag::fail(0, 0,
+               "requested toolchain 'msvc', but no MSVC-targeting clang was "
+               "found (pass --clang <path> or set MYLANG_CLANG_MSVC)");
+  }
+
+  // tc == "mingw"
+  if (auto v = non_empty_env("MYLANG_CLANG_MINGW"); !v.empty())
+    candidates.push_back(v);
+  if (auto v = non_empty_env("MYLANG_CLANG"); !v.empty())
+    candidates.push_back(v);
+#ifdef _WIN32
+  if (auto home = non_empty_env("USERPROFILE"); !home.empty()) {
+    candidates.push_back((fs::path(home) / "bin" / "llvm-mingw" / "bin" / "clang.exe").string());
+  }
+  candidates.push_back("C:\\llvm-mingw\\bin\\clang.exe");
+  candidates.push_back("C:\\msys64\\ucrt64\\bin\\clang.exe");
+  candidates.push_back("C:\\msys64\\mingw64\\bin\\clang.exe");
+#endif
+  candidates.push_back("clang");
+
+  for (const auto& c : candidates) {
+    std::string triple;
+    bool mingw = false;
+    if (try_candidate(c, triple, mingw) && mingw) {
+      out_triple = triple;
+      out_is_mingw = true;
+      return c;
+    }
+  }
+  diag::fail(0, 0,
+             "requested toolchain 'mingw', but no MinGW-targeting clang was "
+             "found (pass --clang <path> or set MYLANG_CLANG / MYLANG_CLANG_MINGW)");
+}
+
+#ifdef _WIN32
 
 static std::string quote_win_arg(const std::string& a) {
   if (a.empty()) return "\"\"";
@@ -1163,7 +1301,8 @@ static fs::path ensure_cached_runtime_object(const fs::path& tmp_dir,
                                              const fs::path& rt_file,
                                              const std::string& clang,
                                              const std::string& opt_flag,
-                                             bool is_mingw, bool dynamic_crt) {
+                                             bool is_mingw, bool dynamic_crt,
+                                             bool verbose) {
   fs::path cache_dir = tmp_dir / "rt_cache";
   std::error_code ec;
   fs::create_directories(cache_dir, ec);
@@ -1177,7 +1316,15 @@ static fs::path ensure_cached_runtime_object(const fs::path& tmp_dir,
   fs::path cached_obj = cache_dir / ("mylang_rt_" + key + obj_ext);
   if (fs::exists(cached_obj, ec) && !ec && fs::file_size(cached_obj, ec) > 0 &&
       !ec) {
+    if (verbose) {
+      std::cerr << "[mylangc] runtime: cached " << cached_obj.string() << "\n";
+    }
     return cached_obj;
+  }
+
+  if (verbose) {
+    std::cerr << "[mylangc] runtime: compiling " << rt_file.string() << " -> "
+              << cached_obj.string() << "\n";
   }
 
   fs::path tmp_obj = cache_dir / (unique_temp_stem("rt") + obj_ext);
@@ -1292,7 +1439,10 @@ static void write_manifest_res_file(const fs::path& path, const char* xml) {
 void build_executable_from_file(const fs::path& entry, const fs::path& output,
                                 const fs::path* emit_ir, bool gui_subsystem,
                                 bool debug_trace, bool dynamic_crt,
-                                bool optimize_size) {
+                                bool optimize_size, bool verbose,
+                                const std::string& toolchain,
+                                const std::string& clang_override) {
+  if (env_flag_enabled("MYLANG_VERBOSE")) verbose = true;
   Program program = load_program(entry);
 #ifdef _WIN32
   const bool uses_gui = program_uses_gui(program);
@@ -1311,14 +1461,25 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
     out << llir;
   }
 
-  std::string clang = find_clang();
+  std::string clang_triple;
+  bool is_mingw = false;
+  std::string clang =
+      resolve_clang(toolchain, clang_override, clang_triple, is_mingw);
+#ifndef _WIN32
+  is_mingw = false;
+#endif
   const std::string opt_flag =
       debug_trace ? "-O0" : (optimize_size ? "-Oz" : "-O2");
+  if (verbose) {
 #ifdef _WIN32
-  const bool is_mingw = clang_is_mingw_target(clang);
+    const char* mode = is_mingw ? "mingw" : "msvc";
 #else
-  const bool is_mingw = false;
+    const char* mode = "posix";
 #endif
+    std::cerr << "[mylangc] clang: " << clang << " (target: "
+              << (clang_triple.empty() ? "unknown" : clang_triple)
+              << ", toolchain: " << mode << ", opt: " << opt_flag << ")\n";
+  }
   std::vector<std::string> link_args = {ll_path.string(),
                                         opt_flag,
                                         "-Wno-override-module",
@@ -1330,7 +1491,7 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
   const bool use_rt_cache = (std::getenv("MYLANG_NO_RT_CACHE") == nullptr);
   if (use_rt_cache) {
     fs::path rt_obj = ensure_cached_runtime_object(
-        tmp_dir, rt_file, clang, opt_flag, is_mingw, dynamic_crt);
+        tmp_dir, rt_file, clang, opt_flag, is_mingw, dynamic_crt, verbose);
     link_args.push_back(rt_obj.string());
   } else {
     link_args.push_back(rt_file.string());
@@ -1395,6 +1556,11 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
 #endif
   link_args.push_back("-o");
   link_args.push_back(output.string());
+  if (verbose) {
+    std::cerr << "[mylangc] link: \"" << clang << "\"";
+    for (const auto& a : link_args) std::cerr << " " << a;
+    std::cerr << "\n";
+  }
   int rc = run_process(clang, link_args);
   std::error_code ec;
   fs::remove(ll_path, ec);
@@ -1407,7 +1573,9 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
 }
 
 int run_program_file(const fs::path& entry,
-                     const std::vector<std::string>& prog_args) {
+                     const std::vector<std::string>& prog_args,
+                     bool verbose, const std::string& toolchain,
+                     const std::string& clang_override) {
   fs::path tmp_dir = fs::temp_directory_path() / "mylangc";
   fs::create_directories(tmp_dir);
   std::string stem = unique_temp_stem("run");
@@ -1416,7 +1584,8 @@ int run_program_file(const fs::path& entry,
 #else
   fs::path exe = tmp_dir / stem;
 #endif
-  build_executable_from_file(entry, exe, nullptr);
+  build_executable_from_file(entry, exe, nullptr, false, false, false, false,
+                             verbose, toolchain, clang_override);
   int rc = run_process(exe.string(), prog_args);
   std::error_code ec;
   fs::remove(exe, ec);

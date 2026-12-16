@@ -12,9 +12,9 @@ namespace fs = std::filesystem;
 static void usage() {
   std::cerr
       << "mylangc — mylang compiler (C++)\n"
-      << "  mylangc build [<input.myl|project_dir>] [-o <out.exe>] [-I <dir>] [--emit-ir <out.ll>] [--gui] [--debug] [--dynamic-crt] [--size]\n"
+      << "  mylangc build [<input.myl|project_dir>] [-o <out.exe>] [-I <dir>] [--emit-ir <out.ll>] [--gui] [--debug] [--dynamic-crt] [--size] [--toolchain auto|mingw|msvc] [--clang <path>] [-v|--verbose]\n"
       << "  mylangc ir [<input.myl|project_dir>] [-o <out.ll>] [-I <dir>]\n"
-      << "  mylangc run [-I <dir>] [<input.myl|project_dir>] [-- args...]\n"
+      << "  mylangc run [-I <dir>] [--toolchain auto|mingw|msvc] [--clang <path>] [-v|--verbose] [<input.myl|project_dir>] [-- args...]\n"
       << "  mylangc check [-I <dir>] [<input.myl|project_dir>]\n"
       << "  mylangc lsp [-I <dir>]\n"
       << "  (omit target or pass a project directory / mylang.toml to use a project manifest)\n";
@@ -105,6 +105,9 @@ int main(int argc, char** argv) {
       bool debug_trace = false;
       bool dynamic_crt = false;
       bool optimize_size = false;
+      bool verbose = false;
+      std::string toolchain;
+      std::string clang_override;
       for (size_t i = 1; i < args.size(); ++i) {
         if (args[i] == "-o" && i + 1 < args.size())
           output = args[++i];
@@ -121,6 +124,12 @@ int main(int argc, char** argv) {
           dynamic_crt = true;
         } else if (args[i] == "--size" || args[i] == "-Oz") {
           optimize_size = true;
+        } else if (args[i] == "-v" || args[i] == "--verbose") {
+          verbose = true;
+        } else if (args[i] == "--toolchain" && i + 1 < args.size()) {
+          toolchain = args[++i];
+        } else if (args[i] == "--clang" && i + 1 < args.size()) {
+          clang_override = args[++i];
         } else if (input.empty())
           input = args[i];
         else
@@ -134,6 +143,9 @@ int main(int argc, char** argv) {
         if (m.debug) debug_trace = true;
         if (m.dynamic_crt) dynamic_crt = true;
         if (m.optimize_size) optimize_size = true;
+        if (m.verbose) verbose = true;
+        if (toolchain.empty() && !m.toolchain.empty()) toolchain = m.toolchain;
+        if (clang_override.empty() && !m.clang.empty()) clang_override = m.clang;
       }
       if (input.empty() || output.empty()) {
         usage();
@@ -143,7 +155,8 @@ int main(int argc, char** argv) {
         fs::create_directories(output.parent_path());
       build_executable_from_file(input, output, have_emit ? &emit_ir : nullptr,
                                  gui_subsystem, debug_trace, dynamic_crt,
-                                 optimize_size);
+                                 optimize_size, verbose, toolchain,
+                                 clang_override);
       std::cout << "wrote " << output.string() << "\n";
       return 0;
     }
@@ -177,10 +190,19 @@ int main(int argc, char** argv) {
     if (args[0] == "run") {
       fs::path input;
       std::vector<std::string> prog_args;
+      bool verbose = false;
+      std::string toolchain;
+      std::string clang_override;
       size_t i = 1;
       for (; i < args.size(); ++i) {
         if ((args[i] == "-I" || args[i] == "--lib-path") && i + 1 < args.size()) {
           add_lib_search_path(args[++i]);
+        } else if (args[i] == "-v" || args[i] == "--verbose") {
+          verbose = true;
+        } else if (args[i] == "--toolchain" && i + 1 < args.size()) {
+          toolchain = args[++i];
+        } else if (args[i] == "--clang" && i + 1 < args.size()) {
+          clang_override = args[++i];
         } else if (args[i] == "--") {
           break;
         } else {
@@ -189,11 +211,16 @@ int main(int argc, char** argv) {
         }
       }
       if (is_project_target(input)) {
-        input = resolve_manifest_entry(load_project_target(input));
+        ProjectManifest m = load_project_target(input);
+        input = resolve_manifest_entry(m);
+        if (m.verbose) verbose = true;
+        if (toolchain.empty() && !m.toolchain.empty()) toolchain = m.toolchain;
+        if (clang_override.empty() && !m.clang.empty()) clang_override = m.clang;
       }
       if (i < args.size() && args[i] == "--") ++i;
       for (; i < args.size(); ++i) prog_args.push_back(args[i]);
-      return run_program_file(input, prog_args);
+      return run_program_file(input, prog_args, verbose, toolchain,
+                              clang_override);
     }
     usage();
     return 1;

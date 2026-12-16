@@ -24,6 +24,9 @@ gui = false
 debug = false
 dynamic_crt = true
 optimize_size = true        # alias: size = true
+toolchain = "auto"          # "auto" | "mingw" | "msvc"
+clang = ""                  # optional explicit path to clang executable
+verbose = false             # print chosen clang, target, runtime cache, and link cmd
 lib_paths = ["vendor", "../shared/lib"]
 ```
 
@@ -39,6 +42,9 @@ lib_paths = ["vendor", "../shared/lib"]
 | `debug` | `bool` | `false` | Emit debug trace support (same as `--debug`). |
 | `dynamic_crt` | `bool` | `false` | Link against the dynamic C runtime (`ucrt` / `msvcrt`) for smaller binaries (same as `--dynamic-crt`; CLI). |
 | `optimize_size` | `bool` | `false` | Optimize for smallest binary size (`-Oz`, same as `--size`; alias: `size`; CLI). |
+| `toolchain` | `str` | `"auto"` | Select Windows Clang toolchain: `"auto"` (use `MYLANG_CLANG` or default), `"mingw"` (prefer `llvm-mingw` / MinGW clang), or `"msvc"` (prefer LLVM-MSVC clang). Same as `--toolchain`. |
+| `clang` | `str` | `""` | Explicit path to the `clang` executable (overrides `MYLANG_CLANG` and toolchain auto-discovery; same as `--clang`). |
+| `verbose` | `bool` | `false` | Print resolved `clang` path, target triple, runtime cache status, and link command to stderr (same as `-v` / `--verbose` or `MYLANG_VERBOSE=1`). |
 | `lib_paths` | `[str]` | `[]` | Additional directories searched for `import` statements. Supports single-line and multi-line `[ ... ]` string arrays. |
 
 ## Examples
@@ -109,8 +115,8 @@ mylangc build path/to/my_app/mylang.toml
 
 ### Overrides & Module Search Order
 
-- Passing `-o <path>` overrides `output` from `mylang.toml`.
-- Boolean flags passed on the CLI (`--gui`, `--debug`, `--dynamic-crt`, `--size`) combine with manifest flags (if either is `true`, the flag is enabled).
+- Passing `-o <path>`, `--toolchain <auto|mingw|msvc>`, or `--clang <path>` overrides the corresponding field from `mylang.toml`.
+- Boolean flags passed on the CLI (`--gui`, `--debug`, `--dynamic-crt`, `--size`, `-v`/`--verbose`) combine with manifest flags (if either is `true`, the flag is enabled).
 - Module imports are resolved in this order:
   1. CLI `-I` / `--lib-path` directories
   2. `lib_paths` from `mylang.toml`

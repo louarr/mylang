@@ -25,6 +25,9 @@ struct ProjectManifest {
   bool debug = false;
   bool dynamic_crt = false;
   bool optimize_size = false;
+  bool verbose = false;
+  std::string toolchain;
+  std::string clang;
   std::vector<std::string> lib_paths;
 };
 
@@ -47,7 +50,13 @@ void build_executable_from_file(const std::filesystem::path& entry,
                                 bool gui_subsystem = false,
                                 bool debug_trace = false,
                                 bool dynamic_crt = false,
-                                bool optimize_size = false);
+                                bool optimize_size = false,
+                                bool verbose = false,
+                                const std::string& toolchain = "",
+                                const std::string& clang_override = "");
 int run_program_file(const std::filesystem::path& entry,
-                     const std::vector<std::string>& prog_args = {});
+                     const std::vector<std::string>& prog_args = {},
+                     bool verbose = false,
+                     const std::string& toolchain = "",
+                     const std::string& clang_override = "");
 std::string compile_to_llir_file(const std::filesystem::path& entry);
