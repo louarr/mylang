@@ -316,7 +316,7 @@ def collect_recipients(to_addr: str, cc_addr: str, bcc_addr: str) -> [str]
   return rcpts
 end
 
-def deliver_outbox_item(db: sqlite.Db, acct: accounts.Account, dev_imap_port: int, dev_smtp_port: int, item: store.OutboxItem) -> str
+def deliver_outbox_item(db: sqlite.Db, acct: accounts.Account, dev_imap_port: int, dev_smtp_port: int, item: store.OutboxItem, do_sync: bool = true) -> str
   let rcpts = collect_recipients(item.to_addr, item.cc_addr, item.bcc_addr)
   defer rcpts.free()
   if len(rcpts) == 0
@@ -327,7 +327,7 @@ def deliver_outbox_item(db: sqlite.Db, acct: accounts.Account, dev_imap_port: in
   match accounts.connect_smtp(acct, dev_smtp_port)
     case smtp.SmtpResult.Err(e):
       store.mark_outbox_failed(db, item.id, e)
-      return "{\"ok\":false,\"queued\":true,\"error\":" + store.json_esc(e) + "}"
+      return "{\"ok\":false,\"queued\":true,\"connect_err\":true,\"error\":" + store.json_esc(e) + "}"
     case smtp.SmtpResult.Ok(sc):
       let from_em = mime.extract_email(acct.email)
       if len(from_em) == 0
@@ -350,7 +350,9 @@ def deliver_outbox_item(db: sqlite.Db, acct: accounts.Account, dev_imap_port: in
             case imap.ImapResult.Err(_):
               # SMTP succeeded; skip append failure
           end
-          sync_account(db, acct, dev_imap_port)
+          if do_sync
+            sync_account(db, acct, dev_imap_port)
+          end
           return "{\"ok\":true}"
         case smtp.SendResult.Err(se):
           store.mark_outbox_failed(db, item.id, se.message)
@@ -419,15 +421,24 @@ def retry_outbox(db: sqlite.Db, acct: accounts.Account, dev_imap_port: int, dev_
   let items = store.list_pending_outbox(db, acct.id)
   let sent_cnt = 0
   let fail_cnt = 0
+  let last_err = ""
   let i = 0
   while i < len(items)
-    let r = deliver_outbox_item(db, acct, dev_imap_port, dev_smtp_port, items[i])
+    let r = deliver_outbox_item(db, acct, dev_imap_port, dev_smtp_port, items[i], false)
     if str.contains(r, "\"ok\":true")
       sent_cnt = sent_cnt + 1
     else
       fail_cnt = fail_cnt + 1
+      last_err = r
+      # If SMTP connection itself failed, abort batch immediately instead of repeating timeouts
+      if str.contains(r, "\"connect_err\":true")
+        break
+      end
     end
     i = i + 1
   end
-  return f"{{\"ok\":true,\"sent\":{sent_cnt},\"failed\":{fail_cnt}}}"
+  if sent_cnt > 0
+    sync_account(db, acct, dev_imap_port)
+  end
+  return f"{{\"ok\":true,\"sent\":{sent_cnt},\"failed\":{fail_cnt},\"detail\":" + store.json_esc(last_err) + "}"
 end

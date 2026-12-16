@@ -276,8 +276,11 @@ end
 
 # ---- Connection constructors ----
 
-def init_client_from_stream(stream: net.TcpStream, host: str, port: int, ehlo_domain: str) -> SmtpResult
+def init_client_from_stream(stream: net.TcpStream, host: str, port: int, ehlo_domain: str, timeout_ms: int = 15000) -> SmtpResult
   stream.set_nodelay(true)
+  if timeout_ms > 0
+    stream.set_timeout(timeout_ms)
+  end
   match read_response_stream(stream)
     case SendResult.Err(e):
       stream.free()
@@ -308,7 +311,7 @@ def connect(host: str, port: int = 587, timeout_ms: int = 15000, ehlo_domain: st
     case net.StreamResult.Err(e):
       return SmtpResult.Err("SMTP connect failed: " + e)
     case net.StreamResult.Ok(stream):
-      return init_client_from_stream(stream, host, port, ehlo_domain)
+      return init_client_from_stream(stream, host, port, ehlo_domain, timeout_ms)
   end
 end
 
@@ -321,7 +324,7 @@ def connect_tls(host: str, port: int = 465, timeout_ms: int = 15000, ehlo_domain
     case net.StreamResult.Err(e):
       return SmtpResult.Err("SMTPS connect failed: " + e)
     case net.StreamResult.Ok(stream):
-      return init_client_from_stream(stream, host, port, ehlo_domain)
+      return init_client_from_stream(stream, host, port, ehlo_domain, timeout_ms)
   end
 end
 

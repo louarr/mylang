@@ -42,7 +42,10 @@ def init_db(path: str) -> sqlite.DbResult
       return sqlite.DbResult.Err(e)
     case sqlite.DbResult.Ok(db):
       db.enable_wal()
-      db.exec("CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT NOT NULL, display_name TEXT DEFAULT '', mode TEXT DEFAULT 'real', imap_host TEXT DEFAULT '', imap_port INTEGER DEFAULT 993, imap_tls TEXT DEFAULT 'tls', smtp_host TEXT DEFAULT '', smtp_port INTEGER DEFAULT 465, smtp_tls TEXT DEFAULT 'tls', auth_type TEXT DEFAULT 'password', username TEXT DEFAULT '', secret TEXT DEFAULT '', sent_mailbox TEXT DEFAULT 'Sent', archive_mailbox TEXT DEFAULT 'Archive', trash_mailbox TEXT DEFAULT 'Trash', drafts_mailbox TEXT DEFAULT 'Drafts');")
+      db.exec("CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT NOT NULL, display_name TEXT DEFAULT '', mode TEXT DEFAULT 'real', imap_host TEXT DEFAULT '', imap_port INTEGER DEFAULT 993, imap_tls TEXT DEFAULT 'tls', smtp_host TEXT DEFAULT '', smtp_port INTEGER DEFAULT 465, smtp_tls TEXT DEFAULT 'tls', auth_type TEXT DEFAULT 'password', username TEXT DEFAULT '', secret TEXT DEFAULT '', smtp_username TEXT DEFAULT '', smtp_secret TEXT DEFAULT '', sent_mailbox TEXT DEFAULT 'Sent', archive_mailbox TEXT DEFAULT 'Archive', trash_mailbox TEXT DEFAULT 'Trash', drafts_mailbox TEXT DEFAULT 'Drafts');")
+      # Safe additive migration for existing DBs created before separate SMTP credentials
+      db.exec("ALTER TABLE accounts ADD COLUMN smtp_username TEXT DEFAULT '';")
+      db.exec("ALTER TABLE accounts ADD COLUMN smtp_secret TEXT DEFAULT '';")
       db.exec("CREATE TABLE IF NOT EXISTS mailboxes_v2 (account_id INTEGER NOT NULL, name TEXT NOT NULL, flags TEXT DEFAULT '', role TEXT DEFAULT 'other', total INTEGER DEFAULT 0, unseen INTEGER DEFAULT 0, uid_validity INTEGER DEFAULT 0, uid_next INTEGER DEFAULT 0, PRIMARY KEY(account_id, name));")
       db.exec("CREATE TABLE IF NOT EXISTS messages_v2 (account_id INTEGER NOT NULL, mailbox TEXT NOT NULL, uid INTEGER NOT NULL, flags TEXT DEFAULT '', size INTEGER DEFAULT 0, internal_date TEXT DEFAULT '', date_str TEXT DEFAULT '', from_addr TEXT DEFAULT '', to_addr TEXT DEFAULT '', cc_addr TEXT DEFAULT '', subject TEXT DEFAULT '', message_id TEXT DEFAULT '', in_reply_to TEXT DEFAULT '', references_hdr TEXT DEFAULT '', raw_eml TEXT DEFAULT '', body_fetched INTEGER DEFAULT 0, PRIMARY KEY(account_id, mailbox, uid));")
       db.exec("CREATE INDEX IF NOT EXISTS idx_messages_v2_box ON messages_v2(account_id, mailbox, uid DESC);")
@@ -66,14 +69,14 @@ def init_db(path: str) -> sqlite.DbResult
 end
 
 def row_to_account(r: sqlite.Row) -> accounts.Account
-  return accounts.Account(r.get_i64_by("id"), r.get_by("name"), r.get_by("email"), r.get_by("display_name"), r.get_by("mode"), r.get_by("imap_host"), r.get_int_by("imap_port"), r.get_by("imap_tls"), r.get_by("smtp_host"), r.get_int_by("smtp_port"), r.get_by("smtp_tls"), r.get_by("auth_type"), r.get_by("username"), r.get_by("secret"), r.get_by("sent_mailbox"), r.get_by("archive_mailbox"), r.get_by("trash_mailbox"), r.get_by("drafts_mailbox"))
+  return accounts.Account(r.get_i64_by("id"), r.get_by("name"), r.get_by("email"), r.get_by("display_name"), r.get_by("mode"), r.get_by("imap_host"), r.get_int_by("imap_port"), r.get_by("imap_tls"), r.get_by("smtp_host"), r.get_int_by("smtp_port"), r.get_by("smtp_tls"), r.get_by("auth_type"), r.get_by("username"), r.get_by("secret"), r.get_by("smtp_username"), r.get_by("smtp_secret"), r.get_by("sent_mailbox"), r.get_by("archive_mailbox"), r.get_by("trash_mailbox"), r.get_by("drafts_mailbox"))
 end
 
 def list_accounts(db: sqlite.Db) -> [accounts.Account]
   let out: [accounts.Account] = []
   let p: [sqlite.Value] = []
   defer p.free()
-  match db.query_params_checked("SELECT id, name, email, display_name, mode, imap_host, imap_port, imap_tls, smtp_host, smtp_port, smtp_tls, auth_type, username, secret, sent_mailbox, archive_mailbox, trash_mailbox, drafts_mailbox FROM accounts ORDER BY id ASC;", p)
+  match db.query_params_checked("SELECT id, name, email, display_name, mode, imap_host, imap_port, imap_tls, smtp_host, smtp_port, smtp_tls, auth_type, username, secret, smtp_username, smtp_secret, sent_mailbox, archive_mailbox, trash_mailbox, drafts_mailbox FROM accounts ORDER BY id ASC;", p)
     case sqlite.QueryResult.Ok(rows):
       let i = 0
       while i < len(rows)
@@ -89,7 +92,7 @@ end
 def get_account(db: sqlite.Db, account_id: i64) -> accounts.Account
   let p: [sqlite.Value] = [sqlite.i64v(account_id)]
   defer p.free()
-  match db.query_params_checked("SELECT id, name, email, display_name, mode, imap_host, imap_port, imap_tls, smtp_host, smtp_port, smtp_tls, auth_type, username, secret, sent_mailbox, archive_mailbox, trash_mailbox, drafts_mailbox FROM accounts WHERE id=?;", p)
+  match db.query_params_checked("SELECT id, name, email, display_name, mode, imap_host, imap_port, imap_tls, smtp_host, smtp_port, smtp_tls, auth_type, username, secret, smtp_username, smtp_secret, sent_mailbox, archive_mailbox, trash_mailbox, drafts_mailbox FROM accounts WHERE id=?;", p)
     case sqlite.QueryResult.Ok(rows):
       if len(rows) > 0
         return row_to_account(rows[0])
@@ -123,9 +126,9 @@ end
 
 def save_account(db: sqlite.Db, a: accounts.Account, is_new: bool) -> i64
   if is_new or a.id <= i64(0)
-    let p: [sqlite.Value] = [sqlite.s(a.name), sqlite.s(a.email), sqlite.s(a.display_name), sqlite.s(a.mode), sqlite.s(a.imap_host), sqlite.i(a.imap_port), sqlite.s(a.imap_tls), sqlite.s(a.smtp_host), sqlite.i(a.smtp_port), sqlite.s(a.smtp_tls), sqlite.s(a.auth_type), sqlite.s(a.username), sqlite.s(a.secret), sqlite.s(a.sent_mailbox), sqlite.s(a.archive_mailbox), sqlite.s(a.trash_mailbox), sqlite.s(a.drafts_mailbox)]
+    let p: [sqlite.Value] = [sqlite.s(a.name), sqlite.s(a.email), sqlite.s(a.display_name), sqlite.s(a.mode), sqlite.s(a.imap_host), sqlite.i(a.imap_port), sqlite.s(a.imap_tls), sqlite.s(a.smtp_host), sqlite.i(a.smtp_port), sqlite.s(a.smtp_tls), sqlite.s(a.auth_type), sqlite.s(a.username), sqlite.s(a.secret), sqlite.s(a.smtp_username), sqlite.s(a.smtp_secret), sqlite.s(a.sent_mailbox), sqlite.s(a.archive_mailbox), sqlite.s(a.trash_mailbox), sqlite.s(a.drafts_mailbox)]
     defer p.free()
-    db.exec_params("INSERT INTO accounts(name, email, display_name, mode, imap_host, imap_port, imap_tls, smtp_host, smtp_port, smtp_tls, auth_type, username, secret, sent_mailbox, archive_mailbox, trash_mailbox, drafts_mailbox) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);", p)
+    db.exec_params("INSERT INTO accounts(name, email, display_name, mode, imap_host, imap_port, imap_tls, smtp_host, smtp_port, smtp_tls, auth_type, username, secret, smtp_username, smtp_secret, sent_mailbox, archive_mailbox, trash_mailbox, drafts_mailbox) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);", p)
     let ep: [sqlite.Value] = []
     defer ep.free()
     match db.query_params_checked("SELECT last_insert_rowid() AS id;", ep)
@@ -138,15 +141,19 @@ def save_account(db: sqlite.Db, a: accounts.Account, is_new: bool) -> i64
     end
     return i64(0)
   else
-    # Keep existing secret if blank secret was submitted on edit
+    # Keep existing secrets if blank was submitted on edit
+    let cur = get_account(db, a.id)
     let sec = a.secret
     if len(sec) == 0
-      let cur = get_account(db, a.id)
       sec = cur.secret
     end
-    let p: [sqlite.Value] = [sqlite.s(a.name), sqlite.s(a.email), sqlite.s(a.display_name), sqlite.s(a.mode), sqlite.s(a.imap_host), sqlite.i(a.imap_port), sqlite.s(a.imap_tls), sqlite.s(a.smtp_host), sqlite.i(a.smtp_port), sqlite.s(a.smtp_tls), sqlite.s(a.auth_type), sqlite.s(a.username), sqlite.s(sec), sqlite.s(a.sent_mailbox), sqlite.s(a.archive_mailbox), sqlite.s(a.trash_mailbox), sqlite.s(a.drafts_mailbox), sqlite.i64v(a.id)]
+    let ssec = a.smtp_secret
+    if len(ssec) == 0
+      ssec = cur.smtp_secret
+    end
+    let p: [sqlite.Value] = [sqlite.s(a.name), sqlite.s(a.email), sqlite.s(a.display_name), sqlite.s(a.mode), sqlite.s(a.imap_host), sqlite.i(a.imap_port), sqlite.s(a.imap_tls), sqlite.s(a.smtp_host), sqlite.i(a.smtp_port), sqlite.s(a.smtp_tls), sqlite.s(a.auth_type), sqlite.s(a.username), sqlite.s(sec), sqlite.s(a.smtp_username), sqlite.s(ssec), sqlite.s(a.sent_mailbox), sqlite.s(a.archive_mailbox), sqlite.s(a.trash_mailbox), sqlite.s(a.drafts_mailbox), sqlite.i64v(a.id)]
     defer p.free()
-    db.exec_params("UPDATE accounts SET name=?, email=?, display_name=?, mode=?, imap_host=?, imap_port=?, imap_tls=?, smtp_host=?, smtp_port=?, smtp_tls=?, auth_type=?, username=?, secret=?, sent_mailbox=?, archive_mailbox=?, trash_mailbox=?, drafts_mailbox=? WHERE id=?;", p)
+    db.exec_params("UPDATE accounts SET name=?, email=?, display_name=?, mode=?, imap_host=?, imap_port=?, imap_tls=?, smtp_host=?, smtp_port=?, smtp_tls=?, auth_type=?, username=?, secret=?, smtp_username=?, smtp_secret=?, sent_mailbox=?, archive_mailbox=?, trash_mailbox=?, drafts_mailbox=? WHERE id=?;", p)
     return a.id
   end
 end
@@ -508,6 +515,12 @@ def mark_outbox_failed(db: sqlite.Db, outbox_id: i64, err: str) -> void
   let p: [sqlite.Value] = [sqlite.s(err), sqlite.i64v(outbox_id)]
   defer p.free()
   db.exec_params("UPDATE outbox SET status='failed', attempts=attempts+1, last_error=? WHERE id=?;", p)
+end
+
+def clear_outbox(db: sqlite.Db, account_id: i64) -> void
+  let p: [sqlite.Value] = [sqlite.i64v(account_id)]
+  defer p.free()
+  db.exec_params("DELETE FROM outbox WHERE account_id=? AND status!='sent';", p)
 end
 
 def pending_outbox_count(db: sqlite.Db, account_id: i64) -> int

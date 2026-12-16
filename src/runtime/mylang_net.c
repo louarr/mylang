@@ -263,7 +263,8 @@ static int net_tls_handshake_loop(MylangNetStream* st, wchar_t* whost, SECURITY_
   TimeStamp ts;
 
   while (sc == SEC_I_CONTINUE_NEEDED || sc == SEC_E_INCOMPLETE_MESSAGE || sc == SEC_I_INCOMPLETE_CREDENTIALS) {
-    if (st->enc_len == 0 || sc == SEC_E_INCOMPLETE_MESSAGE) {
+    int need_creds_retry = (sc == SEC_I_INCOMPLETE_CREDENTIALS);
+    if (!need_creds_retry && (st->enc_len == 0 || sc == SEC_E_INCOMPLETE_MESSAGE)) {
       net_enc_ensure(st, 8192);
       int n = recv(st->sock, (char*)(st->enc_buf + st->enc_len), (int)(st->enc_cap - st->enc_len), 0);
       if (n <= 0) {
@@ -289,10 +290,11 @@ static int net_tls_handshake_loop(MylangNetStream* st, wchar_t* whost, SECURITY_
     SecBufferDesc out_desc = {SECBUFFER_VERSION, 1, out_bufs};
 
     sc = sspi->InitializeSecurityContextW(
-        &st->cred, &st->ctxt, whost[0] ? whost : NULL, flags, 0, 0, &in_desc, 0,
+        &st->cred, &st->ctxt, whost[0] ? whost : NULL, flags, 0, 0,
+        need_creds_retry ? NULL : &in_desc, 0,
         NULL, &out_desc, &out_flags, &ts);
 
-    if (sc == SEC_E_OK || sc == SEC_I_CONTINUE_NEEDED ||
+    if (sc == SEC_E_OK || sc == SEC_I_CONTINUE_NEEDED || sc == SEC_I_INCOMPLETE_CREDENTIALS ||
         (FAILED(sc) && (out_flags & ISC_RET_EXTENDED_ERROR))) {
       if (out_bufs[0].cbBuffer > 0 && out_bufs[0].pvBuffer) {
         int ok = net_send_all_raw(st->sock, (const uint8_t*)out_bufs[0].pvBuffer, out_bufs[0].cbBuffer);
@@ -305,13 +307,15 @@ static int net_tls_handshake_loop(MylangNetStream* st, wchar_t* whost, SECURITY_
 
     if (sc == SEC_E_INCOMPLETE_MESSAGE) continue;
 
-    if (sc == SEC_E_OK || sc == SEC_I_CONTINUE_NEEDED) {
-      if (in_bufs[1].BufferType == SECBUFFER_EXTRA && in_bufs[1].cbBuffer > 0) {
-        size_t extra = in_bufs[1].cbBuffer;
-        memmove(st->enc_buf, st->enc_buf + (st->enc_len - extra), extra);
-        st->enc_len = extra;
-      } else {
-        st->enc_len = 0;
+    if (sc == SEC_E_OK || sc == SEC_I_CONTINUE_NEEDED || sc == SEC_I_INCOMPLETE_CREDENTIALS) {
+      if (!need_creds_retry) {
+        if (in_bufs[1].BufferType == SECBUFFER_EXTRA && in_bufs[1].cbBuffer > 0) {
+          size_t extra = in_bufs[1].cbBuffer;
+          memmove(st->enc_buf, st->enc_buf + (st->enc_len - extra), extra);
+          st->enc_len = extra;
+        } else {
+          st->enc_len = 0;
+        }
       }
       if (sc == SEC_E_OK) break;
     } else {

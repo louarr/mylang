@@ -430,8 +430,11 @@ end
 
 # ---- Connection constructors ----
 
-def init_imap_client(stream: net.TcpStream, host: str, port: int) -> ImapResult
+def init_imap_client(stream: net.TcpStream, host: str, port: int, timeout_ms: int = 15000) -> ImapResult
   stream.set_nodelay(true)
+  if timeout_ms > 0
+    stream.set_timeout(timeout_ms)
+  end
   match stream.try_read_line(65536)
     case net.ReadResult.Err(e):
       stream.free()
@@ -467,7 +470,7 @@ def connect(host: str, port: int = 143, timeout_ms: int = 15000) -> ImapResult
     case net.StreamResult.Err(e):
       return ImapResult.Err("IMAP connect failed: " + e)
     case net.StreamResult.Ok(stream):
-      return init_imap_client(stream, host, port)
+      return init_imap_client(stream, host, port, timeout_ms)
   end
 end
 
@@ -480,7 +483,7 @@ def connect_tls(host: str, port: int = 993, timeout_ms: int = 15000, verify: boo
     case net.StreamResult.Err(e):
       return ImapResult.Err("IMAPS connect failed: " + e)
     case net.StreamResult.Ok(stream):
-      return init_imap_client(stream, host, port)
+      return init_imap_client(stream, host, port, timeout_ms)
   end
 end
 

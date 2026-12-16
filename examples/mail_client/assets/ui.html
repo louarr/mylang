@@ -275,20 +275,25 @@
   }
   .kbd-hint { font-size: 12px; color: #8c959f; }
   .reader-header {
-    padding: 16px 22px 12px;
+    padding: 14px 20px 12px;
     border-bottom: 1px solid var(--border);
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 10px;
   }
-  .reader-title-row {
+  .reader-toolbar {
     display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid #eef0f2;
   }
-  .reader-subject { font-size: 18px; font-weight: 700; line-height: 1.3; }
-  .reader-actions { display: flex; flex-wrap: wrap; gap: 6px; flex-shrink: 0; }
+  .reader-subject {
+    font-size: 18px;
+    font-weight: 700;
+    line-height: 1.35;
+    word-break: break-word;
+  }
   .btn-sm {
     background: #f6f8fa;
     border: 1px solid var(--border);
@@ -414,7 +419,16 @@
     font-size: 12px;
   }
   .cmp-att button { background: none; border: none; cursor: pointer; color: var(--muted); font-weight: 700; }
-  .test-status { font-size: 12px; padding: 6px 10px; border-radius: 6px; display: none; }
+  .test-status {
+    font-size: 12px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    display: none;
+    white-space: pre-wrap;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    line-height: 1.45;
+    word-break: break-word;
+  }
   .test-status.ok { display: block; background: #dafbe1; color: #116329; }
   .test-status.err { display: block; background: #ffebe9; color: #cf222e; }
 
@@ -445,7 +459,10 @@
     <button class="btn-compose" id="btnCompose">+ Compose</button>
     <div class="outbox-bar" id="outboxBar">
       <span id="outboxText">0 queued</span>
-      <button class="btn-sync" id="btnRetryOutbox">Retry</button>
+      <div style="display:flex;gap:4px">
+        <button class="btn-sync" id="btnRetryOutbox">Retry</button>
+        <button class="btn-sync" id="btnClearOutbox" title="Discard queued outbox messages">✕</button>
+      </div>
     </div>
     <ul class="folder-list" id="folderList"></ul>
     <div class="sidebar-footer">
@@ -532,10 +549,6 @@
             </select>
           </div>
         </div>
-        <div class="grid-2">
-          <div><label class="field-label">Username</label><input id="aUser" placeholder="you@gmail.com" /></div>
-          <div><label class="field-label">Password / App Password / Token</label><input id="aSecret" type="password" placeholder="(leave blank to keep saved)" /></div>
-        </div>
         <div class="grid-3">
           <div><label class="field-label">IMAP Host</label><input id="aImapHost" placeholder="imap.gmail.com" /></div>
           <div><label class="field-label">IMAP Port</label><input id="aImapPort" type="number" value="993" /></div>
@@ -546,6 +559,10 @@
               <option value="plain">Plain</option>
             </select>
           </div>
+        </div>
+        <div class="grid-2">
+          <div><label class="field-label">IMAP Username</label><input id="aUser" placeholder="you@gmail.com" /></div>
+          <div><label class="field-label">IMAP Password / Token</label><input id="aSecret" type="password" placeholder="(leave blank to keep saved)" /></div>
         </div>
         <div class="grid-3">
           <div><label class="field-label">SMTP Host</label><input id="aSmtpHost" placeholder="smtp.gmail.com" /></div>
@@ -558,11 +575,17 @@
             </select>
           </div>
         </div>
+        <div class="grid-2">
+          <div><label class="field-label">SMTP Username <span style="font-weight:400">(optional, defaults to IMAP)</span></label><input id="aSmtpUser" placeholder="Same as IMAP username" /></div>
+          <div><label class="field-label">SMTP Password / Token <span style="font-weight:400">(optional, defaults to IMAP)</span></label><input id="aSmtpSecret" type="password" placeholder="Same as IMAP (or leave blank to keep saved)" /></div>
+        </div>
         <div class="test-status" id="acctTestStatus"></div>
       </div>
       <div class="modal-foot">
-        <div>
-          <button class="btn-sm" id="btnTestAcct">Test Connection</button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn-sm" id="btnTestImap">Test IMAP</button>
+          <button class="btn-sm" id="btnTestSmtp">Test SMTP</button>
+          <button class="btn-sm" id="btnTestAcct">Test Both</button>
           <button class="btn-sm btn-danger" id="btnDeleteAcct">Delete</button>
         </div>
         <div class="modal-foot-right">
@@ -607,6 +630,20 @@
 
   function escHtml(s) {
     return (s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  function formatShortDate(raw) {
+    if (!raw) return "";
+    const d = new Date(raw);
+    if (!isNaN(d.getTime())) {
+      const now = new Date();
+      const sameYear = d.getFullYear() === now.getFullYear();
+      const opts = sameYear
+        ? { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }
+        : { year: "numeric", month: "short", day: "numeric" };
+      return d.toLocaleString(undefined, opts);
+    }
+    return raw.replace(/\s*[+-]\d{4}.*$/, "").slice(0, 20);
   }
 
   function folderIcon(role) {
@@ -746,7 +783,7 @@
         </div>
         <div class="msg-subject">${escHtml(m.subject || "(no subject)")}</div>
         <div class="msg-meta">
-          <span>${escHtml((m.date || "").slice(0, 22))}</span>
+          <span>${escHtml(formatShortDate(m.date))}</span>
           <span>${Math.max(1, Math.round((m.size || 0) / 1024))} KB</span>
         </div>`;
       row.querySelector(".star-btn").onclick = async (ev) => {
@@ -777,17 +814,15 @@
       : "";
     pane.innerHTML = `
       <div class="reader-header">
-        <div class="reader-title-row">
-          <div class="reader-subject">${escHtml(msg.subject || "(no subject)")}</div>
-          <div class="reader-actions">
-            <button class="btn-sm" id="btnReply">Reply</button>
-            <button class="btn-sm" id="btnReplyAll">Reply All</button>
-            <button class="btn-sm" id="btnForward">Forward</button>
-            <button class="btn-sm" id="btnUnread">Unread</button>
-            <button class="btn-sm" id="btnArchive">Archive</button>
-            <button class="btn-sm btn-danger" id="btnDelete">Delete</button>
-          </div>
+        <div class="reader-toolbar">
+          <button class="btn-sm" id="btnReply">Reply</button>
+          <button class="btn-sm" id="btnReplyAll">Reply All</button>
+          <button class="btn-sm" id="btnForward">Forward</button>
+          <button class="btn-sm" id="btnUnread">Unread</button>
+          <button class="btn-sm" id="btnArchive">Archive</button>
+          <button class="btn-sm btn-danger" id="btnDelete">Delete</button>
         </div>
+        <div class="reader-subject">${escHtml(msg.subject || "(no subject)")}</div>
         <div class="reader-meta">
           <span><strong>From:</strong> ${escHtml(msg.from)}</span>
           <span><strong>To:</strong> ${escHtml(msg.to)}</span>
@@ -895,6 +930,8 @@
     document.getElementById("aAuthType").value = a ? a.auth_type : "password";
     document.getElementById("aUser").value = a ? a.username : "";
     document.getElementById("aSecret").value = "";
+    document.getElementById("aSmtpUser").value = a ? (a.smtp_username || "") : "";
+    document.getElementById("aSmtpSecret").value = "";
     document.getElementById("aImapHost").value = a ? a.imap_host : "";
     document.getElementById("aImapPort").value = a ? a.imap_port : 993;
     document.getElementById("aImapTls").value = a ? a.imap_tls : "tls";
@@ -957,6 +994,8 @@
       auth_type: document.getElementById("aAuthType").value,
       username: document.getElementById("aUser").value.trim() || document.getElementById("aEmail").value.trim(),
       secret: document.getElementById("aSecret").value,
+      smtp_username: document.getElementById("aSmtpUser").value.trim(),
+      smtp_secret: document.getElementById("aSmtpSecret").value,
       imap_host: document.getElementById("aImapHost").value.trim(),
       imap_port: parseInt(document.getElementById("aImapPort").value, 10) || 993,
       imap_tls: document.getElementById("aImapTls").value,
@@ -996,6 +1035,42 @@
   };
   document.getElementById("btnCloseAcct").onclick = () => document.getElementById("acctModal").classList.remove("open");
   document.getElementById("btnCancelAcct").onclick = () => document.getElementById("acctModal").classList.remove("open");
+
+  document.getElementById("btnTestImap").onclick = async () => {
+    const st = document.getElementById("acctTestStatus");
+    st.className = "test-status ok";
+    st.textContent = "Testing IMAP connection...";
+    const r = await rpc("test_imap", readAccountForm());
+    if (r && r.ok) {
+      st.className = "test-status ok";
+      st.textContent = `✓ IMAP OK (${r.tls ? "TLS" : "Plain"}) · ${r.folders} folders\nBanner: ${r.greeting || ""}`;
+    } else {
+      st.className = "test-status err";
+      st.textContent = `✗ IMAP failed: ${(r && r.error) || "Connection failed"}`;
+    }
+  };
+
+  document.getElementById("btnTestSmtp").onclick = async () => {
+    const st = document.getElementById("acctTestStatus");
+    st.className = "test-status ok";
+    st.textContent = "Testing SMTP connection & auth...";
+    const r = await rpc("test_smtp", readAccountForm());
+    if (r && r.ok) {
+      st.className = "test-status ok";
+      st.textContent =
+        `✓ SMTP OK: ${r.host}:${r.port} (${r.tls ? "TLS" : "Plain"})\n` +
+        `User: ${r.user || "(none)"} · Auth: OK · NOOP: ${r.noop ? "OK" : "FAIL"}\n` +
+        `Banner: ${r.greeting || ""}\n` +
+        `Capabilities: ${r.capabilities || "(none)"}`;
+    } else {
+      st.className = "test-status err";
+      let msg = `✗ SMTP failed at [${(r && r.step) || "connect"}]: ${(r && r.error) || "Connection failed"}`;
+      if (r && r.host) msg += `\nTarget: ${r.host}:${r.port} · User: ${r.user || "(none)"}`;
+      if (r && r.greeting) msg += `\nBanner: ${r.greeting}`;
+      if (r && r.capabilities) msg += `\nCapabilities: ${r.capabilities}`;
+      st.textContent = msg;
+    }
+  };
 
   document.getElementById("btnTestAcct").onclick = async () => {
     const st = document.getElementById("acctTestStatus");
@@ -1041,10 +1116,28 @@
   document.getElementById("btnSync").onclick = doSync;
 
   document.getElementById("btnRetryOutbox").onclick = async () => {
+    const btn = document.getElementById("btnRetryOutbox");
+    btn.disabled = true;
+    btn.textContent = "...";
     const r = await rpc("retry_outbox", { account_id: state.accountId });
-    toast(`Outbox: ${r.sent || 0} sent, ${r.failed || 0} failed`);
+    btn.disabled = false;
+    btn.textContent = "Retry";
+    let msg = `Outbox: ${r.sent || 0} sent, ${r.failed || 0} failed`;
+    if (r.failed && r.detail) {
+      try {
+        const d = JSON.parse(r.detail);
+        if (d.error) msg = `Outbox failed: ${d.error}`;
+      } catch {}
+    }
+    toast(msg);
     await loadMailboxes();
     await loadMessages();
+  };
+
+  document.getElementById("btnClearOutbox").onclick = async () => {
+    await rpc("clear_outbox", { account_id: state.accountId });
+    toast("Outbox cleared");
+    await loadMailboxes();
   };
 
   document.getElementById("btnAttach").onclick = async () => {
