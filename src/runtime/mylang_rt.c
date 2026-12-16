@@ -1749,3 +1749,4 @@ void mylang_map_free(void* mp) {
 #include "mylang_zip.c"
 #include "mylang_sqlite.c"
 #include "mylang_term.c"
+#include "mylang_yaml.c"

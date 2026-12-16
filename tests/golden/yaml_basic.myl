@@ -1,0 +1,117 @@
+import yaml
+import json
+
+def main() -> int
+  let src = """
+# App configuration
+name: mylang-app
+version: 2
+pi: 3.14
+hex: 0xff
+oct: 0o755
+big: 1_000_000
+enabled: true
+disabled: False
+nothing: ~
+quoted_sq: 'it''s ok'
+quoted_dq: "line1\\nline2 \\u0041"
+
+defaults: &def
+  host: localhost
+  port: 8080
+  retries: 3
+
+server:
+  <<: *def
+  port: 9090
+
+tags:
+- cli
+- compiler
+
+services:
+  - name: api
+    ports: [80, 443]
+    meta: {tls: true, region: "us-east"}
+  - name: worker
+    ports: [9000]
+
+notes: |-
+  first line
+  second line
+
+summary: >
+  hello
+  world
+
+  next para
+"""
+
+  match yaml.parse_doc(src)
+    case yaml.DocResult.Err(e):
+      print("PARSE_ERR: " + e)
+      return 1
+    case yaml.DocResult.Ok(doc):
+      defer doc.free()
+      print(f"name={doc.get_str("name")} ver={doc.get_int("version")} pi={doc.get_float("pi")}")
+      print(f"nums={doc.get_int("hex")},{doc.get_int("oct")},{doc.get_int("big")}")
+      print(f"bools={doc.get_bool("enabled")},{doc.get_bool("disabled")} null={doc.get("nothing").is_null()}")
+      print("sq=" + doc.get_str("quoted_sq"))
+      print(f"dq_len={len(doc.get_str("quoted_dq"))}")
+      print(f"server={doc.get_str("server.host")}:{doc.get_int("server.port")} retries={doc.get_int("server.retries")}")
+      print(f"tags={doc.get_str("tags.0")},{doc.get_str("tags.1")}")
+      print(f"svc0={doc.get_str("services.0.name")}:{doc.get_int("services.0.ports.1")} tls={doc.get_bool("services.0.meta.tls")} reg={doc.get_str("services.0.meta.region")}")
+      print(f"svc1={doc.get_str("services.1.name")}:{doc.get_int("services.1.ports.0")}")
+      print("notes=" + doc.get_str("notes"))
+      print("summary=" + doc.get_str("summary"))
+
+      # Round-trip stringify -> parse -> equals
+      let out = doc.to_str()
+      match yaml.parse_doc(out)
+        case yaml.DocResult.Err(e2):
+          print("RT_ERR: " + e2)
+          return 1
+        case yaml.DocResult.Ok(rt):
+          defer rt.free()
+          print(f"roundtrip_eq={doc.equals(rt)}")
+      end
+  end
+
+  # Multi-document stream
+  let multi = """
+---
+kind: Config
+id: 1
+---
+kind: Secret
+id: 2
+...
+"""
+  match yaml.parse_all_doc(multi)
+    case yaml.DocResult.Err(e):
+      print("MULTI_ERR: " + e)
+      return 1
+    case yaml.DocResult.Ok(docs):
+      defer docs.free()
+      print(f"multi_count={docs.len()} d0={docs.at(0).get_str("kind")}:{docs.at(0).get_int("id")} d1={docs.at(1).get_str("kind")}:{docs.at(1).get_int("id")}")
+  end
+
+  # Builder + JSON interop
+  let built = yaml.new_map()
+    .set_str("app", "demo")
+    .set_int("port", 3000)
+    .set_bool("debug", false)
+    .set("items", yaml.new_array().push_str("a").push_int(42))
+  defer built.free()
+
+  let jraw = built.to_json_raw()
+  defer json.free(jraw)
+  let jstr = json.stringify(jraw)
+  print("json=" + jstr)
+
+  let back = yaml.wrap(yaml.from_json(jraw))
+  defer back.free()
+  print(f"from_json_eq={built.equals(back)}")
+
+  return 0
+end

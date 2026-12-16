@@ -1,6 +1,6 @@
 # Mylang Standard Library Reference (`lib/`)
 
-All 36 standard library modules live in `lib/` and are resolved globally from any directory using bare imports:
+All 37 standard library modules live in `lib/` and are resolved globally from any directory using bare imports:
 
 ```mylang
 import str
@@ -17,7 +17,7 @@ Any module can also be aliased with `as` (for example, `import mylang_syntax as 
 | :--- | :--- |
 | **Core, Collections & Text** | [`str`](#str), [`regex`](#regex), [`iter`](#iter), [`result`](#result), [`math`](#math) |
 | **Filesystem, OS & CLI** | [`fs`](#fs), [`path`](#path), [`os`](#os), [`sys`](#sys), [`process`](#process), [`args`](#args), [`time`](#time), [`datetime`](#datetime), [`log`](#log) |
-| **Data Formats & Documents** | [`json`](#json), [`toml`](#toml), [`csv`](#csv), [`xlsx`](#xlsx), [`md`](#md), [`soup`](#soup), [`zip`](#zip), [`sqlite`](#sqlite), [`crypto`](#crypto) |
+| **Data Formats & Documents** | [`json`](#json), [`toml`](#toml), [`yaml`](#yaml), [`csv`](#csv), [`xlsx`](#xlsx), [`md`](#md), [`soup`](#soup), [`zip`](#zip), [`sqlite`](#sqlite), [`crypto`](#crypto) |
 | **Networking & Web** | [`http`](#http), [`http_server`](#http_server) |
 | **GUI, Graphics & Terminal** | [`gui`](#gui), [`webview`](#webview), [`plot`](#plot), [`term`](#term), [`mylang_syntax`](#mylang_syntax) |
 | **Concurrency & Testing** | [`thread`](#thread), [`test`](#test) |
@@ -279,6 +279,24 @@ match toml.parse_file("ide/mylang.toml")
     print(doc.get_path("project.name").as_str())
     doc.free()
   case toml.DocResult.Err(err):
+    print(err)
+end
+```
+
+### `yaml`
+YAML 1.2 Core Schema parser, multi-document stream support (`---`/`...`), anchors/aliases (`&`/`*`/`<<`), block scalars (`|`/`>`), dotted-path lookup, JSON interop, and serializer (`lib/yaml.myl`).
+
+- **Types:** `Yaml`, `YamlKind`, `YamlResult`, `DocResult`
+- **API:** `parse`, `parse_all`, `parse_file`, `parse_all_file`, `parse_doc`, `parse_all_doc`, `parse_doc_file`, `save_file`, `stringify`, `kind`, `get`, `get_path`, `get_str`, `get_int`, `get_i64`, `get_float`, `get_bool`, `has`, `has_path`, `len`, `at`, `key_at`, `as_bool`, `as_int`, `as_i64`, `as_float`, `as_str`, `new_map`, `new_array`, `set`, `push`, `remove`, `merge`, `clone`, `equals`, `to_json`, `from_json`, `free`
+
+```mylang
+import yaml
+
+match yaml.parse_doc("server:\n  host: localhost\n  port: 8080\n")
+  case yaml.DocResult.Ok(doc):
+    defer doc.free()
+    print(f"{doc.get_str("server.host")}:{doc.get_int("server.port")}")
+  case yaml.DocResult.Err(err):
     print(err)
 end
 ```

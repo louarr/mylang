@@ -1,0 +1,18 @@
+name=mylang-app ver=2 pi=3.14
+nums=255,493,1000000
+bools=1,0 null=1
+sq=it's ok
+dq_len=13
+server=localhost:9090 retries=3
+tags=cli,compiler
+svc0=api:443 tls=1 reg=us-east
+svc1=worker:9000
+notes=first line
+second line
+summary=hello world
+next para
+
+roundtrip_eq=1
+multi_count=2 d0=Config:1 d1=Secret:2
+json={"app":"demo","port":3000,"debug":false,"items":["a",42]}
+from_json_eq=1
