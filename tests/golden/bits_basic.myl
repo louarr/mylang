@@ -1,0 +1,58 @@
+import bits
+
+def main() -> int
+  # 1. Scalar bit ops
+  let r32 = bits.rotl32(i64(305419896), 4)
+  let r32_back = bits.rotr32(r32, 4)
+  let r64 = bits.rotr64(bits.rotl64(i64(123456789), 13), 13)
+  print(f"rot={r32_back == i64(305419896)}:{r64 == i64(123456789)}")
+  print(f"cnt={bits.popcnt32(i64(255))}:{bits.popcnt64(i64(-1))}:{bits.clz32(i64(1))}:{bits.ctz32(i64(16))}:{bits.clz64(i64(0))}:{bits.ctz64(i64(0))}")
+  let rev_ok = bits.reverse32(bits.reverse32(i64(305419896))) == i64(305419896)
+  let ins = bits.insert(i64(0), i64(13), 4, 4)
+  let ext = bits.extract(ins, 4, 4)
+  print(f"misc={rev_ok}:{bits.bswap16(4660)}:{bits.is_pow2(i64(64))}:{bits.next_pow2(i64(33))}:{ext}")
+
+  # 2. BitSet
+  match bits.bitset(100)
+    case bits.BitSetResult.Err(e):
+      print("BS_ERR: " + e)
+      return 1
+    case bits.BitSetResult.Ok(bs):
+      defer bs.free()
+      let _ = bs.set(3)
+      let _ = bs.set(64)
+      let _ = bs.set(99)
+      let oob = bs.set(100)
+      let c1 = bs.count()
+      let fs1 = bs.first_set(0)
+      let fs2 = bs.first_set(4)
+      let fc1 = bs.first_clear(0)
+      let _ = bs.toggle(64)
+      let c2 = bs.count()
+      bs.set_all()
+      let c_all = bs.count()
+      let fc_none = bs.first_clear(0)
+      print(f"bs={oob}:{c1}:{fs1}:{fs2}:{fc1}:{c2}:{c_all}:{fc_none}")
+      match bits.bitset(100)
+        case bits.BitSetResult.Ok(bs2):
+          defer bs2.free()
+          let _ = bs2.set(10)
+          let _ = bs2.set(20)
+          let _ = bs.and_with(bs2)
+          print(f"bs_and={bs.count()}:{bs.test(10)}:{bs.test(11)}")
+          match bs.clone()
+            case bits.BitSetResult.Ok(cp):
+              defer cp.free()
+              let eq1 = bs.equals(cp)
+              let sub1 = bs.is_subset_of(bs2)
+              let _ = cp.set_range(30, 35)
+              cp.invert()
+              let inv_cnt = cp.count()
+              print(f"bs_v2={eq1}:{sub1}:{inv_cnt}")
+            case _: return 1
+          end
+        case _: return 1
+      end
+  end
+  return 0
+end

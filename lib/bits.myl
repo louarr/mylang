@@ -1,0 +1,607 @@
+# Pure-Mylang bit manipulation (rotl/rotr, popcnt, clz/ctz, reverse, bswap,
+# bitfield extract/insert, pow2) and heap-backed BitSet.
+# Import bare: import bits -> bits.popcnt64(x), bits.bitset(256), etc.
+
+import ffi
+
+struct BitSet
+  raw: ptr
+end
+
+enum BitSetResult
+  Ok(BitSet)
+  Err(str)
+end
+
+private def lsr64(x: i64, n: int) -> i64
+  let s = n & 63
+  if s == 0
+    return x
+  end
+  let mask = (i64(1) << i64(64 - s)) - i64(1)
+  return (x >> i64(s)) & mask
+end
+
+private def rep8(b: int) -> i64
+  let v = i64(b & 255)
+  let v2 = v | (v << i64(8))
+  let v4 = v2 | (v2 << i64(16))
+  return v4 | (v4 << i64(32))
+end
+
+def rotl32(x: i64, n: int) -> i64
+  let m32: i64 = (i64(1) << i64(32)) - i64(1)
+  let v = x & m32
+  let s = n & 31
+  if s == 0
+    return v
+  end
+  return ((v << i64(s)) | (v >> i64(32 - s))) & m32
+end
+
+def rotr32(x: i64, n: int) -> i64
+  let m32: i64 = (i64(1) << i64(32)) - i64(1)
+  let v = x & m32
+  let s = n & 31
+  if s == 0
+    return v
+  end
+  return ((v >> i64(s)) | (v << i64(32 - s))) & m32
+end
+
+def rotl64(x: i64, n: int) -> i64
+  let s = n & 63
+  if s == 0
+    return x
+  end
+  return (x << i64(s)) | lsr64(x, 64 - s)
+end
+
+def rotr64(x: i64, n: int) -> i64
+  let s = n & 63
+  if s == 0
+    return x
+  end
+  return lsr64(x, s) | (x << i64(64 - s))
+end
+
+def popcnt64(x: i64) -> int
+  let v = x - (lsr64(x, 1) & rep8(85))
+  let m2 = rep8(51)
+  v = (v & m2) + (lsr64(v, 2) & m2)
+  v = (v + lsr64(v, 4)) & rep8(15)
+  return int(lsr64(v * rep8(1), 56))
+end
+
+def popcnt32(x: i64) -> int
+  return popcnt64(x & ((i64(1) << i64(32)) - i64(1)))
+end
+
+def clz32(x: i64) -> int
+  let v = x & ((i64(1) << i64(32)) - i64(1))
+  if v == i64(0)
+    return 32
+  end
+  let n = 0
+  if (v & (((i64(1) << i64(16)) - i64(1)) << i64(16))) == i64(0)
+    n = n + 16
+    v = v << i64(16)
+  end
+  if (v & (i64(255) << i64(24))) == i64(0)
+    n = n + 8
+    v = v << i64(8)
+  end
+  if (v & (i64(15) << i64(28))) == i64(0)
+    n = n + 4
+    v = v << i64(4)
+  end
+  if (v & (i64(3) << i64(30))) == i64(0)
+    n = n + 2
+    v = v << i64(2)
+  end
+  if (v & (i64(1) << i64(31))) == i64(0)
+    n = n + 1
+  end
+  return n
+end
+
+def clz64(x: i64) -> int
+  if x == i64(0)
+    return 64
+  end
+  let hi = lsr64(x, 32)
+  if hi != i64(0)
+    return clz32(hi)
+  end
+  return 32 + clz32(x)
+end
+
+def ctz32(x: i64) -> int
+  let v = x & ((i64(1) << i64(32)) - i64(1))
+  if v == i64(0)
+    return 32
+  end
+  let n = 0
+  if (v & i64(65535)) == i64(0)
+    n = n + 16
+    v = v >> i64(16)
+  end
+  if (v & i64(255)) == i64(0)
+    n = n + 8
+    v = v >> i64(8)
+  end
+  if (v & i64(15)) == i64(0)
+    n = n + 4
+    v = v >> i64(4)
+  end
+  if (v & i64(3)) == i64(0)
+    n = n + 2
+    v = v >> i64(2)
+  end
+  if (v & i64(1)) == i64(0)
+    n = n + 1
+  end
+  return n
+end
+
+def ctz64(x: i64) -> int
+  if x == i64(0)
+    return 64
+  end
+  let m32: i64 = (i64(1) << i64(32)) - i64(1)
+  let lo = x & m32
+  if lo != i64(0)
+    return ctz32(lo)
+  end
+  return 32 + ctz32(lsr64(x, 32))
+end
+
+def bswap32(x: i64) -> i64
+  let b0 = x & i64(255)
+  let b1 = (x >> i64(8)) & i64(255)
+  let b2 = (x >> i64(16)) & i64(255)
+  let b3 = (x >> i64(24)) & i64(255)
+  return (b0 << i64(24)) | (b1 << i64(16)) | (b2 << i64(8)) | b3
+end
+
+def reverse32(x: i64) -> i64
+  let m32: i64 = (i64(1) << i64(32)) - i64(1)
+  let v = x & m32
+  let m1 = rep8(85) & m32
+  let m2 = rep8(51) & m32
+  let m4 = rep8(15) & m32
+  v = ((v >> i64(1)) & m1) | ((v & m1) << i64(1))
+  v = ((v >> i64(2)) & m2) | ((v & m2) << i64(2))
+  v = ((v >> i64(4)) & m4) | ((v & m4) << i64(4))
+  return bswap32(v)
+end
+
+def reverse64(x: i64) -> i64
+  let lo = reverse32(x)
+  let hi = reverse32(lsr64(x, 32))
+  return (lo << i64(32)) | hi
+end
+
+def bswap16(x: int) -> int
+  return ((x & 255) << 8) | ((x >> 8) & 255)
+end
+
+def bswap64(x: i64) -> i64
+  let out: i64 = 0
+  let i = 0
+  while i < 8
+    let bv = lsr64(x, i * 8) & i64(255)
+    out = out | (bv << i64((7 - i) * 8))
+    i = i + 1
+  end
+  return out
+end
+
+def is_pow2(n: i64) -> bool
+  return n > i64(0) and (n & (n - i64(1))) == i64(0)
+end
+
+def next_pow2(n: i64) -> i64
+  if n <= i64(0)
+    return i64(0)
+  end
+  if n == i64(1)
+    return i64(1)
+  end
+  let max_p2: i64 = i64(1) << i64(62)
+  if n > max_p2
+    return i64(0)
+  end
+  let v = n - i64(1)
+  v = v | lsr64(v, 1)
+  v = v | lsr64(v, 2)
+  v = v | lsr64(v, 4)
+  v = v | lsr64(v, 8)
+  v = v | lsr64(v, 16)
+  v = v | lsr64(v, 32)
+  return v + i64(1)
+end
+
+def extract(x: i64, start: int, width: int) -> i64
+  if start < 0 or start > 63 or width <= 0 or width > 64 - start
+    return i64(0)
+  end
+  let shifted = lsr64(x, start)
+  if width == 64
+    return shifted
+  end
+  let mask = (i64(1) << i64(width)) - i64(1)
+  return shifted & mask
+end
+
+def insert(x: i64, val: i64, start: int, width: int) -> i64
+  if start < 0 or start > 63 or width <= 0 or width > 64 - start
+    return x
+  end
+  if width == 64
+    return val
+  end
+  let mask = ((i64(1) << i64(width)) - i64(1)) << i64(start)
+  let bits_v = (val << i64(start)) & mask
+  return (x & (i64(-1) ^ mask)) | bits_v
+end
+
+# ---- BitSet: [0]=words ptr, [8]=num_bits i64, [16]=num_words i64 ----
+
+def bitset(num_bits: int) -> BitSetResult
+  if num_bits <= 0
+    return BitSetResult.Err("bits.bitset: num_bits must be > 0")
+  end
+  let words64 = (i64(num_bits) + i64(63)) / i64(64)
+  if words64 * i64(8) > i64(2147483647)
+    return BitSetResult.Err("bits.bitset: size overflow")
+  end
+  let raw = ffi.calloc(1, 24)
+  if is_null(raw)
+    return BitSetResult.Err("bits.bitset: header OOM")
+  end
+  let wbuf = ffi.calloc(int(words64), 8)
+  if is_null(wbuf)
+    ffi.free_ptr(raw)
+    return BitSetResult.Err("bits.bitset: buffer OOM")
+  end
+  store_ptr(raw, wbuf)
+  store_i64(ptr_add(raw, 8), i64(num_bits))
+  store_i64(ptr_add(raw, 16), words64)
+  return BitSetResult.Ok(BitSet(raw))
+end
+
+def BitSet.len(self) -> int
+  if is_null(self.raw)
+    return 0
+  end
+  return int(load_i64(ptr_add(self.raw, 8)))
+end
+
+def BitSet.set(self, idx: int) -> bool
+  if is_null(self.raw) or idx < 0 or idx >= self.len()
+    return false
+  end
+  let wbuf = load_ptr(self.raw)
+  let wp = ptr_add(wbuf, (idx / 64) * 8)
+  let w = load_i64(wp)
+  store_i64(wp, w | (i64(1) << i64(idx % 64)))
+  return true
+end
+
+def BitSet.clear(self, idx: int) -> bool
+  if is_null(self.raw) or idx < 0 or idx >= self.len()
+    return false
+  end
+  let wbuf = load_ptr(self.raw)
+  let wp = ptr_add(wbuf, (idx / 64) * 8)
+  let w = load_i64(wp)
+  store_i64(wp, w & (i64(-1) ^ (i64(1) << i64(idx % 64))))
+  return true
+end
+
+def BitSet.toggle(self, idx: int) -> bool
+  if is_null(self.raw) or idx < 0 or idx >= self.len()
+    return false
+  end
+  let wbuf = load_ptr(self.raw)
+  let wp = ptr_add(wbuf, (idx / 64) * 8)
+  let w = load_i64(wp)
+  store_i64(wp, w ^ (i64(1) << i64(idx % 64)))
+  return true
+end
+
+def BitSet.test(self, idx: int) -> bool
+  if is_null(self.raw) or idx < 0 or idx >= self.len()
+    return false
+  end
+  let wbuf = load_ptr(self.raw)
+  let w = load_i64(ptr_add(wbuf, (idx / 64) * 8))
+  return (w & (i64(1) << i64(idx % 64))) != i64(0)
+end
+
+def BitSet.clear_all(self) -> void
+  if is_null(self.raw)
+    return
+  end
+  let wbuf = load_ptr(self.raw)
+  let nw = int(load_i64(ptr_add(self.raw, 16)))
+  ffi.zero(wbuf, nw * 8)
+end
+
+def BitSet.set_all(self) -> void
+  if is_null(self.raw)
+    return
+  end
+  let wbuf = load_ptr(self.raw)
+  let nb = int(load_i64(ptr_add(self.raw, 8)))
+  let nw = int(load_i64(ptr_add(self.raw, 16)))
+  let i = 0
+  while i < nw
+    store_i64(ptr_add(wbuf, i * 8), i64(-1))
+    i = i + 1
+  end
+  let rem = nb % 64
+  if rem != 0
+    let last_p = ptr_add(wbuf, (nw - 1) * 8)
+    store_i64(last_p, (i64(1) << i64(rem)) - i64(1))
+  end
+end
+
+def BitSet.count(self) -> int
+  if is_null(self.raw)
+    return 0
+  end
+  let wbuf = load_ptr(self.raw)
+  let nw = int(load_i64(ptr_add(self.raw, 16)))
+  let total = 0
+  let i = 0
+  while i < nw
+    total = total + popcnt64(load_i64(ptr_add(wbuf, i * 8)))
+    i = i + 1
+  end
+  return total
+end
+
+def BitSet.any(self) -> bool
+  if is_null(self.raw)
+    return false
+  end
+  let wbuf = load_ptr(self.raw)
+  let nw = int(load_i64(ptr_add(self.raw, 16)))
+  let i = 0
+  while i < nw
+    if load_i64(ptr_add(wbuf, i * 8)) != i64(0)
+      return true
+    end
+    i = i + 1
+  end
+  return false
+end
+
+def BitSet.none(self) -> bool
+  return not self.any()
+end
+
+def BitSet.first_set(self, from: int = 0) -> int
+  if is_null(self.raw)
+    return -1
+  end
+  let nb = self.len()
+  let start = from
+  if start < 0
+    start = 0
+  end
+  if start >= nb
+    return -1
+  end
+  let wbuf = load_ptr(self.raw)
+  let nw = int(load_i64(ptr_add(self.raw, 16)))
+  let wi = start / 64
+  let bit_off = start % 64
+  while wi < nw
+    let w = load_i64(ptr_add(wbuf, wi * 8))
+    if bit_off > 0
+      w = w & (i64(-1) << i64(bit_off))
+      bit_off = 0
+    end
+    if w != i64(0)
+      let idx = wi * 64 + ctz64(w)
+      if idx < nb
+        return idx
+      end
+      return -1
+    end
+    wi = wi + 1
+  end
+  return -1
+end
+
+def BitSet.first_clear(self, from: int = 0) -> int
+  if is_null(self.raw)
+    return -1
+  end
+  let nb = self.len()
+  let start = from
+  if start < 0
+    start = 0
+  end
+  if start >= nb
+    return -1
+  end
+  let wbuf = load_ptr(self.raw)
+  let nw = int(load_i64(ptr_add(self.raw, 16)))
+  let wi = start / 64
+  let bit_off = start % 64
+  while wi < nw
+    let w = load_i64(ptr_add(wbuf, wi * 8)) ^ i64(-1)
+    if bit_off > 0
+      w = w & (i64(-1) << i64(bit_off))
+      bit_off = 0
+    end
+    if w != i64(0)
+      let idx = wi * 64 + ctz64(w)
+      if idx < nb
+        return idx
+      end
+      return -1
+    end
+    wi = wi + 1
+  end
+  return -1
+end
+
+def BitSet.and_with(self, other: BitSet) -> bool
+  if is_null(self.raw) or is_null(other.raw) or self.len() != other.len()
+    return false
+  end
+  let a = load_ptr(self.raw)
+  let b = load_ptr(other.raw)
+  let nw = int(load_i64(ptr_add(self.raw, 16)))
+  let i = 0
+  while i < nw
+    let ap = ptr_add(a, i * 8)
+    store_i64(ap, load_i64(ap) & load_i64(ptr_add(b, i * 8)))
+    i = i + 1
+  end
+  return true
+end
+
+def BitSet.or_with(self, other: BitSet) -> bool
+  if is_null(self.raw) or is_null(other.raw) or self.len() != other.len()
+    return false
+  end
+  let a = load_ptr(self.raw)
+  let b = load_ptr(other.raw)
+  let nw = int(load_i64(ptr_add(self.raw, 16)))
+  let i = 0
+  while i < nw
+    let ap = ptr_add(a, i * 8)
+    store_i64(ap, load_i64(ap) | load_i64(ptr_add(b, i * 8)))
+    i = i + 1
+  end
+  return true
+end
+
+def BitSet.xor_with(self, other: BitSet) -> bool
+  if is_null(self.raw) or is_null(other.raw) or self.len() != other.len()
+    return false
+  end
+  let a = load_ptr(self.raw)
+  let b = load_ptr(other.raw)
+  let nw = int(load_i64(ptr_add(self.raw, 16)))
+  let i = 0
+  while i < nw
+    let ap = ptr_add(a, i * 8)
+    store_i64(ap, load_i64(ap) ^ load_i64(ptr_add(b, i * 8)))
+    i = i + 1
+  end
+  return true
+end
+
+def BitSet.invert(self) -> void
+  if is_null(self.raw)
+    return
+  end
+  let wbuf = load_ptr(self.raw)
+  let nb = int(load_i64(ptr_add(self.raw, 8)))
+  let nw = int(load_i64(ptr_add(self.raw, 16)))
+  let i = 0
+  while i < nw
+    let wp = ptr_add(wbuf, i * 8)
+    store_i64(wp, load_i64(wp) ^ i64(-1))
+    i = i + 1
+  end
+  let rem = nb % 64
+  if rem != 0
+    let last_p = ptr_add(wbuf, (nw - 1) * 8)
+    store_i64(last_p, load_i64(last_p) & ((i64(1) << i64(rem)) - i64(1)))
+  end
+end
+
+def BitSet.set_range(self, lo: int, hi: int) -> bool
+  if is_null(self.raw) or lo < 0 or hi < lo or hi > self.len()
+    return false
+  end
+  let i = lo
+  while i < hi
+    let _ = self.set(i)
+    i = i + 1
+  end
+  return true
+end
+
+def BitSet.clear_range(self, lo: int, hi: int) -> bool
+  if is_null(self.raw) or lo < 0 or hi < lo or hi > self.len()
+    return false
+  end
+  let i = lo
+  while i < hi
+    let _ = self.clear(i)
+    i = i + 1
+  end
+  return true
+end
+
+def BitSet.equals(self, other: BitSet) -> bool
+  if is_null(self.raw) or is_null(other.raw) or self.len() != other.len()
+    return false
+  end
+  let a = load_ptr(self.raw)
+  let b = load_ptr(other.raw)
+  let nw = int(load_i64(ptr_add(self.raw, 16)))
+  let i = 0
+  while i < nw
+    if load_i64(ptr_add(a, i * 8)) != load_i64(ptr_add(b, i * 8))
+      return false
+    end
+    i = i + 1
+  end
+  return true
+end
+
+def BitSet.is_subset_of(self, other: BitSet) -> bool
+  if is_null(self.raw) or is_null(other.raw) or self.len() != other.len()
+    return false
+  end
+  let a = load_ptr(self.raw)
+  let b = load_ptr(other.raw)
+  let nw = int(load_i64(ptr_add(self.raw, 16)))
+  let i = 0
+  while i < nw
+    let aw = load_i64(ptr_add(a, i * 8))
+    let bw = load_i64(ptr_add(b, i * 8))
+    if (aw & bw) != aw
+      return false
+    end
+    i = i + 1
+  end
+  return true
+end
+
+def BitSet.clone(self) -> BitSetResult
+  if is_null(self.raw)
+    return BitSetResult.Err("BitSet.clone: bitset is freed")
+  end
+  let nb = self.len()
+  match bitset(nb)
+    case BitSetResult.Err(e):
+      return BitSetResult.Err(e)
+    case BitSetResult.Ok(cp):
+      let nw = int(load_i64(ptr_add(self.raw, 16)))
+      ffi.copy(load_ptr(cp.raw), load_ptr(self.raw), nw * 8)
+      return BitSetResult.Ok(cp)
+  end
+  return BitSetResult.Err("unreachable")
+end
+
+def BitSet.free(self) -> void
+  if not is_null(self.raw)
+    let wbuf = load_ptr(self.raw)
+    if not is_null(wbuf)
+      ffi.free_ptr(wbuf)
+      store_ptr(self.raw, null())
+    end
+    ffi.free_ptr(self.raw)
+  end
+end

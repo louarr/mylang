@@ -1,0 +1,84 @@
+import ringbuf
+import bin
+
+def main() -> int
+  # 1. RingBuf wrap-around, write_all, peek, find_byte, consume
+  match ringbuf.new(8)
+    case ringbuf.RingResult.Err(e):
+      print("RB_ERR: " + e)
+      return 1
+    case ringbuf.RingResult.Ok(rb):
+      defer rb.free()
+      let w1 = rb.write_str("ABCDEF")
+      let c1 = rb.consume(4)
+      # head=4, len=2 ("EF"); now write "123456" -> wraps around!
+      let w2 = rb.write_str("123456")
+      let full = rb.is_full()
+      let extra = rb.push_byte(90)
+      let pos3 = rb.find_byte(51)
+      let pk = rb.peek(4)
+      let pk_hex = bin.to_hex(pk)
+      pk.free()
+      let all = rb.read(8)
+      let all_hex = bin.to_hex(all)
+      all.free()
+      print(f"rb={w1}:{c1}:{w2}:{full}:{extra}:{pos3}:{pk_hex}:{all_hex}:{rb.is_empty()}")
+      # Overwrite-oldest + read_until + read_exact
+      let _ = rb.write_str("hi\nXY")
+      let line_hex = ""
+      match rb.read_until(10)
+        case ringbuf.BytesResult.Ok(lb):
+          line_hex = bin.to_hex(lb)
+          lb.free()
+        case _: line_hex = "ERR"
+      end
+      let ex_err = false
+      match rb.read_exact(5)
+        case ringbuf.BytesResult.Err(_): ex_err = true
+        case ringbuf.BytesResult.Ok(b): b.free()
+      end
+      let _ = rb.write_str("123456")
+      rb.push_overwrite(90)
+      let ex_hex = ""
+      match rb.read_exact(8)
+        case ringbuf.BytesResult.Ok(eb):
+          ex_hex = bin.to_hex(eb)
+          eb.free()
+        case _: ex_hex = "ERR"
+      end
+      print(f"rb_v2={line_hex}:{ex_err}:{ex_hex}")
+  end
+
+  # 2. I64RingBuf wrap-around + peek + empty guard
+  match ringbuf.new_i64(3)
+    case ringbuf.I64RingResult.Err(e):
+      print("IRB_ERR: " + e)
+      return 1
+    case ringbuf.I64RingResult.Ok(q):
+      defer q.free()
+      let _ = q.push(i64(10))
+      let _ = q.push(i64(20))
+      let _ = q.push(i64(30))
+      let full_push = q.push(i64(40))
+      let p0: i64 = 0
+      match q.pop()
+        case ringbuf.I64Result.Ok(v): p0 = v
+        case _: p0 = i64(-1)
+      end
+      let _ = q.push(i64(40))
+      q.push_overwrite(i64(50))
+      let pk1: i64 = 0
+      match q.peek(0)
+        case ringbuf.I64Result.Ok(v): pk1 = v
+        case _: pk1 = i64(-1)
+      end
+      q.clear()
+      let empty_err = false
+      match q.pop()
+        case ringbuf.I64Result.Err(_): empty_err = true
+        case _: empty_err = false
+      end
+      print(f"irb={full_push}:{p0}:{pk1}:{empty_err}")
+  end
+  return 0
+end

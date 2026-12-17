@@ -1,6 +1,6 @@
 # Mylang Standard Library Reference (`lib/`)
 
-All 45 standard library modules live in `lib/` and are resolved globally from any directory using bare imports:
+All 47 standard library modules live in `lib/` and are resolved globally from any directory using bare imports:
 
 ```mylang
 import str
@@ -21,7 +21,7 @@ Any module can also be aliased with `as` (for example, `import mylang_syntax as 
 | **Networking & Web** | [`net`](#net), [`smtp`](#smtp), [`imap`](#imap), [`http`](#http), [`http_server`](#http_server), [`ws`](#ws) |
 | **GUI, Graphics & Terminal** | [`gui`](#gui), [`webview`](#webview), [`plot`](#plot), [`term`](#term), [`mylang_syntax`](#mylang_syntax) |
 | **Concurrency & Testing** | [`thread`](#thread), [`test`](#test) |
-| **Memory & Low-Level FFI** | [`alloc`](#alloc), [`bin`](#bin), [`mem`](#mem), [`ffi`](#ffi), [`c_rt`](#c_rt), [`user32`](#user32) |
+| **Memory & Low-Level FFI** | [`alloc`](#alloc), [`bin`](#bin), [`bits`](#bits), [`ringbuf`](#ringbuf), [`mem`](#mem), [`ffi`](#ffi), [`c_rt`](#c_rt), [`user32`](#user32) |
 
 ## Core, Collections & Text
 
@@ -752,6 +752,46 @@ w.write_u16_le(144)
 let buf = w.to_bytes()
 defer buf.free()
 print(bin.hexdump(buf))
+```
+
+### `bits`
+Pure-Mylang bit manipulation (`rotl`/`rotr`, `popcnt`, `clz`/`ctz`, bit reversal, byte swap, power-of-two helpers, bitfield `extract`/`insert`) and heap-backed `BitSet` (`lib/bits.myl`).
+
+- **Types:** `BitSet`, `BitSetResult`
+- **API:** `rotl32`, `rotr32`, `rotl64`, `rotr64`, `popcnt32`, `popcnt64`, `clz32`, `clz64`, `ctz32`, `ctz64`, `reverse32`, `reverse64`, `bswap16`, `bswap32`, `bswap64`, `is_pow2`, `next_pow2`, `extract`, `insert`, `bitset`; `BitSet.len`, `set`, `clear`, `toggle`, `test`, `set_all`, `clear_all`, `invert`, `set_range`, `clear_range`, `count`, `any`, `none`, `first_set`, `first_clear`, `and_with`, `or_with`, `xor_with`, `equals`, `is_subset_of`, `clone`, `free`
+
+```mylang
+import bits
+
+match bits.bitset(128)
+  case bits.BitSetResult.Ok(bs):
+    defer bs.free()
+    let _ = bs.set(5)
+    let _ = bs.set(70)
+    print(f"count={bs.count()} first={bs.first_set(0)}")
+  case bits.BitSetResult.Err(err):
+    print(err)
+end
+```
+
+### `ringbuf`
+Pure-Mylang fixed-capacity circular buffers (`RingBuf` for bytes with two-chunk wrap-around `memcpy` and `I64RingBuf` for `i64` queues) (`lib/ringbuf.myl`).
+
+- **Types:** `RingBuf`, `RingResult`, `ByteResult`, `BytesResult`, `I64RingBuf`, `I64RingResult`, `I64Result`
+- **API:** `new`, `new_i64`; `RingBuf.len`, `capacity`, `available`, `is_empty`, `is_full`, `clear`, `push_byte`, `push_overwrite`, `pop_byte`, `peek_byte`, `write`, `write_all`, `write_str`, `write_ptr`, `write_overwrite`, `read`, `read_exact`, `read_until`, `read_into_ptr`, `peek`, `peek_into_ptr`, `consume`, `find_byte`, `free`; `I64RingBuf.len`, `capacity`, `available`, `is_empty`, `is_full`, `clear`, `push`, `push_overwrite`, `pop`, `peek`, `free`
+
+```mylang
+import ringbuf
+
+match ringbuf.new(1024)
+  case ringbuf.RingResult.Ok(rb):
+    defer rb.free()
+    rb.write_str("ping\n")
+    let nl = rb.find_byte(10)
+    print(f"nl={nl} len={rb.len()}")
+  case ringbuf.RingResult.Err(err):
+    print(err)
+end
 ```
 
 ### `mem`

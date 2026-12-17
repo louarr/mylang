@@ -1,0 +1,564 @@
+# Pure-Mylang fixed-capacity circular buffers (RingBuf for bytes, I64RingBuf for i64).
+# Heap-backed over lib/ffi with two-chunk wrap-around memcpy and zero per-op allocation.
+# Import bare: import ringbuf -> ringbuf.new(4096), ringbuf.new_i64(256), etc.
+
+import ffi
+
+struct RingBuf
+  raw: ptr
+end
+
+enum RingResult
+  Ok(RingBuf)
+  Err(str)
+end
+
+enum ByteResult
+  Ok(int)
+  Err(str)
+end
+
+enum BytesResult
+  Ok([u8])
+  Err(str)
+end
+
+struct I64RingBuf
+  raw: ptr
+end
+
+enum I64RingResult
+  Ok(I64RingBuf)
+  Err(str)
+end
+
+enum I64Result
+  Ok(i64)
+  Err(str)
+end
+
+# ---- RingBuf: [0]=data ptr, [8]=cap i64, [16]=head i64, [24]=len i64 ----
+
+def new(capacity: int) -> RingResult
+  if capacity <= 0
+    return RingResult.Err("ringbuf.new: capacity must be > 0")
+  end
+  let raw = ffi.calloc(1, 32)
+  if is_null(raw)
+    return RingResult.Err("ringbuf.new: header OOM")
+  end
+  let data = ffi.alloc(capacity)
+  if is_null(data)
+    ffi.free_ptr(raw)
+    return RingResult.Err("ringbuf.new: buffer OOM")
+  end
+  store_ptr(raw, data)
+  store_i64(ptr_add(raw, 8), i64(capacity))
+  store_i64(ptr_add(raw, 16), i64(0))
+  store_i64(ptr_add(raw, 24), i64(0))
+  return RingResult.Ok(RingBuf(raw))
+end
+
+def RingBuf.capacity(self) -> int
+  if is_null(self.raw)
+    return 0
+  end
+  return int(load_i64(ptr_add(self.raw, 8)))
+end
+
+def RingBuf.len(self) -> int
+  if is_null(self.raw)
+    return 0
+  end
+  return int(load_i64(ptr_add(self.raw, 24)))
+end
+
+def RingBuf.available(self) -> int
+  return self.capacity() - self.len()
+end
+
+def RingBuf.is_empty(self) -> bool
+  return self.len() == 0
+end
+
+def RingBuf.is_full(self) -> bool
+  return self.len() == self.capacity()
+end
+
+def RingBuf.clear(self) -> void
+  if not is_null(self.raw)
+    store_i64(ptr_add(self.raw, 16), i64(0))
+    store_i64(ptr_add(self.raw, 24), i64(0))
+  end
+end
+
+def RingBuf.push_byte(self, b: int) -> bool
+  if is_null(self.raw)
+    return false
+  end
+  let cap = int(load_i64(ptr_add(self.raw, 8)))
+  let cur_len = int(load_i64(ptr_add(self.raw, 24)))
+  if cur_len >= cap
+    return false
+  end
+  let head = int(load_i64(ptr_add(self.raw, 16)))
+  let tail = (head + cur_len) % cap
+  let data = load_ptr(self.raw)
+  store_u8(ptr_add(data, tail), b & 255)
+  store_i64(ptr_add(self.raw, 24), i64(cur_len + 1))
+  return true
+end
+
+def RingBuf.push_overwrite(self, b: int) -> void
+  if is_null(self.raw)
+    return
+  end
+  let cap = int(load_i64(ptr_add(self.raw, 8)))
+  let cur_len = int(load_i64(ptr_add(self.raw, 24)))
+  let head = int(load_i64(ptr_add(self.raw, 16)))
+  let data = load_ptr(self.raw)
+  if cur_len >= cap
+    store_u8(ptr_add(data, head), b & 255)
+    store_i64(ptr_add(self.raw, 16), i64((head + 1) % cap))
+  else
+    let tail = (head + cur_len) % cap
+    store_u8(ptr_add(data, tail), b & 255)
+    store_i64(ptr_add(self.raw, 24), i64(cur_len + 1))
+  end
+end
+
+def RingBuf.pop_byte(self) -> ByteResult
+  if is_null(self.raw)
+    return ByteResult.Err("RingBuf.pop_byte: buffer is freed")
+  end
+  let cap = int(load_i64(ptr_add(self.raw, 8)))
+  let cur_len = int(load_i64(ptr_add(self.raw, 24)))
+  if cur_len == 0
+    return ByteResult.Err("RingBuf.pop_byte: empty")
+  end
+  let head = int(load_i64(ptr_add(self.raw, 16)))
+  let data = load_ptr(self.raw)
+  let v = load_u8(ptr_add(data, head))
+  store_i64(ptr_add(self.raw, 16), i64((head + 1) % cap))
+  store_i64(ptr_add(self.raw, 24), i64(cur_len - 1))
+  return ByteResult.Ok(v)
+end
+
+def RingBuf.peek_byte(self, offset: int = 0) -> ByteResult
+  if is_null(self.raw)
+    return ByteResult.Err("RingBuf.peek_byte: buffer is freed")
+  end
+  let cur_len = int(load_i64(ptr_add(self.raw, 24)))
+  if offset < 0 or offset >= cur_len
+    return ByteResult.Err("RingBuf.peek_byte: out of bounds")
+  end
+  let cap = int(load_i64(ptr_add(self.raw, 8)))
+  let head = int(load_i64(ptr_add(self.raw, 16)))
+  let idx = (head + offset) % cap
+  return ByteResult.Ok(load_u8(ptr_add(load_ptr(self.raw), idx)))
+end
+
+def RingBuf.write_ptr(self, src: ptr, n: int) -> int
+  if is_null(self.raw) or is_null(src) or n <= 0
+    return 0
+  end
+  let cap = int(load_i64(ptr_add(self.raw, 8)))
+  let cur_len = int(load_i64(ptr_add(self.raw, 24)))
+  let avail = cap - cur_len
+  let to_write = n
+  if to_write > avail
+    to_write = avail
+  end
+  if to_write <= 0
+    return 0
+  end
+  let head = int(load_i64(ptr_add(self.raw, 16)))
+  let tail = (head + cur_len) % cap
+  let data = load_ptr(self.raw)
+  let first = cap - tail
+  if first > to_write
+    first = to_write
+  end
+  ffi.copy(ptr_add(data, tail), src, first)
+  let second = to_write - first
+  if second > 0
+    ffi.copy(data, ptr_add(src, first), second)
+  end
+  store_i64(ptr_add(self.raw, 24), i64(cur_len + to_write))
+  return to_write
+end
+
+def RingBuf.write(self, data: [u8]) -> int
+  let n = len(data)
+  if n == 0
+    return 0
+  end
+  return self.write_ptr(array_ptr(data), n)
+end
+
+def RingBuf.write_all(self, data: [u8]) -> bool
+  let n = len(data)
+  if n > self.available()
+    return false
+  end
+  if n == 0
+    return true
+  end
+  return self.write_ptr(array_ptr(data), n) == n
+end
+
+def RingBuf.write_str(self, s: str) -> int
+  let n = len(s)
+  if n == 0
+    return 0
+  end
+  return self.write_ptr(str_to_ptr(s), n)
+end
+
+def RingBuf.write_overwrite(self, data: [u8]) -> int
+  if is_null(self.raw)
+    return 0
+  end
+  let n = len(data)
+  if n == 0
+    return 0
+  end
+  let cap = self.capacity()
+  if n >= cap
+    self.clear()
+    let src = ptr_add(array_ptr(data), n - cap)
+    return self.write_ptr(src, cap)
+  end
+  let avail = self.available()
+  if n > avail
+    let _ = self.consume(n - avail)
+  end
+  return self.write_ptr(array_ptr(data), n)
+end
+
+def RingBuf.read_into_ptr(self, dst: ptr, max_bytes: int) -> int
+  if is_null(self.raw) or is_null(dst) or max_bytes <= 0
+    return 0
+  end
+  let cap = int(load_i64(ptr_add(self.raw, 8)))
+  let cur_len = int(load_i64(ptr_add(self.raw, 24)))
+  let to_read = max_bytes
+  if to_read > cur_len
+    to_read = cur_len
+  end
+  if to_read <= 0
+    return 0
+  end
+  let head = int(load_i64(ptr_add(self.raw, 16)))
+  let data = load_ptr(self.raw)
+  let first = cap - head
+  if first > to_read
+    first = to_read
+  end
+  ffi.copy(dst, ptr_add(data, head), first)
+  let second = to_read - first
+  if second > 0
+    ffi.copy(ptr_add(dst, first), data, second)
+  end
+  store_i64(ptr_add(self.raw, 16), i64((head + to_read) % cap))
+  store_i64(ptr_add(self.raw, 24), i64(cur_len - to_read))
+  return to_read
+end
+
+def RingBuf.read(self, max_bytes: int) -> [u8]
+  if is_null(self.raw) or max_bytes <= 0
+    let empty: [u8] = []
+    return empty
+  end
+  let cur_len = int(load_i64(ptr_add(self.raw, 24)))
+  let n = max_bytes
+  if n > cur_len
+    n = cur_len
+  end
+  if n <= 0
+    let empty: [u8] = []
+    return empty
+  end
+  let tmp = ffi.alloc(n)
+  if is_null(tmp)
+    let empty: [u8] = []
+    return empty
+  end
+  let got = self.read_into_ptr(tmp, n)
+  let out = ffi.bytes_copy(tmp, got)
+  ffi.free_ptr(tmp)
+  return out
+end
+
+def RingBuf.peek_into_ptr(self, dst: ptr, max_bytes: int) -> int
+  if is_null(self.raw) or is_null(dst) or max_bytes <= 0
+    return 0
+  end
+  let cap = int(load_i64(ptr_add(self.raw, 8)))
+  let cur_len = int(load_i64(ptr_add(self.raw, 24)))
+  let n = max_bytes
+  if n > cur_len
+    n = cur_len
+  end
+  if n <= 0
+    return 0
+  end
+  let head = int(load_i64(ptr_add(self.raw, 16)))
+  let data = load_ptr(self.raw)
+  let first = cap - head
+  if first > n
+    first = n
+  end
+  ffi.copy(dst, ptr_add(data, head), first)
+  let second = n - first
+  if second > 0
+    ffi.copy(ptr_add(dst, first), data, second)
+  end
+  return n
+end
+
+def RingBuf.peek(self, max_bytes: int) -> [u8]
+  if is_null(self.raw) or max_bytes <= 0
+    let empty: [u8] = []
+    return empty
+  end
+  let cur_len = int(load_i64(ptr_add(self.raw, 24)))
+  let n = max_bytes
+  if n > cur_len
+    n = cur_len
+  end
+  if n <= 0
+    let empty: [u8] = []
+    return empty
+  end
+  let tmp = ffi.alloc(n)
+  if is_null(tmp)
+    let empty: [u8] = []
+    return empty
+  end
+  let got = self.peek_into_ptr(tmp, n)
+  let out = ffi.bytes_copy(tmp, got)
+  ffi.free_ptr(tmp)
+  return out
+end
+
+def RingBuf.read_exact(self, n: int) -> BytesResult
+  if is_null(self.raw)
+    return BytesResult.Err("RingBuf.read_exact: buffer is freed")
+  end
+  if n < 0
+    return BytesResult.Err("RingBuf.read_exact: negative length")
+  end
+  if n > self.len()
+    return BytesResult.Err("RingBuf.read_exact: insufficient bytes")
+  end
+  if n == 0
+    let empty: [u8] = []
+    return BytesResult.Ok(empty)
+  end
+  return BytesResult.Ok(self.read(n))
+end
+
+def RingBuf.consume(self, n: int) -> int
+  if is_null(self.raw) or n <= 0
+    return 0
+  end
+  let cap = int(load_i64(ptr_add(self.raw, 8)))
+  let cur_len = int(load_i64(ptr_add(self.raw, 24)))
+  let drop = n
+  if drop > cur_len
+    drop = cur_len
+  end
+  let head = int(load_i64(ptr_add(self.raw, 16)))
+  store_i64(ptr_add(self.raw, 16), i64((head + drop) % cap))
+  store_i64(ptr_add(self.raw, 24), i64(cur_len - drop))
+  return drop
+end
+
+def RingBuf.find_byte(self, target: int) -> int
+  if is_null(self.raw)
+    return -1
+  end
+  let cap = int(load_i64(ptr_add(self.raw, 8)))
+  let cur_len = int(load_i64(ptr_add(self.raw, 24)))
+  if cur_len == 0
+    return -1
+  end
+  let head = int(load_i64(ptr_add(self.raw, 16)))
+  let data = load_ptr(self.raw)
+  let want = target & 255
+  let first = cap - head
+  if first > cur_len
+    first = cur_len
+  end
+  let i = 0
+  while i < first
+    if load_u8(ptr_add(data, head + i)) == want
+      return i
+    end
+    i = i + 1
+  end
+  let second = cur_len - first
+  let j = 0
+  while j < second
+    if load_u8(ptr_add(data, j)) == want
+      return first + j
+    end
+    j = j + 1
+  end
+  return -1
+end
+
+def RingBuf.read_until(self, delim: int) -> BytesResult
+  if is_null(self.raw)
+    return BytesResult.Err("RingBuf.read_until: buffer is freed")
+  end
+  let idx = self.find_byte(delim)
+  if idx < 0
+    return BytesResult.Err("RingBuf.read_until: delimiter not found")
+  end
+  let out = self.read(idx)
+  let _ = self.consume(1)
+  return BytesResult.Ok(out)
+end
+
+def RingBuf.free(self) -> void
+  if not is_null(self.raw)
+    let data = load_ptr(self.raw)
+    if not is_null(data)
+      ffi.free_ptr(data)
+      store_ptr(self.raw, null())
+    end
+    ffi.free_ptr(self.raw)
+  end
+end
+
+# ---- I64RingBuf: [0]=data ptr, [8]=cap i64, [16]=head i64, [24]=len i64 ----
+
+def new_i64(capacity: int) -> I64RingResult
+  if capacity <= 0 or i64(capacity) * i64(8) > i64(2147483647)
+    return I64RingResult.Err("ringbuf.new_i64: invalid capacity")
+  end
+  let raw = ffi.calloc(1, 32)
+  if is_null(raw)
+    return I64RingResult.Err("ringbuf.new_i64: header OOM")
+  end
+  let data = ffi.alloc(capacity * 8)
+  if is_null(data)
+    ffi.free_ptr(raw)
+    return I64RingResult.Err("ringbuf.new_i64: buffer OOM")
+  end
+  store_ptr(raw, data)
+  store_i64(ptr_add(raw, 8), i64(capacity))
+  store_i64(ptr_add(raw, 16), i64(0))
+  store_i64(ptr_add(raw, 24), i64(0))
+  return I64RingResult.Ok(I64RingBuf(raw))
+end
+
+def I64RingBuf.capacity(self) -> int
+  if is_null(self.raw)
+    return 0
+  end
+  return int(load_i64(ptr_add(self.raw, 8)))
+end
+
+def I64RingBuf.len(self) -> int
+  if is_null(self.raw)
+    return 0
+  end
+  return int(load_i64(ptr_add(self.raw, 24)))
+end
+
+def I64RingBuf.available(self) -> int
+  return self.capacity() - self.len()
+end
+
+def I64RingBuf.is_empty(self) -> bool
+  return self.len() == 0
+end
+
+def I64RingBuf.is_full(self) -> bool
+  return self.len() == self.capacity()
+end
+
+def I64RingBuf.clear(self) -> void
+  if not is_null(self.raw)
+    store_i64(ptr_add(self.raw, 16), i64(0))
+    store_i64(ptr_add(self.raw, 24), i64(0))
+  end
+end
+
+def I64RingBuf.push(self, v: i64) -> bool
+  if is_null(self.raw)
+    return false
+  end
+  let cap = int(load_i64(ptr_add(self.raw, 8)))
+  let cur_len = int(load_i64(ptr_add(self.raw, 24)))
+  if cur_len >= cap
+    return false
+  end
+  let head = int(load_i64(ptr_add(self.raw, 16)))
+  let tail = (head + cur_len) % cap
+  store_i64(ptr_add(load_ptr(self.raw), tail * 8), v)
+  store_i64(ptr_add(self.raw, 24), i64(cur_len + 1))
+  return true
+end
+
+def I64RingBuf.push_overwrite(self, v: i64) -> void
+  if is_null(self.raw)
+    return
+  end
+  let cap = int(load_i64(ptr_add(self.raw, 8)))
+  let cur_len = int(load_i64(ptr_add(self.raw, 24)))
+  let head = int(load_i64(ptr_add(self.raw, 16)))
+  let data = load_ptr(self.raw)
+  if cur_len >= cap
+    store_i64(ptr_add(data, head * 8), v)
+    store_i64(ptr_add(self.raw, 16), i64((head + 1) % cap))
+  else
+    let tail = (head + cur_len) % cap
+    store_i64(ptr_add(data, tail * 8), v)
+    store_i64(ptr_add(self.raw, 24), i64(cur_len + 1))
+  end
+end
+
+def I64RingBuf.pop(self) -> I64Result
+  if is_null(self.raw)
+    return I64Result.Err("I64RingBuf.pop: buffer is freed")
+  end
+  let cap = int(load_i64(ptr_add(self.raw, 8)))
+  let cur_len = int(load_i64(ptr_add(self.raw, 24)))
+  if cur_len == 0
+    return I64Result.Err("I64RingBuf.pop: empty")
+  end
+  let head = int(load_i64(ptr_add(self.raw, 16)))
+  let v = load_i64(ptr_add(load_ptr(self.raw), head * 8))
+  store_i64(ptr_add(self.raw, 16), i64((head + 1) % cap))
+  store_i64(ptr_add(self.raw, 24), i64(cur_len - 1))
+  return I64Result.Ok(v)
+end
+
+def I64RingBuf.peek(self, offset: int = 0) -> I64Result
+  if is_null(self.raw)
+    return I64Result.Err("I64RingBuf.peek: buffer is freed")
+  end
+  let cur_len = int(load_i64(ptr_add(self.raw, 24)))
+  if offset < 0 or offset >= cur_len
+    return I64Result.Err("I64RingBuf.peek: out of bounds")
+  end
+  let cap = int(load_i64(ptr_add(self.raw, 8)))
+  let head = int(load_i64(ptr_add(self.raw, 16)))
+  let idx = (head + offset) % cap
+  return I64Result.Ok(load_i64(ptr_add(load_ptr(self.raw), idx * 8)))
+end
+
+def I64RingBuf.free(self) -> void
+  if not is_null(self.raw)
+    let data = load_ptr(self.raw)
+    if not is_null(data)
+      ffi.free_ptr(data)
+      store_ptr(self.raw, null())
+    end
+    ffi.free_ptr(self.raw)
+  end
+end
