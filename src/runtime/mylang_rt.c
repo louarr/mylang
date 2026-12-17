@@ -1753,3 +1753,4 @@ void mylang_map_free(void* mp) {
 #include "mylang_xml.c"
 #include "mylang_net.c"
 #include "mylang_mime.c"
+#include "mylang_mmap.c"

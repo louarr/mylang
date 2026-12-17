@@ -1,0 +1,78 @@
+import mmap
+import bin
+import fs
+import os
+import path
+
+def main() -> int
+  let ps = mmap.page_size()
+  let ps_ok = ps >= 4096 and (ps & (ps - 1)) == 0
+  print(f"ps_ok={ps_ok}")
+
+  # 1. File-backed mmap: create -> write -> flush -> reopen readonly -> read
+  let tmp = path.join(os.temp_dir(), "mylang_mmap_basic_test.bin")
+  match mmap.create(tmp, i64(128))
+    case mmap.MmapResult.Err(e):
+      print("CREATE_ERR: " + e)
+      return 1
+    case mmap.MmapResult.Ok(mf):
+      let w0 = mf.write_u8(0, 77)
+      let w1 = mf.write_u8(1, 90)
+      let woob = mf.write_u8(128, 1)
+      let wb_in: [u8] = [u8(65), u8(66)]
+      defer wb_in.free()
+      let wb_ok = mf.write_bytes(8, wb_in)
+      store_i32(ptr_add(mf.data(), 4), 305419896)
+      let fl = mf.flush()
+      print(f"create={mf.len()}:{mf.is_writable()}:{w0}:{w1}:{woob}:{fl}:{wb_ok}")
+      mf.close()
+      let open_after_close = mf.is_open()
+      mf.free()
+      print(f"closed_ok={not open_after_close}")
+  end
+
+  # Copy-on-write: mutate in memory, verify disk unchanged
+  match mmap.open_cow(tmp)
+    case mmap.MmapResult.Err(e):
+      print("COW_ERR: " + e)
+      return 1
+    case mmap.MmapResult.Ok(cf):
+      defer cf.free()
+      let cow_w = cf.write_u8(0, 88)
+      let cow_v = cf.read_u8(0)
+      print(f"cow={cow_w}:{cow_v}")
+  end
+
+  match mmap.open_readonly(tmp)
+    case mmap.MmapResult.Err(e):
+      print("OPEN_ERR: " + e)
+      return 1
+    case mmap.MmapResult.Ok(rf):
+      let b0 = rf.read_u8(0)
+      let b1 = rf.read_u8(1)
+      let v4 = load_i32(ptr_add(rf.data(), 4))
+      let ro_deny = rf.write_u8(0, 65)
+      let sl = rf.to_bytes(0, 2)
+      let sl_hex = bin.to_hex(sl)
+      sl.free()
+      print(f"ro={rf.len()}:{rf.is_writable()}:{b0}:{b1}:{v4}:{ro_deny}:{sl_hex}")
+      rf.free()
+  end
+  let _ = fs.remove(tmp)
+
+  # 2. Anonymous VMem + W^X protection transition + guard page protect_range
+  match mmap.vmem_alloc(i64(ps * 2), mmap.PROT_RW)
+    case mmap.VMemResult.Err(e):
+      print("VMEM_ERR: " + e)
+      return 1
+    case mmap.VMemResult.Ok(vm):
+      defer vm.free()
+      store_i64(vm.data(), i64(987654321))
+      let g_ok = vm.protect_range(i64(ps), i64(ps), mmap.PROT_NONE)
+      let p_ro = vm.protect(mmap.PROT_READ)
+      let got = load_i64(vm.data())
+      let p_rx = vm.protect(mmap.PROT_RX)
+      print(f"vmem={vm.is_valid()}:{g_ok}:{p_ro}:{got == i64(987654321)}:{p_rx}:{vm.prot() == mmap.PROT_RX}")
+  end
+  return 0
+end

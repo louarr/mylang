@@ -1,6 +1,6 @@
 <title>Standard Library Reference — mylang Help</title>
-<h1>Standard Library Reference (47 Modules)</h1>
-<p>All 47 modules in <code>lib/</code> resolve globally from any working directory using bare imports (for example, <code>import fs</code>, <code>import path</code>, <code>import ws</code>, <code>import bin</code>, <code>import alloc</code>, <code>import bits</code>, <code>import ringbuf</code>, <code>import gui</code>, or <code>import mylang_syntax as syn</code>). See <code>docs/STDLIB.md</code> for runnable sample usage of every module.</p>
+<h1>Standard Library Reference (48 Modules)</h1>
+<p>All 48 modules in <code>lib/</code> resolve globally from any working directory using bare imports (for example, <code>import fs</code>, <code>import path</code>, <code>import ws</code>, <code>import bin</code>, <code>import alloc</code>, <code>import bits</code>, <code>import mmap</code>, <code>import ringbuf</code>, <code>import gui</code>, or <code>import mylang_syntax as syn</code>). See <code>docs/STDLIB.md</code> for runnable sample usage of every module.</p>
 
 <h2 id="core-modules">Core, Text &amp; Data Formats</h2>
 <table border="1" width="100%">
@@ -52,6 +52,7 @@
   <tr><td><code>alloc</code></td><td>Deterministic low-level allocators over <code>ptr</code>: <code>BumpArena</code> (hardware-aligned, <code>alloc_array</code>/<code>alloc_bytes</code>), <code>PoolAllocator</code> (<code>pool_aligned</code>), <code>FreeListAllocator</code> (<code>realloc</code>, split &amp; coalesce)</td></tr>
   <tr><td><code>bin</code></td><td>Binary packing, endian-aware <code>ByteReader</code>/<code>ByteWriter</code>, bounded <code>sub_reader</code>/<code>slice</code>, IEEE-754 floats, LEB128, UTF-16LE, MSB/LSB <code>BitReader</code>/<code>BitWriter</code>, <code>crc32</code>/<code>adler32</code>/<code>fnv1a64</code>, hex &amp; <code>hexdump</code></td></tr>
   <tr><td><code>bits</code></td><td>Bit manipulation (<code>rotl</code>/<code>rotr</code>, <code>popcnt</code>, <code>clz</code>/<code>ctz</code>, <code>reverse</code>, <code>bswap</code>, <code>extract</code>/<code>insert</code>, <code>next_pow2</code>) &amp; heap-backed <code>BitSet</code></td></tr>
+  <tr><td><code>mmap</code></td><td>Win32/POSIX memory-mapped files (<code>MmapFile</code>: RO/RW/COW, <code>write_bytes</code>, <code>flush</code>) &amp; virtual memory (<code>VMem</code>: <code>protect</code>/<code>protect_range</code>)</td></tr>
   <tr><td><code>ringbuf</code></td><td>Fixed-capacity circular byte buffer (<code>RingBuf</code>: wrap-around <code>memcpy</code>, overwrite-oldest, <code>read_exact</code>/<code>read_until</code>) &amp; <code>I64RingBuf</code></td></tr>
   <tr><td><code>mem</code></td><td><code>arena_push</code>, <code>arena_pop</code>, <code>arena_reset</code>, <code>persist_str</code>, <code>live_allocs</code>, <code>live_bytes</code></td></tr>
   <tr><td><code>ffi</code></td><td>Dynamic library loading and FFI pointer helpers</td></tr>

@@ -1,6 +1,6 @@
 # Mylang Standard Library Reference (`lib/`)
 
-All 47 standard library modules live in `lib/` and are resolved globally from any directory using bare imports:
+All 48 standard library modules live in `lib/` and are resolved globally from any directory using bare imports:
 
 ```mylang
 import str
@@ -21,7 +21,7 @@ Any module can also be aliased with `as` (for example, `import mylang_syntax as 
 | **Networking & Web** | [`net`](#net), [`smtp`](#smtp), [`imap`](#imap), [`http`](#http), [`http_server`](#http_server), [`ws`](#ws) |
 | **GUI, Graphics & Terminal** | [`gui`](#gui), [`webview`](#webview), [`plot`](#plot), [`term`](#term), [`mylang_syntax`](#mylang_syntax) |
 | **Concurrency & Testing** | [`thread`](#thread), [`test`](#test) |
-| **Memory & Low-Level FFI** | [`alloc`](#alloc), [`bin`](#bin), [`bits`](#bits), [`ringbuf`](#ringbuf), [`mem`](#mem), [`ffi`](#ffi), [`c_rt`](#c_rt), [`user32`](#user32) |
+| **Memory & Low-Level FFI** | [`alloc`](#alloc), [`bin`](#bin), [`bits`](#bits), [`mmap`](#mmap), [`ringbuf`](#ringbuf), [`mem`](#mem), [`ffi`](#ffi), [`c_rt`](#c_rt), [`user32`](#user32) |
 
 ## Core, Collections & Text
 
@@ -770,6 +770,26 @@ match bits.bitset(128)
     let _ = bs.set(70)
     print(f"count={bs.count()} first={bs.first_set(0)}")
   case bits.BitSetResult.Err(err):
+    print(err)
+end
+```
+
+### `mmap`
+Portable Win32/POSIX memory-mapped files (`CreateFileMappingW`/`MapViewOfFile` / `mmap`) and anonymous virtual memory with page protection (`VirtualAlloc`/`VirtualProtect` / `mprotect` + instruction-cache flush for W^X JITs) (`lib/mmap.myl`, `src/runtime/mylang_mmap.c`).
+
+- **Types:** `MmapFile`, `MmapResult`, `VMem`, `VMemResult`
+- **Constants:** `PROT_NONE`, `PROT_READ`, `PROT_WRITE`, `PROT_EXEC`, `PROT_RW`, `PROT_RX`, `PROT_RWX`
+- **API:** `page_size`, `last_error`, `open_readonly`, `open_rw`, `open_cow`, `create`, `vmem_alloc`; `MmapFile.is_open`, `data`, `size`, `len`, `is_writable`, `read_u8`, `write_u8`, `write_bytes`, `to_bytes`, `flush`, `close`, `free`; `VMem.is_valid`, `data`, `size`, `prot`, `protect`, `protect_range`, `free`
+
+```mylang
+import mmap
+
+match mmap.vmem_alloc(i64(mmap.page_size()), mmap.PROT_RW)
+  case mmap.VMemResult.Ok(vm):
+    defer vm.free()
+    store_i64(vm.data(), i64(42))
+    let _ = vm.protect(mmap.PROT_RX)
+  case mmap.VMemResult.Err(err):
     print(err)
 end
 ```

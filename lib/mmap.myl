@@ -1,0 +1,269 @@
+# Portable Win32/POSIX memory-mapped files and virtual memory page protection
+# (backed by src/runtime/mylang_mmap.c).
+# Import bare: import mmap -> mmap.open_readonly(path), mmap.create(path, sz), mmap.vmem_alloc(sz, prot).
+
+import ffi
+
+const PROT_NONE: int = 0
+const PROT_READ: int = 1
+const PROT_WRITE: int = 2
+const PROT_EXEC: int = 4
+const PROT_RW: int = 3
+const PROT_RX: int = 5
+const PROT_RWX: int = 7
+
+extern def raw_page_size as "mylang_mmap_page_size"() -> i64
+extern def raw_last_error as "mylang_mmap_last_error"() -> str
+extern def raw_open as "mylang_mmap_open"(path: str, writable: int) -> ptr
+extern def raw_create as "mylang_mmap_create"(path: str, size: i64) -> ptr
+extern def raw_data as "mylang_mmap_data"(h: ptr) -> ptr
+extern def raw_size as "mylang_mmap_size"(h: ptr) -> i64
+extern def raw_is_writable as "mylang_mmap_is_writable"(h: ptr) -> int
+extern def raw_is_open as "mylang_mmap_is_open"(h: ptr) -> int
+extern def raw_flush as "mylang_mmap_flush"(h: ptr, offset: i64, length: i64) -> int
+extern def raw_unmap as "mylang_mmap_unmap"(h: ptr) -> void
+extern def raw_close as "mylang_mmap_close"(h: ptr) -> void
+
+extern def raw_vmem_alloc as "mylang_vmem_alloc"(size: i64, prot: int) -> ptr
+extern def raw_vmem_protect as "mylang_vmem_protect"(p: ptr, size: i64, prot: int) -> int
+extern def raw_vmem_free as "mylang_vmem_free"(p: ptr, size: i64) -> int
+
+def page_size() -> int
+  return int(raw_page_size())
+end
+
+def last_error() -> str
+  return raw_last_error()
+end
+
+# ---- File-backed MmapFile ----
+
+struct MmapFile
+  raw: ptr
+end
+
+enum MmapResult
+  Ok(MmapFile)
+  Err(str)
+end
+
+def open_readonly(path: str) -> MmapResult
+  let h = raw_open(path, 0)
+  if is_null(h)
+    return MmapResult.Err(raw_last_error())
+  end
+  return MmapResult.Ok(MmapFile(h))
+end
+
+def open_rw(path: str) -> MmapResult
+  let h = raw_open(path, 1)
+  if is_null(h)
+    return MmapResult.Err(raw_last_error())
+  end
+  return MmapResult.Ok(MmapFile(h))
+end
+
+def open_cow(path: str) -> MmapResult
+  let h = raw_open(path, 2)
+  if is_null(h)
+    return MmapResult.Err(raw_last_error())
+  end
+  return MmapResult.Ok(MmapFile(h))
+end
+
+def create(path: str, size: i64) -> MmapResult
+  let h = raw_create(path, size)
+  if is_null(h)
+    return MmapResult.Err(raw_last_error())
+  end
+  return MmapResult.Ok(MmapFile(h))
+end
+
+def MmapFile.is_open(self) -> bool
+  return raw_is_open(self.raw) != 0
+end
+
+def MmapFile.data(self) -> ptr
+  return raw_data(self.raw)
+end
+
+def MmapFile.size(self) -> i64
+  return raw_size(self.raw)
+end
+
+def MmapFile.len(self) -> int
+  return int(raw_size(self.raw))
+end
+
+def MmapFile.is_writable(self) -> bool
+  return raw_is_writable(self.raw) != 0
+end
+
+def MmapFile.read_u8(self, off: int) -> int
+  let sz = raw_size(self.raw)
+  if off < 0 or i64(off) >= sz
+    return -1
+  end
+  let p = raw_data(self.raw)
+  if is_null(p)
+    return -1
+  end
+  return load_u8(ptr_add(p, off))
+end
+
+def MmapFile.write_u8(self, off: int, v: int) -> bool
+  if raw_is_writable(self.raw) == 0
+    return false
+  end
+  let sz = raw_size(self.raw)
+  if off < 0 or i64(off) >= sz
+    return false
+  end
+  let p = raw_data(self.raw)
+  if is_null(p)
+    return false
+  end
+  store_u8(ptr_add(p, off), v & 255)
+  return true
+end
+
+def MmapFile.write_bytes(self, off: int, data: [u8]) -> bool
+  if raw_is_writable(self.raw) == 0
+    return false
+  end
+  let n = len(data)
+  if n == 0
+    return true
+  end
+  let sz = raw_size(self.raw)
+  let p = raw_data(self.raw)
+  if is_null(p) or off < 0 or i64(off) > sz or i64(n) > sz - i64(off)
+    return false
+  end
+  ffi.copy(ptr_add(p, off), array_ptr(data), n)
+  return true
+end
+
+def MmapFile.to_bytes(self, off: int, n: int) -> [u8]
+  let sz = raw_size(self.raw)
+  let p = raw_data(self.raw)
+  if is_null(p) or off < 0 or n <= 0 or i64(off) > sz or i64(n) > sz - i64(off)
+    let empty: [u8] = []
+    return empty
+  end
+  return ffi.bytes_copy(ptr_add(p, off), n)
+end
+
+def MmapFile.flush(self, offset: i64 = i64(0), length: i64 = i64(0)) -> bool
+  return raw_flush(self.raw, offset, length) != 0
+end
+
+def MmapFile.close(self) -> void
+  if not is_null(self.raw)
+    raw_unmap(self.raw)
+  end
+end
+
+def MmapFile.free(self) -> void
+  if not is_null(self.raw)
+    raw_close(self.raw)
+  end
+end
+
+# ---- Anonymous Virtual Memory (VMem: [0]=ptr, [8]=size i64, [16]=prot i64) ----
+
+struct VMem
+  raw: ptr
+end
+
+enum VMemResult
+  Ok(VMem)
+  Err(str)
+end
+
+def vmem_alloc(size: i64, prot: int = 3) -> VMemResult
+  if size <= i64(0)
+    return VMemResult.Err("mmap.vmem_alloc: size must be > 0")
+  end
+  let p = raw_vmem_alloc(size, prot)
+  if is_null(p)
+    return VMemResult.Err(raw_last_error())
+  end
+  let hdr = ffi.calloc(1, 24)
+  if is_null(hdr)
+    let _ = raw_vmem_free(p, size)
+    return VMemResult.Err("mmap.vmem_alloc: header OOM")
+  end
+  store_ptr(hdr, p)
+  store_i64(ptr_add(hdr, 8), size)
+  store_i64(ptr_add(hdr, 16), i64(prot))
+  return VMemResult.Ok(VMem(hdr))
+end
+
+def VMem.is_valid(self) -> bool
+  if is_null(self.raw)
+    return false
+  end
+  return not is_null(load_ptr(self.raw))
+end
+
+def VMem.data(self) -> ptr
+  if is_null(self.raw)
+    return null()
+  end
+  return load_ptr(self.raw)
+end
+
+def VMem.size(self) -> i64
+  if is_null(self.raw)
+    return i64(0)
+  end
+  return load_i64(ptr_add(self.raw, 8))
+end
+
+def VMem.prot(self) -> int
+  if is_null(self.raw)
+    return 0
+  end
+  return int(load_i64(ptr_add(self.raw, 16)))
+end
+
+def VMem.protect(self, prot: int) -> bool
+  if is_null(self.raw)
+    return false
+  end
+  let p = load_ptr(self.raw)
+  let sz = load_i64(ptr_add(self.raw, 8))
+  if is_null(p) or sz <= i64(0)
+    return false
+  end
+  if raw_vmem_protect(p, sz, prot) == 0
+    return false
+  end
+  store_i64(ptr_add(self.raw, 16), i64(prot))
+  return true
+end
+
+def VMem.protect_range(self, offset: i64, length: i64, prot: int) -> bool
+  if is_null(self.raw)
+    return false
+  end
+  let p = load_ptr(self.raw)
+  let sz = load_i64(ptr_add(self.raw, 8))
+  if is_null(p) or offset < i64(0) or length <= i64(0) or offset > sz or length > sz - offset
+    return false
+  end
+  return raw_vmem_protect(ptr_add(p, int(offset)), length, prot) != 0
+end
+
+def VMem.free(self) -> void
+  if not is_null(self.raw)
+    let p = load_ptr(self.raw)
+    let sz = load_i64(ptr_add(self.raw, 8))
+    if not is_null(p)
+      let _ = raw_vmem_free(p, sz)
+      store_ptr(self.raw, null())
+    end
+    ffi.free_ptr(self.raw)
+  end
+end
