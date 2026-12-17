@@ -4888,6 +4888,133 @@ def main() -> int
     grid.focus()
   end
 
+  let open_help_dialog = fn(initial_tab: int) -> void
+    let dlg = gui.window("MylSheet Help", 680, 500)
+    dlg.set_min_size(520, 380)
+    dlg.set_dark_mode(is_dark)
+    if is_dark
+      dlg.set_theme_colors("#0B1120", "#1E293B", "#E2E8F0", "#334155")
+    else
+      dlg.set_theme_colors("#F8FAFC", "#FFFFFF", "#0F172A", "#CBD5E1")
+    end
+    dlg.set_padding(12, 8)
+    dlg.center()
+
+    let h_bg = "#0F172A"
+    let h_fg = "#E2E8F0"
+    let h_mut = "#94A3B8"
+    let h_acc = "#38BDF8"
+    let h_card = "#1E293B"
+    let h_bdr = "#334155"
+    let h_code = "#0B1120"
+    if not is_dark
+      h_bg = "#FFFFFF"
+      h_fg = "#0F172A"
+      h_mut = "#475569"
+      h_acc = "#1D4ED8"
+      h_card = "#F1F5F9"
+      h_bdr = "#CBD5E1"
+      h_code = "#E2E8F0"
+    end
+
+    let css = f"<style>body {{ color: {h_fg}; background: {h_bg}; font-family: Segoe UI; margin: 10px; }} h2 {{ color: {h_acc}; margin: 10px 0 6px 0; }} p {{ margin: 4px 0 8px 0; color: {h_mut}; }} table {{ width: 100%; border-collapse: collapse; margin-bottom: 10px; }} th {{ text-align: left; background: {h_card}; color: {h_acc}; padding: 5px 8px; border: 1px solid {h_bdr}; }} td {{ padding: 4px 8px; border: 1px solid {h_bdr}; }} code {{ background: {h_code}; color: {h_acc}; padding: 1px 4px; }} blockquote {{ background: {h_card}; border-left: 3px solid {h_acc}; padding: 6px 10px; margin: 8px 0; color: {h_fg}; }}</style>"
+
+    let sb0 = str.builder()
+    defer sb0.free()
+    sb0.append(css)
+    sb0.append("<h2>Navigation &amp; Selection</h2><table><tr><th>Shortcut</th><th>Action</th></tr>")
+    sb0.append("<tr><td><code>Arrow Keys</code></td><td>Move active cell</td></tr>")
+    sb0.append("<tr><td><code>Shift + Arrows</code></td><td>Extend selection range</td></tr>")
+    sb0.append("<tr><td><code>Tab</code> / <code>Shift+Tab</code></td><td>Move right / left</td></tr>")
+    sb0.append("<tr><td><code>Enter</code></td><td>Move down (or commit edit)</td></tr>")
+    sb0.append("<tr><td><code>Home</code> / <code>Ctrl+Home</code></td><td>Jump to Column A / Cell A1</td></tr>")
+    sb0.append("<tr><td><code>Page Up</code> / <code>Page Down</code></td><td>Scroll one viewport</td></tr>")
+    sb0.append("<tr><td><code>Name Box</code></td><td>Type <code>A1</code> or <code>A1:D10</code> + Enter to jump or select</td></tr></table>")
+    sb0.append("<h2>Editing &amp; Clipboard</h2><table><tr><th>Shortcut</th><th>Action</th></tr>")
+    sb0.append("<tr><td><code>F2</code> / Double-click</td><td>Edit active cell inline</td></tr>")
+    sb0.append("<tr><td><code>Esc</code></td><td>Cancel inline edit</td></tr>")
+    sb0.append("<tr><td><code>Del</code> / <code>Backspace</code></td><td>Clear selected cell(s)</td></tr>")
+    sb0.append("<tr><td><code>Ctrl+C</code> / <code>Ctrl+X</code></td><td>Copy / Cut selection (TSV + cell formats)</td></tr>")
+    sb0.append("<tr><td><code>Ctrl+V</code></td><td>Paste (automatically shifts relative formulas)</td></tr>")
+    sb0.append("<tr><td><code>Ctrl+D</code> / <code>Ctrl+R</code></td><td>Fill Down / Fill Right (shifts formulas &amp; formats)</td></tr>")
+    sb0.append("<tr><td><code>Ctrl+Z</code> / <code>Ctrl+Y</code></td><td>Undo (up to 64 steps) / Redo</td></tr>")
+    sb0.append("<tr><td><code>Ctrl+F</code> / <code>Ctrl+H</code></td><td>Find / Replace dialog</td></tr></table>")
+    sb0.append("<h2>Formatting &amp; Workbook</h2><table><tr><th>Shortcut</th><th>Action</th></tr>")
+    sb0.append("<tr><td><code>Ctrl+B</code> / <code>Ctrl+U</code></td><td>Toggle Bold / Underline</td></tr>")
+    sb0.append("<tr><td><code>Ctrl+O</code> / <code>Ctrl+S</code></td><td>Open / Save (<code>.xlsx</code> or <code>.csv</code>)</td></tr>")
+    sb0.append("<tr><td><code>Ctrl+T</code> / <code>Ctrl+W</code></td><td>New Sheet / Close Sheet</td></tr>")
+    sb0.append("<tr><td><code>F1</code></td><td>Open Help window</td></tr></table>")
+    let h_shortcuts = sb0.to_str()
+
+    let sb1 = str.builder()
+    defer sb1.free()
+    sb1.append(css)
+    sb1.append("<h2>Syntax &amp; Cell References</h2>")
+    sb1.append("<blockquote>Start formulas with <code>=</code> (e.g. <code>=SUM(B2:B10) * 1.1</code>). Operators: <code>+ - * / () = != &lt; &lt;= &gt; &gt;=</code></blockquote>")
+    sb1.append("<table><tr><th>Style</th><th>Example</th><th>Behavior on Copy / Fill / Insert</th></tr>")
+    sb1.append("<tr><td>Relative</td><td><code>A1</code></td><td>Both row and column shift</td></tr>")
+    sb1.append("<tr><td>Absolute</td><td><code>$A$1</code></td><td>Locked row and column</td></tr>")
+    sb1.append("<tr><td>Mixed</td><td><code>$A1</code> / <code>A$1</code></td><td>Locks column only / locks row only</td></tr>")
+    sb1.append("<tr><td>Range</td><td><code>A1:D10</code></td><td>Both endpoints shift per <code>$</code> locks</td></tr></table>")
+    sb1.append("<h2>Built-in Functions</h2><table><tr><th>Function</th><th>Description</th></tr>")
+    sb1.append("<tr><td><code>IF(cond, t, f)</code></td><td>Conditional returning numbers or <code>\"text\"</code> literals</td></tr>")
+    sb1.append("<tr><td><code>SUM(range)</code></td><td>Sum of numeric cells</td></tr>")
+    sb1.append("<tr><td><code>AVG(range)</code> / <code>AVERAGE</code></td><td>Arithmetic mean</td></tr>")
+    sb1.append("<tr><td><code>MIN</code> / <code>MAX</code> / <code>MEDIAN</code></td><td>Minimum, maximum, or median value</td></tr>")
+    sb1.append("<tr><td><code>COUNT(range)</code></td><td>Count of numeric cells</td></tr>")
+    sb1.append("<tr><td><code>COUNTIF(range, crit)</code></td><td>Count matching criteria (e.g. <code>\"&gt;10\"</code>, <code>\"Yes\"</code>)</td></tr>")
+    sb1.append("<tr><td><code>SUMIF(range, crit[, sum])</code></td><td>Sum cells matching criteria</td></tr>")
+    sb1.append("<tr><td><code>ABS(x)</code> / <code>SQRT(x)</code></td><td>Absolute value / square root</td></tr>")
+    sb1.append("<tr><td><code>ROUND(x[, d])</code></td><td>Round to <code>d</code> decimal places (default 0)</td></tr>")
+    sb1.append("<tr><td><code>FLOOR</code> / <code>CEIL</code> / <code>INT</code></td><td>Round down / round up / truncate</td></tr>")
+    sb1.append("<tr><td><code>MOD(a, b)</code> / <code>POW(a, b)</code></td><td>Remainder / exponentiation</td></tr></table>")
+    sb1.append("<p><b>Errors:</b> <code>#DIV/0!</code> divide by zero, <code>#CYCLE</code> circular ref, <code>#ERR</code> syntax error, <code>#VAL!</code> invalid argument.</p>")
+    let h_formulas = sb1.to_str()
+
+    let sb2 = str.builder()
+    defer sb2.free()
+    sb2.append(css)
+    sb2.append("<h2>Cell Formatting (Format Menu)</h2><table><tr><th>Category</th><th>Options</th></tr>")
+    sb2.append("<tr><td>Number Formats</td><td>General, Number (<code>1,234.56</code>), Currency (<code>$1,234.56</code>), Percent (<code>12.3%</code>), Integer (<code>1,235</code>), Scientific (<code>1.23E+04</code>), Date (<code>YYYY-MM-DD</code>), Plain Text (<code>@</code>)</td></tr>")
+    sb2.append("<tr><td>Decimals</td><td>Increase / Decrease Decimals (<code>0</code> to <code>6</code> digits)</td></tr>")
+    sb2.append("<tr><td>Styles &amp; Align</td><td><b>Bold</b> (<code>Ctrl+B</code>), <u>Underline</u> (<code>Ctrl+U</code>), Auto / Left / Center / Right</td></tr>")
+    sb2.append("<tr><td>Colors</td><td>Text Color &amp; Fill Color palettes, plus Clear Formatting</td></tr></table>")
+    sb2.append("<h2>Data, View &amp; Sheets</h2><ul>")
+    sb2.append("<li><b>Insert Menu:</b> Insert/Delete Row or Column (auto-shifts formulas &amp; formats).</li>")
+    sb2.append("<li><b>Data Menu:</b> Sort Column A &rarr; Z or Z &rarr; A (preserves row 1 header).</li>")
+    sb2.append("<li><b>View Menu:</b> Freeze Top Row, Dark Mode toggle.</li>")
+    sb2.append("<li><b>Columns &amp; Tabs:</b> Drag header edge to resize, double-click to auto-fit; click <code>+</code> to add sheet, double-click tab to rename.</li></ul>")
+    sb2.append("<h2>File Persistence</h2>")
+    sb2.append("<blockquote><b>Excel (.xlsx):</b> Persists multiple sheets, formulas, column widths, and all cell formats via standard OOXML <code>xl/styles.xml</code>.<br/><b>CSV (.csv):</b> Plain-text values only. Drag &amp; drop files directly onto the window to open.</blockquote>")
+    let h_formats = sb2.to_str()
+
+    let tab_idx = initial_tab
+    if tab_idx < 0 or tab_idx > 2
+      tab_idx = 0
+    end
+    let tabs = dlg.tabs(["Shortcuts", "Formulas", "Formatting & Files"], selected: tab_idx, width: 650, height: 420, stretch: true, stretch_h: true)
+    dlg.begin_tab(tabs, 0)
+    let _hv0 = dlg.html_view(html: h_shortcuts, width: 630, height: 380, bg: h_bg, stretch: true, stretch_h: true)
+    dlg.end_tab()
+    dlg.begin_tab(tabs, 1)
+    let _hv1 = dlg.html_view(html: h_formulas, width: 630, height: 380, bg: h_bg, stretch: true, stretch_h: true)
+    dlg.end_tab()
+    dlg.begin_tab(tabs, 2)
+    let _hv2 = dlg.html_view(html: h_formats, width: 630, height: 380, bg: h_bg, stretch: true, stretch_h: true)
+    dlg.end_tab()
+
+    dlg.begin_row(8)
+    let b_close = dlg.button("Close", width: 96, height: 28)
+    dlg.end_row()
+    dlg.on_click(b_close, fn() dlg.request_close() end)
+    let _hsc = dlg.add_shortcut("Escape", fn() dlg.request_close() end)
+
+    dlg.show()
+    dlg.run()
+    dlg.free()
+    grid.focus()
+  end
+
   # --- Cell Format Actions (apply across current selection) ---
   let apply_num_fmt = fn(fmt: int) -> void
     let r0 = sel_r_min()
@@ -5167,6 +5294,15 @@ def main() -> int
     render_grid()
   end, checked: is_dark)
 
+  let m_help = win.add_menu("Help")
+  let _mh_sc = win.add_menu_item(m_help, "Help & Shortcuts\tF1", fn() open_help_dialog(0) end)
+  let _mh_fm = win.add_menu_item(m_help, "Formula Reference", fn() open_help_dialog(1) end)
+  let _mh_ft = win.add_menu_item(m_help, "Formatting & Files", fn() open_help_dialog(2) end)
+  win.add_menu_separator(m_help)
+  let _mh_ab = win.add_menu_item(m_help, "About MylSheet", fn()
+    win.alert("About MylSheet", "Mylang Native Spreadsheet (MylSheet)\n\nPure Win32 GDI virtual grid (10,000 rows x 52 cols per sheet)\nSupports multi-sheet .xlsx (with OOXML styles & formulas) and .csv.")
+  end)
+
   # Global shortcuts & Drag-and-Drop & Close protection
   let _sc_o = win.add_shortcut("Ctrl+O", fn() do_open_dialog() end)
   let _sc_f = win.add_shortcut("Ctrl+F", fn() open_find_dialog(false) end)
@@ -5174,6 +5310,7 @@ def main() -> int
   let _sc_y = win.add_shortcut("Ctrl+Y", fn() perform_redo() end)
   let _sc_b = win.add_shortcut("Ctrl+B", fn() toggle_style_bit(STYLE_BOLD) end)
   let _sc_u = win.add_shortcut("Ctrl+U", fn() toggle_style_bit(STYLE_UNDERLINE) end)
+  let _sc_f1 = win.add_shortcut("F1", fn() open_help_dialog(0) end)
 
   win.on_drop_files(fn(files: [str]) -> void
     let fi = 0

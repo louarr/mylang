@@ -42,7 +42,7 @@ def html_esc(s: str) -> str
   return r
 end
 
-def init_db(path: str) -> sqlite.DbResult
+def init_db(path: str, seed_dev: bool = false) -> sqlite.DbResult
   match sqlite.open(path)
     case sqlite.DbResult.Err(e):
       return sqlite.DbResult.Err(e)
@@ -62,21 +62,56 @@ def init_db(path: str) -> sqlite.DbResult
       db.exec("CREATE TABLE IF NOT EXISTS drafts (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL, to_addr TEXT DEFAULT '', cc_addr TEXT DEFAULT '', bcc_addr TEXT DEFAULT '', subject TEXT DEFAULT '', body_text TEXT DEFAULT '', in_reply_to TEXT DEFAULT '', updated_at INTEGER DEFAULT 0);")
       db.exec("CREATE TABLE IF NOT EXISTS contacts_v2 (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL DEFAULT 1, name TEXT DEFAULT '', email TEXT NOT NULL COLLATE NOCASE, notes TEXT DEFAULT '', use_count INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0, UNIQUE(account_id, email));")
       db.exec("CREATE INDEX IF NOT EXISTS idx_contacts_v2_acct ON contacts_v2(account_id, use_count DESC, name ASC);")
+      db.exec("CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, val TEXT NOT NULL DEFAULT '');")
 
-      # Seed built-in Local Dev account if accounts table is empty
       let empty_p: [sqlite.Value] = []
       defer empty_p.free()
-      match db.query_params_checked("SELECT COUNT(*) AS c FROM accounts;", empty_p)
-        case sqlite.QueryResult.Ok(rows):
-          if len(rows) > 0 and rows[0].get_int_by("c") == 0
-            let dev = accounts.default_dev_account()
-            save_account(db, dev, true)
-          end
-        case sqlite.QueryResult.Err(_):
-          # ignore
+      if seed_dev
+        match db.query_params_checked("SELECT COUNT(*) AS c FROM accounts;", empty_p)
+          case sqlite.QueryResult.Ok(rows):
+            if len(rows) > 0 and rows[0].get_int_by("c") == 0
+              let dev = accounts.default_dev_account()
+              save_account(db, dev, true)
+            end
+          case sqlite.QueryResult.Err(_):
+            # ignore
+        end
+      else
+        # Remove any legacy Local Dev account and its cached data
+        match db.query_params_checked("SELECT id FROM accounts WHERE mode='dev' OR email='me@mylang.local';", empty_p)
+          case sqlite.QueryResult.Ok(rows):
+            let di = 0
+            while di < len(rows)
+              let did = rows[di].get_i64_by("id")
+              delete_account(db, did)
+              di = di + 1
+            end
+          case sqlite.QueryResult.Err(_):
+            # ignore
+        end
       end
       return sqlite.DbResult.Ok(db)
   end
+end
+
+def get_setting(db: sqlite.Db, key: str, default_val: str = "") -> str
+  let p: [sqlite.Value] = [sqlite.s(key)]
+  defer p.free()
+  match db.query_params_checked("SELECT val FROM app_settings WHERE key=?;", p)
+    case sqlite.QueryResult.Ok(rows):
+      if len(rows) > 0
+        return rows[0].get_by("val")
+      end
+    case sqlite.QueryResult.Err(_):
+      return default_val
+  end
+  return default_val
+end
+
+def set_setting(db: sqlite.Db, key: str, val: str) -> void
+  let p: [sqlite.Value] = [sqlite.s(key), sqlite.s(val)]
+  defer p.free()
+  db.exec_params("INSERT INTO app_settings(key, val) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET val=excluded.val;", p)
 end
 
 def row_to_account(r: sqlite.Row) -> accounts.Account
@@ -288,6 +323,49 @@ def remove_message(db: sqlite.Db, account_id: i64, mailbox: str, uid: i64) -> vo
   let p: [sqlite.Value] = [sqlite.i64v(account_id), sqlite.s(mailbox), sqlite.i64v(uid)]
   defer p.free()
   db.exec_params("DELETE FROM messages_v2 WHERE account_id=? AND mailbox=? AND uid=?;", p)
+end
+
+def adjust_mailbox_counts(db: sqlite.Db, account_id: i64, mailbox: str, total_delta: int, unseen_delta: int) -> void
+  let p: [sqlite.Value] = [sqlite.i(total_delta), sqlite.i(unseen_delta), sqlite.i64v(account_id), sqlite.s(mailbox)]
+  defer p.free()
+  db.exec_params("UPDATE mailboxes_v2 SET total = MAX(0, total + ?), unseen = MAX(0, unseen + ?) WHERE account_id=? AND name=?;", p)
+end
+
+def apply_flag_local(db: sqlite.Db, account_id: i64, mailbox: str, uid: i64, flag: str, add: bool) -> str
+  let cur = get_cached_flags(db, account_id, mailbox, uid)
+  let had_flag = str.contains_ignore_case(cur, flag)
+  let next_fl = cur
+  if add
+    if not had_flag
+      if len(cur) > 0
+        next_fl = cur + " " + flag
+      else
+        next_fl = flag
+      end
+    end
+  else
+    next_fl = str.trim(str.replace(cur, flag, ""))
+  end
+  update_flags(db, account_id, mailbox, uid, next_fl)
+  if str.eq_ignore_case(flag, "\\Seen")
+    if add and not had_flag
+      adjust_mailbox_counts(db, account_id, mailbox, 0, -1)
+    elif not add and had_flag
+      adjust_mailbox_counts(db, account_id, mailbox, 0, 1)
+    end
+  end
+  return next_fl
+end
+
+def remove_message_local(db: sqlite.Db, account_id: i64, mailbox: str, uid: i64) -> void
+  let cur = get_cached_flags(db, account_id, mailbox, uid)
+  let was_unseen = not str.contains_ignore_case(cur, "\\Seen")
+  remove_message(db, account_id, mailbox, uid)
+  if was_unseen
+    adjust_mailbox_counts(db, account_id, mailbox, -1, -1)
+  else
+    adjust_mailbox_counts(db, account_id, mailbox, -1, 0)
+  end
 end
 
 def get_cached_uid_flags(db: sqlite.Db, account_id: i64, mailbox: str, limit: int = 200) -> [CachedUidFlags]

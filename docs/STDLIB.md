@@ -618,7 +618,7 @@ win.free()
 Dynamically loaded Microsoft Edge WebView2 panel (zero SDK / zero bundled DLL) (`lib/webview.myl`).
 
 - **Types:** `WebView`
-- **API:** `WebView.is_available`, `runtime_version`, `create`, `from_handle`, `attach`, `navigate`, `set_html`, `reload`, `go_back`, `go_forward`, `eval`, `eval_async`, `add_init_script`, `post_message`, `on_ready`, `on_message`, `on_title_changed`, `bind`, `set_bounds`, `set_zoom`, `set_devtools`, `destroy`
+- **API:** `WebView.is_available`, `runtime_version`, `create`, `from_handle`, `attach`, `navigate`, `set_html`, `reload`, `go_back`, `go_forward`, `eval`, `eval_async`, `add_init_script`, `post_message`, `on_ready`, `on_message`, `on_title_changed`, `bind`, `set_bounds`, `set_window_bounds`, `window_x`, `window_y`, `window_w`, `window_h`, `is_maximized`, `set_zoom`, `set_devtools`, `destroy`
 
 ```mylang
 import webview as wv

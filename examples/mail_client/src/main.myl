@@ -284,7 +284,7 @@ def run_headless_check(ports: mock_server.DevPorts) -> int
     fs.remove(tmp_att_out)
   end
 
-  match store.init_db(db_path)
+  match store.init_db(db_path, true)
     case sqlite.DbResult.Err(e):
       print("ERR init_db: " + e)
       return 1
@@ -518,13 +518,13 @@ def main() -> int
   defer parsed.free()
   let headless = parsed.flag("headless-check")
 
-  let ports = mock_server.start_dev_servers()
   if headless
+    let ports = mock_server.start_dev_servers()
     return run_headless_check(ports)
   end
 
   let db_path = resolve_db_path()
-  match store.init_db(db_path)
+  match store.init_db(db_path, false)
     case sqlite.DbResult.Err(e):
       print("Failed to open SQLite cache: " + e)
       return 1
@@ -544,13 +544,32 @@ def main() -> int
         html_path = "examples/mail_client/assets/ui.html"
       end
       let html = fs.read_text_or(html_path, "<h1>Missing assets/ui.html</h1>")
-      let imap_port = ports.imap_port
-      let smtp_port = ports.smtp_port
+      let imap_port = 0
+      let smtp_port = 0
       let job_mu = thread.mutex()
+      let imap_mu = thread.mutex()
       let job_next = thread.atomic_int(i64(0))
       let job_results: {str: str} = {}
 
-      let view = webview.WebView.create("Mylang Mail", 1260, 800, resolve_webview_dir())
+      let saved_w = str.parse_int_or(store.get_setting(db, "win_w", "1260"), 1260)
+      let saved_h = str.parse_int_or(store.get_setting(db, "win_h", "800"), 800)
+      if saved_w < 640
+        saved_w = 1260
+      end
+      if saved_h < 420
+        saved_h = 800
+      end
+      let view = webview.WebView.create("Mylang Mail", saved_w, saved_h, resolve_webview_dir())
+      let sx_s = store.get_setting(db, "win_x", "")
+      let sy_s = store.get_setting(db, "win_y", "")
+      let smax = store.get_setting(db, "win_max", "0") == "1"
+      if len(sx_s) > 0 and len(sy_s) > 0
+        let saved_x = str.parse_int_or(sx_s, 80)
+        let saved_y = str.parse_int_or(sy_s, 60)
+        view.set_window_bounds(saved_x, saved_y, saved_w, saved_h, smax)
+      elif smax
+        view.set_window_bounds(80, 60, saved_w, saved_h, true)
+      end
 
       view.bind("poll_job", fn(payload: str) -> str
         let jid = 0
@@ -579,6 +598,26 @@ def main() -> int
 
       view.bind("list_accounts", fn(payload: str) -> str
         return store.accounts_json(db)
+      end)
+
+      view.bind("get_last_account", fn(payload: str) -> str
+        let sid = store.get_setting(db, "last_account_id", "0")
+        let aid = str.parse_int_or(sid, 0)
+        return f"{{\"id\":{aid}}}"
+      end)
+
+      view.bind("set_last_account", fn(payload: str) -> str
+        match json.parse(payload)
+          case json.JsonResult.Ok(v):
+            defer json.free(v)
+            let aid = jint(v, "id")
+            if aid > 0
+              store.set_setting(db, "last_account_id", f"{aid}")
+            end
+          case json.JsonResult.Err(_):
+            let _ign = 0
+        end
+        return "{\"ok\":true}"
       end)
 
       view.bind("save_account", fn(payload: str) -> str
@@ -831,18 +870,15 @@ def main() -> int
             let uid_v = i64(jint(v, "uid"))
             let fl_v = jstr(v, "flag")
             let add_v = jbool(v, "add")
-            return spawn_job(job_mu, job_next, job_results, fn() -> str
-              match sqlite.open(db_path)
-                case sqlite.DbResult.Err(e):
-                  return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
-                case sqlite.DbResult.Ok(wdb):
-                  wdb.busy_timeout(10000)
-                  let acct = store.get_account(wdb, aid)
-                  let out = sync.set_flag(wdb, acct, imap_port, mb, uid_v, fl_v, add_v)
-                  wdb.close()
-                  return out
-              end
+            let next_fl = store.apply_flag_local(db, aid, mb, uid_v, fl_v, add_v)
+            let acct = store.get_account(db, aid)
+            let t = thread.spawn(fn() -> void
+              imap_mu.lock()
+              sync.set_flag_remote(acct, imap_port, mb, uid_v, fl_v, add_v)
+              imap_mu.unlock()
             end)
+            t.detach()
+            return "{\"ok\":true,\"flags\":" + store.json_esc(next_fl) + "}"
           case json.JsonResult.Err(e):
             return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
         end
@@ -858,18 +894,16 @@ def main() -> int
             end
             let mb = jstr(v, "mailbox")
             let uid_v = i64(jint(v, "uid"))
-            return spawn_job(job_mu, job_next, job_results, fn() -> str
-              match sqlite.open(db_path)
-                case sqlite.DbResult.Err(e):
-                  return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
-                case sqlite.DbResult.Ok(wdb):
-                  wdb.busy_timeout(10000)
-                  let acct = store.get_account(wdb, aid)
-                  let out = sync.move_message(wdb, acct, imap_port, mb, uid_v, acct.archive_mailbox)
-                  wdb.close()
-                  return out
-              end
+            store.remove_message_local(db, aid, mb, uid_v)
+            let acct = store.get_account(db, aid)
+            let dest = acct.archive_mailbox
+            let t = thread.spawn(fn() -> void
+              imap_mu.lock()
+              sync.move_message_remote(acct, imap_port, mb, uid_v, dest)
+              imap_mu.unlock()
             end)
+            t.detach()
+            return "{\"ok\":true}"
           case json.JsonResult.Err(e):
             return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
         end
@@ -885,18 +919,23 @@ def main() -> int
             end
             let mb = jstr(v, "mailbox")
             let uid_v = i64(jint(v, "uid"))
-            return spawn_job(job_mu, job_next, job_results, fn() -> str
-              match sqlite.open(db_path)
-                case sqlite.DbResult.Err(e):
-                  return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
-                case sqlite.DbResult.Ok(wdb):
-                  wdb.busy_timeout(10000)
-                  let acct = store.get_account(wdb, aid)
-                  let out = sync.delete_message(wdb, acct, imap_port, mb, uid_v)
-                  wdb.close()
-                  return out
-              end
+            let acct = store.get_account(db, aid)
+            let trash_box = acct.trash_mailbox
+            if len(trash_box) == 0
+              trash_box = "Trash"
+            end
+            let is_trash = str.eq_ignore_case(mb, trash_box)
+            store.remove_message_local(db, aid, mb, uid_v)
+            let t = thread.spawn(fn() -> void
+              imap_mu.lock()
+              sync.delete_message_remote(acct, imap_port, mb, uid_v)
+              imap_mu.unlock()
             end)
+            t.detach()
+            if is_trash
+              return "{\"ok\":true,\"expunged\":true}"
+            end
+            return "{\"ok\":true,\"expunged\":false}"
           case json.JsonResult.Err(e):
             return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
         end
@@ -1205,19 +1244,39 @@ def main() -> int
             let mb = jstr(v, "mailbox")
             let act = jstr(v, "action")
             let uids = ji64_array(v, "uids")
-            return spawn_job(job_mu, job_next, job_results, fn() -> str
+            let bi = 0
+            while bi < len(uids)
+              let buid = uids[bi]
+              if act == "read"
+                store.apply_flag_local(db, aid, mb, buid, "\\Seen", true)
+              elif act == "unread"
+                store.apply_flag_local(db, aid, mb, buid, "\\Seen", false)
+              elif act == "star"
+                store.apply_flag_local(db, aid, mb, buid, "\\Flagged", true)
+              elif act == "unstar"
+                store.apply_flag_local(db, aid, mb, buid, "\\Flagged", false)
+              elif act == "archive" or act == "delete"
+                store.remove_message_local(db, aid, mb, buid)
+              end
+              bi = bi + 1
+            end
+            let cnt = len(uids)
+            let t = thread.spawn(fn() -> void
               defer uids.free()
+              imap_mu.lock()
               match sqlite.open(db_path)
-                case sqlite.DbResult.Err(e):
-                  return "{\"ok\":false,\"error\":" + store.json_esc(e) + "}"
+                case sqlite.DbResult.Err(_):
+                  let _ign = 0
                 case sqlite.DbResult.Ok(wdb):
                   wdb.busy_timeout(10000)
                   let acct = store.get_account(wdb, aid)
-                  let out = sync.bulk_action(wdb, acct, imap_port, mb, uids, act)
+                  sync.bulk_action(wdb, acct, imap_port, mb, uids, act)
                   wdb.close()
-                  return out
               end
+              imap_mu.unlock()
             end)
+            t.detach()
+            return f"{{\"ok\":true,\"count\":{cnt}}}"
         end
       end)
 
@@ -1436,6 +1495,19 @@ def main() -> int
 
       view.set_html(html)
       view.run()
+      let fw = view.window_w()
+      let fh = view.window_h()
+      if fw >= 320 and fh >= 240
+        store.set_setting(db, "win_x", f"{view.window_x()}")
+        store.set_setting(db, "win_y", f"{view.window_y()}")
+        store.set_setting(db, "win_w", f"{fw}")
+        store.set_setting(db, "win_h", f"{fh}")
+        if view.is_maximized()
+          store.set_setting(db, "win_max", "1")
+        else
+          store.set_setting(db, "win_max", "0")
+        end
+      end
       db.close()
       return 0
   end

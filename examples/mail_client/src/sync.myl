@@ -393,6 +393,55 @@ def delete_message(db: sqlite.Db, acct: accounts.Account, dev_imap_port: int, ma
   return move_message(db, acct, dev_imap_port, mailbox, uid, trash_box)
 end
 
+def set_flag_remote(acct: accounts.Account, dev_imap_port: int, mailbox: str, uid: i64, flag: str, add: bool) -> void
+  match accounts.connect_imap(acct, dev_imap_port)
+    case imap.ImapResult.Err(_):
+      return
+    case imap.ImapResult.Ok(c):
+      c.select(mailbox)
+      let uid_s = f"{uid}"
+      if add
+        c.uid_add_flags(uid_s, flag)
+      else
+        c.uid_remove_flags(uid_s, flag)
+      end
+      c.logout()
+  end
+end
+
+def move_message_remote(acct: accounts.Account, dev_imap_port: int, mailbox: str, uid: i64, dest_mailbox: str) -> void
+  match accounts.connect_imap(acct, dev_imap_port)
+    case imap.ImapResult.Err(_):
+      return
+    case imap.ImapResult.Ok(c):
+      c.select(mailbox)
+      let uid_s = f"{uid}"
+      c.uid_move(uid_s, dest_mailbox)
+      c.logout()
+  end
+end
+
+def delete_message_remote(acct: accounts.Account, dev_imap_port: int, mailbox: str, uid: i64) -> void
+  let trash_box = acct.trash_mailbox
+  if len(trash_box) == 0
+    trash_box = "Trash"
+  end
+  if str.eq_ignore_case(mailbox, trash_box)
+    match accounts.connect_imap(acct, dev_imap_port)
+      case imap.ImapResult.Err(_):
+        return
+      case imap.ImapResult.Ok(c):
+        c.select(mailbox)
+        let uid_s = f"{uid}"
+        c.mark_deleted(uid)
+        c.uid_expunge(uid_s)
+        c.logout()
+    end
+  else
+    move_message_remote(acct, dev_imap_port, mailbox, uid, trash_box)
+  end
+end
+
 def collect_recipients(to_addr: str, cc_addr: str, bcc_addr: str) -> [str]
   let rcpts: [str] = []
   let fields: [str] = [to_addr, cc_addr, bcc_addr]

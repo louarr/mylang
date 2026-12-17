@@ -199,6 +199,7 @@
   }
   .msg-list { flex: 1; overflow-y: auto; }
   .msg-row {
+    position: relative;
     padding: 11px 14px;
     border-bottom: 1px solid var(--border);
     cursor: pointer;
@@ -206,6 +207,40 @@
     flex-direction: column;
     gap: 3px;
   }
+  .msg-hover-bar {
+    position: absolute;
+    right: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: none;
+    align-items: center;
+    gap: 3px;
+    background: rgba(255, 255, 255, 0.96);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 3px 6px;
+    box-shadow: 0 2px 8px rgba(31, 35, 40, 0.14);
+    z-index: 6;
+  }
+  .msg-row:hover .msg-hover-bar { display: flex; }
+  .msg-row.selected .msg-hover-bar { background: rgba(235, 247, 255, 0.98); }
+  .hover-act-btn {
+    width: 28px;
+    height: 28px;
+    border: none;
+    background: transparent;
+    border-radius: 50%;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    color: var(--muted);
+    transition: background 0.12s, color 0.12s;
+  }
+  .hover-act-btn:hover { background: #eaeef2; color: var(--text); }
+  .hover-act-btn.act-del:hover { background: #ffebe9; color: #cf222e; }
+  .hover-act-btn.act-star.starred { color: var(--star); }
   .msg-row:hover { background: #f6f8fa; }
   .msg-row.unread { background: var(--unread-bg); }
   .msg-row.selected {
@@ -869,21 +904,32 @@
     }
   }
 
-  async function loadAccounts() {
+  async function loadAccounts(preferId) {
     state.accounts = await rpc("list_accounts") || [];
     const sel = document.getElementById("acctSelect");
     sel.innerHTML = "";
+    if (state.accounts.length === 0) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "No accounts — click Accounts";
+      sel.appendChild(opt);
+      state.accountId = 0;
+      return;
+    }
     state.accounts.forEach(a => {
       const opt = document.createElement("option");
       opt.value = a.id;
       const uns = a.unseen > 0 ? ` (${a.unseen})` : "";
-      opt.textContent = a.name + (a.mode === "dev" ? " (Dev)" : "") + uns;
+      opt.textContent = a.name + uns;
       sel.appendChild(opt);
     });
-    if (!state.accounts.find(a => a.id === state.accountId) && state.accounts.length > 0) {
+    if (preferId && state.accounts.find(a => a.id === preferId)) {
+      state.accountId = preferId;
+    } else if (!state.accounts.find(a => a.id === state.accountId)) {
       state.accountId = state.accounts[0].id;
     }
     sel.value = state.accountId;
+    rpc("set_last_account", { id: state.accountId });
   }
 
   async function loadMailboxes() {
@@ -1118,6 +1164,12 @@
       <div class="msg-meta">
         <span>${escHtml(formatShortDate(m.date))}</span>
         <span>${Math.max(1, Math.round((m.size || 0) / 1024))} KB</span>
+      </div>
+      <div class="msg-hover-bar">
+        <button class="hover-act-btn act-arch" title="Archive (e)">🗄️</button>
+        <button class="hover-act-btn act-del" title="Delete (#)">🗑️</button>
+        <button class="hover-act-btn act-read" title="${m.seen ? 'Mark as unread (u)' : 'Mark as read (u)'}">${m.seen ? '📩' : '✉️'}</button>
+        <button class="hover-act-btn act-star ${m.starred ? 'starred' : ''}" title="${m.starred ? 'Unstar (s)' : 'Star (s)'}">${m.starred ? '★' : '☆'}</button>
       </div>`;
     const chk = row.querySelector(".msg-check");
     chk.onclick = (ev) => {
@@ -1139,6 +1191,33 @@
       ev.stopPropagation();
       await rpc("set_flag", { account_id: state.accountId, mailbox: state.mailbox, uid: m.uid, flag: "\\Flagged", add: !m.starred });
       loadMessages();
+    };
+    row.querySelector(".act-arch").onclick = async (ev) => {
+      ev.stopPropagation();
+      await doArchive(m.uid);
+    };
+    row.querySelector(".act-del").onclick = async (ev) => {
+      ev.stopPropagation();
+      await doDelete(m.uid);
+    };
+    row.querySelector(".act-read").onclick = async (ev) => {
+      ev.stopPropagation();
+      const r = await rpc("set_flag", { account_id: state.accountId, mailbox: state.mailbox, uid: m.uid, flag: "\\Seen", add: !m.seen });
+      if (r && r.ok) {
+        if (state.currentMsg && state.currentMsg.uid === m.uid) state.currentMsg.flags = r.flags || "";
+        await loadMailboxes();
+        await loadMessages();
+        toast(!m.seen ? "Marked as read" : "Marked as unread");
+      }
+    };
+    row.querySelector(".act-star").onclick = async (ev) => {
+      ev.stopPropagation();
+      const r = await rpc("set_flag", { account_id: state.accountId, mailbox: state.mailbox, uid: m.uid, flag: "\\Flagged", add: !m.starred });
+      if (r && r.ok) {
+        if (state.currentMsg && state.currentMsg.uid === m.uid) state.currentMsg.flags = r.flags || "";
+        await loadMessages();
+        toast(!m.starred ? "Starred" : "Unstarred");
+      }
     };
     row.onclick = () => openMessage(m.uid);
     return row;
@@ -1501,13 +1580,33 @@
     }
   }
 
+  function pickNextUidAfterRemove(removedUids) {
+    if (!state.visibleUids || state.visibleUids.length === 0) return null;
+    const rem = new Set(removedUids);
+    const curIdx = state.selectedUid ? state.visibleUids.indexOf(state.selectedUid) : -1;
+    if (curIdx >= 0) {
+      for (let i = curIdx + 1; i < state.visibleUids.length; i++) {
+        if (!rem.has(state.visibleUids[i])) return state.visibleUids[i];
+      }
+      for (let i = curIdx - 1; i >= 0; i--) {
+        if (!rem.has(state.visibleUids[i])) return state.visibleUids[i];
+      }
+    }
+    return null;
+  }
+
   async function doArchive(uid) {
+    const wasSelected = state.selectedUid === uid;
+    const nextUid = wasSelected ? pickNextUidAfterRemove([uid]) : null;
     const r = await rpc("archive_message", { account_id: state.accountId, mailbox: state.mailbox, uid });
     if (r && r.ok) {
-      state.selectedUid = null;
-      clearReader();
+      if (wasSelected) state.selectedUid = null;
       await loadMailboxes();
       await loadMessages();
+      if (wasSelected) {
+        if (nextUid && state.visibleUids.includes(nextUid)) await openMessage(nextUid);
+        else clearReader();
+      }
       toast("Archived");
     } else toast((r && r.error) || "Archive failed");
   }
@@ -1516,12 +1615,17 @@
     if (isTrashMailbox()) {
       if (!confirm("Permanently delete this message? This cannot be undone.")) return;
     }
+    const wasSelected = state.selectedUid === uid;
+    const nextUid = wasSelected ? pickNextUidAfterRemove([uid]) : null;
     const r = await rpc("delete_message", { account_id: state.accountId, mailbox: state.mailbox, uid });
     if (r && r.ok) {
-      state.selectedUid = null;
-      clearReader();
+      if (wasSelected) state.selectedUid = null;
       await loadMailboxes();
       await loadMessages();
+      if (wasSelected) {
+        if (nextUid && state.visibleUids.includes(nextUid)) await openMessage(nextUid);
+        else clearReader();
+      }
       toast(r.expunged ? "Permanently deleted" : "Moved to Trash");
     } else toast((r && r.error) || "Delete failed");
   }
@@ -1748,8 +1852,15 @@
     }
   }
 
+  async function autoOpenFirstMessage() {
+    if (!state.viewingDrafts && !state.viewingOutbox && !state.selectedUid && state.visibleUids && state.visibleUids.length > 0) {
+      await openMessage(state.visibleUids[0]);
+    }
+  }
+
   document.getElementById("acctSelect").onchange = async (e) => {
-    state.accountId = parseInt(e.target.value, 10);
+    state.accountId = parseInt(e.target.value, 10) || 0;
+    if (state.accountId > 0) rpc("set_last_account", { id: state.accountId });
     state.mailbox = "INBOX";
     state.serverSearchMsgs = null;
     state.viewingDrafts = false;
@@ -1761,13 +1872,15 @@
     updateBulkBar();
     clearReader();
     loadContacts();
-    // Immediately show cached folders & messages for the selected account before syncing
+    // Immediately show cached folders, messages & first email before syncing
     await loadMailboxes();
     await loadMessages();
+    await autoOpenFirstMessage();
     if (!state.mailboxes.length) {
       document.getElementById("msgList").innerHTML = `<div style="padding:24px;color:#656d76;text-align:center">Syncing INBOX from server...</div>`;
     }
     await doSync(false);
+    await autoOpenFirstMessage();
   };
 
   document.getElementById("btnAccounts").onclick = () => {
@@ -2366,13 +2479,24 @@
   });
 
   window.addEventListener("DOMContentLoaded", async () => {
-    await loadAccounts();
-    loadContacts();
-    await loadMailboxes();
-    await loadMessages();
-    await doSync(false);
+    let prefId = 0;
+    try {
+      const la = await rpc("get_last_account");
+      if (la && la.id > 0) prefId = la.id;
+    } catch (_) {}
+    await loadAccounts(prefId);
+    if (state.accountId > 0) {
+      loadContacts();
+      await loadMailboxes();
+      await loadMessages();
+      await autoOpenFirstMessage();
+      await doSync(false);
+      await autoOpenFirstMessage();
+    } else {
+      document.getElementById("msgList").innerHTML = `<div style="padding:28px;color:#656d76;text-align:center">No email accounts configured yet.<br/><br/>Click <b>Accounts</b> in the top bar to add your IMAP/SMTP account.</div>`;
+    }
     // Background periodic incremental sync across all accounts every 60s
-    setInterval(() => doSync(true), 60000);
+    setInterval(() => { if (state.accountId > 0) doSync(true); }, 60000);
   });
 </script>
 </body>

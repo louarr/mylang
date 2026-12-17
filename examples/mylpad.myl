@@ -2,7 +2,7 @@
 # Uses lib/mylang_syntax + lib/gui (CustomControl) for instant startup and minimal footprint.
 # Features:
 #   - Multi-tab editing (+ new, x close, middle-click close, unsaved * marker, Ctrl+T/N/W/PgUp/PgDn)
-#   - Syntax coloring for 17 formats: .myl, .md, .xml/.html/.svg, .json, .toml, .yaml, .ini/.env, .c/.cpp/.h, .py, .js/.ts, .ps1/.sh, .sql, .css, .diff/.patch, .ll (LLVM IR), Makefile/.mk/.mak, .bat/.cmd (+ Syntax menu)
+#   - Syntax coloring for 18 formats: .myl, .md, .xml/.html/.svg, .json, .toml, .yaml, .ini/.env, .c/.cpp/.h, .py, .js/.ts, .ps1/.sh, .sql, .css, .diff/.patch, .ll (LLVM IR), Makefile/.mk/.mak, CMakeLists.txt/.cmake, .bat/.cmd (+ Syntax menu)
 #   - GapBuffer + viewport-only rendering, dynamic line numbers, bracket matching, Undo/Redo, Find
 #   - Drag & Drop file opening, interactive Vertical & Horizontal Scrollbars, Word Wrap (Alt+Z), Full Dark/Light Themes
 #   - CLI arguments with ~ and environment variable expansion ($VAR, ${VAR}, %VAR%)
@@ -57,6 +57,7 @@ const LANG_CSS = 14
 const LANG_DIFF = 15
 const LANG_LLVM = 16
 const LANG_MAKE = 17
+const LANG_CMAKE = 18
 
 struct EditorMetrics
   w: int
@@ -123,6 +124,8 @@ def detect_lang(file_path: str) -> int
     return LANG_LLVM
   elif path.has_ext(file_path, "mk", ignore_case: true) or path.has_ext(file_path, "mak", ignore_case: true) or path.has_ext(file_path, "nmake", ignore_case: true) or str.eq_ignore_case(path.basename(file_path), "Makefile") or str.eq_ignore_case(path.basename(file_path), "GNUmakefile") or str.eq_ignore_case(path.basename(file_path), "NMakefile")
     return LANG_MAKE
+  elif path.has_ext(file_path, "cmake", ignore_case: true) or str.eq_ignore_case(path.basename(file_path), "CMakeLists.txt")
+    return LANG_CMAKE
   end
   return LANG_PLAIN
 end
@@ -162,6 +165,8 @@ def lang_label(lang: int) -> str
     return "LLVM IR"
   elif lang == LANG_MAKE
     return "Make / NMake"
+  elif lang == LANG_CMAKE
+    return "CMake"
   end
   return "Plain Text"
 end
@@ -1131,6 +1136,98 @@ def tokenize_make_line(line: str) -> [syn.TokenSpan]
   return spans
 end
 
+def is_cmake_arg_kw(w: str) -> bool
+  return w == "PUBLIC" or w == "PRIVATE" or w == "INTERFACE" or w == "REQUIRED" or w == "QUIET" or w == "STATIC" or w == "SHARED" or w == "MODULE" or w == "OBJECT" or w == "IMPORTED" or w == "ALIAS" or w == "GLOBAL" or w == "CACHE" or w == "FORCE" or w == "PARENT_SCOPE" or w == "VERSION" or w == "LANGUAGES" or w == "COMPONENTS" or w == "CONFIG" or w == "STATUS" or w == "WARNING" or w == "FATAL_ERROR" or w == "SEND_ERROR" or w == "ON" or w == "OFF" or w == "TRUE" or w == "FALSE" or w == "YES" or w == "NO" or w == "AND" or w == "OR" or w == "NOT" or w == "STREQUAL" or w == "MATCHES" or w == "EQUAL" or w == "LESS" or w == "GREATER" or w == "DEFINED" or w == "EXISTS" or w == "TARGET" or w == "TARGETS" or w == "FILES" or w == "DIRECTORY" or w == "DESTINATION" or w == "COMMAND" or w == "DEPENDS" or w == "OUTPUT" or w == "WORKING_DIRECTORY" or w == "PROPERTIES" or w == "APPEND" or w == "GLOB" or w == "GLOB_RECURSE" or w == "CONFIGURE_DEPENDS" or w == "STRING" or w == "BOOL" or w == "FILEPATH" or w == "PATH" or w == "INTERNAL" or w == "IN" or w == "LISTS" or w == "ITEMS" or w == "RANGE"
+end
+
+def tokenize_cmake_line(line: str) -> [syn.TokenSpan]
+  let spans: [syn.TokenSpan] = []
+  let n = line.len()
+  let i = 0
+  while i < n
+    let c = int(line[i])
+    if c == 35
+      spans.push(syn.TokenSpan(i, n, syn.TOK_COMMENT))
+      return spans
+    elif c == 34
+      let s = i
+      i += 1
+      while i < n
+        if int(line[i]) == 92 and i + 1 < n
+          i += 2
+        elif int(line[i]) == 34
+          i += 1
+          break
+        else
+          i += 1
+        end
+      end
+      spans.push(syn.TokenSpan(s, i, syn.TOK_STRING))
+    elif c == 36
+      let s = i
+      i += 1
+      # Handle ${VAR}, $ENV{VAR}, $CACHE{VAR}, and generator expressions $<...>
+      if i < n and int(line[i]) == 60
+        let depth = 1
+        i += 1
+        while i < n and depth > 0
+          if int(line[i]) == 60
+            depth += 1
+          elif int(line[i]) == 62
+            depth -= 1
+          end
+          i += 1
+        end
+        spans.push(syn.TokenSpan(s, i, syn.TOK_BUILTIN))
+      else
+        while i < n and is_code_word_char(int(line[i]))
+          i += 1
+        end
+        if i < n and int(line[i]) == 123
+          i += 1
+          while i < n and int(line[i]) != 125
+            i += 1
+          end
+          if i < n
+            i += 1
+          end
+        end
+        spans.push(syn.TokenSpan(s, i, syn.TOK_BUILTIN))
+      end
+    elif c == 40 or c == 41
+      spans.push(syn.TokenSpan(i, i + 1, syn.TOK_OP))
+      i += 1
+    elif c >= 48 and c <= 57
+      let s = i
+      while i < n and ((int(line[i]) >= 48 and int(line[i]) <= 57) or int(line[i]) == 46)
+        i += 1
+      end
+      spans.push(syn.TokenSpan(s, i, syn.TOK_NUMBER))
+    elif is_code_word_start(c)
+      let s = i
+      while i < n and is_code_word_char(int(line[i]))
+        i += 1
+      end
+      let w = line[s..i]
+      let j = i
+      while j < n and (int(line[j]) == 32 or int(line[j]) == 9)
+        j += 1
+      end
+      if j < n and int(line[j]) == 40
+        spans.push(syn.TokenSpan(s, i, syn.TOK_KEYWORD))
+      elif is_cmake_arg_kw(w)
+        spans.push(syn.TokenSpan(s, i, syn.TOK_TYPE))
+      else
+        spans.push(syn.TokenSpan(s, i, syn.TOK_PLAIN))
+      end
+    else
+      spans.push(syn.TokenSpan(i, i + 1, syn.TOK_PLAIN))
+      i += 1
+    end
+  end
+  return spans
+end
+
 def tokenize_for_lang(lang: int, line: str, myl_state: int) -> [syn.TokenSpan]
   if lang == LANG_MYL
     let lt = syn.tokenize_line(line, myl_state)
@@ -1155,6 +1252,8 @@ def tokenize_for_lang(lang: int, line: str, myl_state: int) -> [syn.TokenSpan]
     return tokenize_llvm_line(line)
   elif lang == LANG_MAKE
     return tokenize_make_line(line)
+  elif lang == LANG_CMAKE
+    return tokenize_cmake_line(line)
   elif lang == LANG_CPP or lang == LANG_PY or lang == LANG_JS or lang == LANG_SHELL or lang == LANG_SQL or lang == LANG_CSS
     return tokenize_code_line(line, lang)
   end
@@ -3093,6 +3192,7 @@ def main() -> int
   let _ms_diff = win.add_menu_item(m_syn, "Diff / Patch (.diff/.patch)", fn() set_lang(LANG_DIFF) end)
   let _ms_llvm = win.add_menu_item(m_syn, "LLVM IR (.ll)", fn() set_lang(LANG_LLVM) end)
   let _ms_make = win.add_menu_item(m_syn, "Make / NMake (Makefile/.mk/.mak)", fn() set_lang(LANG_MAKE) end)
+  let _ms_cmake = win.add_menu_item(m_syn, "CMake (CMakeLists.txt/.cmake)", fn() set_lang(LANG_CMAKE) end)
 
   # --- Tab Bar Events ---
   win.on_msg(tab_bar, gui.WM_SIZE, fn(wp: i64, lp: i64)

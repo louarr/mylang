@@ -62,6 +62,11 @@ static wchar_t g_wv_custom_loader[MAX_PATH] = {0};
 static char g_wv_cached_version[128] = {0};
 static int g_wv_loader_inited = 0;
 static int g_wv_com_inited = 0;
+static int32_t g_last_win_x = 0;
+static int32_t g_last_win_y = 0;
+static int32_t g_last_win_w = 0;
+static int32_t g_last_win_h = 0;
+static int32_t g_last_win_max = 0;
 
 static wchar_t* wv_utf8_to_wide(const char* s) {
   if (!s) s = "";
@@ -237,6 +242,12 @@ typedef struct MyWebView {
   int ready;
   int width;
   int height;
+  int win_x;
+  int win_y;
+  int win_w;
+  int win_h;
+  int win_max;
+  int has_win_pos;
 
   WV2Environment* env;
   WV2Controller* ctrl;
@@ -595,15 +606,47 @@ static const WV2EnvCompletedHandlerVtbl g_wv_env_vtbl = {
 static const wchar_t* kWVClassName = L"MylangWebViewHostClass";
 static int g_wv_class_registered = 0;
 
+static void wv_record_placement(MyWebView* w) {
+  if (!w || !w->hwnd || !w->owns_hwnd) return;
+  WINDOWPLACEMENT wp;
+  memset(&wp, 0, sizeof(wp));
+  wp.length = sizeof(wp);
+  if (GetWindowPlacement(w->hwnd, &wp)) {
+    RECT r = wp.rcNormalPosition;
+    int rw = r.right - r.left;
+    int rh = r.bottom - r.top;
+    if (rw >= 200 && rh >= 150) {
+      w->win_x = r.left;
+      w->win_y = r.top;
+      w->win_w = rw;
+      w->win_h = rh;
+      w->has_win_pos = 1;
+      g_last_win_x = r.left;
+      g_last_win_y = r.top;
+      g_last_win_w = rw;
+      g_last_win_h = rh;
+    }
+    w->win_max = (wp.showCmd == SW_SHOWMAXIMIZED) ? 1 : 0;
+    g_last_win_max = w->win_max;
+  }
+}
+
 static LRESULT CALLBACK wv_host_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   MyWebView* w = (MyWebView*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-  if (msg == WM_SIZE && w && w->ctrl && !w->has_bounds) {
-    RECT rc;
-    GetClientRect(hwnd, &rc);
-    w->ctrl->lpVtbl->put_Bounds(w->ctrl, rc);
-    return 0;
+  if (msg == WM_MOVE && w) {
+    wv_record_placement(w);
+  }
+  if (msg == WM_SIZE && w) {
+    wv_record_placement(w);
+    if (w->ctrl && !w->has_bounds) {
+      RECT rc;
+      GetClientRect(hwnd, &rc);
+      w->ctrl->lpVtbl->put_Bounds(w->ctrl, rc);
+      return 0;
+    }
   }
   if (msg == WM_CLOSE && w) {
+    wv_record_placement(w);
     w->closed = 1;
     DestroyWindow(hwnd);
     return 0;
@@ -696,9 +739,74 @@ void* mylang_wv_create(const char* title, int32_t width, int32_t height, const c
   SetWindowLongPtrW(w->hwnd, GWLP_USERDATA, (LONG_PTR)w);
   ShowWindow(w->hwnd, SW_SHOW);
   UpdateWindow(w->hwnd);
+  wv_record_placement(w);
 
   wv_start_env(w, user_data_dir);
   return w;
+}
+
+void mylang_wv_set_window_bounds(void* wvp, int32_t x, int32_t y, int32_t width, int32_t height, int32_t maximized) {
+  MyWebView* w = (MyWebView*)wvp;
+  if (!w || !w->hwnd || !w->owns_hwnd) return;
+  int32_t ww = width >= 320 ? width : 960;
+  int32_t wh = height >= 240 ? height : 640;
+  int32_t vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+  int32_t vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+  int32_t vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+  int32_t vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+  int32_t wx = x;
+  int32_t wy = y;
+  if (vw > 0 && vh > 0) {
+    if (wx < vx - ww + 120) wx = vx + 40;
+    if (wx > vx + vw - 120) wx = vx + 40;
+    if (wy < vy) wy = vy + 20;
+    if (wy > vy + vh - 100) wy = vy + 20;
+  }
+  WINDOWPLACEMENT wp;
+  memset(&wp, 0, sizeof(wp));
+  wp.length = sizeof(wp);
+  wp.rcNormalPosition.left = wx;
+  wp.rcNormalPosition.top = wy;
+  wp.rcNormalPosition.right = wx + ww;
+  wp.rcNormalPosition.bottom = wy + wh;
+  wp.showCmd = maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+  SetWindowPlacement(w->hwnd, &wp);
+  wv_record_placement(w);
+}
+
+int32_t mylang_wv_window_x(void* wvp) {
+  MyWebView* w = (MyWebView*)wvp;
+  if (!w) return g_last_win_x;
+  if (w->hwnd && !w->closed) wv_record_placement(w);
+  return w->win_x;
+}
+
+int32_t mylang_wv_window_y(void* wvp) {
+  MyWebView* w = (MyWebView*)wvp;
+  if (!w) return g_last_win_y;
+  if (w->hwnd && !w->closed) wv_record_placement(w);
+  return w->win_y;
+}
+
+int32_t mylang_wv_window_w(void* wvp) {
+  MyWebView* w = (MyWebView*)wvp;
+  if (!w) return g_last_win_w;
+  if (w->hwnd && !w->closed) wv_record_placement(w);
+  return w->win_w;
+}
+
+int32_t mylang_wv_window_h(void* wvp) {
+  MyWebView* w = (MyWebView*)wvp;
+  if (!w) return g_last_win_h;
+  if (w->hwnd && !w->closed) wv_record_placement(w);
+  return w->win_h;
+}
+
+int32_t mylang_wv_window_maximized(void* wvp) {
+  MyWebView* w = (MyWebView*)wvp;
+  if (!w) return g_last_win_max;
+  if (w->hwnd && !w->closed) wv_record_placement(w);
+  return w->win_max;
 }
 
 void* mylang_wv_attach(void* parent_hwnd, int32_t x, int32_t y, int32_t width, int32_t height, const char* user_data_dir) {
@@ -1001,5 +1109,13 @@ int32_t mylang_wv_poll_pending(void* wvp) { (void)wvp; return 0; }
 int32_t mylang_wv_step(void* wvp) { (void)wvp; return 0; }
 const char* mylang_wv_event_data(void* wvp) { (void)wvp; return wv_dup_str(""); }
 int32_t mylang_wv_event_id(void* wvp) { (void)wvp; return 0; }
+void mylang_wv_set_window_bounds(void* wvp, int32_t x, int32_t y, int32_t width, int32_t height, int32_t maximized) {
+  (void)wvp; (void)x; (void)y; (void)width; (void)height; (void)maximized;
+}
+int32_t mylang_wv_window_x(void* wvp) { (void)wvp; return 0; }
+int32_t mylang_wv_window_y(void* wvp) { (void)wvp; return 0; }
+int32_t mylang_wv_window_w(void* wvp) { (void)wvp; return 0; }
+int32_t mylang_wv_window_h(void* wvp) { (void)wvp; return 0; }
+int32_t mylang_wv_window_maximized(void* wvp) { (void)wvp; return 0; }
 
 #endif /* _WIN32 */

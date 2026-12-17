@@ -26,6 +26,12 @@ extern def raw_wv_poll_pending as "mylang_wv_poll_pending"(wv: ptr) -> int
 extern def raw_wv_step as "mylang_wv_step"(wv: ptr) -> int
 extern def raw_wv_event_data as "mylang_wv_event_data"(wv: ptr) -> str
 extern def raw_wv_event_id as "mylang_wv_event_id"(wv: ptr) -> int
+extern def raw_wv_set_window_bounds as "mylang_wv_set_window_bounds"(wv: ptr, x: int, y: int, width: int, height: int, maximized: int) -> void
+extern def raw_wv_window_x as "mylang_wv_window_x"(wv: ptr) -> int
+extern def raw_wv_window_y as "mylang_wv_window_y"(wv: ptr) -> int
+extern def raw_wv_window_w as "mylang_wv_window_w"(wv: ptr) -> int
+extern def raw_wv_window_h as "mylang_wv_window_h"(wv: ptr) -> int
+extern def raw_wv_window_maximized as "mylang_wv_window_maximized"(wv: ptr) -> int
 
 extern def wv_str_starts_with as "mylang_str_starts_with"(s: str, prefix: str) -> bool
 extern def wv_str_find_from as "mylang_str_find_from"(s: str, sub: str, start: int) -> int
@@ -139,6 +145,34 @@ impl WebView
 
   def post_message(self, json: str)
     raw_wv_post_message(self.handle, json)
+  end
+
+  def set_window_bounds(self, x: int, y: int, width: int, height: int, maximized: bool = false)
+    let m = 0
+    if maximized
+      m = 1
+    end
+    raw_wv_set_window_bounds(self.handle, x, y, width, height, m)
+  end
+
+  def window_x(self) -> int
+    return raw_wv_window_x(self.handle)
+  end
+
+  def window_y(self) -> int
+    return raw_wv_window_y(self.handle)
+  end
+
+  def window_w(self) -> int
+    return raw_wv_window_w(self.handle)
+  end
+
+  def window_h(self) -> int
+    return raw_wv_window_h(self.handle)
+  end
+
+  def is_maximized(self) -> bool
+    return raw_wv_window_maximized(self.handle) != 0
   end
 
   def on_ready(mut self, cb: fn() -> void)
