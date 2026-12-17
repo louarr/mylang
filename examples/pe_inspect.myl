@@ -1,0 +1,609 @@
+# Real Windows PE/COFF (PE32 / PE32+) zero-copy binary inspector using lib/mmap + lib/bin.
+# Usage: mylangc run examples/pe_inspect.myl [-- [file.exe|.dll] [--sections] [--imports] [--exports] [--dirs] [--hexdump] [--all] [--help]]
+
+import mmap
+import bin
+import os
+import str
+
+struct Section
+  name: str
+  vsize: i64
+  rva: i64
+  raw_size: i64
+  raw_ptr: i64
+  chars: i64
+end
+
+private def hex_digit_c(n: int) -> int
+  if n < 10
+    return 48 + n
+  end
+  return 87 + n
+end
+
+private def hex_u16(v: int) -> str
+  let sb = str.builder(8)
+  defer sb.free()
+  sb.append("0x")
+  let sh = 12
+  while sh >= 0
+    sb.append_byte(u8(hex_digit_c((v >> sh) & 15)))
+    sh = sh - 4
+  end
+  return sb.to_str()
+end
+
+private def hex_u32(v: i64) -> str
+  let sb = str.builder(12)
+  defer sb.free()
+  sb.append("0x")
+  let sh: i64 = 28
+  while sh >= i64(0)
+    sb.append_byte(u8(hex_digit_c(int((v >> sh) & i64(15)))))
+    sh = sh - i64(4)
+  end
+  return sb.to_str()
+end
+
+private def hex_u64(v: i64) -> str
+  let sb = str.builder(20)
+  defer sb.free()
+  sb.append("0x")
+  let sh: i64 = 60
+  while sh >= i64(0)
+    sb.append_byte(u8(hex_digit_c(int((v >> sh) & i64(15)))))
+    sh = sh - i64(4)
+  end
+  return sb.to_str()
+end
+
+# ---- Zero-copy bounds-checked readers directly over mmap ptr ----
+
+private def pe_ok(sz: int, off: int, n: int) -> bool
+  return off >= 0 and n >= 0 and off <= sz and n <= sz - off
+end
+
+private def pe_u16(base: ptr, sz: int, off: int) -> int
+  if not pe_ok(sz, off, 2)
+    return 0
+  end
+  return load_u8(ptr_add(base, off)) | (load_u8(ptr_add(base, off + 1)) << 8)
+end
+
+private def pe_u32(base: ptr, sz: int, off: int) -> i64
+  if not pe_ok(sz, off, 4)
+    return i64(0)
+  end
+  let b0 = i64(load_u8(ptr_add(base, off)))
+  let b1 = i64(load_u8(ptr_add(base, off + 1)))
+  let b2 = i64(load_u8(ptr_add(base, off + 2)))
+  let b3 = i64(load_u8(ptr_add(base, off + 3)))
+  return b0 | (b1 << i64(8)) | (b2 << i64(16)) | (b3 << i64(24))
+end
+
+private def pe_i64(base: ptr, sz: int, off: int) -> i64
+  if not pe_ok(sz, off, 8)
+    return i64(0)
+  end
+  let lo = pe_u32(base, sz, off)
+  let hi = pe_u32(base, sz, off + 4)
+  return lo | (hi << i64(32))
+end
+
+private def pe_fixed_str(base: ptr, sz: int, off: int, n: int) -> str
+  if not pe_ok(sz, off, n)
+    return ""
+  end
+  let sb = str.builder(n + 1)
+  defer sb.free()
+  let i = 0
+  while i < n
+    let c = load_u8(ptr_add(base, off + i))
+    if c == 0
+      break
+    end
+    sb.append_byte(u8(c))
+    i = i + 1
+  end
+  return sb.to_str()
+end
+
+private def pe_cstr(base: ptr, sz: int, off: int, max_len: int = 256) -> str
+  if off < 0 or off >= sz
+    return "<oob>"
+  end
+  let lim = sz - off
+  if lim > max_len
+    lim = max_len
+  end
+  let sb = str.builder(64)
+  defer sb.free()
+  let i = 0
+  while i < lim
+    let c = load_u8(ptr_add(base, off + i))
+    if c == 0
+      return sb.to_str()
+    end
+    sb.append_byte(u8(c))
+    i = i + 1
+  end
+  return sb.to_str()
+end
+
+private def machine_name(m: int) -> str
+  if m == 34404
+    return "AMD64 (x86_64)"
+  elif m == 332
+    return "I386 (x86)"
+  elif m == 43620
+    return "ARM64"
+  elif m == 452
+    return "ARMNT"
+  end
+  return "UNKNOWN"
+end
+
+private def subsystem_name(s: int) -> str
+  if s == 1
+    return "NATIVE"
+  elif s == 2
+    return "WINDOWS_GUI"
+  elif s == 3
+    return "WINDOWS_CUI (Console)"
+  elif s == 10
+    return "EFI_APPLICATION"
+  end
+  return f"SUBSYSTEM_{s}"
+end
+
+private def dir_name(idx: int) -> str
+  if idx == 0
+    return "Export"
+  elif idx == 1
+    return "Import"
+  elif idx == 2
+    return "Resource"
+  elif idx == 3
+    return "Exception"
+  elif idx == 4
+    return "Security"
+  elif idx == 5
+    return "BaseReloc"
+  elif idx == 6
+    return "Debug"
+  elif idx == 9
+    return "TLS"
+  elif idx == 10
+    return "LoadConfig"
+  elif idx == 11
+    return "BoundImport"
+  elif idx == 12
+    return "IAT"
+  elif idx == 13
+    return "DelayImport"
+  elif idx == 14
+    return "CLR/.NET"
+  end
+  return f"Dir{idx}"
+end
+
+private def sec_flags(c: i64) -> str
+  let sb = str.builder(16)
+  defer sb.free()
+  if (c & (i64(1) << i64(30))) != i64(0)
+    sb.append("R")
+  else
+    sb.append("-")
+  end
+  if (c & (i64(1) << i64(31))) != i64(0)
+    sb.append("W")
+  else
+    sb.append("-")
+  end
+  if (c & (i64(1) << i64(29))) != i64(0)
+    sb.append("X")
+  else
+    sb.append("-")
+  end
+  if (c & i64(32)) != i64(0)
+    sb.append(" CODE")
+  end
+  if (c & i64(64)) != i64(0)
+    sb.append(" IDATA")
+  end
+  if (c & i64(128)) != i64(0)
+    sb.append(" UDATA")
+  end
+  return sb.to_str()
+end
+
+private def rva_to_offset(secs: [Section], rva: i64) -> int
+  let i = 0
+  let n = len(secs)
+  while i < n
+    let s = secs[i]
+    let span = s.vsize
+    if s.raw_size > span
+      span = s.raw_size
+    end
+    if rva >= s.rva and rva < s.rva + span
+      let delta = rva - s.rva
+      if delta < s.raw_size
+        return int(s.raw_ptr + delta)
+      end
+      return -1
+    end
+    i = i + 1
+  end
+  return -1
+end
+
+private def print_usage() -> void
+  print("Usage: pe_inspect [file.exe|.dll] [--sections] [--imports] [--exports] [--dirs] [--hexdump] [--all] [--help]")
+end
+
+def main() -> int
+  let target = "build-cpp/mylangc.exe"
+  let want_sec = false
+  let want_imp = false
+  let want_exp = false
+  let want_dir = false
+  let want_hex = false
+  let show_all = false
+
+  let argv = os.args()
+  let ai = 1
+  while ai < len(argv)
+    let a = argv[ai]
+    if a == "--help" or a == "-h"
+      print_usage()
+      return 0
+    elif a == "--sections"
+      want_sec = true
+    elif a == "--imports"
+      want_imp = true
+    elif a == "--exports"
+      want_exp = true
+    elif a == "--dirs"
+      want_dir = true
+    elif a == "--hexdump"
+      want_hex = true
+    elif a == "--all"
+      show_all = true
+    elif not str.starts_with(a, "-")
+      target = a
+    end
+    ai = ai + 1
+  end
+  let any_filter = want_sec or want_imp or want_exp or want_dir or want_hex
+  if not any_filter
+    want_sec = true
+    want_imp = true
+    want_exp = true
+    want_dir = true
+    want_hex = true
+  end
+
+  match mmap.open_readonly(target)
+    case mmap.MmapResult.Err(e):
+      print(f"ERROR: cannot mmap '{target}': {e}")
+      return 1
+    case mmap.MmapResult.Ok(mf):
+      defer mf.free()
+      let base = mf.data()
+      let file_sz = mf.len()
+      print(f"=== PE/COFF Inspector: {target} ({file_sz} bytes, zero-copy mmap) ===")
+
+      # 1. DOS Header
+      if not pe_ok(file_sz, 0, 64) or pe_u16(base, file_sz, 0) != 23117
+        print("ERROR: missing MZ DOS header")
+        return 1
+      end
+      let e_lfanew = int(pe_u32(base, file_sz, 60))
+      print(f"[DOS] magic=MZ  e_lfanew={hex_u32(i64(e_lfanew))}")
+
+      # 2. NT Signature + COFF File Header (24 bytes)
+      if not pe_ok(file_sz, e_lfanew, 24)
+        print("ERROR: truncated NT/COFF header")
+        return 1
+      end
+      let pe_sig = pe_u32(base, file_sz, e_lfanew)
+      if pe_sig != i64(17744)
+        print(f"ERROR: invalid PE signature {hex_u32(pe_sig)}")
+        return 1
+      end
+
+      let coff = e_lfanew + 4
+      let machine = pe_u16(base, file_sz, coff)
+      let num_sections = pe_u16(base, file_sz, coff + 2)
+      let timestamp = pe_u32(base, file_sz, coff + 4)
+      let sym_table_ptr = pe_u32(base, file_sz, coff + 8)
+      let num_symbols = pe_u32(base, file_sz, coff + 12)
+      let opt_hdr_size = pe_u16(base, file_sz, coff + 16)
+      let chars = pe_u16(base, file_sz, coff + 18)
+      let str_table_off: i64 = 0
+      if sym_table_ptr > i64(0) and num_symbols > i64(0)
+        str_table_off = sym_table_ptr + num_symbols * i64(18)
+      end
+      print(f"[COFF] machine={hex_u16(machine)} ({machine_name(machine)})  sections={num_sections}  timestamp={hex_u32(timestamp)}  opt_size={opt_hdr_size}  chars={hex_u16(chars)}")
+
+      # 3. Optional Header (PE32 vs PE32+)
+      let opt_start = coff + 20
+      if not pe_ok(file_sz, opt_start, opt_hdr_size) or opt_hdr_size < 96
+        print("ERROR: truncated OptionalHeader")
+        return 1
+      end
+      let opt_magic = pe_u16(base, file_sz, opt_start)
+      let is_pe64 = opt_magic == 523
+      let fmt_name = "PE32"
+      if is_pe64
+        fmt_name = "PE32+"
+      elif opt_magic != 267
+        print(f"ERROR: unknown OptionalHeader magic {hex_u16(opt_magic)}")
+        return 1
+      end
+
+      let entry_rva = pe_u32(base, file_sz, opt_start + 16)
+      let image_base: i64 = 0
+      if is_pe64
+        image_base = pe_i64(base, file_sz, opt_start + 24)
+      else
+        image_base = pe_u32(base, file_sz, opt_start + 28)
+      end
+      let sec_align = pe_u32(base, file_sz, opt_start + 32)
+      let file_align = pe_u32(base, file_sz, opt_start + 36)
+      let size_of_image = pe_u32(base, file_sz, opt_start + 56)
+      let size_of_headers = pe_u32(base, file_sz, opt_start + 60)
+      let checksum = pe_u32(base, file_sz, opt_start + 64)
+      let subsystem = pe_u16(base, file_sz, opt_start + 68)
+      let dll_chars = pe_u16(base, file_sz, opt_start + 70)
+
+      let dd_off = opt_start + 96
+      if is_pe64
+        dd_off = opt_start + 112
+      end
+      let num_rva_sizes = int(pe_u32(base, file_sz, dd_off - 4))
+      if num_rva_sizes > 16
+        num_rva_sizes = 16
+      end
+
+      print(f"[OPT] format={fmt_name}  entry_rva={hex_u32(entry_rva)}  image_base={hex_u64(image_base)}  checksum={hex_u32(checksum)}")
+      print(f"      subsystem={subsystem_name(subsystem)}  sec_align={hex_u32(sec_align)}  file_align={hex_u32(file_align)}  image_size={size_of_image}  hdr_size={size_of_headers}")
+      let sec_flags_s = ""
+      if (dll_chars & 64) != 0
+        sec_flags_s = sec_flags_s + " ASLR"
+      end
+      if (dll_chars & 32) != 0
+        sec_flags_s = sec_flags_s + " HIGH_ENTROPY"
+      end
+      if (dll_chars & 256) != 0
+        sec_flags_s = sec_flags_s + " NX/DEP"
+      end
+      if (dll_chars & 16384) != 0
+        sec_flags_s = sec_flags_s + " CFG"
+      end
+      print(f"      dll_chars={hex_u16(dll_chars)} ({str.trim(sec_flags_s)})  data_dirs={num_rva_sizes}")
+
+      # Data Directories
+      let export_rva: i64 = 0
+      let export_sz: i64 = 0
+      let import_rva: i64 = 0
+      let import_sz: i64 = 0
+      if num_rva_sizes >= 1
+        export_rva = pe_u32(base, file_sz, dd_off)
+        export_sz = pe_u32(base, file_sz, dd_off + 4)
+      end
+      if num_rva_sizes >= 2
+        import_rva = pe_u32(base, file_sz, dd_off + 8)
+        import_sz = pe_u32(base, file_sz, dd_off + 12)
+      end
+      if want_dir
+        print("\n[DATA DIRECTORIES]")
+        let di = 0
+        while di < num_rva_sizes
+          let drva = pe_u32(base, file_sz, dd_off + di * 8)
+          let dsz = pe_u32(base, file_sz, dd_off + di * 8 + 4)
+          if drva != i64(0) or dsz != i64(0)
+            print(f"  [{di}] {dir_name(di)}  rva={hex_u32(drva)}  size={dsz}")
+          end
+          di = di + 1
+        end
+      end
+
+      # 4. Section Table (with COFF string-table resolution for /N long names)
+      let sec_table_off = opt_start + opt_hdr_size
+      if not pe_ok(file_sz, sec_table_off, num_sections * 40)
+        print("ERROR: truncated section table")
+        return 1
+      end
+      let secs: [Section] = []
+      defer secs.free()
+      if want_sec
+        print(f"\n[SECTIONS] ({num_sections})")
+      end
+      let si = 0
+      while si < num_sections
+        let so = sec_table_off + si * 40
+        let sname = pe_fixed_str(base, file_sz, so, 8)
+        if str.starts_with(sname, "/") and str_table_off > i64(0)
+          match str.parse_int(sname[1..])
+            case str.IntResult.Ok(str_off):
+              if str_off >= 4
+                let resolved = pe_cstr(base, file_sz, int(str_table_off) + str_off, 128)
+                if len(resolved) > 0
+                  sname = resolved
+                end
+              end
+            case _: pass
+          end
+        end
+        let vsize = pe_u32(base, file_sz, so + 8)
+        let srva = pe_u32(base, file_sz, so + 12)
+        let rsize = pe_u32(base, file_sz, so + 16)
+        let rptr = pe_u32(base, file_sz, so + 20)
+        let schars = pe_u32(base, file_sz, so + 36)
+        secs.push(Section(sname, vsize, srva, rsize, rptr, schars))
+        if want_sec
+          print(f"  {sname}  rva={hex_u32(srva)}  vsize={vsize}  raw_ptr={hex_u32(rptr)}  raw_sz={rsize}  [{sec_flags(schars)}]")
+        end
+        si = si + 1
+      end
+
+      # 5. Imports
+      if want_imp and import_rva > i64(0) and import_sz > i64(0)
+        let imp_off = rva_to_offset(secs, import_rva)
+        if imp_off >= 0
+          print(f"\n[IMPORTS] dir_rva={hex_u32(import_rva)} size={import_sz}")
+          let cap_syms = 5
+          if show_all
+            cap_syms = 4096
+          end
+          let di = 0
+          while di < 256
+            let d_off = imp_off + di * 20
+            if not pe_ok(file_sz, d_off, 20)
+              break
+            end
+            let orig_ft = pe_u32(base, file_sz, d_off)
+            let name_rva = pe_u32(base, file_sz, d_off + 12)
+            let first_ft = pe_u32(base, file_sz, d_off + 16)
+            if orig_ft == i64(0) and name_rva == i64(0) and first_ft == i64(0)
+              break
+            end
+            let dll_off = rva_to_offset(secs, name_rva)
+            let dll_name = "<invalid>"
+            if dll_off >= 0
+              dll_name = pe_cstr(base, file_sz, dll_off, 256)
+            end
+            let thunk_rva = orig_ft
+            if thunk_rva == i64(0)
+              thunk_rva = first_ft
+            end
+            let thunk_off = rva_to_offset(secs, thunk_rva)
+            let sym_count = 0
+            let preview = ""
+            if thunk_off >= 0
+              let ti = 0
+              let step = 4
+              if is_pe64
+                step = 8
+              end
+              while ti < 4096
+                let toff = thunk_off + ti * step
+                if not pe_ok(file_sz, toff, step)
+                  break
+                end
+                let tv: i64 = 0
+                let is_ord = false
+                if is_pe64
+                  tv = pe_i64(base, file_sz, toff)
+                  is_ord = (tv & (i64(1) << i64(63))) != i64(0)
+                else
+                  tv = pe_u32(base, file_sz, toff)
+                  is_ord = (tv & (i64(1) << i64(31))) != i64(0)
+                end
+                if tv == i64(0)
+                  break
+                end
+                sym_count = sym_count + 1
+                if sym_count <= cap_syms
+                  let s_label = ""
+                  if is_ord
+                    s_label = f"#{tv & i64(65535)}"
+                  else
+                    let ibn_off = rva_to_offset(secs, tv & i64(2147483647))
+                    if ibn_off >= 0
+                      s_label = pe_cstr(base, file_sz, ibn_off + 2, 256)
+                    else
+                      s_label = "?"
+                    end
+                  end
+                  if len(preview) > 0
+                    preview = preview + ", " + s_label
+                  else
+                    preview = s_label
+                  end
+                end
+                ti = ti + 1
+              end
+            end
+            print(f"  {dll_name} ({sym_count} symbols): {preview}")
+            di = di + 1
+          end
+        end
+      end
+
+      # 6. Exports (with ordinal, RVA, and forwarder detection)
+      if want_exp
+        if export_rva > i64(0) and export_sz > i64(0)
+          let exp_off = rva_to_offset(secs, export_rva)
+          if exp_off >= 0 and pe_ok(file_sz, exp_off, 40)
+            let exp_name_rva = pe_u32(base, file_sz, exp_off + 12)
+            let exp_base = int(pe_u32(base, file_sz, exp_off + 16))
+            let num_funcs = int(pe_u32(base, file_sz, exp_off + 20))
+            let num_names = int(pe_u32(base, file_sz, exp_off + 24))
+            let funcs_rva = pe_u32(base, file_sz, exp_off + 28)
+            let names_rva = pe_u32(base, file_sz, exp_off + 32)
+            let ords_rva = pe_u32(base, file_sz, exp_off + 36)
+            let mod_name = "<unknown>"
+            let mn_off = rva_to_offset(secs, exp_name_rva)
+            if mn_off >= 0
+              mod_name = pe_cstr(base, file_sz, mn_off, 256)
+            end
+            print(f"\n[EXPORTS] {mod_name} base={exp_base} funcs={num_funcs} names={num_names}")
+            let funcs_off = rva_to_offset(secs, funcs_rva)
+            let names_off = rva_to_offset(secs, names_rva)
+            let ords_off = rva_to_offset(secs, ords_rva)
+            if names_off >= 0 and funcs_off >= 0 and ords_off >= 0
+              let show_n = num_names
+              if not show_all and show_n > 10
+                show_n = 10
+              end
+              let ni = 0
+              while ni < show_n
+                let srva = pe_u32(base, file_sz, names_off + ni * 4)
+                let ord_idx = pe_u16(base, file_sz, ords_off + ni * 2)
+                let fn_rva = pe_u32(base, file_sz, funcs_off + ord_idx * 4)
+                let soff = rva_to_offset(secs, srva)
+                let sname = "?"
+                if soff >= 0
+                  sname = pe_cstr(base, file_sz, soff, 256)
+                end
+                if fn_rva >= export_rva and fn_rva < export_rva + export_sz
+                  let fwd_off = rva_to_offset(secs, fn_rva)
+                  let fwd = "<fwd>"
+                  if fwd_off >= 0
+                    fwd = pe_cstr(base, file_sz, fwd_off, 256)
+                  end
+                  print(f"  [{exp_base + ord_idx}] {sname} -> {fwd}")
+                else
+                  print(f"  [{exp_base + ord_idx}] {sname} @ {hex_u32(fn_rva)}")
+                end
+                ni = ni + 1
+              end
+            end
+          end
+        else
+          print("\n[EXPORTS] (none)")
+        end
+      end
+
+      # 7. Hex dumps (DOS header + Entry Point code)
+      if want_hex
+        let dos_bytes = mf.to_bytes(0, 64)
+        defer dos_bytes.free()
+        print("\n[HEXDUMP: DOS Header @ 0x00000000]")
+        print(bin.hexdump(dos_bytes, i64(0), 16))
+
+        let ep_off = rva_to_offset(secs, entry_rva)
+        if ep_off >= 0
+          let ep_bytes = mf.to_bytes(ep_off, 48)
+          defer ep_bytes.free()
+          print(f"\n[HEXDUMP: Entry Point @ RVA {hex_u32(entry_rva)} (file offset {hex_u32(i64(ep_off))})]")
+          print(bin.hexdump(ep_bytes, entry_rva, 16))
+        end
+      end
+  end
+  return 0
+end

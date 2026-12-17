@@ -1,0 +1,891 @@
+# PE Studio — Native Win32 GUI Windows PE/COFF (PE32/PE32+) Binary Inspector.
+# Built on lib/gui + lib/mmap + lib/bin (zero-copy mmap reads, COFF long section names,
+# Data Directories, sortable Sections/Imports/Exports grids, and interactive Hex Viewer).
+#
+# Run:       mylangc run examples/pe_studio.myl [-- path/to/file.exe]
+# Build app: mylangc build --gui examples/pe_studio.myl -o out/pe_studio.exe
+
+import gui
+import mmap
+import bin
+import os
+import path
+import str
+
+struct Section
+  name: str
+  vsize: i64
+  rva: i64
+  raw_size: i64
+  raw_ptr: i64
+  chars: i64
+end
+
+private def hex_digit_c(n: int) -> int
+  if n < 10
+    return 48 + n
+  end
+  return 87 + n
+end
+
+private def hex_u16(v: int) -> str
+  let sb = str.builder(8)
+  defer sb.free()
+  sb.append("0x")
+  let sh = 12
+  while sh >= 0
+    sb.append_byte(u8(hex_digit_c((v >> sh) & 15)))
+    sh = sh - 4
+  end
+  return sb.to_str()
+end
+
+private def hex_u32(v: i64) -> str
+  let sb = str.builder(12)
+  defer sb.free()
+  sb.append("0x")
+  let sh: i64 = 28
+  while sh >= i64(0)
+    sb.append_byte(u8(hex_digit_c(int((v >> sh) & i64(15)))))
+    sh = sh - i64(4)
+  end
+  return sb.to_str()
+end
+
+private def hex_u64(v: i64) -> str
+  let sb = str.builder(20)
+  defer sb.free()
+  sb.append("0x")
+  let sh: i64 = 60
+  while sh >= i64(0)
+    sb.append_byte(u8(hex_digit_c(int((v >> sh) & i64(15)))))
+    sh = sh - i64(4)
+  end
+  return sb.to_str()
+end
+
+private def html_esc(s: str) -> str
+  let r = str.replace(s, "&", "&amp;")
+  r = str.replace(r, "<", "&lt;")
+  r = str.replace(r, ">", "&gt;")
+  return r
+end
+
+private def pe_ok(sz: int, off: int, n: int) -> bool
+  return off >= 0 and n >= 0 and off <= sz and n <= sz - off
+end
+
+private def pe_u16(base: ptr, sz: int, off: int) -> int
+  if not pe_ok(sz, off, 2)
+    return 0
+  end
+  return load_u8(ptr_add(base, off)) | (load_u8(ptr_add(base, off + 1)) << 8)
+end
+
+private def pe_u32(base: ptr, sz: int, off: int) -> i64
+  if not pe_ok(sz, off, 4)
+    return i64(0)
+  end
+  let b0 = i64(load_u8(ptr_add(base, off)))
+  let b1 = i64(load_u8(ptr_add(base, off + 1)))
+  let b2 = i64(load_u8(ptr_add(base, off + 2)))
+  let b3 = i64(load_u8(ptr_add(base, off + 3)))
+  return b0 | (b1 << i64(8)) | (b2 << i64(16)) | (b3 << i64(24))
+end
+
+private def pe_i64(base: ptr, sz: int, off: int) -> i64
+  if not pe_ok(sz, off, 8)
+    return i64(0)
+  end
+  return pe_u32(base, sz, off) | (pe_u32(base, sz, off + 4) << i64(32))
+end
+
+private def pe_fixed_str(base: ptr, sz: int, off: int, n: int) -> str
+  if not pe_ok(sz, off, n)
+    return ""
+  end
+  let sb = str.builder(n + 1)
+  defer sb.free()
+  let i = 0
+  while i < n
+    let c = load_u8(ptr_add(base, off + i))
+    if c == 0
+      break
+    end
+    sb.append_byte(u8(c))
+    i = i + 1
+  end
+  return sb.to_str()
+end
+
+private def pe_cstr(base: ptr, sz: int, off: int, max_len: int = 256) -> str
+  if off < 0 or off >= sz
+    return "<oob>"
+  end
+  let lim = sz - off
+  if lim > max_len
+    lim = max_len
+  end
+  let sb = str.builder(64)
+  defer sb.free()
+  let i = 0
+  while i < lim
+    let c = load_u8(ptr_add(base, off + i))
+    if c == 0
+      return sb.to_str()
+    end
+    sb.append_byte(u8(c))
+    i = i + 1
+  end
+  return sb.to_str()
+end
+
+private def machine_name(m: int) -> str
+  if m == 34404
+    return "AMD64 (x86_64)"
+  elif m == 332
+    return "I386 (x86)"
+  elif m == 43620
+    return "ARM64"
+  elif m == 452
+    return "ARMNT"
+  end
+  return "UNKNOWN"
+end
+
+private def subsystem_name(s: int) -> str
+  if s == 1
+    return "NATIVE"
+  elif s == 2
+    return "WINDOWS_GUI"
+  elif s == 3
+    return "WINDOWS_CUI (Console)"
+  elif s == 10
+    return "EFI_APPLICATION"
+  end
+  return f"SUBSYSTEM_{s}"
+end
+
+private def dir_name(idx: int) -> str
+  if idx == 0
+    return "Export"
+  elif idx == 1
+    return "Import"
+  elif idx == 2
+    return "Resource"
+  elif idx == 3
+    return "Exception"
+  elif idx == 4
+    return "Security"
+  elif idx == 5
+    return "BaseReloc"
+  elif idx == 6
+    return "Debug"
+  elif idx == 9
+    return "TLS"
+  elif idx == 10
+    return "LoadConfig"
+  elif idx == 11
+    return "BoundImport"
+  elif idx == 12
+    return "IAT"
+  elif idx == 13
+    return "DelayImport"
+  elif idx == 14
+    return "CLR/.NET"
+  end
+  return f"Dir{idx}"
+end
+
+private def sec_flags(c: i64) -> str
+  let sb = str.builder(16)
+  defer sb.free()
+  if (c & (i64(1) << i64(30))) != i64(0)
+    sb.append("R")
+  else
+    sb.append("-")
+  end
+  if (c & (i64(1) << i64(31))) != i64(0)
+    sb.append("W")
+  else
+    sb.append("-")
+  end
+  if (c & (i64(1) << i64(29))) != i64(0)
+    sb.append("X")
+  else
+    sb.append("-")
+  end
+  if (c & i64(32)) != i64(0)
+    sb.append(" CODE")
+  end
+  if (c & i64(64)) != i64(0)
+    sb.append(" IDATA")
+  end
+  if (c & i64(128)) != i64(0)
+    sb.append(" UDATA")
+  end
+  return sb.to_str()
+end
+
+private def rva_to_offset(secs: [Section], rva: i64) -> int
+  let i = 0
+  let n = len(secs)
+  while i < n
+    let s = secs[i]
+    let span = s.vsize
+    if s.raw_size > span
+      span = s.raw_size
+    end
+    if rva >= s.rva and rva < s.rva + span
+      let delta = rva - s.rva
+      if delta < s.raw_size
+        return int(s.raw_ptr + delta)
+      end
+      return -1
+    end
+    i = i + 1
+  end
+  return -1
+end
+
+private def parse_offset_text(s: str) -> int
+  let t = str.trim(s)
+  if len(t) == 0
+    return 0
+  end
+  if str.starts_with_ignore_case(t, "0x")
+    let h = t[2..]
+    let v = 0
+    let i = 0
+    while i < len(h)
+      let c = int(h[i])
+      let d = -1
+      if c >= 48 and c <= 57
+        d = c - 48
+      elif c >= 65 and c <= 70
+        d = c - 55
+      elif c >= 97 and c <= 102
+        d = c - 87
+      end
+      if d < 0
+        return -1
+      end
+      v = (v << 4) | d
+      i = i + 1
+    end
+    return v
+  end
+  match str.parse_int(t)
+    case str.IntResult.Ok(v): return v
+    case _: return -1
+  end
+  return -1
+end
+
+private def to_crlf(s: str) -> str
+  return str.replace(s, "\n", "\r\n")
+end
+
+def main() -> int
+  let initial_path = "build-cpp/mylangc.exe"
+  let argv = os.args()
+  if len(argv) >= 2 and len(argv[1]) > 0
+    initial_path = argv[1]
+  end
+
+  let win = gui.window(
+    title: "PE Studio — Windows PE/COFF Binary Inspector",
+    width: 980,
+    height: 660,
+    resizable: true,
+  )
+  defer win.free()
+  win.set_padding(pad: 12, gap: 8)
+  win.set_min_size(760, 500)
+
+  let dark_on = false
+  let cur_file = initial_path
+  let cur_file_sz = 0
+  let cur_entry_off = -1
+  let cur_entry_rva: i64 = 0
+  let cur_hex_off = 0
+  let cur_hex_delta: i64 = 0
+  let cur_hex_label = "DOS Header"
+  let hex_page_sz = 4096
+  let sec_raw_ptrs: [int] = []
+  let sec_rvas: [i64] = []
+  let sec_names: [str] = []
+  let all_imp_rows: [[str]] = []
+
+  # --- Top Toolbar ---
+  win.begin_row(gap: 8)
+  let path_in = win.input(text: initial_path, placeholder: "Path to .exe / .dll / .sys (or drop file here)...", width: 520, height: 26, stretch: true)
+  let open_btn = win.button(text: "Open...", width: 80, height: 26)
+  let reload_btn = win.button(text: "Inspect", width: 80, height: 26)
+  let dark_btn = win.button(text: "Dark Mode", width: 92, height: 26)
+  win.end_row()
+
+  # --- Main Tabs ---
+  let tabs = win.tabs(
+    items: ["Overview", "Sections", "Imports", "Exports", "Hex View"],
+    selected: 0,
+    width: 950,
+    height: 560,
+    stretch: true,
+    stretch_h: true,
+  )
+
+  # Tab 0: Overview (HtmlView)
+  win.begin_tab(tabs, 0)
+  let overview_hv = win.html_view(html: "<p>Loading...</p>", width: 920, height: 510, stretch: true, stretch_h: true)
+  win.end_tab()
+
+  # Tab 1: Sections Grid
+  win.begin_tab(tabs, 1)
+  let sec_hint = win.label("Select a section row to jump directly to its bytes in Hex View.", width: 900, height: 20, stretch: true, color: "muted")
+  let sec_grid = win.grid(
+    columns: ["Name", "RVA", "Virtual Size", "Raw Ptr", "Raw Size", "Flags"],
+    col_widths: [170, 110, 110, 110, 110, 180],
+    width: 920,
+    height: 480,
+    stretch: true,
+    stretch_h: true,
+  )
+  win.end_tab()
+
+  # Tab 2: Imports Grid + Filter
+  win.begin_tab(tabs, 2)
+  win.begin_row(gap: 8)
+  let imp_filter = win.input(text: "", placeholder: "Filter imports by DLL or symbol name...", width: 400, height: 24, stretch: true)
+  let imp_count_lbl = win.label("0 imports", width: 160, height: 24, color: "muted")
+  win.end_row()
+  let imp_grid = win.grid(
+    columns: ["DLL", "Symbol", "Hint / Ordinal"],
+    col_widths: [220, 420, 140],
+    width: 920,
+    height: 470,
+    stretch: true,
+    stretch_h: true,
+  )
+  win.end_tab()
+
+  # Tab 3: Exports Grid
+  win.begin_tab(tabs, 3)
+  let exp_count_lbl = win.label("0 exports", width: 900, height: 20, stretch: true, color: "muted")
+  let exp_grid = win.grid(
+    columns: ["Ordinal", "Name", "RVA / Forwarder"],
+    col_widths: [90, 380, 340],
+    width: 920,
+    height: 480,
+    stretch: true,
+    stretch_h: true,
+  )
+  win.end_tab()
+
+  # Tab 4: Interactive Multi-Page Hex View
+  win.begin_tab(tabs, 4)
+  win.begin_row(gap: 6)
+  let hex_off_in = win.input(text: "0x0", placeholder: "Offset (0xHEX or dec)", width: 140, height: 24)
+  let hex_go_btn = win.button(text: "Jump", width: 56, height: 24)
+  let hex_prev_btn = win.button(text: "<< Prev", width: 68, height: 24)
+  let hex_next_btn = win.button(text: "Next >>", width: 68, height: 24)
+  let hex_dos_btn = win.button(text: "DOS", width: 48, height: 24)
+  let hex_ep_btn = win.button(text: "Entry", width: 56, height: 24)
+  let hex_info_lbl = win.label("Page 1 / 1 — 4096 bytes @ 0x00000000", width: 380, height: 24, stretch: true, color: "muted")
+  win.end_row()
+  let hex_ta = win.textarea(text: "", width: 920, height: 470, stretch: true, stretch_h: true)
+  hex_ta.set_readonly(true)
+  hex_ta.set_font(size: 10, monospace: true)
+  win.end_tab()
+
+  let load_hex_at = fn(file_path: str, file_off: int, disp_base: i64, label_txt: str) -> void
+    match mmap.open_readonly(file_path)
+      case mmap.MmapResult.Err(e):
+        hex_ta.set_text("Cannot open file: " + e)
+      case mmap.MmapResult.Ok(mf):
+        defer mf.free()
+        let fsz = mf.len()
+        if fsz <= 0
+          hex_ta.set_text("")
+          hex_info_lbl.set_text("Empty file")
+          return
+        end
+        let off = file_off
+        if off < 0
+          off = 0
+        end
+        if off >= fsz
+          off = ((fsz - 1) / hex_page_sz) * hex_page_sz
+        end
+        let n = hex_page_sz
+        if n > fsz - off
+          n = fsz - off
+        end
+        cur_hex_off = off
+        cur_hex_delta = disp_base - i64(file_off)
+        cur_hex_label = label_txt
+        let eff_base = i64(off) + cur_hex_delta
+        let slice = mf.to_bytes(off, n)
+        defer slice.free()
+        hex_ta.set_text(to_crlf(bin.hexdump(slice, eff_base, 16)))
+        hex_off_in.set_text(hex_u32(i64(off)))
+        let page_num = (off / hex_page_sz) + 1
+        let page_tot = ((fsz + hex_page_sz - 1) / hex_page_sz)
+        hex_info_lbl.set_text(f"{label_txt}  |  Page {page_num}/{page_tot}  ({n}B @ {hex_u32(i64(off))})")
+    end
+  end
+
+  let apply_imp_filter = fn() -> void
+    let q = str.to_lower(str.trim(imp_filter.text()))
+    if len(q) == 0
+      imp_grid.set_rows(all_imp_rows)
+      imp_count_lbl.set_text(f"{len(all_imp_rows)} imports")
+      return
+    end
+    let filtered: [[str]] = []
+    let i = 0
+    while i < len(all_imp_rows)
+      let row = all_imp_rows[i]
+      if str.contains(str.to_lower(row[0]), q) or str.contains(str.to_lower(row[1]), q)
+        filtered.push(row)
+      end
+      i = i + 1
+    end
+    imp_grid.set_rows(filtered)
+    imp_count_lbl.set_text(f"{len(filtered)} / {len(all_imp_rows)} imports")
+  end
+
+  let inspect_file = fn(target: str) -> void
+    cur_file = target
+    path_in.set_text(target)
+    sec_raw_ptrs.clear()
+    sec_rvas.clear()
+    sec_names.clear()
+    all_imp_rows.clear()
+
+    match mmap.open_readonly(target)
+      case mmap.MmapResult.Err(e):
+        overview_hv.set_html(f"<h2>Error</h2><p>Cannot open <code>{html_esc(target)}</code>: {html_esc(e)}</p>")
+        win.set_status("Error: " + e)
+        return
+      case mmap.MmapResult.Ok(mf):
+        defer mf.free()
+        let base = mf.data()
+        let file_sz = mf.len()
+        if not pe_ok(file_sz, 0, 64) or pe_u16(base, file_sz, 0) != 23117
+          overview_hv.set_html(f"<h2>Not a PE Binary</h2><p><code>{html_esc(target)}</code> does not start with MZ signature.</p>")
+          win.set_status("Invalid PE: missing MZ")
+          return
+        end
+        let e_lfanew = int(pe_u32(base, file_sz, 60))
+        if not pe_ok(file_sz, e_lfanew, 24) or pe_u32(base, file_sz, e_lfanew) != i64(17744)
+          overview_hv.set_html("<h2>Invalid PE Header</h2><p>Missing PE\\0\\0 signature.</p>")
+          win.set_status("Invalid PE signature")
+          return
+        end
+
+        let coff = e_lfanew + 4
+        let machine = pe_u16(base, file_sz, coff)
+        let num_sections = pe_u16(base, file_sz, coff + 2)
+        let timestamp = pe_u32(base, file_sz, coff + 4)
+        let sym_table_ptr = pe_u32(base, file_sz, coff + 8)
+        let num_symbols = pe_u32(base, file_sz, coff + 12)
+        let opt_hdr_size = pe_u16(base, file_sz, coff + 16)
+        let chars = pe_u16(base, file_sz, coff + 18)
+        let str_table_off: i64 = 0
+        if sym_table_ptr > i64(0) and num_symbols > i64(0)
+          str_table_off = sym_table_ptr + num_symbols * i64(18)
+        end
+
+        let opt_start = coff + 20
+        if not pe_ok(file_sz, opt_start, opt_hdr_size) or opt_hdr_size < 96
+          overview_hv.set_html("<h2>Truncated OptionalHeader</h2>")
+          return
+        end
+        let opt_magic = pe_u16(base, file_sz, opt_start)
+        let is_pe64 = opt_magic == 523
+        let fmt_name = "PE32"
+        if is_pe64
+          fmt_name = "PE32+"
+        end
+        let entry_rva = pe_u32(base, file_sz, opt_start + 16)
+        let image_base: i64 = 0
+        if is_pe64
+          image_base = pe_i64(base, file_sz, opt_start + 24)
+        else
+          image_base = pe_u32(base, file_sz, opt_start + 28)
+        end
+        let sec_align = pe_u32(base, file_sz, opt_start + 32)
+        let file_align = pe_u32(base, file_sz, opt_start + 36)
+        let size_of_image = pe_u32(base, file_sz, opt_start + 56)
+        let checksum = pe_u32(base, file_sz, opt_start + 64)
+        let subsystem = pe_u16(base, file_sz, opt_start + 68)
+        let dll_chars = pe_u16(base, file_sz, opt_start + 70)
+        let dd_off = opt_start + 96
+        if is_pe64
+          dd_off = opt_start + 112
+        end
+        let num_rva_sizes = int(pe_u32(base, file_sz, dd_off - 4))
+        if num_rva_sizes > 16
+          num_rva_sizes = 16
+        end
+
+        let badges = ""
+        if (dll_chars & 64) != 0
+          badges = badges + " <span class=\"b\">ASLR</span>"
+        end
+        if (dll_chars & 32) != 0
+          badges = badges + " <span class=\"b\">HIGH_ENTROPY</span>"
+        end
+        if (dll_chars & 256) != 0
+          badges = badges + " <span class=\"b\">NX/DEP</span>"
+        end
+        if (dll_chars & 16384) != 0
+          badges = badges + " <span class=\"b\">CFG</span>"
+        end
+
+        let export_rva: i64 = 0
+        let export_sz: i64 = 0
+        let import_rva: i64 = 0
+        let import_sz: i64 = 0
+        if num_rva_sizes >= 1
+          export_rva = pe_u32(base, file_sz, dd_off)
+          export_sz = pe_u32(base, file_sz, dd_off + 4)
+        end
+        if num_rva_sizes >= 2
+          import_rva = pe_u32(base, file_sz, dd_off + 8)
+          import_sz = pe_u32(base, file_sz, dd_off + 12)
+        end
+
+        # Build Data Directories HTML rows
+        let dd_rows = str.builder(512)
+        defer dd_rows.free()
+        let di = 0
+        while di < num_rva_sizes
+          let drva = pe_u32(base, file_sz, dd_off + di * 8)
+          let dsz = pe_u32(base, file_sz, dd_off + di * 8 + 4)
+          if drva != i64(0) or dsz != i64(0)
+            dd_rows.append(f"<tr><td>{di}</td><td><b>{dir_name(di)}</b></td><td><code>{hex_u32(drva)}</code></td><td>{dsz}</td></tr>")
+          end
+          di = di + 1
+        end
+
+        # Parse Sections
+        let sec_table_off = opt_start + opt_hdr_size
+        let secs: [Section] = []
+        defer secs.free()
+        let sec_rows: [[str]] = []
+        let si = 0
+        while si < num_sections and pe_ok(file_sz, sec_table_off + si * 40, 40)
+          let so = sec_table_off + si * 40
+          let sname = pe_fixed_str(base, file_sz, so, 8)
+          if str.starts_with(sname, "/") and str_table_off > i64(0)
+            match str.parse_int(sname[1..])
+              case str.IntResult.Ok(str_off):
+                if str_off >= 4
+                  let resolved = pe_cstr(base, file_sz, int(str_table_off) + str_off, 128)
+                  if len(resolved) > 0
+                    sname = resolved
+                  end
+                end
+              case _: pass
+            end
+          end
+          let vsize = pe_u32(base, file_sz, so + 8)
+          let srva = pe_u32(base, file_sz, so + 12)
+          let rsize = pe_u32(base, file_sz, so + 16)
+          let rptr = pe_u32(base, file_sz, so + 20)
+          let schars = pe_u32(base, file_sz, so + 36)
+          secs.push(Section(sname, vsize, srva, rsize, rptr, schars))
+          sec_raw_ptrs.push(int(rptr))
+          sec_rvas.push(srva)
+          sec_names.push(sname)
+          sec_rows.push([sname, hex_u32(srva), f"{vsize}", hex_u32(rptr), f"{rsize}", sec_flags(schars)])
+          si = si + 1
+        end
+        sec_grid.set_rows(sec_rows)
+
+        # Parse Imports (cap at 2500 symbols for snappy UI)
+        let dll_count = 0
+        if import_rva > i64(0) and import_sz > i64(0)
+          let imp_off = rva_to_offset(secs, import_rva)
+          if imp_off >= 0
+            let idi = 0
+            while idi < 256 and len(all_imp_rows) < 2500
+              let d_off = imp_off + idi * 20
+              if not pe_ok(file_sz, d_off, 20)
+                break
+              end
+              let orig_ft = pe_u32(base, file_sz, d_off)
+              let name_rva = pe_u32(base, file_sz, d_off + 12)
+              let first_ft = pe_u32(base, file_sz, d_off + 16)
+              if orig_ft == i64(0) and name_rva == i64(0) and first_ft == i64(0)
+                break
+              end
+              dll_count = dll_count + 1
+              let dll_off = rva_to_offset(secs, name_rva)
+              let dll_name = "<invalid>"
+              if dll_off >= 0
+                dll_name = pe_cstr(base, file_sz, dll_off, 256)
+              end
+              let thunk_rva = orig_ft
+              if thunk_rva == i64(0)
+                thunk_rva = first_ft
+              end
+              let thunk_off = rva_to_offset(secs, thunk_rva)
+              if thunk_off >= 0
+                let ti = 0
+                let step = 4
+                if is_pe64
+                  step = 8
+                end
+                while ti < 2048 and len(all_imp_rows) < 2500
+                  let toff = thunk_off + ti * step
+                  if not pe_ok(file_sz, toff, step)
+                    break
+                  end
+                  let tv: i64 = 0
+                  let is_ord = false
+                  if is_pe64
+                    tv = pe_i64(base, file_sz, toff)
+                    is_ord = (tv & (i64(1) << i64(63))) != i64(0)
+                  else
+                    tv = pe_u32(base, file_sz, toff)
+                    is_ord = (tv & (i64(1) << i64(31))) != i64(0)
+                  end
+                  if tv == i64(0)
+                    break
+                  end
+                  if is_ord
+                    all_imp_rows.push([dll_name, f"Ordinal #{tv & i64(65535)}", "ORDINAL"])
+                  else
+                    let ibn_off = rva_to_offset(secs, tv & i64(2147483647))
+                    if ibn_off >= 0
+                      let hint = pe_u16(base, file_sz, ibn_off)
+                      let sname = pe_cstr(base, file_sz, ibn_off + 2, 256)
+                      all_imp_rows.push([dll_name, sname, f"hint {hint}"])
+                    end
+                  end
+                  ti = ti + 1
+                end
+              end
+              idi = idi + 1
+            end
+          end
+        end
+        imp_filter.set_text("")
+        imp_grid.set_rows(all_imp_rows)
+        imp_count_lbl.set_text(f"{len(all_imp_rows)} imports across {dll_count} DLLs")
+
+        # Parse Exports (cap at 2500)
+        let exp_rows: [[str]] = []
+        let exp_total = 0
+        if export_rva > i64(0) and export_sz > i64(0)
+          let exp_off = rva_to_offset(secs, export_rva)
+          if exp_off >= 0 and pe_ok(file_sz, exp_off, 40)
+            let exp_base = int(pe_u32(base, file_sz, exp_off + 16))
+            let num_names = int(pe_u32(base, file_sz, exp_off + 24))
+            exp_total = num_names
+            let funcs_off = rva_to_offset(secs, pe_u32(base, file_sz, exp_off + 28))
+            let names_off = rva_to_offset(secs, pe_u32(base, file_sz, exp_off + 32))
+            let ords_off = rva_to_offset(secs, pe_u32(base, file_sz, exp_off + 36))
+            if names_off >= 0 and funcs_off >= 0 and ords_off >= 0
+              let show_n = num_names
+              if show_n > 2500
+                show_n = 2500
+              end
+              let ni = 0
+              while ni < show_n
+                let srva = pe_u32(base, file_sz, names_off + ni * 4)
+                let ord_idx = pe_u16(base, file_sz, ords_off + ni * 2)
+                let fn_rva = pe_u32(base, file_sz, funcs_off + ord_idx * 4)
+                let soff = rva_to_offset(secs, srva)
+                let sname = "?"
+                if soff >= 0
+                  sname = pe_cstr(base, file_sz, soff, 256)
+                end
+                let target_s = hex_u32(fn_rva)
+                if fn_rva >= export_rva and fn_rva < export_rva + export_sz
+                  let fwd_off = rva_to_offset(secs, fn_rva)
+                  if fwd_off >= 0
+                    target_s = "-> " + pe_cstr(base, file_sz, fwd_off, 256)
+                  end
+                end
+                exp_rows.push([f"{exp_base + ord_idx}", sname, target_s])
+                ni = ni + 1
+              end
+            end
+          end
+        end
+        exp_grid.set_rows(exp_rows)
+        exp_count_lbl.set_text(f"{exp_total} exported symbols")
+
+        # Overview HTML (colors controlled by apply_theme CSS)
+        let html = f"<h2>{html_esc(path.basename(target))} ({fmt_name})</h2>"
+        html = html + f"<p><b>Path:</b> <code>{html_esc(target)}</code> &nbsp;|&nbsp; <b>Size:</b> {file_sz} bytes &nbsp;|&nbsp; <b>Security:</b>{badges}</p>"
+        html = html + "<table border=\"1\" width=\"100%\"><tr><th>Field</th><th>Value</th><th>Field</th><th>Value</th></tr>"
+        html = html + f"<tr><td><b>Machine</b></td><td>{machine_name(machine)} (<code>{hex_u16(machine)}</code>)</td><td><b>Subsystem</b></td><td>{subsystem_name(subsystem)}</td></tr>"
+        html = html + f"<tr><td><b>Entry RVA</b></td><td><code>{hex_u32(entry_rva)}</code></td><td><b>ImageBase</b></td><td><code>{hex_u64(image_base)}</code></td></tr>"
+        html = html + f"<tr><td><b>e_lfanew</b></td><td><code>{hex_u32(i64(e_lfanew))}</code></td><td><b>Checksum</b></td><td><code>{hex_u32(checksum)}</code></td></tr>"
+        html = html + f"<tr><td><b>Section Align</b></td><td><code>{hex_u32(sec_align)}</code></td><td><b>File Align</b></td><td><code>{hex_u32(file_align)}</code></td></tr>"
+        html = html + f"<tr><td><b>Image Size</b></td><td>{size_of_image} bytes</td><td><b>Characteristics</b></td><td><code>{hex_u16(chars)}</code></td></tr>"
+        html = html + f"<tr><td><b>Sections</b></td><td>{num_sections}</td><td><b>Imports / Exports</b></td><td>{len(all_imp_rows)} / {exp_total}</td></tr>"
+        html = html + "</table>"
+        html = html + "<h3>Data Directories</h3><table border=\"1\" width=\"100%\"><tr><th>#</th><th>Directory</th><th>RVA</th><th>Size</th></tr>" + dd_rows.to_str() + "</table>"
+        overview_hv.set_html(html)
+
+        # Default Hex View: Entry Point (fallback DOS header), 4096B per page
+        cur_file_sz = file_sz
+        cur_entry_rva = entry_rva
+        let ep_off = rva_to_offset(secs, entry_rva)
+        cur_entry_off = ep_off
+        if ep_off >= 0
+          let n_ep = hex_page_sz
+          if n_ep > file_sz - ep_off
+            n_ep = file_sz - ep_off
+          end
+          cur_hex_off = ep_off
+          cur_hex_delta = entry_rva - i64(ep_off)
+          cur_hex_label = f"Entry Point (RVA {hex_u32(entry_rva)})"
+          let ep_slice = mf.to_bytes(ep_off, n_ep)
+          defer ep_slice.free()
+          hex_ta.set_text(to_crlf(bin.hexdump(ep_slice, entry_rva, 16)))
+          hex_off_in.set_text(hex_u32(i64(ep_off)))
+          let pnum = (ep_off / hex_page_sz) + 1
+          let ptot = ((file_sz + hex_page_sz - 1) / hex_page_sz)
+          hex_info_lbl.set_text(f"{cur_hex_label}  |  Page {pnum}/{ptot}  ({n_ep}B @ {hex_u32(i64(ep_off))})")
+        else
+          let n_dos = hex_page_sz
+          if n_dos > file_sz
+            n_dos = file_sz
+          end
+          cur_hex_off = 0
+          cur_hex_delta = i64(0)
+          cur_hex_label = "DOS Header"
+          let dos_slice = mf.to_bytes(0, n_dos)
+          defer dos_slice.free()
+          hex_ta.set_text(to_crlf(bin.hexdump(dos_slice, i64(0), 16)))
+          hex_off_in.set_text("0x00000000")
+          let ptot = ((file_sz + hex_page_sz - 1) / hex_page_sz)
+          hex_info_lbl.set_text(f"DOS Header  |  Page 1/{ptot}  ({n_dos}B @ 0x00000000)")
+        end
+
+        win.set_status(f"{path.basename(target)}  |  {fmt_name} {machine_name(machine)}  |  {num_sections} sections  |  {len(all_imp_rows)} imports  |  {exp_total} exports")
+    end
+  end
+
+  let open_dialog = fn() -> void
+    let picked = win.open_file("Open PE Binary", "PE Binaries (*.exe;*.dll;*.sys)", "*.exe;*.dll;*.sys;*.ocx;*.pyd")
+    if len(picked) > 0
+      inspect_file(picked)
+    end
+  end
+
+  let apply_theme = fn(is_dark: bool) -> void
+    win.set_dark_mode(is_dark)
+    if is_dark
+      win.set_theme_colors("#0B1120", "#1E293B", "#E2E8F0", "#334155")
+      overview_hv.set_css("body { background-color: #0B1120; color: #E2E8F0; line-height: 1.45; } h2, h3 { color: #60A5FA; } .b { background-color: #1E3A8A; color: #BFDBFE; padding: 2px 6px; border-radius: 4px; font-weight: bold; } table th { background-color: #1E293B; color: #F1F5F9; } table td { background-color: #0F172A; color: #E2E8F0; } code { background-color: #1E293B; color: #93C5FD; }")
+      dark_btn.set_text("Light Mode")
+    else
+      win.set_theme_colors("#F8FAFC", "#FFFFFF", "#0F172A", "#CBD5E1")
+      overview_hv.set_css("body { background-color: #FFFFFF; color: #0F172A; line-height: 1.45; } h2, h3 { color: #0067C0; } .b { background-color: #DBEAFE; color: #1E40AF; padding: 2px 6px; border-radius: 4px; font-weight: bold; } table th { background-color: #E2E8F0; color: #0F172A; } table td { background-color: #FFFFFF; color: #0F172A; } code { background-color: #F1F5F9; color: #1E293B; }")
+      dark_btn.set_text("Dark Mode")
+    end
+  end
+
+  let toggle_dark = fn() -> void
+    dark_on = not dark_on
+    apply_theme(dark_on)
+  end
+
+  # --- Menus & Shortcuts ---
+  let m_file = win.add_menu("&File")
+  let _ = win.add_menu_item(m_file, "&Open PE Binary...", fn() -> void
+    open_dialog()
+  end, shortcut: "Ctrl+O")
+  let _ = win.add_menu_item(m_file, "&Reload", fn() -> void
+    inspect_file(path_in.text())
+  end, shortcut: "F5")
+  win.add_menu_separator(m_file)
+  let _ = win.add_menu_item(m_file, "E&xit", fn() -> void
+    win.close()
+  end, shortcut: "Ctrl+Q")
+
+  let m_view = win.add_menu("&View")
+  let _ = win.add_menu_item(m_view, "Toggle &Dark Mode", fn() -> void
+    toggle_dark()
+  end, shortcut: "Ctrl+D")
+
+  # --- Event Wiring ---
+  win.on_click(open_btn, fn() -> void
+    open_dialog()
+  end)
+  win.on_click(reload_btn, fn() -> void
+    inspect_file(path_in.text())
+  end)
+  win.on_submit(path_in, fn() -> void
+    inspect_file(path_in.text())
+  end)
+  win.on_click(dark_btn, fn() -> void
+    toggle_dark()
+  end)
+  win.on_change(imp_filter, fn() -> void
+    apply_imp_filter()
+  end)
+  let jump_hex = fn() -> void
+    let off = parse_offset_text(hex_off_in.text())
+    if off >= 0
+      load_hex_at(cur_file, off, i64(off), "Custom offset")
+    else
+      hex_info_lbl.set_text("Invalid offset (use decimal or 0xHEX)")
+    end
+  end
+  win.on_click(hex_go_btn, fn() -> void
+    jump_hex()
+  end)
+  win.on_submit(hex_off_in, fn() -> void
+    jump_hex()
+  end)
+  win.on_click(hex_prev_btn, fn() -> void
+    let next_off = cur_hex_off - hex_page_sz
+    if next_off < 0
+      next_off = 0
+    end
+    load_hex_at(cur_file, next_off, i64(next_off) + cur_hex_delta, cur_hex_label)
+  end)
+  win.on_click(hex_next_btn, fn() -> void
+    let next_off = cur_hex_off + hex_page_sz
+    if next_off < cur_file_sz
+      load_hex_at(cur_file, next_off, i64(next_off) + cur_hex_delta, cur_hex_label)
+    end
+  end)
+  win.on_click(hex_dos_btn, fn() -> void
+    load_hex_at(cur_file, 0, i64(0), "DOS Header")
+  end)
+  win.on_click(hex_ep_btn, fn() -> void
+    if cur_entry_off >= 0
+      load_hex_at(cur_file, cur_entry_off, cur_entry_rva, f"Entry Point (RVA {hex_u32(cur_entry_rva)})")
+    end
+  end)
+  win.on_change(sec_grid.widget(), fn() -> void
+    let row = sec_grid.selected()
+    if row >= 0 and row < len(sec_raw_ptrs)
+      let rptr = sec_raw_ptrs[row]
+      if rptr > 0
+        load_hex_at(cur_file, rptr, sec_rvas[row], f"Section {sec_names[row]}")
+      end
+    end
+  end)
+  win.on_drop_files(fn(files: [str]) -> void
+    if len(files) > 0
+      inspect_file(files[0])
+    end
+  end)
+
+  apply_theme(false)
+  inspect_file(initial_path)
+  win.show()
+  win.run()
+  return 0
+end
