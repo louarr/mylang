@@ -1331,19 +1331,9 @@ def main() -> int
   win.set_min_size(640, 420)
   win.set_dark_mode(true)
   win.set_theme_colors("#0B1120", "#1E293B", "#E2E8F0", "#334155")
-  win.set_padding(pad: 6, gap: 4)
+  win.set_padding(pad: 4, gap: 2)
 
-  # Compact toolbar row
-  win.begin_row(gap: 6)
-  let btn_new = win.button("New", width: 54, height: 26)
-  let btn_open = win.button("Open...", width: 66, height: 26)
-  let btn_save = win.button("Save", width: 56, height: 26)
-  let btn_wrap = win.button("Wrap: Off", width: 78, height: 26)
-  let find_box = win.input(placeholder: "Find (Ctrl+F)...", width: 200, height: 26, stretch: true)
-  let btn_find = win.button("Next (F3)", width: 78, height: 26)
-  win.end_row()
-
-  # Full-width custom tab bar
+  # Full-width custom tab bar (with right-aligned vector icon buttons: New, Open, Save, Wrap, Find)
   let tab_bar = win.add_custom(
     class_name: "MylangNotepadTabs",
     width: 1100,
@@ -1526,7 +1516,6 @@ def main() -> int
   end
   if saved_wrap
     word_wrap = true
-    btn_wrap.set_text("Wrap: On")
   end
 
   let save_session = fn() -> void
@@ -1590,6 +1579,10 @@ def main() -> int
   let hover_tab = -1
   let hover_close = -1
   let hover_plus = false
+  let hover_tool = -1
+  let last_find_query = ""
+  let last_replace_text = ""
+  let last_match_case = true
 
   let get_sel = fn() -> SelRange
     if sel_anchor < 0 or sel_anchor == cur_pos
@@ -1746,10 +1739,19 @@ def main() -> int
     tab_bar.begin_frame()
     tab_bar.frame_fill_rect(0, 0, w, h, bg_bar)
     tab_bar.frame_draw_line(0, h - 1, w, h - 1, border_c, 1)
+    # Reserve right-aligned icon strip: 5 buttons * 28px + 10px margin = 150px
+    let tools_w = 148
+    let tools_x = w - tools_w
+    if tools_x < 120
+      tools_x = 120
+    end
     let x = 2
     let i = 0
     while i < tab_title.len()
       let tw = tab_item_width(i)
+      if x + tw > tools_x - 30
+        break
+      end
       let bg = bg_tab
       let fg = fg_idle
       if i == active_tab
@@ -1782,12 +1784,69 @@ def main() -> int
       i += 1
     end
     # '+' new tab button
-    let p_bg = bg_tab
-    if hover_plus
-      p_bg = bg_hover
+    if x + 26 < tools_x
+      let p_bg = bg_tab
+      if hover_plus
+        p_bg = bg_hover
+      end
+      tab_bar.frame_fill_rect(x + 2, 4, 24, h - 8, p_bg)
+      tab_bar.frame_text_at("+", x + 10, 6, fg_active)
     end
-    tab_bar.frame_fill_rect(x + 2, 4, 24, h - 8, p_bg)
-    tab_bar.frame_text_at("+", x + 10, 6, fg_active)
+
+    # Right-aligned vector icon buttons: 0=New, 1=Open, 2=Save, 3=Wrap, 4=Find/Replace
+    tab_bar.frame_fill_rect(tools_x - 2, 0, w - (tools_x - 2), h - 1, bg_bar)
+    tab_bar.frame_draw_line(tools_x - 2, 4, tools_x - 2, h - 5, border_c, 1)
+    let ti = 0
+    while ti < 5
+      let bx = tools_x + 4 + ti * 28
+      let by = 3
+      let bw = 26
+      let bh = h - 7
+      let ibg = bg_bar
+      if ti == 3 and word_wrap
+        ibg = bg_active
+      end
+      if hover_tool == ti
+        ibg = bg_hover
+      end
+      if ibg != bg_bar
+        tab_bar.frame_fill_rect(bx, by, bw, bh, ibg)
+      end
+      let ic = fg_idle
+      if hover_tool == ti or (ti == 2 and modified) or (ti == 3 and word_wrap)
+        ic = accent_c
+      end
+      let ox = bx + 7
+      let oy = by + 5
+      if ti == 0
+        # New document icon (page + plus)
+        tab_bar.frame_draw_rect(ox, oy, 11, 13, ic, 1)
+        tab_bar.frame_draw_line(ox + 5, oy + 4, ox + 5, oy + 9, ic, 1)
+        tab_bar.frame_draw_line(ox + 3, oy + 6, ox + 8, oy + 6, ic, 1)
+      elif ti == 1
+        # Open folder icon
+        tab_bar.frame_draw_line(ox, oy + 2, ox + 5, oy + 2, ic, 1)
+        tab_bar.frame_draw_line(ox + 5, oy + 2, ox + 7, oy + 4, ic, 1)
+        tab_bar.frame_draw_rect(ox, oy + 4, 13, 9, ic, 1)
+      elif ti == 2
+        # Save floppy disk icon
+        tab_bar.frame_draw_rect(ox, oy, 12, 12, ic, 1)
+        tab_bar.frame_draw_rect(ox + 3, oy, 6, 4, ic, 1)
+        tab_bar.frame_draw_rect(ox + 2, oy + 7, 8, 5, ic, 1)
+      elif ti == 3
+        # Word Wrap icon (3 lines + return arrow)
+        tab_bar.frame_draw_line(ox, oy + 1, ox + 12, oy + 1, ic, 1)
+        tab_bar.frame_draw_line(ox, oy + 5, ox + 10, oy + 5, ic, 1)
+        tab_bar.frame_draw_line(ox + 10, oy + 5, ox + 10, oy + 9, ic, 1)
+        tab_bar.frame_draw_line(ox + 6, oy + 9, ox + 10, oy + 9, ic, 1)
+        tab_bar.frame_draw_line(ox, oy + 10, ox + 4, oy + 10, ic, 1)
+      else
+        # Find magnifying glass icon
+        tab_bar.frame_draw_rect(ox, oy, 8, 8, ic, 1)
+        tab_bar.frame_draw_line(ox + 7, oy + 7, ox + 12, oy + 12, ic, 2)
+      end
+      ti += 1
+    end
     tab_bar.end_frame()
   end
 
@@ -2565,29 +2624,236 @@ def main() -> int
     apply_edit(lstart, rm, "", cur_pos - rm)
   end
 
-  let do_find_next = fn() -> void
-    let needle = find_box.text()
+  let find_in_text = fn(needle: str, forward: bool, match_case: bool) -> bool
     if needle.len() == 0
-      return
+      return false
     end
-    let start = cur_pos
-    let sel = get_sel()
-    if sel.has_sel
-      start = sel.b
+    let full = gb.to_str()
+    let hay = full
+    let q = needle
+    if not match_case
+      hay = str.to_lower(full)
+      q = str.to_lower(needle)
     end
-    let found = gb.find_from(needle, start)
-    if found < 0 and start > 0
-      found = gb.find_from(needle, 0)
+    let found = -1
+    if forward
+      let start = cur_pos
+      let sel = get_sel()
+      if sel.has_sel
+        start = sel.b
+      end
+      found = str.find_from(hay, q, start)
+      if found < 0 and start > 0
+        found = str.find_from(hay, q, 0)
+      end
+    else
+      let sel = get_sel()
+      let limit = cur_pos
+      if sel.has_sel
+        limit = sel.a
+      end
+      let pos = 0
+      let prev_hit = -1
+      while true
+        let hit = str.find_from(hay, q, pos)
+        if hit < 0 or hit >= limit
+          break
+        end
+        prev_hit = hit
+        pos = hit + 1
+      end
+      if prev_hit < 0
+        # Wrap around from end
+        pos = limit
+        while true
+          let hit = str.find_from(hay, q, pos)
+          if hit < 0
+            break
+          end
+          prev_hit = hit
+          pos = hit + 1
+        end
+      end
+      found = prev_hit
     end
     if found >= 0
       sel_anchor = found
       cur_pos = found + needle.len()
       ensure_cursor_visible()
-      ed.focus()
       render()
-    else
-      win.set_status(f"Not found: \"{needle}\"")
+      return true
     end
+    win.set_status(f"Not found: \"{needle}\"")
+    return false
+  end
+
+  let do_find_next = fn() -> void
+    if last_find_query.len() > 0
+      let _ = find_in_text(last_find_query, true, last_match_case)
+    end
+  end
+
+  let open_find_dialog = fn(focus_replace: bool) -> void
+    let sel = get_sel()
+    if sel.has_sel and sel.b - sel.a <= 120
+      let sel_s = gb.slice_str(sel.a, sel.b)
+      if not str.contains(sel_s, "\n") and not str.contains(sel_s, "\r")
+        last_find_query = sel_s
+      end
+    end
+    let dlg = gui.window(title: "Find & Replace", width: 430, height: 162, resizable: false)
+    dlg.set_dark_mode(is_dark_theme)
+    if is_dark_theme
+      dlg.set_theme_colors("#0B1120", "#1E293B", "#E2E8F0", "#334155")
+    else
+      dlg.set_theme_colors("#F8FAFC", "#FFFFFF", "#0F172A", "#CBD5E1")
+    end
+    dlg.set_padding(pad: 12, gap: 8)
+    dlg.set_pos(win.x() + win.width() - 456, win.y() + 72)
+    dlg.set_topmost(true)
+
+    dlg.begin_row(gap: 8)
+    let _fl = dlg.label("Find:", width: 64, height: 24)
+    let f_in = dlg.input(text: last_find_query, placeholder: "Text to find...", width: 320, height: 24, stretch: true)
+    dlg.end_row()
+
+    dlg.begin_row(gap: 8)
+    let _rl = dlg.label("Replace:", width: 64, height: 24)
+    let r_in = dlg.input(text: last_replace_text, placeholder: "Replacement text...", width: 320, height: 24, stretch: true)
+    dlg.end_row()
+
+    dlg.begin_row(gap: 8)
+    let cb_case = dlg.checkbox("Match case", checked: last_match_case, width: 120, height: 22)
+    let st_lbl = dlg.label("", width: 260, height: 22, stretch: true, color: "muted")
+    dlg.end_row()
+
+    dlg.begin_row(gap: 6)
+    let b_next = dlg.button("Find Next", width: 78, height: 26)
+    let b_prev = dlg.button("Find Prev", width: 78, height: 26)
+    let b_rep = dlg.button("Replace", width: 72, height: 26)
+    let b_all = dlg.button("Replace All", width: 84, height: 26)
+    let b_cls = dlg.button("Close", width: 62, height: 26)
+    dlg.end_row()
+
+    let sync_q = fn() -> void
+      last_find_query = f_in.text()
+      last_replace_text = r_in.text()
+      last_match_case = cb_case.checked()
+    end
+
+    dlg.on_click(b_next, fn()
+      sync_q()
+      if find_in_text(last_find_query, true, last_match_case)
+        st_lbl.set_text("Found")
+      else
+        st_lbl.set_text("No match")
+      end
+    end)
+    dlg.on_submit(f_in, fn()
+      sync_q()
+      if find_in_text(last_find_query, true, last_match_case)
+        st_lbl.set_text("Found")
+      else
+        st_lbl.set_text("No match")
+      end
+    end)
+    dlg.on_click(b_prev, fn()
+      sync_q()
+      if find_in_text(last_find_query, false, last_match_case)
+        st_lbl.set_text("Found")
+      else
+        st_lbl.set_text("No match")
+      end
+    end)
+    dlg.on_click(b_rep, fn()
+      sync_q()
+      if last_find_query.len() == 0
+        return
+      end
+      let cur_sel = get_sel()
+      let matches_sel = false
+      if cur_sel.has_sel
+        let s_txt = gb.slice_str(cur_sel.a, cur_sel.b)
+        if last_match_case
+          matches_sel = (s_txt == last_find_query)
+        else
+          matches_sel = str.eq_ignore_case(s_txt, last_find_query)
+        end
+      end
+      if matches_sel
+        replace_selection_with(last_replace_text)
+        ensure_cursor_visible()
+        render()
+        let _ = find_in_text(last_find_query, true, last_match_case)
+        st_lbl.set_text("Replaced")
+      else
+        if find_in_text(last_find_query, true, last_match_case)
+          st_lbl.set_text("Selected match")
+        else
+          st_lbl.set_text("No match")
+        end
+      end
+    end)
+    dlg.on_click(b_all, fn()
+      sync_q()
+      if last_find_query.len() == 0
+        return
+      end
+      let full = gb.to_str()
+      let hay = full
+      let q = last_find_query
+      if not last_match_case
+        hay = str.to_lower(full)
+        q = str.to_lower(last_find_query)
+      end
+      let sb = str.builder(full.len() + 64)
+      defer sb.free()
+      let pos = 0
+      let count = 0
+      let qlen = last_find_query.len()
+      while true
+        let hit = str.find_from(hay, q, pos)
+        if hit < 0
+          if pos < full.len()
+            sb.append(full[pos..full.len()])
+          end
+          break
+        end
+        if hit > pos
+          sb.append(full[pos..hit])
+        end
+        sb.append(last_replace_text)
+        pos = hit + qlen
+        count += 1
+      end
+      if count > 0
+        let replaced = sb.to_str()
+        apply_edit(0, gb.len(), replaced, 0)
+        ensure_cursor_visible()
+        render()
+        st_lbl.set_text(f"Replaced {count} occurrence(s)")
+      else
+        st_lbl.set_text("No match")
+      end
+    end)
+    dlg.on_click(b_cls, fn()
+      sync_q()
+      dlg.close()
+    end)
+    let _sc_esc = dlg.add_shortcut("Escape", fn()
+      sync_q()
+      dlg.close()
+    end)
+
+    if focus_replace
+      r_in.focus()
+    else
+      f_in.focus()
+    end
+    dlg.show()
+    dlg.run()
+    dlg.free()
+    ed.focus()
   end
 
   let move_cursor = fn(new_pos: int, extend_sel: bool) -> void
@@ -2686,7 +2952,8 @@ def main() -> int
     render()
   end)
   win.add_menu_separator(m_edit)
-  let _me_find = win.add_menu_item(m_edit, "Find...\tCtrl+F", fn() find_box.focus() end)
+  let _me_find = win.add_menu_item(m_edit, "Find...\tCtrl+F", fn() open_find_dialog(false) end)
+  let _me_rep = win.add_menu_item(m_edit, "Replace...\tCtrl+H", fn() open_find_dialog(true) end)
 
   let m_view = win.add_menu("View")
   let _mv_dark = win.add_menu_item(m_view, "Theme: Dark Slate", fn() set_theme(syn.theme_dark(), true, "dark") end)
@@ -2704,14 +2971,12 @@ def main() -> int
     word_wrap = not word_wrap
     if word_wrap
       scroll_x = 0
-      btn_wrap.set_text("Wrap: On")
-    else
-      btn_wrap.set_text("Wrap: Off")
     end
     if mi_wrap != 0
       win.set_menu_item_checked(mi_wrap, word_wrap)
     end
     ensure_cursor_visible()
+    render_tabs()
     render()
   end
   mi_wrap = win.add_menu_item(m_view, "Word Wrap\tAlt+Z", fn()
@@ -2837,36 +3102,95 @@ def main() -> int
   win.on_msg(tab_bar, gui.WM_MOUSEMOVE, fn(wp: i64, lp: i64)
     let mx = gui.lparam_x(lp)
     let x = 2
+    let w = tab_bar.width()
+    if w <= 0
+      w = 1100
+    end
+    let tools_x = w - 148
+    if tools_x < 120
+      tools_x = 120
+    end
+    let htool = -1
+    if mx >= tools_x + 4 and mx < tools_x + 4 + 5 * 28
+      htool = (mx - (tools_x + 4)) / 28
+      if htool < 0 or htool > 4
+        htool = -1
+      end
+    end
     let ht = -1
     let hc = -1
-    let i = 0
-    while i < tab_title.len()
-      let tw = tab_item_width(i)
-      if mx >= x and mx < x + tw
-        ht = i
-        if mx >= x + tw - 24 and mx <= x + tw - 4
-          hc = i
+    let hp = false
+    if htool < 0
+      let i = 0
+      while i < tab_title.len()
+        let tw = tab_item_width(i)
+        if x + tw > tools_x - 30
+          break
         end
-        break
+        if mx >= x and mx < x + tw
+          ht = i
+          if mx >= x + tw - 24 and mx <= x + tw - 4
+            hc = i
+          end
+          break
+        end
+        x += tw
+        i += 1
       end
-      x += tw
-      i += 1
+      hp = (x + 26 < tools_x and mx >= x + 2 and mx <= x + 26)
     end
-    let hp = (mx >= x + 2 and mx <= x + 26)
-    if ht != hover_tab or hc != hover_close or (hp and not hover_plus) or (not hp and hover_plus)
+    if ht != hover_tab or hc != hover_close or htool != hover_tool or (hp and not hover_plus) or (not hp and hover_plus)
       hover_tab = ht
       hover_close = hc
       hover_plus = hp
+      hover_tool = htool
       render_tabs()
+      if htool == 0
+        win.set_status("New Tab (Ctrl+N)")
+      elif htool == 1
+        win.set_status("Open File... (Ctrl+O)")
+      elif htool == 2
+        win.set_status("Save File (Ctrl+S)")
+      elif htool == 3
+        win.set_status("Toggle Word Wrap (Alt+Z)")
+      elif htool == 4
+        win.set_status("Find & Replace (Ctrl+F / Ctrl+H)")
+      end
     end
   end)
 
   win.on_msg(tab_bar, gui.WM_LBUTTONDOWN, fn(wp: i64, lp: i64)
     let mx = gui.lparam_x(lp)
+    let w = tab_bar.width()
+    if w <= 0
+      w = 1100
+    end
+    let tools_x = w - 148
+    if tools_x < 120
+      tools_x = 120
+    end
+    if mx >= tools_x + 4 and mx < tools_x + 4 + 5 * 28
+      let bi = (mx - (tools_x + 4)) / 28
+      if bi == 0
+        new_untitled_tab()
+      elif bi == 1
+        do_open()
+      elif bi == 2
+        let _ = save_current_tab()
+      elif bi == 3
+        toggle_word_wrap()
+      elif bi == 4
+        open_find_dialog(false)
+      end
+      return
+    end
     let x = 2
     let i = 0
     while i < tab_title.len()
       let tw = tab_item_width(i)
+      if x + tw > tools_x - 30
+        break
+      end
       if mx >= x and mx < x + tw
         if mx >= x + tw - 24 and mx <= x + tw - 4
           close_tab_at(i)
@@ -2879,7 +3203,7 @@ def main() -> int
       x += tw
       i += 1
     end
-    if mx >= x + 2 and mx <= x + 26
+    if x + 26 < tools_x and mx >= x + 2 and mx <= x + 26
       new_untitled_tab()
     end
   end)
@@ -3176,7 +3500,9 @@ def main() -> int
       close_tab_at(active_tab)
       return
     elif ch == 6
-      find_box.focus()
+      open_find_dialog(false)
+    elif ch == 18
+      open_find_dialog(true)
       return
     elif ch == 13
       let indent = ""
@@ -3355,13 +3681,22 @@ def main() -> int
     end
   end)
 
-  # --- Toolbar & Window Events ---
-  win.on_click(btn_new, fn() new_untitled_tab() end)
-  win.on_click(btn_open, fn() do_open() end)
-  win.on_click(btn_save, fn() save_current_tab() end)
-  win.on_click(btn_wrap, fn() toggle_word_wrap() end)
-  win.on_click(btn_find, fn() do_find_next() end)
-  win.on_submit(find_box, fn() do_find_next() end)
+  let _sc_find = win.add_shortcut("Ctrl+F", fn() open_find_dialog(false) end)
+  let _sc_rep = win.add_shortcut("Ctrl+H", fn() open_find_dialog(true) end)
+  let _sc_f3 = win.add_shortcut("F3", fn()
+    if last_find_query.len() > 0
+      let _ = find_in_text(last_find_query, true, last_match_case)
+    else
+      open_find_dialog(false)
+    end
+  end)
+  let _sc_sf3 = win.add_shortcut("Shift+F3", fn()
+    if last_find_query.len() > 0
+      let _ = find_in_text(last_find_query, false, last_match_case)
+    else
+      open_find_dialog(false)
+    end
+  end)
 
   win.on_resize(fn() -> void
     if not win.is_maximized() and not win.is_minimized()
