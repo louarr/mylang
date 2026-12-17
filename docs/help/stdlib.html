@@ -1,6 +1,6 @@
 <title>Standard Library Reference — mylang Help</title>
-<h1>Standard Library Reference (44 Modules)</h1>
-<p>All 44 modules in <code>lib/</code> resolve globally from any working directory using bare imports (for example, <code>import fs</code>, <code>import path</code>, <code>import ws</code>, <code>import bin</code>, <code>import gui</code>, or <code>import mylang_syntax as syn</code>). See <code>docs/STDLIB.md</code> for runnable sample usage of every module.</p>
+<h1>Standard Library Reference (45 Modules)</h1>
+<p>All 45 modules in <code>lib/</code> resolve globally from any working directory using bare imports (for example, <code>import fs</code>, <code>import path</code>, <code>import ws</code>, <code>import bin</code>, <code>import alloc</code>, <code>import gui</code>, or <code>import mylang_syntax as syn</code>). See <code>docs/STDLIB.md</code> for runnable sample usage of every module.</p>
 
 <h2 id="core-modules">Core, Text &amp; Data Formats</h2>
 <table border="1" width="100%">
@@ -49,6 +49,7 @@
   <tr><td><code>mylang_syntax</code></td><td>Syntax highlighter, gap-buffer editor, themes, and token spans</td></tr>
   <tr><td><code>thread</code></td><td>Threads, mutexes, channels, and concurrency primitives</td></tr>
   <tr><td><code>test</code></td><td>Closure-driven unit test suites (<code>suite</code>, <code>.it</code>, <code>.eq_int</code>, <code>.eq_str</code>, <code>.finish</code>)</td></tr>
+  <tr><td><code>alloc</code></td><td>Deterministic low-level allocators over <code>ptr</code>: <code>BumpArena</code> (hardware-aligned, <code>alloc_array</code>/<code>alloc_bytes</code>), <code>PoolAllocator</code> (<code>pool_aligned</code>), <code>FreeListAllocator</code> (<code>realloc</code>, split &amp; coalesce)</td></tr>
   <tr><td><code>bin</code></td><td>Binary packing, endian-aware <code>ByteReader</code>/<code>ByteWriter</code>, bounded <code>sub_reader</code>/<code>slice</code>, IEEE-754 floats, LEB128, UTF-16LE, MSB/LSB <code>BitReader</code>/<code>BitWriter</code>, <code>crc32</code>/<code>adler32</code>/<code>fnv1a64</code>, hex &amp; <code>hexdump</code></td></tr>
   <tr><td><code>mem</code></td><td><code>arena_push</code>, <code>arena_pop</code>, <code>arena_reset</code>, <code>persist_str</code>, <code>live_allocs</code>, <code>live_bytes</code></td></tr>
   <tr><td><code>ffi</code></td><td>Dynamic library loading and FFI pointer helpers</td></tr>

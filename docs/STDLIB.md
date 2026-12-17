@@ -1,6 +1,6 @@
 # Mylang Standard Library Reference (`lib/`)
 
-All 44 standard library modules live in `lib/` and are resolved globally from any directory using bare imports:
+All 45 standard library modules live in `lib/` and are resolved globally from any directory using bare imports:
 
 ```mylang
 import str
@@ -21,7 +21,7 @@ Any module can also be aliased with `as` (for example, `import mylang_syntax as 
 | **Networking & Web** | [`net`](#net), [`smtp`](#smtp), [`imap`](#imap), [`http`](#http), [`http_server`](#http_server), [`ws`](#ws) |
 | **GUI, Graphics & Terminal** | [`gui`](#gui), [`webview`](#webview), [`plot`](#plot), [`term`](#term), [`mylang_syntax`](#mylang_syntax) |
 | **Concurrency & Testing** | [`thread`](#thread), [`test`](#test) |
-| **Memory & Low-Level FFI** | [`bin`](#bin), [`mem`](#mem), [`ffi`](#ffi), [`c_rt`](#c_rt), [`user32`](#user32) |
+| **Memory & Low-Level FFI** | [`alloc`](#alloc), [`bin`](#bin), [`mem`](#mem), [`ffi`](#ffi), [`c_rt`](#c_rt), [`user32`](#user32) |
 
 ## Core, Collections & Text
 
@@ -711,6 +711,30 @@ return s.finish()
 ```
 
 ## Memory & Low-Level FFI
+
+### `alloc`
+Pure-Mylang deterministic low-level allocators over raw `ptr` (`lib/ffi`): `BumpArena` (true hardware-aligned linear bump + `mark`/`restore`/`reset`/`alloc_array`/`alloc_bytes`), `PoolAllocator` (O(1) fixed-size or cache-line-aligned slab with double-free & alignment guards), and `FreeListAllocator` (variable-size first-fit with `realloc`, splitting, address-order bidirectional coalescing, `block_size`, `largest_free`, and magic/double-free guards) (`lib/alloc.myl`).
+
+- **Types:** `BumpArena`, `PoolAllocator`, `FreeListAllocator`, `PtrResult`, `ArenaResult`, `PoolResult`, `FreeListResult`
+- **API:** `is_power_of_two`, `align_up`, `align_up_i64`, `arena`, `pool`, `pool_aligned`, `free_list`; `BumpArena.alloc`, `alloc_zeroed`, `alloc_array`, `alloc_bytes`, `mark`, `restore`, `reset`, `used`, `capacity`, `remaining`, `free`; `PoolAllocator.alloc`, `alloc_zeroed`, `dealloc`, `owns`, `is_allocated`, `reset`, `used`, `capacity`, `slot_size`, `available`, `free`; `FreeListAllocator.alloc`, `alloc_zeroed`, `realloc`, `dealloc`, `block_size`, `largest_free`, `reset`, `used`, `capacity`, `free_blocks`, `free`
+
+```mylang
+import alloc
+
+match alloc.pool(64, 16)
+  case alloc.PoolResult.Ok(pl):
+    defer pl.free()
+    match pl.alloc_zeroed()
+      case alloc.PtrResult.Ok(p):
+        store_i32(p, 42)
+        pl.dealloc(p)
+      case _:
+        pass
+    end
+  case alloc.PoolResult.Err(err):
+    print(err)
+end
+```
 
 ### `bin`
 Pure-Mylang binary packing, endian-aware `ByteReader`/`ByteWriter`, bounded zero-copy sub-readers, IEEE-754 float bit conversions, ULEB128/SLEB128, UTF-16LE, MSB/LSB `BitReader`/`BitWriter`, checksums (`crc32`, `adler32`, `fnv1a64`), and hex/hexdump utilities (`lib/bin.myl`).

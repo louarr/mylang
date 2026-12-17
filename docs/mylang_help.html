@@ -225,8 +225,8 @@ extern dyn def DynAdd(a: int, b: int) -&gt; int</pre>
 </table>
 <p><a href="#top">Back to top</a></p>
 
-<h2 id="stdlib">10. Standard Library Reference (44 Modules)</h2>
-<p>All 44 modules in <code>lib/</code> resolve globally from any working directory using bare imports (e.g. <code>import fs</code>, <code>import path</code>, <code>import ws</code>, <code>import bin</code>, <code>import gui</code>). See <a href="STDLIB.md">STDLIB.md</a> for sample usage of every module.</p>
+<h2 id="stdlib">10. Standard Library Reference (45 Modules)</h2>
+<p>All 45 modules in <code>lib/</code> resolve globally from any working directory using bare imports (e.g. <code>import fs</code>, <code>import path</code>, <code>import ws</code>, <code>import bin</code>, <code>import alloc</code>, <code>import gui</code>). See <a href="STDLIB.md">STDLIB.md</a> for sample usage of every module.</p>
 
 <table border="1" width="100%">
   <tr><th>Module</th><th>Purpose &amp; Key Highlights</th></tr>
@@ -274,6 +274,7 @@ extern dyn def DynAdd(a: int, b: int) -&gt; int</pre>
   <tr><td><code>imap</code></td><td>Pure-Mylang IMAP4rev1 client (IMAPS, STARTTLS, UIDPLUS, IDLE)</td></tr>
   <tr><td><code>ws</code></td><td>RFC 6455 WebSocket client (<code>ws://</code>/<code>wss://</code>) &amp; server (split handshake, subprotocols, fragmentation, thread-safe writes)</td></tr>
   <tr><td><code>bin</code></td><td>Binary packing, endian-aware <code>ByteReader</code>/<code>ByteWriter</code>, bounded <code>sub_reader</code>/<code>slice</code>, IEEE-754 floats, LEB128, UTF-16LE, MSB/LSB <code>BitReader</code>/<code>BitWriter</code>, <code>crc32</code>/<code>adler32</code>/<code>fnv1a64</code>, hex &amp; <code>hexdump</code></td></tr>
+  <tr><td><code>alloc</code></td><td>Deterministic low-level allocators over <code>ptr</code>: <code>BumpArena</code> (hardware-aligned, <code>alloc_array</code>/<code>alloc_bytes</code>), <code>PoolAllocator</code> (<code>pool_aligned</code>), <code>FreeListAllocator</code> (<code>realloc</code>, split &amp; coalesce)</td></tr>
 </table>
 <p><a href="#top">Back to top</a></p>
 

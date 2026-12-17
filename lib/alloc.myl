@@ -1,0 +1,719 @@
+# Pure-Mylang deterministic low-level allocators over raw ptr (lib/ffi):
+# BumpArena (linear + mark/restore), PoolAllocator (O(1) fixed slab with double-free guard),
+# and FreeListAllocator (variable-size first-fit with splitting & address-order coalescing).
+# Import bare: import alloc -> alloc.arena(n), alloc.pool(sz, cnt), alloc.free_list(n).
+
+import ffi
+
+enum PtrResult
+  Ok(ptr)
+  Err(str)
+end
+
+struct BumpArena
+  raw: ptr
+end
+
+enum ArenaResult
+  Ok(BumpArena)
+  Err(str)
+end
+
+struct PoolAllocator
+  raw: ptr
+end
+
+enum PoolResult
+  Ok(PoolAllocator)
+  Err(str)
+end
+
+struct FreeListAllocator
+  raw: ptr
+end
+
+enum FreeListResult
+  Ok(FreeListAllocator)
+  Err(str)
+end
+
+# ---- Alignment helpers ----
+
+def is_power_of_two(n: int) -> bool
+  return n > 0 and (n & (n - 1)) == 0
+end
+
+def align_up_i64(n: i64, align: i64) -> i64
+  if n < i64(0) or align <= i64(0) or (align & (align - i64(1))) != i64(0)
+    return i64(-1)
+  end
+  let mask = align - i64(1)
+  if n > i64(2147483647) - mask
+    return i64(-1)
+  end
+  return (n + mask) & (i64(-1) ^ mask)
+end
+
+def align_up(n: int, align: int) -> int
+  let v = align_up_i64(i64(n), i64(align))
+  if v < i64(0) or v > i64(2147483647)
+    return -1
+  end
+  return int(v)
+end
+
+# ---- BumpArena: [0]=base ptr, [8]=cap i64, [16]=offset i64 ----
+
+def arena(capacity: int) -> ArenaResult
+  if capacity <= 0
+    return ArenaResult.Err("alloc.arena: capacity must be > 0")
+  end
+  let raw = ffi.calloc(1, 24)
+  if is_null(raw)
+    return ArenaResult.Err("alloc.arena: header OOM")
+  end
+  let base = ffi.alloc(capacity)
+  if is_null(base)
+    ffi.free_ptr(raw)
+    return ArenaResult.Err("alloc.arena: buffer OOM")
+  end
+  store_ptr(raw, base)
+  store_i64(ptr_add(raw, 8), i64(capacity))
+  store_i64(ptr_add(raw, 16), i64(0))
+  return ArenaResult.Ok(BumpArena(raw))
+end
+
+def BumpArena.alloc(self, size: int, align: int = 8) -> PtrResult
+  if is_null(self.raw)
+    return PtrResult.Err("BumpArena.alloc: arena is freed")
+  end
+  if size < 0 or not is_power_of_two(align)
+    return PtrResult.Err("BumpArena.alloc: invalid size or alignment")
+  end
+  let base = load_ptr(self.raw)
+  let cap = load_i64(ptr_add(self.raw, 8))
+  let off = load_i64(ptr_add(self.raw, 16))
+  let cur_addr = i64(ptr_to_usize(base)) + off
+  let mask = i64(align) - i64(1)
+  let mis = cur_addr & mask
+  let pad: i64 = 0
+  if mis != i64(0)
+    pad = i64(align) - mis
+  end
+  let aligned = off + pad
+  if aligned < i64(0) or i64(size) > cap - aligned
+    return PtrResult.Err("BumpArena.alloc: out of capacity")
+  end
+  store_i64(ptr_add(self.raw, 16), aligned + i64(size))
+  return PtrResult.Ok(ptr_add(base, int(aligned)))
+end
+
+def BumpArena.alloc_zeroed(self, size: int, align: int = 8) -> PtrResult
+  match self.alloc(size, align)
+    case PtrResult.Err(e):
+      return PtrResult.Err(e)
+    case PtrResult.Ok(p):
+      if size > 0
+        ffi.zero(p, size)
+      end
+      return PtrResult.Ok(p)
+  end
+  return PtrResult.Err("unreachable")
+end
+
+def BumpArena.alloc_array(self, count: int, elem_size: int, align: int = 8) -> PtrResult
+  if count < 0 or elem_size < 0
+    return PtrResult.Err("BumpArena.alloc_array: negative count or elem_size")
+  end
+  let total64 = i64(count) * i64(elem_size)
+  if total64 > i64(2147483647)
+    return PtrResult.Err("BumpArena.alloc_array: size overflow")
+  end
+  return self.alloc_zeroed(int(total64), align)
+end
+
+def BumpArena.alloc_bytes(self, b: [u8], align: int = 1) -> PtrResult
+  let n = len(b)
+  match self.alloc(n, align)
+    case PtrResult.Err(e):
+      return PtrResult.Err(e)
+    case PtrResult.Ok(p):
+      if n > 0
+        ffi.copy(p, array_ptr(b), n)
+      end
+      return PtrResult.Ok(p)
+  end
+  return PtrResult.Err("unreachable")
+end
+
+def BumpArena.mark(self) -> int
+  if is_null(self.raw)
+    return 0
+  end
+  return int(load_i64(ptr_add(self.raw, 16)))
+end
+
+def BumpArena.restore(self, mark: int) -> bool
+  if is_null(self.raw)
+    return false
+  end
+  let off = int(load_i64(ptr_add(self.raw, 16)))
+  if mark < 0 or mark > off
+    return false
+  end
+  store_i64(ptr_add(self.raw, 16), i64(mark))
+  return true
+end
+
+def BumpArena.reset(self) -> void
+  if not is_null(self.raw)
+    store_i64(ptr_add(self.raw, 16), i64(0))
+  end
+end
+
+def BumpArena.used(self) -> int
+  if is_null(self.raw)
+    return 0
+  end
+  return int(load_i64(ptr_add(self.raw, 16)))
+end
+
+def BumpArena.capacity(self) -> int
+  if is_null(self.raw)
+    return 0
+  end
+  return int(load_i64(ptr_add(self.raw, 8)))
+end
+
+def BumpArena.remaining(self) -> int
+  return self.capacity() - self.used()
+end
+
+def BumpArena.free(self) -> void
+  if not is_null(self.raw)
+    let base = load_ptr(self.raw)
+    if not is_null(base)
+      ffi.free_ptr(base)
+      store_ptr(self.raw, null())
+    end
+    ffi.free_ptr(self.raw)
+  end
+end
+
+# ---- PoolAllocator: [0]=base, [8]=slot_size, [16]=count, [24]=free_head, [32]=used, [40]=alloc_map, [48]=raw_buf ----
+
+private def pool_init_freelist(raw: ptr) -> void
+  let base = load_ptr(raw)
+  let slot_sz = int(load_i64(ptr_add(raw, 8)))
+  let count = int(load_i64(ptr_add(raw, 16)))
+  let amap = load_ptr(ptr_add(raw, 40))
+  ffi.zero(amap, count)
+  let i = 0
+  while i < count
+    let cur = ptr_add(base, i * slot_sz)
+    if i + 1 < count
+      store_ptr(cur, ptr_add(base, (i + 1) * slot_sz))
+    else
+      store_ptr(cur, null())
+    end
+    i = i + 1
+  end
+  store_ptr(ptr_add(raw, 24), base)
+  store_i64(ptr_add(raw, 32), i64(0))
+end
+
+def pool_aligned(slot_size: int, count: int, align: int) -> PoolResult
+  if slot_size <= 0 or count <= 0 or not is_power_of_two(align)
+    return PoolResult.Err("alloc.pool_aligned: invalid slot_size, count, or align")
+  end
+  let eff_align = align
+  if eff_align < 8
+    eff_align = 8
+  end
+  let eff_slot = align_up(slot_size, eff_align)
+  if eff_slot < 8
+    return PoolResult.Err("alloc.pool_aligned: slot_size overflow")
+  end
+  let total64 = i64(eff_slot) * i64(count) + i64(eff_align)
+  if total64 <= i64(0) or total64 > i64(2147483647)
+    return PoolResult.Err("alloc.pool_aligned: total size overflow")
+  end
+  let raw = ffi.calloc(1, 56)
+  if is_null(raw)
+    return PoolResult.Err("alloc.pool_aligned: header OOM")
+  end
+  let raw_buf = ffi.alloc(int(total64))
+  if is_null(raw_buf)
+    ffi.free_ptr(raw)
+    return PoolResult.Err("alloc.pool_aligned: buffer OOM")
+  end
+  let amap = ffi.calloc(count, 1)
+  if is_null(amap)
+    ffi.free_ptr(raw_buf)
+    ffi.free_ptr(raw)
+    return PoolResult.Err("alloc.pool_aligned: map OOM")
+  end
+  let addr = i64(ptr_to_usize(raw_buf))
+  let mask = i64(eff_align) - i64(1)
+  let mis = addr & mask
+  let pad = 0
+  if mis != i64(0)
+    pad = int(i64(eff_align) - mis)
+  end
+  let base = ptr_add(raw_buf, pad)
+  store_ptr(raw, base)
+  store_i64(ptr_add(raw, 8), i64(eff_slot))
+  store_i64(ptr_add(raw, 16), i64(count))
+  store_ptr(ptr_add(raw, 40), amap)
+  store_ptr(ptr_add(raw, 48), raw_buf)
+  pool_init_freelist(raw)
+  return PoolResult.Ok(PoolAllocator(raw))
+end
+
+def pool(slot_size: int, count: int) -> PoolResult
+  return pool_aligned(slot_size, count, 8)
+end
+
+def PoolAllocator.alloc(self) -> PtrResult
+  if is_null(self.raw)
+    return PtrResult.Err("PoolAllocator.alloc: pool is freed")
+  end
+  let head = load_ptr(ptr_add(self.raw, 24))
+  if is_null(head)
+    return PtrResult.Err("PoolAllocator.alloc: pool exhausted")
+  end
+  let next_p = load_ptr(head)
+  store_ptr(ptr_add(self.raw, 24), next_p)
+  let base = load_ptr(self.raw)
+  let slot_sz = load_i64(ptr_add(self.raw, 8))
+  let idx = int(ptr_diff(head, base) / slot_sz)
+  let amap = load_ptr(ptr_add(self.raw, 40))
+  store_u8(ptr_add(amap, idx), 1)
+  let used = load_i64(ptr_add(self.raw, 32))
+  store_i64(ptr_add(self.raw, 32), used + i64(1))
+  return PtrResult.Ok(head)
+end
+
+def PoolAllocator.alloc_zeroed(self) -> PtrResult
+  match self.alloc()
+    case PtrResult.Err(e):
+      return PtrResult.Err(e)
+    case PtrResult.Ok(p):
+      ffi.zero(p, self.slot_size())
+      return PtrResult.Ok(p)
+  end
+  return PtrResult.Err("unreachable")
+end
+
+def PoolAllocator.owns(self, p: ptr) -> bool
+  if is_null(self.raw) or is_null(p)
+    return false
+  end
+  let base = load_ptr(self.raw)
+  let slot_sz = load_i64(ptr_add(self.raw, 8))
+  let count = load_i64(ptr_add(self.raw, 16))
+  let diff = ptr_diff(p, base)
+  if diff < i64(0) or diff >= slot_sz * count
+    return false
+  end
+  return (diff % slot_sz) == i64(0)
+end
+
+def PoolAllocator.is_allocated(self, p: ptr) -> bool
+  if not self.owns(p)
+    return false
+  end
+  let base = load_ptr(self.raw)
+  let slot_sz = load_i64(ptr_add(self.raw, 8))
+  let idx = int(ptr_diff(p, base) / slot_sz)
+  let amap = load_ptr(ptr_add(self.raw, 40))
+  return load_u8(ptr_add(amap, idx)) != 0
+end
+
+def PoolAllocator.dealloc(self, p: ptr) -> bool
+  if not self.owns(p)
+    return false
+  end
+  let base = load_ptr(self.raw)
+  let slot_sz = load_i64(ptr_add(self.raw, 8))
+  let idx = int(ptr_diff(p, base) / slot_sz)
+  let amap = load_ptr(ptr_add(self.raw, 40))
+  if load_u8(ptr_add(amap, idx)) == 0
+    return false
+  end
+  store_u8(ptr_add(amap, idx), 0)
+  let head = load_ptr(ptr_add(self.raw, 24))
+  store_ptr(p, head)
+  store_ptr(ptr_add(self.raw, 24), p)
+  let used = load_i64(ptr_add(self.raw, 32))
+  store_i64(ptr_add(self.raw, 32), used - i64(1))
+  return true
+end
+
+def PoolAllocator.reset(self) -> void
+  if not is_null(self.raw)
+    pool_init_freelist(self.raw)
+  end
+end
+
+def PoolAllocator.used(self) -> int
+  if is_null(self.raw)
+    return 0
+  end
+  return int(load_i64(ptr_add(self.raw, 32)))
+end
+
+def PoolAllocator.capacity(self) -> int
+  if is_null(self.raw)
+    return 0
+  end
+  return int(load_i64(ptr_add(self.raw, 16)))
+end
+
+def PoolAllocator.slot_size(self) -> int
+  if is_null(self.raw)
+    return 0
+  end
+  return int(load_i64(ptr_add(self.raw, 8)))
+end
+
+def PoolAllocator.available(self) -> int
+  return self.capacity() - self.used()
+end
+
+def PoolAllocator.free(self) -> void
+  if not is_null(self.raw)
+    let raw_buf = load_ptr(ptr_add(self.raw, 48))
+    let amap = load_ptr(ptr_add(self.raw, 40))
+    if not is_null(raw_buf)
+      ffi.free_ptr(raw_buf)
+      store_ptr(ptr_add(self.raw, 48), null())
+      store_ptr(self.raw, null())
+    end
+    if not is_null(amap)
+      ffi.free_ptr(amap)
+      store_ptr(ptr_add(self.raw, 40), null())
+    end
+    ffi.free_ptr(self.raw)
+  end
+end
+
+# ---- FreeListAllocator: [0]=base, [8]=cap, [16]=free_head, [24]=used_bytes ----
+# Block header (24 bytes): [0]=payload_size i64, [8]=magic_state i64, [16]=next_free ptr
+
+const FL_HDR_SIZE: int = 24
+const FL_MAGIC_FREE: i64 = 1096045648
+const FL_MAGIC_USED: i64 = 1096045649
+
+private def fl_init(raw: ptr) -> void
+  let base = load_ptr(raw)
+  let cap = load_i64(ptr_add(raw, 8))
+  store_i64(base, cap - i64(FL_HDR_SIZE))
+  store_i64(ptr_add(base, 8), FL_MAGIC_FREE)
+  store_ptr(ptr_add(base, 16), null())
+  store_ptr(ptr_add(raw, 16), base)
+  store_i64(ptr_add(raw, 24), i64(0))
+end
+
+def free_list(capacity: int) -> FreeListResult
+  if capacity < 32
+    return FreeListResult.Err("alloc.free_list: capacity must be >= 32")
+  end
+  let eff_cap = align_up(capacity, 8)
+  if eff_cap < 32
+    return FreeListResult.Err("alloc.free_list: capacity overflow")
+  end
+  let raw = ffi.calloc(1, 32)
+  if is_null(raw)
+    return FreeListResult.Err("alloc.free_list: header OOM")
+  end
+  let base = ffi.alloc(eff_cap)
+  if is_null(base)
+    ffi.free_ptr(raw)
+    return FreeListResult.Err("alloc.free_list: buffer OOM")
+  end
+  store_ptr(raw, base)
+  store_i64(ptr_add(raw, 8), i64(eff_cap))
+  fl_init(raw)
+  return FreeListResult.Ok(FreeListAllocator(raw))
+end
+
+def FreeListAllocator.alloc(self, size: int) -> PtrResult
+  if is_null(self.raw)
+    return PtrResult.Err("FreeListAllocator.alloc: allocator is freed")
+  end
+  if size <= 0
+    return PtrResult.Err("FreeListAllocator.alloc: size must be > 0")
+  end
+  let need = align_up_i64(i64(size), i64(8))
+  if need <= i64(0)
+    return PtrResult.Err("FreeListAllocator.alloc: size overflow")
+  end
+  let prev = null()
+  let cur = load_ptr(ptr_add(self.raw, 16))
+  while not is_null(cur)
+    let bsz = load_i64(cur)
+    let next_p = load_ptr(ptr_add(cur, 16))
+    if bsz >= need
+      let rem = bsz - need
+      if rem >= i64(FL_HDR_SIZE + 8)
+        let split = ptr_add(cur, FL_HDR_SIZE + int(need))
+        store_i64(split, rem - i64(FL_HDR_SIZE))
+        store_i64(ptr_add(split, 8), FL_MAGIC_FREE)
+        store_ptr(ptr_add(split, 16), next_p)
+        if is_null(prev)
+          store_ptr(ptr_add(self.raw, 16), split)
+        else
+          store_ptr(ptr_add(prev, 16), split)
+        end
+        store_i64(cur, need)
+      else
+        if is_null(prev)
+          store_ptr(ptr_add(self.raw, 16), next_p)
+        else
+          store_ptr(ptr_add(prev, 16), next_p)
+        end
+        need = bsz
+      end
+      store_i64(ptr_add(cur, 8), FL_MAGIC_USED)
+      store_ptr(ptr_add(cur, 16), null())
+      let used = load_i64(ptr_add(self.raw, 24))
+      store_i64(ptr_add(self.raw, 24), used + need)
+      return PtrResult.Ok(ptr_add(cur, FL_HDR_SIZE))
+    end
+    prev = cur
+    cur = next_p
+  end
+  return PtrResult.Err("FreeListAllocator.alloc: out of memory")
+end
+
+def FreeListAllocator.alloc_zeroed(self, size: int) -> PtrResult
+  match self.alloc(size)
+    case PtrResult.Err(e):
+      return PtrResult.Err(e)
+    case PtrResult.Ok(p):
+      ffi.zero(p, size)
+      return PtrResult.Ok(p)
+  end
+  return PtrResult.Err("unreachable")
+end
+
+def FreeListAllocator.dealloc(self, p: ptr) -> bool
+  if is_null(self.raw) or is_null(p)
+    return false
+  end
+  let base = load_ptr(self.raw)
+  let cap = load_i64(ptr_add(self.raw, 8))
+  let diff = ptr_diff(p, base)
+  if diff < i64(FL_HDR_SIZE) or diff >= cap or (diff % i64(8)) != i64(0)
+    return false
+  end
+  let blk = ptr_add(base, int(diff) - FL_HDR_SIZE)
+  if load_i64(ptr_add(blk, 8)) != FL_MAGIC_USED
+    return false
+  end
+  let bsz = load_i64(blk)
+  if bsz <= i64(0) or diff + bsz > cap
+    return false
+  end
+  store_i64(ptr_add(blk, 8), FL_MAGIC_FREE)
+  let used = load_i64(ptr_add(self.raw, 24))
+  store_i64(ptr_add(self.raw, 24), used - bsz)
+
+  # Insert in ascending address order so adjacent free blocks coalesce immediately
+  let prev = null()
+  let cur = load_ptr(ptr_add(self.raw, 16))
+  while not is_null(cur) and ptr_diff(cur, blk) < i64(0)
+    prev = cur
+    cur = load_ptr(ptr_add(cur, 16))
+  end
+
+  # Coalesce with next block (cur)
+  if not is_null(cur) and ptr_diff(cur, blk) == i64(FL_HDR_SIZE) + bsz
+    let csz = load_i64(cur)
+    let cnext = load_ptr(ptr_add(cur, 16))
+    bsz = bsz + i64(FL_HDR_SIZE) + csz
+    store_i64(blk, bsz)
+    store_ptr(ptr_add(blk, 16), cnext)
+  else
+    store_ptr(ptr_add(blk, 16), cur)
+  end
+
+  # Coalesce with previous block (prev)
+  if is_null(prev)
+    store_ptr(ptr_add(self.raw, 16), blk)
+  else
+    let psz = load_i64(prev)
+    if ptr_diff(blk, prev) == i64(FL_HDR_SIZE) + psz
+      store_i64(prev, psz + i64(FL_HDR_SIZE) + bsz)
+      store_ptr(ptr_add(prev, 16), load_ptr(ptr_add(blk, 16)))
+    else
+      store_ptr(ptr_add(prev, 16), blk)
+    end
+  end
+  return true
+end
+
+def FreeListAllocator.reset(self) -> void
+  if not is_null(self.raw)
+    fl_init(self.raw)
+  end
+end
+
+def FreeListAllocator.used(self) -> int
+  if is_null(self.raw)
+    return 0
+  end
+  return int(load_i64(ptr_add(self.raw, 24)))
+end
+
+def FreeListAllocator.capacity(self) -> int
+  if is_null(self.raw)
+    return 0
+  end
+  return int(load_i64(ptr_add(self.raw, 8)))
+end
+
+def FreeListAllocator.block_size(self, p: ptr) -> int
+  if is_null(self.raw) or is_null(p)
+    return -1
+  end
+  let base = load_ptr(self.raw)
+  let cap = load_i64(ptr_add(self.raw, 8))
+  let diff = ptr_diff(p, base)
+  if diff < i64(FL_HDR_SIZE) or diff >= cap or (diff % i64(8)) != i64(0)
+    return -1
+  end
+  let blk = ptr_add(base, int(diff) - FL_HDR_SIZE)
+  if load_i64(ptr_add(blk, 8)) != FL_MAGIC_USED
+    return -1
+  end
+  let bsz = load_i64(blk)
+  if bsz <= i64(0) or diff + bsz > cap
+    return -1
+  end
+  return int(bsz)
+end
+
+def FreeListAllocator.realloc(self, p: ptr, new_size: int) -> PtrResult
+  if is_null(p)
+    return self.alloc(new_size)
+  end
+  if is_null(self.raw)
+    return PtrResult.Err("FreeListAllocator.realloc: allocator is freed")
+  end
+  if new_size <= 0
+    return PtrResult.Err("FreeListAllocator.realloc: new_size must be > 0")
+  end
+  let old_sz = self.block_size(p)
+  if old_sz < 0
+    return PtrResult.Err("FreeListAllocator.realloc: invalid pointer")
+  end
+  let need = align_up_i64(i64(new_size), i64(8))
+  if need <= i64(0)
+    return PtrResult.Err("FreeListAllocator.realloc: size overflow")
+  end
+  let base = load_ptr(self.raw)
+  let blk = ptr_add(base, int(ptr_diff(p, base)) - FL_HDR_SIZE)
+  if need <= i64(old_sz)
+    let rem = i64(old_sz) - need
+    if rem >= i64(FL_HDR_SIZE + 8)
+      store_i64(blk, need)
+      let tail = ptr_add(blk, FL_HDR_SIZE + int(need))
+      store_i64(tail, rem - i64(FL_HDR_SIZE))
+      store_i64(ptr_add(tail, 8), FL_MAGIC_USED)
+      store_ptr(ptr_add(tail, 16), null())
+      let used = load_i64(ptr_add(self.raw, 24))
+      store_i64(ptr_add(self.raw, 24), used - i64(FL_HDR_SIZE))
+      let _ = self.dealloc(ptr_add(tail, FL_HDR_SIZE))
+    end
+    return PtrResult.Ok(p)
+  end
+  # Try in-place expansion into immediately adjacent next free block
+  let prev = null()
+  let cur = load_ptr(ptr_add(self.raw, 16))
+  while not is_null(cur) and ptr_diff(cur, blk) < i64(0)
+    prev = cur
+    cur = load_ptr(ptr_add(cur, 16))
+  end
+  if not is_null(cur) and ptr_diff(cur, blk) == i64(FL_HDR_SIZE) + i64(old_sz)
+    let csz = load_i64(cur)
+    let combined = i64(old_sz) + i64(FL_HDR_SIZE) + csz
+    if combined >= need
+      let cnext = load_ptr(ptr_add(cur, 16))
+      let rem = combined - need
+      let final_sz = combined
+      if rem >= i64(FL_HDR_SIZE + 8)
+        let split = ptr_add(blk, FL_HDR_SIZE + int(need))
+        store_i64(split, rem - i64(FL_HDR_SIZE))
+        store_i64(ptr_add(split, 8), FL_MAGIC_FREE)
+        store_ptr(ptr_add(split, 16), cnext)
+        if is_null(prev)
+          store_ptr(ptr_add(self.raw, 16), split)
+        else
+          store_ptr(ptr_add(prev, 16), split)
+        end
+        final_sz = need
+      else
+        if is_null(prev)
+          store_ptr(ptr_add(self.raw, 16), cnext)
+        else
+          store_ptr(ptr_add(prev, 16), cnext)
+        end
+      end
+      store_i64(blk, final_sz)
+      let used = load_i64(ptr_add(self.raw, 24))
+      store_i64(ptr_add(self.raw, 24), used + (final_sz - i64(old_sz)))
+      return PtrResult.Ok(p)
+    end
+  end
+  match self.alloc(new_size)
+    case PtrResult.Err(e):
+      return PtrResult.Err(e)
+    case PtrResult.Ok(np):
+      ffi.copy(np, p, old_sz)
+      let _ = self.dealloc(p)
+      return PtrResult.Ok(np)
+  end
+  return PtrResult.Err("unreachable")
+end
+
+def FreeListAllocator.largest_free(self) -> int
+  if is_null(self.raw)
+    return 0
+  end
+  let best: i64 = 0
+  let cur = load_ptr(ptr_add(self.raw, 16))
+  while not is_null(cur)
+    let bsz = load_i64(cur)
+    if bsz > best
+      best = bsz
+    end
+    cur = load_ptr(ptr_add(cur, 16))
+  end
+  return int(best)
+end
+
+def FreeListAllocator.free_blocks(self) -> int
+  if is_null(self.raw)
+    return 0
+  end
+  let count = 0
+  let cur = load_ptr(ptr_add(self.raw, 16))
+  while not is_null(cur)
+    count = count + 1
+    cur = load_ptr(ptr_add(cur, 16))
+  end
+  return count
+end
+
+def FreeListAllocator.free(self) -> void
+  if not is_null(self.raw)
+    let base = load_ptr(self.raw)
+    if not is_null(base)
+      ffi.free_ptr(base)
+      store_ptr(self.raw, null())
+    end
+    ffi.free_ptr(self.raw)
+  end
+end

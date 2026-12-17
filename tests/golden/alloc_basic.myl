@@ -1,0 +1,182 @@
+import alloc
+
+def main() -> int
+  # 1. Alignment helpers
+  print(f"align={alloc.is_power_of_two(16)}:{alloc.is_power_of_two(12)}:{alloc.align_up(13, 8)}:{alloc.align_up(16, 8)}")
+
+  # 2. BumpArena: aligned alloc, mark/restore, OOM, reset
+  match alloc.arena(64)
+    case alloc.ArenaResult.Err(e):
+      print("ARENA_ERR: " + e)
+      return 1
+    case alloc.ArenaResult.Ok(a):
+      defer a.free()
+      let p1 = null()
+      match a.alloc_zeroed(10, 8)
+        case alloc.PtrResult.Ok(p): p1 = p
+        case alloc.PtrResult.Err(_): return 1
+      end
+      store_i32(p1, 12345)
+      let m = a.mark()
+      let p2 = null()
+      match a.alloc(16, 16)
+        case alloc.PtrResult.Ok(p): p2 = p
+        case alloc.PtrResult.Err(_): return 1
+      end
+      let aligned16 = (i64(ptr_to_usize(p2)) & i64(15)) == i64(0)
+      let oom_ok = false
+      match a.alloc(100, 8)
+        case alloc.PtrResult.Err(_): oom_ok = true
+        case _: oom_ok = false
+      end
+      let rest_ok = a.restore(m)
+      print(f"arena={load_i32(p1)}:{aligned16}:{oom_ok}:{rest_ok}:{a.used()}:{a.remaining()}")
+      a.reset()
+      print(f"arena_reset={a.used()}:{a.capacity()}")
+  end
+
+  # 2b. True 64-byte hardware alignment + alloc_array + alloc_bytes
+  match alloc.arena(256)
+    case alloc.ArenaResult.Ok(a2):
+      defer a2.free()
+      let _ = a2.alloc(3, 1)
+      let pa64 = null()
+      match a2.alloc_array(4, 4, 64)
+        case alloc.PtrResult.Ok(p): pa64 = p
+        case _: return 1
+      end
+      let a64_ok = (i64(ptr_to_usize(pa64)) & i64(63)) == i64(0)
+      let raw_b: [u8] = [u8(65), u8(66), u8(67)]
+      defer raw_b.free()
+      let pb = null()
+      match a2.alloc_bytes(raw_b)
+        case alloc.PtrResult.Ok(p): pb = p
+        case _: return 1
+      end
+      print(f"arena64={a64_ok}:{load_u8(pb)}:{load_u8(ptr_add(pb, 2))}")
+    case _: return 1
+  end
+
+  # 3b. pool_aligned(64) + is_allocated
+  match alloc.pool_aligned(20, 2, 64)
+    case alloc.PoolResult.Ok(pl64):
+      defer pl64.free()
+      let x = null()
+      match pl64.alloc()
+        case alloc.PtrResult.Ok(p): x = p
+        case _: return 1
+      end
+      let x64 = (i64(ptr_to_usize(x)) & i64(63)) == i64(0)
+      let isa1 = pl64.is_allocated(x)
+      let _ = pl64.dealloc(x)
+      let isa0 = pl64.is_allocated(x)
+      print(f"pool64={pl64.slot_size()}:{x64}:{isa1}:{isa0}")
+    case _: return 1
+  end
+
+  # 3. PoolAllocator: O(1) alloc/dealloc, exhaustion, double-free & foreign-ptr guard
+  match alloc.pool(12, 3)
+    case alloc.PoolResult.Err(e):
+      print("POOL_ERR: " + e)
+      return 1
+    case alloc.PoolResult.Ok(pl):
+      defer pl.free()
+      let s1 = null()
+      let s2 = null()
+      let s3 = null()
+      match pl.alloc_zeroed()
+        case alloc.PtrResult.Ok(p): s1 = p
+        case _: return 1
+      end
+      match pl.alloc()
+        case alloc.PtrResult.Ok(p): s2 = p
+        case _: return 1
+      end
+      match pl.alloc()
+        case alloc.PtrResult.Ok(p): s3 = p
+        case _: return 1
+      end
+      let full_err = false
+      match pl.alloc()
+        case alloc.PtrResult.Err(_): full_err = true
+        case _: full_err = false
+      end
+      store_i64(s2, i64(999))
+      let d1 = pl.dealloc(s2)
+      let d_double = pl.dealloc(s2)
+      let d_bad = pl.dealloc(ptr_add(s1, 3))
+      let s4 = null()
+      match pl.alloc()
+        case alloc.PtrResult.Ok(p): s4 = p
+        case _: return 1
+      end
+      let reused = ptr_diff(s4, s2) == i64(0)
+      print(f"pool={pl.slot_size()}:{pl.used()}:{full_err}:{d1}:{d_double}:{d_bad}:{reused}")
+  end
+
+  # 4. FreeListAllocator: split, bidirectional coalesce, double-free guard
+  match alloc.free_list(256)
+    case alloc.FreeListResult.Err(e):
+      print("FL_ERR: " + e)
+      return 1
+    case alloc.FreeListResult.Ok(fl):
+      defer fl.free()
+      let a1 = null()
+      let a2 = null()
+      let a3 = null()
+      match fl.alloc_zeroed(32)
+        case alloc.PtrResult.Ok(p): a1 = p
+        case _: return 1
+      end
+      match fl.alloc(40)
+        case alloc.PtrResult.Ok(p): a2 = p
+        case _: return 1
+      end
+      match fl.alloc(32)
+        case alloc.PtrResult.Ok(p): a3 = p
+        case _: return 1
+      end
+      store_i32(a1, 77)
+      store_i32(a3, 88)
+      let used_mid = fl.used()
+      let f1 = fl.dealloc(a1)
+      let f_dup = fl.dealloc(a1)
+      let f3 = fl.dealloc(a3)
+      let f2 = fl.dealloc(a2)
+      # All three freed -> must coalesce back into 1 single free block
+      let blocks_after = fl.free_blocks()
+      let big_ok = false
+      match fl.alloc(200)
+        case alloc.PtrResult.Ok(p):
+          big_ok = fl.dealloc(p)
+        case _:
+          big_ok = false
+      end
+      # Test in-place realloc grow + shrink + block_size + largest_free
+      let rp = null()
+      match fl.alloc(32)
+        case alloc.PtrResult.Ok(p): rp = p
+        case _: return 1
+      end
+      store_i32(rp, 555)
+      let bs1 = fl.block_size(rp)
+      let rp2 = null()
+      match fl.realloc(rp, 96)
+        case alloc.PtrResult.Ok(p): rp2 = p
+        case _: return 1
+      end
+      let in_place = ptr_diff(rp2, rp) == i64(0)
+      let bs2 = fl.block_size(rp2)
+      let rp3 = null()
+      match fl.realloc(rp2, 32)
+        case alloc.PtrResult.Ok(p): rp3 = p
+        case _: return 1
+      end
+      let bs3 = fl.block_size(rp3)
+      let lf = fl.largest_free()
+      let _ = fl.dealloc(rp3)
+      print(f"fl={used_mid}:{f1}:{f_dup}:{f2}:{f3}:{blocks_after}:{fl.used()}:{big_ok}")
+      print(f"fl_re={bs1}:{in_place}:{bs2}:{load_i32(rp3)}:{bs3}:{lf > 100}:{fl.free_blocks()}")
+  end
+  return 0
+end
