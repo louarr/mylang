@@ -1,6 +1,6 @@
 <title>Standard Library Reference — mylang Help</title>
-<h1>Standard Library Reference (35 Modules)</h1>
-<p>All 35 modules in <code>lib/</code> resolve globally from any working directory using bare imports (for example, <code>import fs</code>, <code>import path</code>, <code>import gui</code>, or <code>import mylang_syntax as syn</code>). See <code>docs/STDLIB.md</code> for runnable sample usage of every module.</p>
+<h1>Standard Library Reference (44 Modules)</h1>
+<p>All 44 modules in <code>lib/</code> resolve globally from any working directory using bare imports (for example, <code>import fs</code>, <code>import path</code>, <code>import ws</code>, <code>import bin</code>, <code>import gui</code>, or <code>import mylang_syntax as syn</code>). See <code>docs/STDLIB.md</code> for runnable sample usage of every module.</p>
 
 <h2 id="core-modules">Core, Text &amp; Data Formats</h2>
 <table border="1" width="100%">
@@ -12,6 +12,9 @@
   <tr><td><code>math</code></td><td><code>PI</code>, <code>FLAG_MASK</code>, <code>square</code>, <code>cube</code></td></tr>
   <tr><td><code>json</code></td><td>JSON parser and serializer: <code>parse</code>, <code>stringify</code>, <code>stringify_pretty</code></td></tr>
   <tr><td><code>toml</code></td><td>TOML document parsing, querying, and saving (<code>load_file</code>, <code>new_table</code>, <code>save_file</code>)</td></tr>
+  <tr><td><code>yaml</code></td><td>YAML 1.2 subset parser and serializer (mappings, sequences, scalars, comments)</td></tr>
+  <tr><td><code>xml</code></td><td>XML DOM parser, queries, attribute access, and serializer</td></tr>
+  <tr><td><code>mime</code></td><td>RFC 2045/2047/5322 MIME message parser &amp; builder, Base64/QP, attachments</td></tr>
   <tr><td><code>csv</code></td><td>RFC 4180 CSV reading and writing with quoting and headers</td></tr>
   <tr><td><code>xlsx</code></td><td>Excel <code>.xlsx</code> workbook reader and writer (sheets, cell values, formulas)</td></tr>
   <tr><td><code>md</code></td><td>GitHub-Flavored Markdown parser &amp; HTML renderer (tables, fenced code, task lists)</td></tr>
@@ -31,9 +34,14 @@
   <tr><td><code>process</code></td><td>Subprocess execution (<code>cmd</code>, <code>output</code>, <code>spawn</code>, <code>which</code>)</td></tr>
   <tr><td><code>args</code></td><td>CLI parser: <code>new_parser</code>, <code>.positional</code>, <code>.option</code>, <code>.flag</code>, <code>.parse_os_or_exit</code></td></tr>
   <tr><td><code>time</code></td><td>Timestamps, monotonic clocks, sleep, formatting</td></tr>
+  <tr><td><code>datetime</code></td><td>Civil date/time arithmetic, ISO-8601/RFC-2822 parsing, formatting, and timezone offsets</td></tr>
   <tr><td><code>log</code></td><td>Structured leveled logging (debug, info, warn, error)</td></tr>
+  <tr><td><code>net</code></td><td>TCP/TLS client streams, listeners, STARTTLS upgrade, timeouts, and DNS helpers</td></tr>
+  <tr><td><code>smtp</code></td><td>Pure-Mylang SMTP/ESMTP client (SMTPS 465, STARTTLS 587, AUTH, MIME sending)</td></tr>
+  <tr><td><code>imap</code></td><td>Pure-Mylang IMAP4rev1 client (IMAPS 993, STARTTLS, UIDPLUS, IDLE, Modified UTF-7)</td></tr>
   <tr><td><code>http</code></td><td>HTTP/HTTPS client requests and responses</td></tr>
   <tr><td><code>http_server</code></td><td>Multi-threaded HTTP server (router, middleware, groups, JSON/forms, static files)</td></tr>
+  <tr><td><code>ws</code></td><td>RFC 6455 WebSocket client (<code>ws://</code>/<code>wss://</code>) &amp; server (split handshake, subprotocols, fragmentation, thread-safe writes)</td></tr>
   <tr><td><code>gui</code></td><td>Native Win32 GUI toolkit (see <a href="topic:gui">GUI, Canvas &amp; HTML Lite</a>)</td></tr>
   <tr><td><code>webview</code></td><td>Embedded Microsoft Edge WebView2 browser control &amp; JS bridge</td></tr>
   <tr><td><code>plot</code></td><td>2D charting (line, bar, scatter, pie) built on <code>gui</code></td></tr>
@@ -41,6 +49,7 @@
   <tr><td><code>mylang_syntax</code></td><td>Syntax highlighter, gap-buffer editor, themes, and token spans</td></tr>
   <tr><td><code>thread</code></td><td>Threads, mutexes, channels, and concurrency primitives</td></tr>
   <tr><td><code>test</code></td><td>Closure-driven unit test suites (<code>suite</code>, <code>.it</code>, <code>.eq_int</code>, <code>.eq_str</code>, <code>.finish</code>)</td></tr>
+  <tr><td><code>bin</code></td><td>Binary packing, endian-aware <code>ByteReader</code>/<code>ByteWriter</code>, bounded <code>sub_reader</code>/<code>slice</code>, IEEE-754 floats, LEB128, UTF-16LE, MSB/LSB <code>BitReader</code>/<code>BitWriter</code>, <code>crc32</code>/<code>adler32</code>/<code>fnv1a64</code>, hex &amp; <code>hexdump</code></td></tr>
   <tr><td><code>mem</code></td><td><code>arena_push</code>, <code>arena_pop</code>, <code>arena_reset</code>, <code>persist_str</code>, <code>live_allocs</code>, <code>live_bytes</code></td></tr>
   <tr><td><code>ffi</code></td><td>Dynamic library loading and FFI pointer helpers</td></tr>
   <tr><td><code>c_rt</code></td><td>C runtime FFI bindings (<code>malloc</code>, <code>free</code>, <code>puts</code>)</td></tr>

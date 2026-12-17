@@ -1,6 +1,6 @@
 # Mylang Standard Library Reference (`lib/`)
 
-All 42 standard library modules live in `lib/` and are resolved globally from any directory using bare imports:
+All 44 standard library modules live in `lib/` and are resolved globally from any directory using bare imports:
 
 ```mylang
 import str
@@ -18,10 +18,10 @@ Any module can also be aliased with `as` (for example, `import mylang_syntax as 
 | **Core, Collections & Text** | [`str`](#str), [`regex`](#regex), [`iter`](#iter), [`result`](#result), [`math`](#math) |
 | **Filesystem, OS & CLI** | [`fs`](#fs), [`path`](#path), [`os`](#os), [`sys`](#sys), [`process`](#process), [`args`](#args), [`time`](#time), [`datetime`](#datetime), [`log`](#log) |
 | **Data Formats & Documents** | [`json`](#json), [`toml`](#toml), [`yaml`](#yaml), [`xml`](#xml), [`mime`](#mime), [`csv`](#csv), [`xlsx`](#xlsx), [`md`](#md), [`soup`](#soup), [`zip`](#zip), [`sqlite`](#sqlite), [`crypto`](#crypto) |
-| **Networking & Web** | [`net`](#net), [`smtp`](#smtp), [`imap`](#imap), [`http`](#http), [`http_server`](#http_server) |
+| **Networking & Web** | [`net`](#net), [`smtp`](#smtp), [`imap`](#imap), [`http`](#http), [`http_server`](#http_server), [`ws`](#ws) |
 | **GUI, Graphics & Terminal** | [`gui`](#gui), [`webview`](#webview), [`plot`](#plot), [`term`](#term), [`mylang_syntax`](#mylang_syntax) |
 | **Concurrency & Testing** | [`thread`](#thread), [`test`](#test) |
-| **Memory & Low-Level FFI** | [`mem`](#mem), [`ffi`](#ffi), [`c_rt`](#c_rt), [`user32`](#user32) |
+| **Memory & Low-Level FFI** | [`bin`](#bin), [`mem`](#mem), [`ffi`](#ffi), [`c_rt`](#c_rt), [`user32`](#user32) |
 
 ## Core, Collections & Text
 
@@ -564,6 +564,33 @@ end)
 app.listen("127.0.0.1", 8080)
 ```
 
+### `ws`
+Pure-Mylang RFC 6455 WebSocket client (`ws://` & `wss://`) and server with split upgrade handshakes, subprotocol negotiation, fragmentation, UTF-8/control validation, and thread-safe writes (`lib/ws.myl`).
+
+- **Types:** `Message`, `WsConn`, `WsServer`, `ConnectOptions`, `UpgradeRequest`, `ParsedUrl`, `ConnectResult`, `HandshakeResult`, `ListenResult`, `RecvResult`
+- **Constants:** `OP_CONT`, `OP_TEXT`, `OP_BINARY`, `OP_CLOSE`, `OP_PING`, `OP_PONG`, `CLOSE_NORMAL`, `CLOSE_GOING_AWAY`, `CLOSE_PROTOCOL_ERROR`, `CLOSE_UNSUPPORTED_DATA`, `CLOSE_INVALID_PAYLOAD`, `CLOSE_POLICY_VIOLATION`, `CLOSE_MESSAGE_TOO_BIG`, `CLOSE_INTERNAL_ERROR`
+- **API:** `connect`, `connect_with_headers`, `default_connect_options`, `connect_options`, `listen`, `read_handshake`, `accept_stream`, `parse_url`, `compute_accept_key`, `sha1_bytes`; `WsServer.local_port`, `accept`, `accept_handshake`, `close`, `free`; `UpgradeRequest.header`, `has_protocol`, `accept`, `reject`, `free`; `WsConn.send_text`, `send_binary`, `send_frame`, `send_ping`, `send_ping_bytes`, `send_pong`, `send_pong_bytes`, `recv`, `recv_timeout`, `close`, `set_timeout`, `set_auto_pong`, `set_max_frame_bytes`, `wait_readable`, `is_closed`, `peer_addr`, `peer_port`, `header`, `free`; `Message.is_text`, `is_binary`, `is_ping`, `is_pong`, `is_close`, `free`
+
+```mylang
+import ws
+
+match ws.connect("ws://127.0.0.1:8080/chat")
+  case ws.ConnectResult.Ok(conn):
+    defer conn.free()
+    conn.send_text("hello")
+    match conn.recv_timeout(5000)
+      case ws.RecvResult.Msg(msg):
+        print(msg.text)
+        msg.free()
+      case _:
+        pass
+    end
+    conn.close()
+  case ws.ConnectResult.Err(err):
+    print(err)
+end
+```
+
 ## GUI, Graphics & Terminal
 
 ### `gui`
@@ -684,6 +711,24 @@ return s.finish()
 ```
 
 ## Memory & Low-Level FFI
+
+### `bin`
+Pure-Mylang binary packing, endian-aware `ByteReader`/`ByteWriter`, bounded zero-copy sub-readers, IEEE-754 float bit conversions, ULEB128/SLEB128, UTF-16LE, MSB/LSB `BitReader`/`BitWriter`, checksums (`crc32`, `adler32`, `fnv1a64`), and hex/hexdump utilities (`lib/bin.myl`).
+
+- **Types:** `ByteReader`, `ByteWriter`, `BitReader`, `BitWriter`, `ReaderResult`, `IntResult`, `I64Result`, `FloatResult`, `BytesResult`, `StrResult`, `VoidResult`
+- **API:** `reader`, `reader_from_str`, `reader_from_ptr`, `writer`, `bit_reader`, `bit_writer`, `f32_to_bits`, `bits_to_f32`, `f64_to_bits`, `bits_to_f64`, `bswap16`, `bswap32`, `bswap64`, `get_u8`, `get_u16_le`/`be`, `get_u32_le`/`be`, `get_i32_le`/`be`, `get_i64_le`/`be`, `get_f32_le`/`be`, `get_f64_le`/`be`, `get_bytes`, `get_cstr`, `crc32`, `adler32`, `fnv1a64`, `to_hex`, `from_hex`, `hexdump`; `ByteReader.pos`, `len`, `remaining`, `eof`, `seek`, `skip`, `align`, `sub_reader`, `slice`, `peek_u8`, `read_u8`/`i8`, `read_u16_le`/`be`, `read_i16_le`/`be`, `read_u32_le`/`be`, `read_i32_le`/`be`, `read_i64_le`/`be`, `read_f32_le`/`be`, `read_f64_le`/`be`, `read_uleb128`, `read_sleb128`, `read_bytes`, `read_str`, `read_cstr`, `read_until`, `read_utf16le`, `match_magic`, `free`; `ByteWriter.len`, `data_ptr`, `clear`, `to_bytes`, `write_*`, `write_uleb128`, `write_sleb128`, `write_bytes`, `write_str`, `write_cstr`, `write_utf16le`, `write_zeros`, `align`, `patch_u16_le`/`be`, `patch_u32_le`/`be`, `patch_i64_le`/`be`, `patch_bytes`, `free`; `BitReader.bits_remaining`, `align_byte`, `read_bits`, `read_bits_lsb`, `read_bit`; `BitWriter.write_bit`, `write_bits`, `write_bits_lsb`, `flush`, `flush_lsb`, `free`
+
+```mylang
+import bin
+
+let w = bin.writer()
+defer w.free()
+w.write_str("MZ")
+w.write_u16_le(144)
+let buf = w.to_bytes()
+defer buf.free()
+print(bin.hexdump(buf))
+```
 
 ### `mem`
 Scoped bump-arena allocator and heap tracking helpers (`lib/mem.myl`).

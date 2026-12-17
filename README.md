@@ -21,8 +21,8 @@ cmake --build build-cpp
 ## Project layout
 
 - `src/` — C++20 compiler (`mylangc`) and C runtime (`src/runtime/`)
-- `lib/` — standard library modules (`import lib.*` / `import std.*`, resolved globally from any directory)
-- `examples/` — curated example programs (`hello`, `factorial`, `features`, `gui_counter`, Win32 demos)
+- `lib/` — 44 standard library modules (bare imports `import str`, `import ws`, `import bin`, `import gui`, etc., resolved globally from any directory)
+- `examples/` — curated example programs (`hello`, `factorial`, `features`, `ws_echo`, `gui_counter`, Win32 demos)
 - `tests/golden/` — positive golden tests (`.myl` + `.out`)
 - `tests/fail/` — negative compile-fail tests (`bad_*.myl`)
 - `docs/` — language specification (`docs/LANGUAGE.md`), standard library reference (`docs/STDLIB.md`), and project manifest reference (`docs/MANIFEST.md`)

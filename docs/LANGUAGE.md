@@ -596,6 +596,10 @@ Not implemented (document when added):
 
 ### 0.77.0
 
+- **Standard library additions (`lib/ws.myl`, `lib/bin.myl`, `docs/STDLIB.md`)**:
+  - Added pure-Mylang RFC 6455 WebSocket client/server module `ws` (`ws://`/`wss://`, split `UpgradeRequest` handshakes with `accept`/`reject` & subprotocol negotiation, `ConnectOptions`, `recv_timeout`, `send_frame`/`send_ping_bytes`/`send_pong_bytes`, UTF-8/control-frame/minimal-length validation, and mutex-locked writes), example `examples/ws_echo.myl`, and golden test `tests/golden/ws_basic.myl`.
+  - Added pure-Mylang low-level binary module `bin` (heap-backed `ByteWriter` with `data_ptr`/`patch_*`, bounded zero-copy `ByteReader` with `sub_reader`/`slice`/`read_until`/`read_utf16le`/`reader_from_ptr`, LE/BE integers, IEEE-754 `f32`/`f64`, ULEB128/SLEB128, `bswap16/32/64`, MSB & LSB `BitReader`/`BitWriter`, `crc32`/`adler32`/`fnv1a64`, `to_hex`/`from_hex`, and `hexdump`) and golden test `tests/golden/bin_basic.myl`.
+
 - **`impl` blocks & interface implementations (`src/ast.hpp`, `src/parser.cpp`, `src/driver.cpp`, `src/monomorph.cpp`)**:
   - Added contextual `impl Type ... end` and generic `impl Type[T: Bound] ... end` blocks to group `self` / `mut self` methods and associated functions (`Type.new(...)`) on structs and enums while keeping standalone `def Type.method(...)` syntax and identifiers named `impl` 100% compatible.
   - Added `impl Interface for Type ... end` (and `impl Interface for Type[T] ... end`) with immediate compile-time verification against all required `interface` method signatures.

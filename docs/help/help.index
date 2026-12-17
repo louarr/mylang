@@ -10,6 +10,6 @@ Core Language | control_flow | Control Flow & defer | control_flow.html
 Core Language | structs_enums | Structs, Enums & match | structs_enums.html
 Core Language | functions_builtins | Functions & Builtins | functions_builtins.html
 Systems & Native | memory_ffi | Memory, Arenas & FFI | memory_ffi.html
-Libraries & UI | stdlib | Standard Library (35 Modules) | stdlib.html
+Libraries & UI | stdlib | Standard Library (44 Modules) | stdlib.html
 Libraries & UI | gui | Native GUI, Canvas & HTML Lite | gui.html
 Reference | examples | Curated Examples & Docs | examples.html

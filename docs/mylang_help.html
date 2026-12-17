@@ -225,8 +225,8 @@ extern dyn def DynAdd(a: int, b: int) -&gt; int</pre>
 </table>
 <p><a href="#top">Back to top</a></p>
 
-<h2 id="stdlib">10. Standard Library Reference (35 Modules)</h2>
-<p>All 35 modules in <code>lib/</code> resolve globally from any working directory using bare imports (e.g. <code>import fs</code>, <code>import path</code>, <code>import gui</code>). See <a href="STDLIB.md">STDLIB.md</a> for sample usage of every module.</p>
+<h2 id="stdlib">10. Standard Library Reference (44 Modules)</h2>
+<p>All 44 modules in <code>lib/</code> resolve globally from any working directory using bare imports (e.g. <code>import fs</code>, <code>import path</code>, <code>import ws</code>, <code>import bin</code>, <code>import gui</code>). See <a href="STDLIB.md">STDLIB.md</a> for sample usage of every module.</p>
 
 <table border="1" width="100%">
   <tr><th>Module</th><th>Purpose &amp; Key Highlights</th></tr>
@@ -265,6 +265,15 @@ extern dyn def DynAdd(a: int, b: int) -&gt; int</pre>
   <tr><td><code>webview</code></td><td>Embedded Microsoft Edge WebView2 browser control &amp; JS bridge</td></tr>
   <tr><td><code>term</code></td><td>Cross-platform ANSI/VT terminal &amp; TUI library</td></tr>
   <tr><td><code>mylang_syntax</code></td><td>Syntax highlighter, gap-buffer editor, themes, and token spans</td></tr>
+  <tr><td><code>yaml</code></td><td>YAML 1.2 subset parser and serializer</td></tr>
+  <tr><td><code>xml</code></td><td>XML DOM parser, queries, and serializer</td></tr>
+  <tr><td><code>mime</code></td><td>RFC 2045/2047/5322 MIME parser &amp; builder, Base64/QP, attachments</td></tr>
+  <tr><td><code>datetime</code></td><td>Civil date/time arithmetic, ISO-8601/RFC-2822 parsing, and formatting</td></tr>
+  <tr><td><code>net</code></td><td>TCP/TLS client streams, listeners, STARTTLS upgrade, and DNS helpers</td></tr>
+  <tr><td><code>smtp</code></td><td>Pure-Mylang SMTP/ESMTP client (SMTPS, STARTTLS, AUTH, MIME)</td></tr>
+  <tr><td><code>imap</code></td><td>Pure-Mylang IMAP4rev1 client (IMAPS, STARTTLS, UIDPLUS, IDLE)</td></tr>
+  <tr><td><code>ws</code></td><td>RFC 6455 WebSocket client (<code>ws://</code>/<code>wss://</code>) &amp; server (split handshake, subprotocols, fragmentation, thread-safe writes)</td></tr>
+  <tr><td><code>bin</code></td><td>Binary packing, endian-aware <code>ByteReader</code>/<code>ByteWriter</code>, bounded <code>sub_reader</code>/<code>slice</code>, IEEE-754 floats, LEB128, UTF-16LE, MSB/LSB <code>BitReader</code>/<code>BitWriter</code>, <code>crc32</code>/<code>adler32</code>/<code>fnv1a64</code>, hex &amp; <code>hexdump</code></td></tr>
 </table>
 <p><a href="#top">Back to top</a></p>
 
@@ -307,6 +316,7 @@ extern dyn def DynAdd(a: int, b: int) -&gt; int</pre>
   <tr><td><code>examples/spreadsheet.myl</code></td><td>Native spreadsheet supporting CSV &amp; Excel (<code>.xlsx</code>)</td></tr>
   <tr><td><code>examples/md_notes.myl</code></td><td>Markdown Notes &amp; Docs Viewer (<code>sqlite</code> + <code>md</code> + WebView2)</td></tr>
   <tr><td><code>examples/mylserve.myl</code></td><td>Static file &amp; mock API HTTP server using <code>http_server</code></td></tr>
+  <tr><td><code>examples/ws_echo.myl</code></td><td>RFC 6455 WebSocket client + server echo demo using <code>ws</code></td></tr>
   <tr><td><code>examples/term_showcase.myl</code></td><td>Interactive ANSI/TUI terminal showcase using <code>term</code></td></tr>
   <tr><td><code>examples/win32_messagebox.myl</code></td><td>Direct Win32 FFI <code>MessageBoxA</code> demo</td></tr>
   <tr><td><code>examples/win32_hello_window.myl</code></td><td>Low-level Win32 window &amp; message loop via FFI</td></tr>

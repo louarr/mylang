@@ -1,0 +1,233 @@
+import bin
+
+def main() -> int
+  # 1. ByteWriter + ByteReader round-trip (endian, signed, floats, LEB128, align, patch)
+  let w = bin.writer()
+  defer w.free()
+  w.write_str("MYLB")
+  let len_off = w.len()
+  w.write_u32_le(i64(0))
+  w.write_u16_le(4660)
+  w.write_u16_be(4660)
+  w.write_i16_le(-1234)
+  w.write_u32_be(i64(3735928559))
+  w.write_i32_le(-100000)
+  let v64_a: i64 = -1234567890123
+  let v64_b: i64 = 987654321098
+  w.write_i64_le(v64_a)
+  w.write_i64_be(v64_b)
+  w.write_f32_le(3.5)
+  w.write_f64_be(-12.25)
+  w.write_uleb128(i64(624485))
+  w.write_sleb128(i64(-123456))
+  w.write_cstr("hi!")
+  w.align(8, 0)
+  let total = w.len()
+  let _ = w.patch_u32_le(len_off, i64(total))
+
+  let raw_buf = w.to_bytes()
+  defer raw_buf.free()
+  let r = bin.reader(raw_buf)
+  let m_ok = r.match_magic("MYLB")
+  let m_bad = r.match_magic("NOPE")
+  let got_len: i64 = 0
+  match r.read_u32_le()
+    case bin.I64Result.Ok(v): got_len = v
+    case bin.I64Result.Err(_): got_len = i64(-1)
+  end
+  let u16l = 0
+  match r.read_u16_le()
+    case bin.IntResult.Ok(v): u16l = v
+    case _: u16l = -1
+  end
+  let u16b = 0
+  match r.read_u16_be()
+    case bin.IntResult.Ok(v): u16b = v
+    case _: u16b = -1
+  end
+  let i16l = 0
+  match r.read_i16_le()
+    case bin.IntResult.Ok(v): i16l = v
+    case _: i16l = 0
+  end
+  let u32b: i64 = 0
+  match r.read_u32_be()
+    case bin.I64Result.Ok(v): u32b = v
+    case _: u32b = i64(-1)
+  end
+  let i32l = 0
+  match r.read_i32_le()
+    case bin.IntResult.Ok(v): i32l = v
+    case _: i32l = 0
+  end
+  let i64l: i64 = 0
+  match r.read_i64_le()
+    case bin.I64Result.Ok(v): i64l = v
+    case _: i64l = i64(0)
+  end
+  let i64b: i64 = 0
+  match r.read_i64_be()
+    case bin.I64Result.Ok(v): i64b = v
+    case _: i64b = i64(0)
+  end
+  let f32v = 0.0
+  match r.read_f32_le()
+    case bin.FloatResult.Ok(v): f32v = v
+    case _: f32v = 0.0
+  end
+  let f64v = 0.0
+  match r.read_f64_be()
+    case bin.FloatResult.Ok(v): f64v = v
+    case _: f64v = 0.0
+  end
+  let ul: i64 = 0
+  match r.read_uleb128()
+    case bin.I64Result.Ok(v): ul = v
+    case _: ul = i64(-1)
+  end
+  let sl: i64 = 0
+  match r.read_sleb128()
+    case bin.I64Result.Ok(v): sl = v
+    case _: sl = i64(0)
+  end
+  let cs = ""
+  match r.read_cstr()
+    case bin.StrResult.Ok(s): cs = s
+    case _: cs = "ERR"
+  end
+  let _ = r.align(8)
+  let eof_ok = r.eof()
+  let oob_ok = false
+  match r.read_u8()
+    case bin.IntResult.Err(_): oob_ok = true
+    case _: oob_ok = false
+  end
+  print(f"rw={m_ok}:{m_bad}:{got_len == i64(total)}:{u16l}:{u16b}:{i16l}:{u32b}:{i32l}")
+  print(f"rw2={i64l == v64_a}:{i64b == v64_b}:{f32v == 3.5}:{f64v == -12.25}:{ul}:{sl}:{cs}:{eof_ok}:{oob_ok}")
+
+  # 2. bswap
+  print(f"bswap={bin.bswap16(4660)}:{bin.bswap32(i64(305419896))}")
+
+  # 3. BitWriter + BitReader
+  let bw = bin.bit_writer()
+  defer bw.free()
+  bw.write_bits(i64(5), 3)
+  bw.write_bits(i64(10), 4)
+  bw.write_bits(i64(255), 8)
+  bw.write_bit(1)
+  let bdata = bw.flush()
+  defer bdata.free()
+  let br = bin.bit_reader(bdata)
+  let b1: i64 = 0
+  let b2: i64 = 0
+  let b3: i64 = 0
+  let b4 = 0
+  match br.read_bits(3)
+    case bin.I64Result.Ok(v): b1 = v
+    case _: b1 = i64(-1)
+  end
+  match br.read_bits(4)
+    case bin.I64Result.Ok(v): b2 = v
+    case _: b2 = i64(-1)
+  end
+  match br.read_bits(8)
+    case bin.I64Result.Ok(v): b3 = v
+    case _: b3 = i64(-1)
+  end
+  match br.read_bit()
+    case bin.IntResult.Ok(v): b4 = v
+    case _: b4 = -1
+  end
+  print(f"bits={bin.to_hex(bdata)}:{b1}:{b2}:{b3}:{b4}:{br.bits_remaining()}")
+
+  # 4. from_hex + hexdump
+  match bin.from_hex("4d 5a 00 01 41 42")
+    case bin.BytesResult.Ok(hb):
+      defer hb.free()
+      print("hex=" + bin.to_hex(hb))
+      print(bin.hexdump(hb, i64(0), 8))
+    case bin.BytesResult.Err(e):
+      print("HEX_ERR: " + e)
+  end
+  let bad_hex = false
+  match bin.from_hex("abc")
+    case bin.BytesResult.Err(_): bad_hex = true
+    case bin.BytesResult.Ok(x): x.free()
+  end
+  print(f"bad_hex={bad_hex}")
+
+  # 5. sub_reader, read_until, UTF-16LE, data_ptr/reader_from_ptr, LSB bits, SLEB128 overflow, checksums
+  let w2 = bin.writer()
+  defer w2.free()
+  w2.write_u16_be(0)
+  w2.write_str("AB;CD")
+  w2.write_utf16le("Hi!")
+  let _ = w2.patch_u16_be(0, 42)
+  let r2 = bin.reader_from_ptr(w2.data_ptr(), w2.len())
+  defer r2.free()
+  let p_u16 = 0
+  match r2.read_u16_be()
+    case bin.IntResult.Ok(v): p_u16 = v
+    case _: p_u16 = -1
+  end
+  let sub_ok = false
+  let until_s = ""
+  match r2.sub_reader(5)
+    case bin.ReaderResult.Ok(sr):
+      match sr.read_until(59)
+        case bin.BytesResult.Ok(ub):
+          until_s = bin.to_hex(ub)
+          ub.free()
+        case _:
+          until_s = "ERR"
+      end
+      let _ = sr.skip(2)
+      sub_ok = sr.eof()
+    case _:
+      sub_ok = false
+  end
+  let u16_s = ""
+  match r2.read_utf16le(3)
+    case bin.StrResult.Ok(s): u16_s = s
+    case _: u16_s = "ERR"
+  end
+
+  let lbw = bin.bit_writer()
+  defer lbw.free()
+  lbw.write_bits_lsb(i64(5), 3)
+  lbw.write_bits_lsb(i64(10), 5)
+  let lbuf = lbw.flush_lsb()
+  defer lbuf.free()
+  let lbr = bin.bit_reader(lbuf)
+  let l1: i64 = 0
+  let l2: i64 = 0
+  match lbr.read_bits_lsb(3)
+    case bin.I64Result.Ok(v): l1 = v
+    case _: l1 = i64(-1)
+  end
+  match lbr.read_bits_lsb(5)
+    case bin.I64Result.Ok(v): l2 = v
+    case _: l2 = i64(-1)
+  end
+
+  # RFC 1950 / IEEE CRC32 standard test vector "123456789"
+  let tv: [u8] = [u8(49), u8(50), u8(51), u8(52), u8(53), u8(54), u8(55), u8(56), u8(57)]
+  defer tv.free()
+  let crc = bin.crc32(tv)
+  let exp_crc: i64 = (i64(203) << i64(24)) | (i64(244) << i64(16)) | (i64(57) << i64(8)) | i64(38)
+  let adl = bin.adler32(tv)
+  let sleb_ovf = false
+  match bin.from_hex("80 80 80 80 80 80 80 80 80 42")
+    case bin.BytesResult.Ok(ob):
+      defer ob.free()
+      let ro = bin.reader(ob)
+      match ro.read_sleb128()
+        case bin.I64Result.Err(_): sleb_ovf = true
+        case _: sleb_ovf = false
+      end
+    case _:
+      sleb_ovf = false
+  end
+  print(f"v2={p_u16}:{until_s}:{sub_ok}:{u16_s}:{l1}:{l2}:{crc == exp_crc}:{adl == i64(152961502)}:{sleb_ovf}")
+  return 0
+end

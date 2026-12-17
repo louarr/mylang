@@ -1,0 +1,1490 @@
+# Pure-Mylang binary packing, endian-aware ByteReader/ByteWriter, LEB128,
+# UTF-16LE, MSB/LSB BitReader/BitWriter, IEEE-754 floats, checksums, and hex/hexdump.
+# Import bare: import bin -> bin.writer(), bin.reader(buf), bin.hexdump(buf), etc.
+
+import str
+import ffi
+
+enum IntResult
+  Ok(int)
+  Err(str)
+end
+
+enum I64Result
+  Ok(i64)
+  Err(str)
+end
+
+enum FloatResult
+  Ok(float)
+  Err(str)
+end
+
+enum BytesResult
+  Ok([u8])
+  Err(str)
+end
+
+enum StrResult
+  Ok(str)
+  Err(str)
+end
+
+enum VoidResult
+  Ok
+  Err(str)
+end
+
+struct ByteReader
+  buf: [u8]
+  state: {str: int}
+end
+
+enum ReaderResult
+  Ok(ByteReader)
+  Err(str)
+end
+
+def f32_to_bits(v: float) -> i64
+  let tmp: float = 0.0
+  let p = addr_of(tmp)
+  store_f32(p, v)
+  return i64(load_i32(p)) & i64(4294967295)
+end
+
+def bits_to_f32(bits: i64) -> float
+  let tmp: float = 0.0
+  let p = addr_of(tmp)
+  store_i32(p, int(bits & i64(4294967295)))
+  return load_f32(p)
+end
+
+def f64_to_bits(v: float) -> i64
+  let tmp: float = v
+  return load_i64(addr_of(tmp))
+end
+
+def bits_to_f64(bits: i64) -> float
+  let tmp: i64 = bits
+  return load_f64(addr_of(tmp))
+end
+
+def bswap16(x: int) -> int
+  return ((x & 255) << 8) | ((x >> 8) & 255)
+end
+
+def bswap32(x: i64) -> i64
+  let b0 = x & i64(255)
+  let b1 = (x >> i64(8)) & i64(255)
+  let b2 = (x >> i64(16)) & i64(255)
+  let b3 = (x >> i64(24)) & i64(255)
+  return (b0 << i64(24)) | (b1 << i64(16)) | (b2 << i64(8)) | b3
+end
+
+def bswap64(x: i64) -> i64
+  let out: i64 = 0
+  let i = 0
+  while i < 8
+    let byte_v = (x >> i64(i * 8)) & i64(255)
+    out = out | (byte_v << i64((7 - i) * 8))
+    i = i + 1
+  end
+  return out
+end
+
+private def sign_extend_i8(v: int) -> int
+  let u = v & 255
+  if u >= 128
+    return u - 256
+  end
+  return u
+end
+
+private def sign_extend_i16(v: int) -> int
+  let u = v & 65535
+  if u >= 32768
+    return u - 65536
+  end
+  return u
+end
+
+private def sign_extend_i32(v: i64) -> int
+  let u = v & i64(4294967295)
+  if u >= i64(2147483648)
+    return int(u - i64(4294967296))
+  end
+  return int(u)
+end
+
+private def in_bounds(total: int, off: int, n: int) -> bool
+  return off >= 0 and n >= 0 and off <= total and n <= total - off
+end
+
+private def append_utf8_cp(sb: str.StringBuilder, cp: int) -> void
+  if cp < 128
+    sb.append_byte(u8(cp))
+  elif cp < 2048
+    sb.append_byte(u8(192 | (cp >> 6)))
+    sb.append_byte(u8(128 | (cp & 63)))
+  elif cp < 65536
+    sb.append_byte(u8(224 | (cp >> 12)))
+    sb.append_byte(u8(128 | ((cp >> 6) & 63)))
+    sb.append_byte(u8(128 | (cp & 63)))
+  else
+    sb.append_byte(u8(240 | (cp >> 18)))
+    sb.append_byte(u8(128 | ((cp >> 12) & 63)))
+    sb.append_byte(u8(128 | ((cp >> 6) & 63)))
+    sb.append_byte(u8(128 | (cp & 63)))
+  end
+end
+
+# ---- Stateless random-access readers ----
+
+def get_u8(b: [u8], off: int) -> IntResult
+  if not in_bounds(len(b), off, 1)
+    return IntResult.Err("bin.get_u8: out of bounds")
+  end
+  return IntResult.Ok(int(b[off]))
+end
+
+def get_u16_le(b: [u8], off: int) -> IntResult
+  if not in_bounds(len(b), off, 2)
+    return IntResult.Err("bin.get_u16_le: out of bounds")
+  end
+  return IntResult.Ok(int(b[off]) | (int(b[off + 1]) << 8))
+end
+
+def get_u16_be(b: [u8], off: int) -> IntResult
+  if not in_bounds(len(b), off, 2)
+    return IntResult.Err("bin.get_u16_be: out of bounds")
+  end
+  return IntResult.Ok((int(b[off]) << 8) | int(b[off + 1]))
+end
+
+def get_u32_le(b: [u8], off: int) -> I64Result
+  if not in_bounds(len(b), off, 4)
+    return I64Result.Err("bin.get_u32_le: out of bounds")
+  end
+  let v = i64(int(b[off])) | (i64(int(b[off + 1])) << i64(8)) | (i64(int(b[off + 2])) << i64(16)) | (i64(int(b[off + 3])) << i64(24))
+  return I64Result.Ok(v)
+end
+
+def get_u32_be(b: [u8], off: int) -> I64Result
+  if not in_bounds(len(b), off, 4)
+    return I64Result.Err("bin.get_u32_be: out of bounds")
+  end
+  let v = (i64(int(b[off])) << i64(24)) | (i64(int(b[off + 1])) << i64(16)) | (i64(int(b[off + 2])) << i64(8)) | i64(int(b[off + 3]))
+  return I64Result.Ok(v)
+end
+
+def get_i32_le(b: [u8], off: int) -> IntResult
+  match get_u32_le(b, off)
+    case I64Result.Err(e):
+      return IntResult.Err(e)
+    case I64Result.Ok(v):
+      return IntResult.Ok(sign_extend_i32(v))
+  end
+  return IntResult.Err("unreachable")
+end
+
+def get_i32_be(b: [u8], off: int) -> IntResult
+  match get_u32_be(b, off)
+    case I64Result.Err(e):
+      return IntResult.Err(e)
+    case I64Result.Ok(v):
+      return IntResult.Ok(sign_extend_i32(v))
+  end
+  return IntResult.Err("unreachable")
+end
+
+def get_i64_le(b: [u8], off: int) -> I64Result
+  if not in_bounds(len(b), off, 8)
+    return I64Result.Err("bin.get_i64_le: out of bounds")
+  end
+  let v: i64 = 0
+  let i = 0
+  while i < 8
+    v = v | (i64(int(b[off + i])) << i64(i * 8))
+    i = i + 1
+  end
+  return I64Result.Ok(v)
+end
+
+def get_i64_be(b: [u8], off: int) -> I64Result
+  if not in_bounds(len(b), off, 8)
+    return I64Result.Err("bin.get_i64_be: out of bounds")
+  end
+  let v: i64 = 0
+  let i = 0
+  while i < 8
+    v = (v << i64(8)) | i64(int(b[off + i]))
+    i = i + 1
+  end
+  return I64Result.Ok(v)
+end
+
+def get_f32_le(b: [u8], off: int) -> FloatResult
+  match get_u32_le(b, off)
+    case I64Result.Err(e):
+      return FloatResult.Err(e)
+    case I64Result.Ok(bits):
+      return FloatResult.Ok(bits_to_f32(bits))
+  end
+  return FloatResult.Err("unreachable")
+end
+
+def get_f32_be(b: [u8], off: int) -> FloatResult
+  match get_u32_be(b, off)
+    case I64Result.Err(e):
+      return FloatResult.Err(e)
+    case I64Result.Ok(bits):
+      return FloatResult.Ok(bits_to_f32(bits))
+  end
+  return FloatResult.Err("unreachable")
+end
+
+def get_f64_le(b: [u8], off: int) -> FloatResult
+  match get_i64_le(b, off)
+    case I64Result.Err(e):
+      return FloatResult.Err(e)
+    case I64Result.Ok(bits):
+      return FloatResult.Ok(bits_to_f64(bits))
+  end
+  return FloatResult.Err("unreachable")
+end
+
+def get_f64_be(b: [u8], off: int) -> FloatResult
+  match get_i64_be(b, off)
+    case I64Result.Err(e):
+      return FloatResult.Err(e)
+    case I64Result.Ok(bits):
+      return FloatResult.Ok(bits_to_f64(bits))
+  end
+  return FloatResult.Err("unreachable")
+end
+
+def get_bytes(b: [u8], off: int, n: int) -> BytesResult
+  if not in_bounds(len(b), off, n)
+    return BytesResult.Err("bin.get_bytes: out of bounds")
+  end
+  let out: [u8] = []
+  let i = 0
+  while i < n
+    out.push(b[off + i])
+    i = i + 1
+  end
+  return BytesResult.Ok(out)
+end
+
+def get_cstr(b: [u8], off: int, max_len: int = 4096) -> StrResult
+  let n = len(b)
+  if off < 0 or off > n or max_len < 0
+    return StrResult.Err("bin.get_cstr: out of bounds")
+  end
+  let rem = n - off
+  let lim = max_len
+  if lim > rem
+    lim = rem
+  end
+  let end_pos = off
+  let stop_at = off + lim
+  while end_pos < stop_at and int(b[end_pos]) != 0
+    end_pos = end_pos + 1
+  end
+  if end_pos >= n or int(b[end_pos]) != 0
+    return StrResult.Err("bin.get_cstr: unterminated string")
+  end
+  let sb = str.builder(end_pos - off + 1)
+  defer sb.free()
+  let i = off
+  while i < end_pos
+    sb.append_byte(b[i])
+    i = i + 1
+  end
+  return StrResult.Ok(sb.to_str())
+end
+
+# ---- ByteReader (bounded zero-copy view over [start..end)) ----
+
+private def make_reader(data: [u8], start: int, end_pos: int, owned: int) -> ByteReader
+  let st: {str: int} = {
+    "start": start,
+    "end": end_pos,
+    "pos": start,
+    "owned": owned
+  }
+  return ByteReader(data, st)
+end
+
+def reader(data: [u8]) -> ByteReader
+  return make_reader(data, 0, len(data), 0)
+end
+
+def reader_from_str(s: str) -> ByteReader
+  let b: [u8] = []
+  let i = 0
+  let n = len(s)
+  while i < n
+    b.push(u8(s[i]))
+    i = i + 1
+  end
+  return make_reader(b, 0, n, 1)
+end
+
+def reader_from_ptr(p: ptr, n: int) -> ByteReader
+  if is_null(p) or n <= 0
+    let empty: [u8] = []
+    return make_reader(empty, 0, 0, 1)
+  end
+  let b = ffi.bytes_copy(p, n)
+  return make_reader(b, 0, len(b), 1)
+end
+
+def ByteReader.pos(self) -> int
+  return self.state["pos"] - self.state["start"]
+end
+
+def ByteReader.len(self) -> int
+  return self.state["end"] - self.state["start"]
+end
+
+def ByteReader.remaining(self) -> int
+  return self.state["end"] - self.state["pos"]
+end
+
+def ByteReader.eof(self) -> bool
+  return self.state["pos"] >= self.state["end"]
+end
+
+def ByteReader.seek(self, offset: int) -> VoidResult
+  if offset < 0 or offset > self.len()
+    return VoidResult.Err("ByteReader.seek: out of bounds")
+  end
+  self.state["pos"] = self.state["start"] + offset
+  return VoidResult.Ok
+end
+
+def ByteReader.skip(self, n: int) -> VoidResult
+  if n < 0 or n > self.remaining()
+    return VoidResult.Err("ByteReader.skip: out of bounds")
+  end
+  self.state["pos"] = self.state["pos"] + n
+  return VoidResult.Ok
+end
+
+def ByteReader.align(self, alignment: int) -> VoidResult
+  if alignment <= 0
+    return VoidResult.Err("ByteReader.align: alignment must be > 0")
+  end
+  let rel = self.pos()
+  let rem = rel % alignment
+  if rem == 0
+    return VoidResult.Ok
+  end
+  let pad = alignment - rem
+  if pad > self.remaining()
+    return VoidResult.Err("ByteReader.align: out of bounds")
+  end
+  self.state["pos"] = self.state["pos"] + pad
+  return VoidResult.Ok
+end
+
+def ByteReader.sub_reader(self, n: int) -> ReaderResult
+  if n < 0 or n > self.remaining()
+    return ReaderResult.Err("ByteReader.sub_reader: out of bounds")
+  end
+  let p = self.state["pos"]
+  self.state["pos"] = p + n
+  return ReaderResult.Ok(make_reader(self.buf, p, p + n, 0))
+end
+
+def ByteReader.slice(self, off: int, n: int) -> ReaderResult
+  if not in_bounds(self.len(), off, n)
+    return ReaderResult.Err("ByteReader.slice: out of bounds")
+  end
+  let s = self.state["start"] + off
+  return ReaderResult.Ok(make_reader(self.buf, s, s + n, 0))
+end
+
+def ByteReader.peek_u8(self) -> IntResult
+  let p = self.state["pos"]
+  if p >= self.state["end"]
+    return IntResult.Err("ByteReader.peek_u8: unexpected EOF")
+  end
+  return IntResult.Ok(int(self.buf[p]))
+end
+
+def ByteReader.read_u8(self) -> IntResult
+  let p = self.state["pos"]
+  if p >= self.state["end"]
+    return IntResult.Err("ByteReader.read_u8: unexpected EOF")
+  end
+  self.state["pos"] = p + 1
+  return IntResult.Ok(int(self.buf[p]))
+end
+
+def ByteReader.read_i8(self) -> IntResult
+  match self.read_u8()
+    case IntResult.Err(e):
+      return IntResult.Err(e)
+    case IntResult.Ok(v):
+      return IntResult.Ok(sign_extend_i8(v))
+  end
+  return IntResult.Err("unreachable")
+end
+
+def ByteReader.read_u16_le(self) -> IntResult
+  if self.remaining() < 2
+    return IntResult.Err("ByteReader.read_u16_le: out of bounds")
+  end
+  let p = self.state["pos"]
+  self.state["pos"] = p + 2
+  return IntResult.Ok(int(self.buf[p]) | (int(self.buf[p + 1]) << 8))
+end
+
+def ByteReader.read_u16_be(self) -> IntResult
+  if self.remaining() < 2
+    return IntResult.Err("ByteReader.read_u16_be: out of bounds")
+  end
+  let p = self.state["pos"]
+  self.state["pos"] = p + 2
+  return IntResult.Ok((int(self.buf[p]) << 8) | int(self.buf[p + 1]))
+end
+
+def ByteReader.read_i16_le(self) -> IntResult
+  match self.read_u16_le()
+    case IntResult.Err(e):
+      return IntResult.Err(e)
+    case IntResult.Ok(v):
+      return IntResult.Ok(sign_extend_i16(v))
+  end
+  return IntResult.Err("unreachable")
+end
+
+def ByteReader.read_i16_be(self) -> IntResult
+  match self.read_u16_be()
+    case IntResult.Err(e):
+      return IntResult.Err(e)
+    case IntResult.Ok(v):
+      return IntResult.Ok(sign_extend_i16(v))
+  end
+  return IntResult.Err("unreachable")
+end
+
+def ByteReader.read_u32_le(self) -> I64Result
+  if self.remaining() < 4
+    return I64Result.Err("ByteReader.read_u32_le: out of bounds")
+  end
+  let p = self.state["pos"]
+  self.state["pos"] = p + 4
+  return get_u32_le(self.buf, p)
+end
+
+def ByteReader.read_u32_be(self) -> I64Result
+  if self.remaining() < 4
+    return I64Result.Err("ByteReader.read_u32_be: out of bounds")
+  end
+  let p = self.state["pos"]
+  self.state["pos"] = p + 4
+  return get_u32_be(self.buf, p)
+end
+
+def ByteReader.read_i32_le(self) -> IntResult
+  match self.read_u32_le()
+    case I64Result.Err(e):
+      return IntResult.Err(e)
+    case I64Result.Ok(v):
+      return IntResult.Ok(sign_extend_i32(v))
+  end
+  return IntResult.Err("unreachable")
+end
+
+def ByteReader.read_i32_be(self) -> IntResult
+  match self.read_u32_be()
+    case I64Result.Err(e):
+      return IntResult.Err(e)
+    case I64Result.Ok(v):
+      return IntResult.Ok(sign_extend_i32(v))
+  end
+  return IntResult.Err("unreachable")
+end
+
+def ByteReader.read_i64_le(self) -> I64Result
+  if self.remaining() < 8
+    return I64Result.Err("ByteReader.read_i64_le: out of bounds")
+  end
+  let p = self.state["pos"]
+  self.state["pos"] = p + 8
+  return get_i64_le(self.buf, p)
+end
+
+def ByteReader.read_i64_be(self) -> I64Result
+  if self.remaining() < 8
+    return I64Result.Err("ByteReader.read_i64_be: out of bounds")
+  end
+  let p = self.state["pos"]
+  self.state["pos"] = p + 8
+  return get_i64_be(self.buf, p)
+end
+
+def ByteReader.read_f32_le(self) -> FloatResult
+  match self.read_u32_le()
+    case I64Result.Err(e):
+      return FloatResult.Err(e)
+    case I64Result.Ok(bits):
+      return FloatResult.Ok(bits_to_f32(bits))
+  end
+  return FloatResult.Err("unreachable")
+end
+
+def ByteReader.read_f32_be(self) -> FloatResult
+  match self.read_u32_be()
+    case I64Result.Err(e):
+      return FloatResult.Err(e)
+    case I64Result.Ok(bits):
+      return FloatResult.Ok(bits_to_f32(bits))
+  end
+  return FloatResult.Err("unreachable")
+end
+
+def ByteReader.read_f64_le(self) -> FloatResult
+  match self.read_i64_le()
+    case I64Result.Err(e):
+      return FloatResult.Err(e)
+    case I64Result.Ok(bits):
+      return FloatResult.Ok(bits_to_f64(bits))
+  end
+  return FloatResult.Err("unreachable")
+end
+
+def ByteReader.read_f64_be(self) -> FloatResult
+  match self.read_i64_be()
+    case I64Result.Err(e):
+      return FloatResult.Err(e)
+    case I64Result.Ok(bits):
+      return FloatResult.Ok(bits_to_f64(bits))
+  end
+  return FloatResult.Err("unreachable")
+end
+
+def ByteReader.read_uleb128(self) -> I64Result
+  let p = self.state["pos"]
+  let end_p = self.state["end"]
+  let result: i64 = 0
+  let shift: i64 = 0
+  let count = 0
+  while true
+    if p >= end_p
+      return I64Result.Err("ByteReader.read_uleb128: unexpected EOF")
+    end
+    let byte_v = int(self.buf[p])
+    p = p + 1
+    count = count + 1
+    if count == 10 and ((byte_v & 128) != 0 or (byte_v & 127) > 1)
+      return I64Result.Err("ByteReader.read_uleb128: overflow")
+    end
+    if count > 10
+      return I64Result.Err("ByteReader.read_uleb128: overflow")
+    end
+    result = result | (i64(byte_v & 127) << shift)
+    if (byte_v & 128) == 0
+      self.state["pos"] = p
+      return I64Result.Ok(result)
+    end
+    shift = shift + i64(7)
+  end
+  return I64Result.Err("unreachable")
+end
+
+def ByteReader.read_sleb128(self) -> I64Result
+  let p = self.state["pos"]
+  let end_p = self.state["end"]
+  let result: i64 = 0
+  let shift: i64 = 0
+  let count = 0
+  while true
+    if p >= end_p
+      return I64Result.Err("ByteReader.read_sleb128: unexpected EOF")
+    end
+    let byte_v = int(self.buf[p])
+    p = p + 1
+    count = count + 1
+    if count == 10 and (byte_v != 0 and byte_v != 127)
+      return I64Result.Err("ByteReader.read_sleb128: overflow")
+    end
+    if count > 10
+      return I64Result.Err("ByteReader.read_sleb128: overflow")
+    end
+    result = result | (i64(byte_v & 127) << shift)
+    shift = shift + i64(7)
+    if (byte_v & 128) == 0
+      if shift < i64(64) and (byte_v & 64) != 0
+        result = result | (i64(-1) << shift)
+      end
+      self.state["pos"] = p
+      return I64Result.Ok(result)
+    end
+  end
+  return I64Result.Err("unreachable")
+end
+
+def ByteReader.read_bytes(self, n: int) -> BytesResult
+  if n < 0 or n > self.remaining()
+    return BytesResult.Err("ByteReader.read_bytes: out of bounds")
+  end
+  let p = self.state["pos"]
+  let out: [u8] = []
+  let i = 0
+  while i < n
+    out.push(self.buf[p + i])
+    i = i + 1
+  end
+  self.state["pos"] = p + n
+  return BytesResult.Ok(out)
+end
+
+def ByteReader.read_str(self, n: int) -> StrResult
+  if n < 0 or n > self.remaining()
+    return StrResult.Err("ByteReader.read_str: out of bounds")
+  end
+  if n == 0
+    return StrResult.Ok("")
+  end
+  let p = self.state["pos"]
+  let sb = str.builder(n + 1)
+  defer sb.free()
+  let i = 0
+  while i < n
+    sb.append_byte(self.buf[p + i])
+    i = i + 1
+  end
+  self.state["pos"] = p + n
+  return StrResult.Ok(sb.to_str())
+end
+
+def ByteReader.read_cstr(self, max_len: int = 4096) -> StrResult
+  let p = self.state["pos"]
+  let end_p = self.state["end"]
+  if max_len < 0
+    return StrResult.Err("ByteReader.read_cstr: negative max_len")
+  end
+  let rem = end_p - p
+  let lim = max_len
+  if lim > rem
+    lim = rem
+  end
+  let cur = p
+  let stop_at = p + lim
+  while cur < stop_at and int(self.buf[cur]) != 0
+    cur = cur + 1
+  end
+  if cur >= end_p or int(self.buf[cur]) != 0
+    return StrResult.Err("ByteReader.read_cstr: unterminated string")
+  end
+  let sb = str.builder(cur - p + 1)
+  defer sb.free()
+  let i = p
+  while i < cur
+    sb.append_byte(self.buf[i])
+    i = i + 1
+  end
+  self.state["pos"] = cur + 1
+  return StrResult.Ok(sb.to_str())
+end
+
+def ByteReader.read_until(self, delim: int, max_len: int = 65536) -> BytesResult
+  let p = self.state["pos"]
+  let end_p = self.state["end"]
+  if max_len < 0
+    return BytesResult.Err("ByteReader.read_until: negative max_len")
+  end
+  let d = delim & 255
+  let rem = end_p - p
+  let lim = max_len
+  if lim > rem
+    lim = rem
+  end
+  let cur = p
+  let stop_at = p + lim
+  while cur < stop_at and int(self.buf[cur]) != d
+    cur = cur + 1
+  end
+  if cur >= end_p or int(self.buf[cur]) != d
+    return BytesResult.Err("ByteReader.read_until: delimiter not found")
+  end
+  let out: [u8] = []
+  let i = p
+  while i < cur
+    out.push(self.buf[i])
+    i = i + 1
+  end
+  self.state["pos"] = cur + 1
+  return BytesResult.Ok(out)
+end
+
+def ByteReader.read_utf16le(self, code_units: int) -> StrResult
+  if code_units < 0 or code_units > self.remaining() / 2
+    return StrResult.Err("ByteReader.read_utf16le: out of bounds")
+  end
+  let p = self.state["pos"]
+  let sb = str.builder(code_units * 2 + 1)
+  defer sb.free()
+  let i = 0
+  while i < code_units
+    let u = int(self.buf[p + i * 2]) | (int(self.buf[p + i * 2 + 1]) << 8)
+    if u >= 55296 and u <= 56319 and i + 1 < code_units
+      let lo = int(self.buf[p + (i + 1) * 2]) | (int(self.buf[p + (i + 1) * 2 + 1]) << 8)
+      if lo >= 56320 and lo <= 57343
+        let cp = 65536 + ((u - 55296) << 10) + (lo - 56320)
+        append_utf8_cp(sb, cp)
+        i = i + 2
+        continue
+      end
+    end
+    append_utf8_cp(sb, u)
+    i = i + 1
+  end
+  self.state["pos"] = p + code_units * 2
+  return StrResult.Ok(sb.to_str())
+end
+
+def ByteReader.match_magic(self, magic: str) -> bool
+  let mlen = len(magic)
+  if mlen > self.remaining()
+    return false
+  end
+  let p = self.state["pos"]
+  let i = 0
+  while i < mlen
+    if int(self.buf[p + i]) != int(magic[i])
+      return false
+    end
+    i = i + 1
+  end
+  self.state["pos"] = p + mlen
+  return true
+end
+
+def ByteReader.free(self) -> void
+  if self.state["owned"] != 0
+    self.buf.free()
+    self.state["owned"] = 0
+  end
+end
+
+# ---- ByteWriter (heap-backed: [0]=data ptr, [8]=len, [16]=cap) ----
+
+struct ByteWriter
+  raw: ptr
+end
+
+private def bw_reserve(raw: ptr, extra: int) -> ptr
+  if is_null(raw) or extra < 0
+    return null()
+  end
+  let cur_len = load_i64(ptr_add(raw, 8))
+  let cur_cap = load_i64(ptr_add(raw, 16))
+  let need = cur_len + i64(extra)
+  if need > i64(2147483647)
+    return null()
+  end
+  let data = load_ptr(raw)
+  if need <= cur_cap and not is_null(data)
+    return data
+  end
+  let new_cap = cur_cap * i64(2)
+  if new_cap < i64(64)
+    new_cap = i64(64)
+  end
+  while new_cap < need
+    new_cap = new_cap * i64(2)
+  end
+  if new_cap > i64(2147483647)
+    new_cap = need
+  end
+  let next_data = ffi.realloc(data, int(new_cap))
+  if is_null(next_data)
+    return null()
+  end
+  store_ptr(raw, next_data)
+  store_i64(ptr_add(raw, 16), new_cap)
+  return next_data
+end
+
+private def bw_push(raw: ptr, byte_v: int) -> void
+  let data = bw_reserve(raw, 1)
+  if is_null(data)
+    return
+  end
+  let cur_len = int(load_i64(ptr_add(raw, 8)))
+  store_u8(ptr_add(data, cur_len), byte_v & 255)
+  store_i64(ptr_add(raw, 8), i64(cur_len + 1))
+end
+
+def writer() -> ByteWriter
+  let raw = ffi.calloc(1, 24)
+  return ByteWriter(raw)
+end
+
+def ByteWriter.len(self) -> int
+  if is_null(self.raw)
+    return 0
+  end
+  return int(load_i64(ptr_add(self.raw, 8)))
+end
+
+def ByteWriter.data_ptr(self) -> ptr
+  if is_null(self.raw)
+    return null()
+  end
+  return load_ptr(self.raw)
+end
+
+def ByteWriter.clear(self) -> void
+  if not is_null(self.raw)
+    store_i64(ptr_add(self.raw, 8), i64(0))
+  end
+end
+
+def ByteWriter.to_bytes(self) -> [u8]
+  if is_null(self.raw)
+    let empty: [u8] = []
+    return empty
+  end
+  let n = int(load_i64(ptr_add(self.raw, 8)))
+  let data = load_ptr(self.raw)
+  return ffi.bytes_copy(data, n)
+end
+
+def ByteWriter.free(self) -> void
+  if not is_null(self.raw)
+    let data = load_ptr(self.raw)
+    if not is_null(data)
+      ffi.free_ptr(data)
+      store_ptr(self.raw, null())
+    end
+    ffi.free_ptr(self.raw)
+  end
+end
+
+def ByteWriter.write_u8(self, v: int) -> void
+  bw_push(self.raw, v)
+end
+
+def ByteWriter.write_i8(self, v: int) -> void
+  bw_push(self.raw, v)
+end
+
+def ByteWriter.write_u16_le(self, v: int) -> void
+  bw_push(self.raw, v)
+  bw_push(self.raw, v >> 8)
+end
+
+def ByteWriter.write_u16_be(self, v: int) -> void
+  bw_push(self.raw, v >> 8)
+  bw_push(self.raw, v)
+end
+
+def ByteWriter.write_i16_le(self, v: int) -> void
+  self.write_u16_le(v)
+end
+
+def ByteWriter.write_i16_be(self, v: int) -> void
+  self.write_u16_be(v)
+end
+
+def ByteWriter.write_u32_le(self, v: i64) -> void
+  bw_push(self.raw, int(v & i64(255)))
+  bw_push(self.raw, int((v >> i64(8)) & i64(255)))
+  bw_push(self.raw, int((v >> i64(16)) & i64(255)))
+  bw_push(self.raw, int((v >> i64(24)) & i64(255)))
+end
+
+def ByteWriter.write_u32_be(self, v: i64) -> void
+  bw_push(self.raw, int((v >> i64(24)) & i64(255)))
+  bw_push(self.raw, int((v >> i64(16)) & i64(255)))
+  bw_push(self.raw, int((v >> i64(8)) & i64(255)))
+  bw_push(self.raw, int(v & i64(255)))
+end
+
+def ByteWriter.write_i32_le(self, v: int) -> void
+  self.write_u32_le(i64(v))
+end
+
+def ByteWriter.write_i32_be(self, v: int) -> void
+  self.write_u32_be(i64(v))
+end
+
+def ByteWriter.write_i64_le(self, v: i64) -> void
+  let i = 0
+  while i < 8
+    bw_push(self.raw, int((v >> i64(i * 8)) & i64(255)))
+    i = i + 1
+  end
+end
+
+def ByteWriter.write_i64_be(self, v: i64) -> void
+  let sh: i64 = 56
+  while sh >= i64(0)
+    bw_push(self.raw, int((v >> sh) & i64(255)))
+    sh = sh - i64(8)
+  end
+end
+
+def ByteWriter.write_f32_le(self, v: float) -> void
+  self.write_u32_le(f32_to_bits(v))
+end
+
+def ByteWriter.write_f32_be(self, v: float) -> void
+  self.write_u32_be(f32_to_bits(v))
+end
+
+def ByteWriter.write_f64_le(self, v: float) -> void
+  self.write_i64_le(f64_to_bits(v))
+end
+
+def ByteWriter.write_f64_be(self, v: float) -> void
+  self.write_i64_be(f64_to_bits(v))
+end
+
+def ByteWriter.write_uleb128(self, v: i64) -> void
+  let mask57: i64 = (i64(1) << i64(57)) - i64(1)
+  let x = v
+  while true
+    let byte_v = int(x & i64(127))
+    x = (x >> i64(7)) & mask57
+    if x != i64(0)
+      bw_push(self.raw, byte_v | 128)
+    else
+      bw_push(self.raw, byte_v)
+      return
+    end
+  end
+end
+
+def ByteWriter.write_sleb128(self, v: i64) -> void
+  let x = v
+  while true
+    let byte_v = int(x & i64(127))
+    x = x >> i64(7)
+    let sign_bit = (byte_v & 64) != 0
+    if (x == i64(0) and not sign_bit) or (x == i64(-1) and sign_bit)
+      bw_push(self.raw, byte_v)
+      return
+    end
+    bw_push(self.raw, byte_v | 128)
+  end
+end
+
+def ByteWriter.write_bytes(self, b: [u8]) -> void
+  let n = len(b)
+  if n == 0
+    return
+  end
+  let data = bw_reserve(self.raw, n)
+  if is_null(data)
+    return
+  end
+  let cur_len = int(load_i64(ptr_add(self.raw, 8)))
+  ffi.copy(ptr_add(data, cur_len), array_ptr(b), n)
+  store_i64(ptr_add(self.raw, 8), i64(cur_len + n))
+end
+
+def ByteWriter.write_str(self, s: str) -> void
+  let n = len(s)
+  if n == 0
+    return
+  end
+  let data = bw_reserve(self.raw, n)
+  if is_null(data)
+    return
+  end
+  let cur_len = int(load_i64(ptr_add(self.raw, 8)))
+  ffi.copy(ptr_add(data, cur_len), str_to_ptr(s), n)
+  store_i64(ptr_add(self.raw, 8), i64(cur_len + n))
+end
+
+def ByteWriter.write_cstr(self, s: str) -> void
+  self.write_str(s)
+  bw_push(self.raw, 0)
+end
+
+def ByteWriter.write_utf16le(self, s: str) -> void
+  let n = len(s)
+  let i = 0
+  while i < n
+    let b0 = int(s[i]) & 255
+    let cp = b0
+    if b0 < 128
+      i = i + 1
+    elif (b0 & 224) == 192 and i + 1 < n
+      cp = ((b0 & 31) << 6) | (int(s[i + 1]) & 63)
+      i = i + 2
+    elif (b0 & 240) == 224 and i + 2 < n
+      cp = ((b0 & 15) << 12) | ((int(s[i + 1]) & 63) << 6) | (int(s[i + 2]) & 63)
+      i = i + 3
+    elif (b0 & 248) == 240 and i + 3 < n
+      cp = ((b0 & 7) << 18) | ((int(s[i + 1]) & 63) << 12) | ((int(s[i + 2]) & 63) << 6) | (int(s[i + 3]) & 63)
+      i = i + 4
+    else
+      cp = 65533
+      i = i + 1
+    end
+    if cp < 65536
+      self.write_u16_le(cp)
+    else
+      let u = cp - 65536
+      self.write_u16_le(55296 | (u >> 10))
+      self.write_u16_le(56320 | (u & 1023))
+    end
+  end
+end
+
+def ByteWriter.write_zeros(self, n: int) -> void
+  if n <= 0
+    return
+  end
+  let data = bw_reserve(self.raw, n)
+  if is_null(data)
+    return
+  end
+  let cur_len = int(load_i64(ptr_add(self.raw, 8)))
+  ffi.zero(ptr_add(data, cur_len), n)
+  store_i64(ptr_add(self.raw, 8), i64(cur_len + n))
+end
+
+def ByteWriter.align(self, alignment: int, pad: int = 0) -> void
+  if alignment <= 1
+    return
+  end
+  let rem = self.len() % alignment
+  if rem == 0
+    return
+  end
+  let need = alignment - rem
+  let i = 0
+  while i < need
+    bw_push(self.raw, pad)
+    i = i + 1
+  end
+end
+
+def ByteWriter.patch_u16_le(self, off: int, v: int) -> VoidResult
+  if not in_bounds(self.len(), off, 2)
+    return VoidResult.Err("ByteWriter.patch_u16_le: out of bounds")
+  end
+  let data = load_ptr(self.raw)
+  store_u8(ptr_add(data, off), v & 255)
+  store_u8(ptr_add(data, off + 1), (v >> 8) & 255)
+  return VoidResult.Ok
+end
+
+def ByteWriter.patch_u16_be(self, off: int, v: int) -> VoidResult
+  if not in_bounds(self.len(), off, 2)
+    return VoidResult.Err("ByteWriter.patch_u16_be: out of bounds")
+  end
+  let data = load_ptr(self.raw)
+  store_u8(ptr_add(data, off), (v >> 8) & 255)
+  store_u8(ptr_add(data, off + 1), v & 255)
+  return VoidResult.Ok
+end
+
+def ByteWriter.patch_u32_le(self, off: int, v: i64) -> VoidResult
+  if not in_bounds(self.len(), off, 4)
+    return VoidResult.Err("ByteWriter.patch_u32_le: out of bounds")
+  end
+  let data = load_ptr(self.raw)
+  store_u8(ptr_add(data, off), int(v & i64(255)))
+  store_u8(ptr_add(data, off + 1), int((v >> i64(8)) & i64(255)))
+  store_u8(ptr_add(data, off + 2), int((v >> i64(16)) & i64(255)))
+  store_u8(ptr_add(data, off + 3), int((v >> i64(24)) & i64(255)))
+  return VoidResult.Ok
+end
+
+def ByteWriter.patch_u32_be(self, off: int, v: i64) -> VoidResult
+  if not in_bounds(self.len(), off, 4)
+    return VoidResult.Err("ByteWriter.patch_u32_be: out of bounds")
+  end
+  let data = load_ptr(self.raw)
+  store_u8(ptr_add(data, off), int((v >> i64(24)) & i64(255)))
+  store_u8(ptr_add(data, off + 1), int((v >> i64(16)) & i64(255)))
+  store_u8(ptr_add(data, off + 2), int((v >> i64(8)) & i64(255)))
+  store_u8(ptr_add(data, off + 3), int(v & i64(255)))
+  return VoidResult.Ok
+end
+
+def ByteWriter.patch_i64_le(self, off: int, v: i64) -> VoidResult
+  if not in_bounds(self.len(), off, 8)
+    return VoidResult.Err("ByteWriter.patch_i64_le: out of bounds")
+  end
+  let data = load_ptr(self.raw)
+  let i = 0
+  while i < 8
+    store_u8(ptr_add(data, off + i), int((v >> i64(i * 8)) & i64(255)))
+    i = i + 1
+  end
+  return VoidResult.Ok
+end
+
+def ByteWriter.patch_i64_be(self, off: int, v: i64) -> VoidResult
+  if not in_bounds(self.len(), off, 8)
+    return VoidResult.Err("ByteWriter.patch_i64_be: out of bounds")
+  end
+  let data = load_ptr(self.raw)
+  let i = 0
+  while i < 8
+    store_u8(ptr_add(data, off + i), int((v >> i64((7 - i) * 8)) & i64(255)))
+    i = i + 1
+  end
+  return VoidResult.Ok
+end
+
+def ByteWriter.patch_bytes(self, off: int, b: [u8]) -> VoidResult
+  let n = len(b)
+  if not in_bounds(self.len(), off, n)
+    return VoidResult.Err("ByteWriter.patch_bytes: out of bounds")
+  end
+  if n > 0
+    let data = load_ptr(self.raw)
+    ffi.copy(ptr_add(data, off), array_ptr(b), n)
+  end
+  return VoidResult.Ok
+end
+
+# ---- BitReader / BitWriter (MSB-first & LSB-first) ----
+
+struct BitReader
+  buf: [u8]
+  state: {str: int}
+end
+
+def bit_reader(data: [u8]) -> BitReader
+  let st: {str: int} = {
+    "bit_pos": 0
+  }
+  return BitReader(data, st)
+end
+
+def BitReader.bits_remaining(self) -> int
+  return len(self.buf) * 8 - self.state["bit_pos"]
+end
+
+def BitReader.align_byte(self) -> void
+  let bp = self.state["bit_pos"]
+  let rem = bp % 8
+  if rem != 0
+    self.state["bit_pos"] = bp + (8 - rem)
+  end
+end
+
+def BitReader.read_bits(self, n: int) -> I64Result
+  if n < 0 or n > 63
+    return I64Result.Err("BitReader.read_bits: n must be 0..63")
+  end
+  if n > self.bits_remaining()
+    return I64Result.Err("BitReader.read_bits: unexpected EOF")
+  end
+  let bp = self.state["bit_pos"]
+  let out: i64 = 0
+  let i = 0
+  while i < n
+    let byte_idx = bp / 8
+    let bit_idx = 7 - (bp % 8)
+    let bit = (int(self.buf[byte_idx]) >> bit_idx) & 1
+    out = (out << i64(1)) | i64(bit)
+    bp = bp + 1
+    i = i + 1
+  end
+  self.state["bit_pos"] = bp
+  return I64Result.Ok(out)
+end
+
+def BitReader.read_bits_lsb(self, n: int) -> I64Result
+  if n < 0 or n > 63
+    return I64Result.Err("BitReader.read_bits_lsb: n must be 0..63")
+  end
+  if n > self.bits_remaining()
+    return I64Result.Err("BitReader.read_bits_lsb: unexpected EOF")
+  end
+  let bp = self.state["bit_pos"]
+  let out: i64 = 0
+  let i = 0
+  while i < n
+    let byte_idx = bp / 8
+    let bit_idx = bp % 8
+    let bit = (int(self.buf[byte_idx]) >> bit_idx) & 1
+    out = out | (i64(bit) << i64(i))
+    bp = bp + 1
+    i = i + 1
+  end
+  self.state["bit_pos"] = bp
+  return I64Result.Ok(out)
+end
+
+def BitReader.read_bit(self) -> IntResult
+  match self.read_bits(1)
+    case I64Result.Err(e):
+      return IntResult.Err(e)
+    case I64Result.Ok(v):
+      return IntResult.Ok(int(v))
+  end
+  return IntResult.Err("unreachable")
+end
+
+struct BitWriter
+  bw: ByteWriter
+  state: {str: int}
+end
+
+def bit_writer() -> BitWriter
+  let st: {str: int} = {
+    "cur": 0,
+    "nbits": 0
+  }
+  return BitWriter(writer(), st)
+end
+
+def BitWriter.write_bit(self, bit: int) -> void
+  let cur = ((self.state["cur"] << 1) | (bit & 1)) & 255
+  let nb = self.state["nbits"] + 1
+  if nb == 8
+    self.bw.write_u8(cur)
+    self.state["cur"] = 0
+    self.state["nbits"] = 0
+  else
+    self.state["cur"] = cur
+    self.state["nbits"] = nb
+  end
+end
+
+def BitWriter.write_bits(self, val: i64, n: int) -> void
+  if n <= 0 or n > 63
+    return
+  end
+  let i = n - 1
+  while i >= 0
+    let bit = int((val >> i64(i)) & i64(1))
+    self.write_bit(bit)
+    i = i - 1
+  end
+end
+
+def BitWriter.write_bits_lsb(self, val: i64, n: int) -> void
+  if n <= 0 or n > 63
+    return
+  end
+  let i = 0
+  while i < n
+    let bit = int((val >> i64(i)) & i64(1))
+    let nb = self.state["nbits"]
+    let cur = (self.state["cur"] | (bit << nb)) & 255
+    nb = nb + 1
+    if nb == 8
+      self.bw.write_u8(cur)
+      self.state["cur"] = 0
+      self.state["nbits"] = 0
+    else
+      self.state["cur"] = cur
+      self.state["nbits"] = nb
+    end
+    i = i + 1
+  end
+end
+
+def BitWriter.flush(self) -> [u8]
+  let nb = self.state["nbits"]
+  if nb > 0
+    let cur = (self.state["cur"] << (8 - nb)) & 255
+    self.bw.write_u8(cur)
+    self.state["cur"] = 0
+    self.state["nbits"] = 0
+  end
+  return self.bw.to_bytes()
+end
+
+def BitWriter.flush_lsb(self) -> [u8]
+  if self.state["nbits"] > 0
+    self.bw.write_u8(self.state["cur"] & 255)
+    self.state["cur"] = 0
+    self.state["nbits"] = 0
+  end
+  return self.bw.to_bytes()
+end
+
+def BitWriter.free(self) -> void
+  self.bw.free()
+end
+
+# ---- Checksums ----
+
+def adler32(b: [u8]) -> i64
+  let s1: i64 = 1
+  let s2: i64 = 0
+  let i = 0
+  let n = len(b)
+  while i < n
+    s1 = (s1 + i64(int(b[i]))) % i64(65521)
+    s2 = (s2 + s1) % i64(65521)
+    i = i + 1
+  end
+  return (s2 << i64(16)) | s1
+end
+
+def crc32(b: [u8]) -> i64
+  let m32: i64 = (i64(1) << i64(32)) - i64(1)
+  let poly: i64 = (i64(237) << i64(24)) | (i64(184) << i64(16)) | (i64(131) << i64(8)) | i64(32)
+  let crc: i64 = m32
+  let i = 0
+  let n = len(b)
+  while i < n
+    crc = crc ^ i64(int(b[i]))
+    let bit = 0
+    while bit < 8
+      if (crc & i64(1)) != i64(0)
+        crc = ((crc >> i64(1)) & m32) ^ poly
+      else
+        crc = (crc >> i64(1)) & m32
+      end
+      bit = bit + 1
+    end
+    i = i + 1
+  end
+  return (crc ^ m32) & m32
+end
+
+def fnv1a64(b: [u8]) -> i64
+  let h: i64 = (i64(203) << i64(56)) | (i64(242) << i64(48)) | (i64(156) << i64(40)) | (i64(228) << i64(32)) | (i64(132) << i64(24)) | (i64(34) << i64(16)) | (i64(35) << i64(8)) | i64(37)
+  let prime: i64 = (i64(1) << i64(40)) | i64(435)
+  let i = 0
+  let n = len(b)
+  while i < n
+    h = (h ^ i64(int(b[i]))) * prime
+    i = i + 1
+  end
+  return h
+end
+
+# ---- Hex & Hexdump ----
+
+private def hex_digit(n: int) -> int
+  if n < 10
+    return 48 + n
+  end
+  return 87 + n
+end
+
+private def hex_val(c: int) -> int
+  if c >= 48 and c <= 57
+    return c - 48
+  end
+  if c >= 65 and c <= 70
+    return c - 55
+  end
+  if c >= 97 and c <= 102
+    return c - 87
+  end
+  return -1
+end
+
+def to_hex(b: [u8]) -> str
+  let n = len(b)
+  if n == 0
+    return ""
+  end
+  let sb = str.builder(n * 2 + 1)
+  defer sb.free()
+  let i = 0
+  while i < n
+    let v = int(b[i])
+    sb.append_byte(u8(hex_digit((v >> 4) & 15)))
+    sb.append_byte(u8(hex_digit(v & 15)))
+    i = i + 1
+  end
+  return sb.to_str()
+end
+
+def from_hex(s: str) -> BytesResult
+  let out: [u8] = []
+  let hi = -1
+  let i = 0
+  let n = len(s)
+  while i < n
+    let c = int(s[i])
+    if c == 32 or c == 9 or c == 10 or c == 13 or c == 95
+      i = i + 1
+      continue
+    end
+    let v = hex_val(c)
+    if v < 0
+      out.free()
+      return BytesResult.Err("bin.from_hex: invalid hex character")
+    end
+    if hi < 0
+      hi = v
+    else
+      out.push(u8((hi << 4) | v))
+      hi = -1
+    end
+    i = i + 1
+  end
+  if hi >= 0
+    out.free()
+    return BytesResult.Err("bin.from_hex: odd number of hex digits")
+  end
+  return BytesResult.Ok(out)
+end
+
+def hexdump(b: [u8], base_addr: i64 = i64(0), width: int = 16) -> str
+  let w = width
+  if w <= 0
+    w = 16
+  end
+  let n = len(b)
+  if n == 0
+    return ""
+  end
+  let sb = str.builder(n * 4 + 64)
+  defer sb.free()
+  let off = 0
+  while off < n
+    if off > 0
+      sb.append("\n")
+    end
+    let addr = base_addr + i64(off)
+    let sh: i64 = 28
+    while sh >= i64(0)
+      sb.append_byte(u8(hex_digit(int((addr >> sh) & i64(15)))))
+      sh = sh - i64(4)
+    end
+    sb.append("  ")
+    let col = 0
+    while col < w
+      if off + col < n
+        let v = int(b[off + col])
+        sb.append_byte(u8(hex_digit((v >> 4) & 15)))
+        sb.append_byte(u8(hex_digit(v & 15)))
+        sb.append(" ")
+      else
+        sb.append("   ")
+      end
+      if col == (w / 2) - 1
+        sb.append(" ")
+      end
+      col = col + 1
+    end
+    sb.append(" |")
+    col = 0
+    while col < w and off + col < n
+      let c = int(b[off + col])
+      if c >= 32 and c <= 126
+        sb.append_byte(u8(c))
+      else
+        sb.append(".")
+      end
+      col = col + 1
+    end
+    sb.append("|")
+    off = off + w
+  end
+  return sb.to_str()
+end
