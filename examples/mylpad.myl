@@ -1,13 +1,14 @@
-# Mylang Native Multi-Tab Notepad — Pure Win32 GDI Code & Text Editor.
+# Mylpad — Native Multi-Tab Win32 GDI Code & Text Editor.
 # Uses lib/mylang_syntax + lib/gui (CustomControl) for instant startup and minimal footprint.
 # Features:
 #   - Multi-tab editing (+ new, x close, middle-click close, unsaved * marker, Ctrl+T/N/W/PgUp/PgDn)
 #   - Syntax coloring for .myl, .md, .xml/.html/.svg, .json, .toml, and .bat/.cmd (+ manual Syntax menu override)
-#   - GapBuffer + viewport-only rendering, line numbers, bracket matching, Undo/Redo, Find, Drag & Drop
+#   - GapBuffer + viewport-only rendering, dynamic line numbers, bracket matching, Undo/Redo, Find
+#   - Drag & Drop file opening, interactive Vertical & Horizontal Scrollbars, Word Wrap (Alt+Z), Full Dark/Light Themes
 #   - CLI arguments with ~ and environment variable expansion ($VAR, ${VAR}, %VAR%)
 # Usage:
-#   ./build-cpp/mylangc.exe run examples/notepad.myl -- [file1 file2 ...]
-#   ./build-cpp/mylangc.exe build examples/notepad.myl --gui --dynamic-crt --size -o notepad.exe
+#   ./build-cpp/mylangc.exe run examples/mylpad.myl -- [file1 file2 ...]
+#   ./build-cpp/mylangc.exe build examples/mylpad.myl --gui --dynamic-crt --size -o mylpad.exe
 
 import gui
 import fs
@@ -35,6 +36,7 @@ const VK_OEM_MINUS = 189
 const WM_MBUTTONDOWN = 519
 
 const SCROLLBAR_W = 14
+const SCROLLBAR_H = 14
 const TAB_BAR_H = 30
 
 const LANG_PLAIN = 0
@@ -48,6 +50,7 @@ const LANG_BAT = 6
 struct EditorMetrics
   w: int
   h: int
+  content_h: int
   cw: int
   lh: int
   gutter_w: int
@@ -55,6 +58,9 @@ struct EditorMetrics
   vis: int
   vis_cols: int
   max_sc: int
+  max_sx: int
+  max_line_cols: int
+  has_hscroll: bool
 end
 
 struct ThumbGeom
@@ -801,9 +807,10 @@ def main() -> int
     double_clicks: true,
   ))
 
-  let win = gui.window(title: "Mylang Notepad", width: 1120, height: 740)
+  let win = gui.window(title: "Mylpad", width: 1120, height: 740)
   win.set_min_size(640, 420)
   win.set_dark_mode(true)
+  win.set_theme_colors("#0B1120", "#1E293B", "#E2E8F0", "#334155")
   win.set_padding(pad: 6, gap: 4)
 
   # Compact toolbar row
@@ -811,6 +818,7 @@ def main() -> int
   let btn_new = win.button("New", width: 54, height: 26)
   let btn_open = win.button("Open...", width: 66, height: 26)
   let btn_save = win.button("Save", width: 56, height: 26)
+  let btn_wrap = win.button("Wrap: Off", width: 78, height: 26)
   let find_box = win.input(placeholder: "Find (Ctrl+F)...", width: 200, height: 26, stretch: true)
   let btn_find = win.button("Next (F3)", width: 78, height: 26)
   win.end_row()
@@ -862,8 +870,11 @@ def main() -> int
   let modified = false
   let cur_lang = LANG_PLAIN
   let has_focus = false
+  let word_wrap = false
   let dragging_sb = false
+  let dragging_hsb = false
   let drag_thumb_offset = 0
+  let drag_hthumb_offset = 0
   let dragging_sel = false
   let hover_tab = -1
   let hover_close = -1
@@ -876,6 +887,17 @@ def main() -> int
       return SelRange(true, sel_anchor, cur_pos)
     end
     return SelRange(true, cur_pos, sel_anchor)
+  end
+
+  let line_wrap_rows = fn(line_s: str, vis_cols: int) -> int
+    if not word_wrap or vis_cols <= 0
+      return 1
+    end
+    let vlen = syn.visual_col(line_s, line_s.len(), cfg.tab_width)
+    if vlen <= vis_cols
+      return 1
+    end
+    return (vlen + vis_cols - 1) / vis_cols
   end
 
   let get_metrics = fn() -> EditorMetrics
@@ -895,12 +917,31 @@ def main() -> int
     if lh <= 0
       lh = 18
     end
+    let total_lines = gb.line_count()
     let gutter_w = 0
     if cfg.show_line_numbers
-      gutter_w = 50
+      let digits = 4
+      let tmp_n = total_lines
+      let d = 1
+      while tmp_n >= 10
+        tmp_n = tmp_n / 10
+        d += 1
+      end
+      if d > digits
+        digits = d
+      end
+      gutter_w = digits * cw + 18
     end
     let code_x = gutter_w + 8
-    let vis = h / lh
+    let has_hscroll = not word_wrap
+    let content_h = h
+    if has_hscroll
+      content_h = h - SCROLLBAR_H
+      if content_h < lh
+        content_h = lh
+      end
+    end
+    let vis = content_h / lh
     if vis < 1
       vis = 1
     end
@@ -909,12 +950,44 @@ def main() -> int
     if vis_cols < 1
       vis_cols = 1
     end
-    let total_lines = gb.line_count()
     let max_sc = total_lines - vis
     if max_sc < 0
       max_sc = 0
     end
-    return EditorMetrics(w, h, cw, lh, gutter_w, code_x, vis, vis_cols, max_sc)
+    let max_line_cols = vis_cols
+    if has_hscroll
+      let scan_end = total_lines
+      if scan_end > 2000
+        scan_end = scroll_y + vis + 200
+        if scan_end > total_lines
+          scan_end = total_lines
+        end
+      end
+      let scan_start = 0
+      if total_lines > 2000 and scroll_y > 100
+        scan_start = scroll_y - 100
+      end
+      let si = scan_start
+      while si < scan_end
+        let vl = syn.visual_col(gb.line_text(si), gb.line_text(si).len(), cfg.tab_width)
+        if vl > max_line_cols
+          max_line_cols = vl
+        end
+        si += 1
+      end
+      let cur_vl = syn.visual_col(gb.line_text(gb.line_at_pos(cur_pos)), gb.line_text(gb.line_at_pos(cur_pos)).len(), cfg.tab_width)
+      if cur_vl > max_line_cols
+        max_line_cols = cur_vl
+      end
+    end
+    let max_sx = 0
+    if has_hscroll
+      max_sx = (max_line_cols + 4) - vis_cols
+      if max_sx < 0
+        max_sx = 0
+      end
+    end
+    return EditorMetrics(w, h, content_h, cw, lh, gutter_w, code_x, vis, vis_cols, max_sc, max_sx, max_line_cols, has_hscroll)
   end
 
   let tab_item_width = fn(idx: int) -> int
@@ -1013,7 +1086,56 @@ def main() -> int
     if modified
       dm = " *"
     end
-    win.set_title(f"{ttl}{dm} - Mylang Notepad")
+    win.set_title(f"{ttl}{dm} - Mylpad")
+  end
+
+  let hit_test_pos = fn(mx: int, my: int, round_half: bool) -> int
+    let m = get_metrics()
+    let total_lines = gb.line_count()
+    let half = 0
+    if round_half
+      half = m.cw / 2
+    end
+    if not word_wrap
+      let clicked_line = scroll_y + (my / m.lh)
+      if clicked_line < 0
+        clicked_line = 0
+      elif clicked_line >= total_lines
+        clicked_line = total_lines - 1
+      end
+      let clicked_vcol = scroll_x + ((mx - m.code_x + half) / m.cw)
+      if clicked_vcol < 0
+        clicked_vcol = 0
+      end
+      let line_s = gb.line_text(clicked_line)
+      let clicked_col = syn.byte_col_from_visual(line_s, clicked_vcol, cfg.tab_width)
+      return gb.line_col_to_pos(clicked_line, clicked_col)
+    end
+    let li = scroll_y
+    let acc_y = 0
+    while li < total_lines
+      let ls = gb.line_text(li)
+      let nr = line_wrap_rows(ls, m.vis_cols)
+      let row_h = nr * m.lh
+      if my < acc_y + row_h or li == total_lines - 1
+        let sr = (my - acc_y) / m.lh
+        if sr < 0
+          sr = 0
+        elif sr >= nr
+          sr = nr - 1
+        end
+        let col_in_row = (mx - m.code_x + half) / m.cw
+        if col_in_row < 0
+          col_in_row = 0
+        end
+        let vcol = sr * m.vis_cols + col_in_row
+        let bcol = syn.byte_col_from_visual(ls, vcol, cfg.tab_width)
+        return gb.line_col_to_pos(li, bcol)
+      end
+      acc_y += row_h
+      li += 1
+    end
+    return gb.len()
   end
 
   let render = fn() -> void
@@ -1025,8 +1147,15 @@ def main() -> int
     if scroll_y < 0
       scroll_y = 0
     end
-    if scroll_x < 0
+    if word_wrap
       scroll_x = 0
+    else
+      if scroll_x > m.max_sx
+        scroll_x = m.max_sx
+      end
+      if scroll_x < 0
+        scroll_x = 0
+      end
     end
 
     let cur_line = gb.line_at_pos(cur_pos)
@@ -1046,31 +1175,48 @@ def main() -> int
 
     let sb_x = m.w - SCROLLBAR_W
     let content_right = sb_x
+    let content_h = m.content_h
 
     ed.begin_frame()
     ed.frame_fill_rect(0, 0, m.w, m.h, theme.bg)
     if m.gutter_w > 0
-      ed.frame_fill_rect(0, 0, m.gutter_w, m.h, theme.gutter_bg)
-      ed.frame_draw_line(m.gutter_w, 0, m.gutter_w, m.h, theme.gutter_border, 1)
+      ed.frame_fill_rect(0, 0, m.gutter_w, content_h, theme.gutter_bg)
+      ed.frame_draw_line(m.gutter_w, 0, m.gutter_w, content_h, theme.gutter_border, 1)
     end
 
+    let caret_y = -1000
+    let caret_x = -1000
     let li = scroll_y
-    let end_li = scroll_y + m.vis + 1
-    if end_li > total_lines
-      end_li = total_lines
-    end
+    let vy = 0
 
-    while li < end_li
-      let y = (li - scroll_y) * m.lh
+    while li < total_lines and vy < content_h
       let line_str = gb.line_text(li)
       let ls_pos = gb.line_start(li)
       let le_pos = gb.line_end(li)
-
-      if cfg.highlight_current_line and li == cur_line
-        ed.frame_fill_rect(m.gutter_w + 1, y, content_right - m.gutter_w - 1, m.lh, theme.active_line)
+      let nrows = line_wrap_rows(line_str, m.vis_cols)
+      let block_h = nrows * m.lh
+      let clip_h = block_h
+      if vy + clip_h > content_h
+        clip_h = content_h - vy
       end
 
-      if cfg.show_line_numbers
+      if li == cur_line
+        if word_wrap
+          let csr = cur_vcol / m.vis_cols
+          let ccol = cur_vcol % m.vis_cols
+          caret_y = vy + csr * m.lh
+          caret_x = m.code_x + ccol * m.cw
+        else
+          caret_y = vy
+          caret_x = m.code_x + ((cur_vcol - scroll_x) * m.cw)
+        end
+      end
+
+      if cfg.highlight_current_line and li == cur_line and clip_h > 0
+        ed.frame_fill_rect(m.gutter_w + 1, vy, content_right - m.gutter_w - 1, clip_h, theme.active_line)
+      end
+
+      if cfg.show_line_numbers and vy + m.lh <= content_h + m.lh
         let lnum = f"{li + 1}"
         let lnx = m.gutter_w - 8 - (lnum.len() * m.cw)
         if lnx < 4
@@ -1080,7 +1226,7 @@ def main() -> int
         if li == cur_line
           ln_fg = theme.line_num_active
         end
-        ed.frame_text_at(lnum, lnx, y, ln_fg)
+        ed.frame_text_at(lnum, lnx, vy, ln_fg)
       end
 
       if sel.has_sel and sel.b > ls_pos and sel.a <= le_pos
@@ -1100,28 +1246,65 @@ def main() -> int
         if includes_nl
           e_vc += 1
         end
-        let sx0 = m.code_x + ((s_vc - scroll_x) * m.cw)
-        let sx1 = m.code_x + ((e_vc - scroll_x) * m.cw)
-        if sx0 < m.gutter_w + 1
-          sx0 = m.gutter_w + 1
-        end
-        if sx1 > content_right
-          sx1 = content_right
-        end
-        if sx1 > sx0
-          ed.frame_fill_rect(sx0, y, sx1 - sx0, m.lh, theme.selection)
+        if word_wrap
+          let sr = 0
+          while sr < nrows and vy + sr * m.lh < content_h
+            let row_s = sr * m.vis_cols
+            let row_e = row_s + m.vis_cols
+            let a_vc = s_vc
+            if a_vc < row_s
+              a_vc = row_s
+            end
+            let b_vc = e_vc
+            if b_vc > row_e
+              b_vc = row_e
+            end
+            if b_vc > a_vc
+              let sx0 = m.code_x + ((a_vc - row_s) * m.cw)
+              let sx1 = m.code_x + ((b_vc - row_s) * m.cw)
+              if sx1 > content_right
+                sx1 = content_right
+              end
+              if sx1 > sx0
+                ed.frame_fill_rect(sx0, vy + sr * m.lh, sx1 - sx0, m.lh, theme.selection)
+              end
+            end
+            sr += 1
+          end
+        else
+          let sx0 = m.code_x + ((s_vc - scroll_x) * m.cw)
+          let sx1 = m.code_x + ((e_vc - scroll_x) * m.cw)
+          if sx0 < m.gutter_w + 1
+            sx0 = m.gutter_w + 1
+          end
+          if sx1 > content_right
+            sx1 = content_right
+          end
+          if sx1 > sx0
+            ed.frame_fill_rect(sx0, vy, sx1 - sx0, m.lh, theme.selection)
+          end
         end
       end
 
       if match_line == li and match_vcol >= 0
-        let bx = m.code_x + ((match_vcol - scroll_x) * m.cw)
-        if bx >= m.gutter_w + 1 and bx + m.cw <= content_right
-          ed.frame_draw_rect(bx, y, m.cw, m.lh, theme.bracket_box, 1)
+        if word_wrap
+          let bsr = match_vcol / m.vis_cols
+          let bcol = match_vcol % m.vis_cols
+          let bx = m.code_x + bcol * m.cw
+          let by = vy + bsr * m.lh
+          if by < content_h and bx >= m.gutter_w + 1 and bx + m.cw <= content_right
+            ed.frame_draw_rect(bx, by, m.cw, m.lh, theme.bracket_box, 1)
+          end
+        else
+          let bx = m.code_x + ((match_vcol - scroll_x) * m.cw)
+          if bx >= m.gutter_w + 1 and bx + m.cw <= content_right
+            ed.frame_draw_rect(bx, vy, m.cw, m.lh, theme.bracket_box, 1)
+          end
         end
       end
 
-      if line_str.len() > 0
-        ed.frame_clip(m.gutter_w + 1, y, content_right - m.gutter_w - 1, m.lh)
+      if line_str.len() > 0 and clip_h > 0
+        ed.frame_clip(m.gutter_w + 1, vy, content_right - m.gutter_w - 1, clip_h)
         let mstate = syn.STATE_NORMAL
         if cur_lang == LANG_MYL
           mstate = gb.line_start_state(li)
@@ -1131,34 +1314,72 @@ def main() -> int
         for sp in spans
           let raw_seg = line_str[sp.start_col..sp.end_col]
           let disp_seg = syn.expand_tabs_segment(raw_seg, cur_vc, cfg.tab_width)
-          let sx = m.code_x + ((cur_vc - scroll_x) * m.cw)
-          let ex = sx + (disp_seg.len() * m.cw)
-          if ex > m.gutter_w + 1 and sx < content_right
-            ed.frame_text_at(disp_seg, sx, y, theme.token_color(sp.kind))
+          let tcolor = theme.token_color(sp.kind)
+          if word_wrap
+            let pos_in_seg = 0
+            let seg_len = disp_seg.len()
+            while pos_in_seg < seg_len
+              let sr = cur_vc / m.vis_cols
+              let col_in_row = cur_vc % m.vis_cols
+              let room = m.vis_cols - col_in_row
+              let take = seg_len - pos_in_seg
+              if take > room
+                take = room
+              end
+              let ry = vy + sr * m.lh
+              if ry < content_h
+                let sx = m.code_x + (col_in_row * m.cw)
+                ed.frame_text_at(disp_seg[pos_in_seg..pos_in_seg + take], sx, ry, tcolor)
+              end
+              pos_in_seg += take
+              cur_vc += take
+            end
+          else
+            let sx = m.code_x + ((cur_vc - scroll_x) * m.cw)
+            let ex = sx + (disp_seg.len() * m.cw)
+            if ex > m.gutter_w + 1 and sx < content_right
+              ed.frame_text_at(disp_seg, sx, vy, tcolor)
+            end
+            cur_vc += disp_seg.len()
           end
-          cur_vc += disp_seg.len()
         end
         ed.frame_clear_clip()
       end
 
+      vy += block_h
       li += 1
     end
 
-    ed.frame_fill_rect(sb_x, 0, SCROLLBAR_W, m.h, theme.sb_bg)
-    ed.frame_draw_line(sb_x, 0, sb_x, m.h, theme.sb_border, 1)
-    let tg = calc_thumb(m.h, total_lines, m.vis, m.max_sc, scroll_y)
+    # Vertical scrollbar
+    ed.frame_fill_rect(sb_x, 0, SCROLLBAR_W, content_h, theme.sb_bg)
+    ed.frame_draw_line(sb_x, 0, sb_x, content_h, theme.sb_border, 1)
+    let tg = calc_thumb(content_h, total_lines, m.vis, m.max_sc, scroll_y)
     let thumb_color = theme.sb_thumb
     if dragging_sb
       thumb_color = theme.sb_thumb_drag
     end
     ed.frame_fill_rect(sb_x + 2, tg.y + 1, SCROLLBAR_W - 4, tg.h - 2, thumb_color)
+
+    # Horizontal scrollbar (when word wrap is off)
+    if m.has_hscroll
+      let hsb_y = content_h
+      ed.frame_fill_rect(0, hsb_y, sb_x, SCROLLBAR_H, theme.sb_bg)
+      ed.frame_draw_line(0, hsb_y, m.w, hsb_y, theme.sb_border, 1)
+      let htg = calc_thumb(sb_x, m.max_line_cols + 4, m.vis_cols, m.max_sx, scroll_x)
+      let hthumb_color = theme.sb_thumb
+      if dragging_hsb
+        hthumb_color = theme.sb_thumb_drag
+      end
+      ed.frame_fill_rect(htg.y + 1, hsb_y + 2, htg.h - 2, SCROLLBAR_H - 4, hthumb_color)
+      # Bottom-right scrollbar corner
+      ed.frame_fill_rect(sb_x, hsb_y, SCROLLBAR_W, SCROLLBAR_H, theme.sb_bg)
+      ed.frame_draw_line(sb_x, hsb_y, sb_x, m.h, theme.sb_border, 1)
+    end
     ed.end_frame()
 
     if has_focus
-      let cy = (cur_line - scroll_y) * m.lh
-      let cx = m.code_x + ((cur_vcol - scroll_x) * m.cw)
-      if cy >= 0 and cy < m.h and cx >= m.gutter_w and cx < content_right
-        ed.set_caret_pos(cx, cy)
+      if caret_y >= 0 and caret_y < content_h and caret_x >= m.gutter_w and caret_x < content_right
+        ed.set_caret_pos(caret_x, caret_y)
         ed.show_caret(true)
       else
         ed.show_caret(false)
@@ -1173,7 +1394,11 @@ def main() -> int
     if modified
       dirty_mark = " *"
     end
-    win.set_status(f"{fp_disp}{dirty_mark}  |  {lang_label(cur_lang)}  |  Ln {cur_line + 1}, Col {cur_col + 1}  |  {total_lines} lines  |  {cfg.font_family} {cfg.font_size}pt")
+    let wrap_lbl = ""
+    if word_wrap
+      wrap_lbl = "  |  WRAP"
+    end
+    win.set_status(f"{fp_disp}{dirty_mark}  |  {lang_label(cur_lang)}{wrap_lbl}  |  Ln {cur_line + 1}, Col {cur_col + 1}  |  {total_lines} lines  |  {cfg.font_family} {cfg.font_size}pt")
   end
 
   let save_active_tab_state = fn() -> void
@@ -1253,7 +1478,7 @@ def main() -> int
 
   let open_file_in_tab = fn(raw_fp: str) -> void
     let fp = path.expand(raw_fp)
-    if fp.len() == 0
+    if fp.len() == 0 or path.is_dir(fp)
       return
     end
     # Reuse already-open tab if same file
@@ -1634,6 +1859,11 @@ def main() -> int
     theme = t
     is_dark_theme = dark_flag
     win.set_dark_mode(dark_flag)
+    if dark_flag
+      win.set_theme_colors("#0B1120", "#1E293B", "#E2E8F0", "#334155")
+    else
+      win.set_theme_colors("#F8FAFC", "#FFFFFF", "#0F172A", "#CBD5E1")
+    end
     render_tabs()
     render()
   end
@@ -1714,6 +1944,25 @@ def main() -> int
     win.set_menu_item_checked(mi_ln, cfg.show_line_numbers)
     render()
   end, checked: true)
+  let mi_wrap = 0
+  let toggle_word_wrap = fn() -> void
+    word_wrap = not word_wrap
+    if word_wrap
+      scroll_x = 0
+      btn_wrap.set_text("Wrap: On")
+    else
+      btn_wrap.set_text("Wrap: Off")
+    end
+    if mi_wrap != 0
+      win.set_menu_item_checked(mi_wrap, word_wrap)
+    end
+    ensure_cursor_visible()
+    render()
+  end
+  mi_wrap = win.add_menu_item(m_view, "Word Wrap\tAlt+Z", fn()
+    toggle_word_wrap()
+  end, checked: false)
+  let _sc_wrap = win.add_shortcut("Alt+Z", fn() toggle_word_wrap() end)
 
   let m_font = win.add_menu("Font")
   let mi_f_cons = 0
@@ -1909,15 +2158,17 @@ def main() -> int
     let my = gui.lparam_y(lp)
     let m = get_metrics()
     let total_lines = gb.line_count()
+    let sb_x = m.w - SCROLLBAR_W
 
-    if mx >= m.w - SCROLLBAR_W
+    # Vertical scrollbar click/drag
+    if mx >= sb_x and my < m.content_h
       if m.max_sc > 0
-        let tg = calc_thumb(m.h, total_lines, m.vis, m.max_sc, scroll_y)
+        let tg = calc_thumb(m.content_h, total_lines, m.vis, m.max_sc, scroll_y)
         if my >= tg.y and my <= tg.y + tg.h
           drag_thumb_offset = my - tg.y
         else
           drag_thumb_offset = tg.h / 2
-          let track_avail = m.h - tg.h
+          let track_avail = m.content_h - tg.h
           if track_avail > 0
             let new_ty = my - drag_thumb_offset
             if new_ty < 0
@@ -1935,14 +2186,37 @@ def main() -> int
       return
     end
 
-    let clicked_line = scroll_y + (my / m.lh)
-    let clicked_vcol = scroll_x + ((mx - m.code_x + (m.cw / 2)) / m.cw)
-    if clicked_vcol < 0
-      clicked_vcol = 0
+    # Horizontal scrollbar click/drag
+    if m.has_hscroll and my >= m.content_h and mx < sb_x
+      if m.max_sx > 0
+        let htg = calc_thumb(sb_x, m.max_line_cols + 4, m.vis_cols, m.max_sx, scroll_x)
+        if mx >= htg.y and mx <= htg.y + htg.h
+          drag_hthumb_offset = mx - htg.y
+        else
+          drag_hthumb_offset = htg.h / 2
+          let htrack_avail = sb_x - htg.h
+          if htrack_avail > 0
+            let new_tx = mx - drag_hthumb_offset
+            if new_tx < 0
+              new_tx = 0
+            elif new_tx > htrack_avail
+              new_tx = htrack_avail
+            end
+            scroll_x = (new_tx * m.max_sx) / htrack_avail
+          end
+        end
+        dragging_hsb = true
+        ed.set_capture()
+        render()
+      end
+      return
     end
-    let line_s = gb.line_text(clicked_line)
-    let clicked_col = syn.byte_col_from_visual(line_s, clicked_vcol, cfg.tab_width)
-    let next_pos = gb.line_col_to_pos(clicked_line, clicked_col)
+
+    if mx >= sb_x or my >= m.content_h
+      return
+    end
+
+    let next_pos = hit_test_pos(mx, my, true)
     move_cursor(next_pos, gui.is_shift_down())
     if sel_anchor < 0
       sel_anchor = cur_pos
@@ -1956,14 +2230,8 @@ def main() -> int
     let mx = gui.lparam_x(lp)
     let my = gui.lparam_y(lp)
     let m = get_metrics()
-    if mx >= m.gutter_w and mx < m.w - SCROLLBAR_W
-      let clicked_line = scroll_y + (my / m.lh)
-      let clicked_vcol = scroll_x + ((mx - m.code_x) / m.cw)
-      if clicked_vcol < 0
-        clicked_vcol = 0
-      end
-      let clicked_col = syn.byte_col_from_visual(gb.line_text(clicked_line), clicked_vcol, cfg.tab_width)
-      let p = gb.line_col_to_pos(clicked_line, clicked_col)
+    if mx >= m.gutter_w and mx < m.w - SCROLLBAR_W and my < m.content_h
+      let p = hit_test_pos(mx, my, false)
       sel_anchor = gb.word_start_at(p)
       cur_pos = gb.word_end_at(p)
       render()
@@ -1974,7 +2242,8 @@ def main() -> int
     let mx = gui.lparam_x(lp)
     let my = gui.lparam_y(lp)
     let m = get_metrics()
-    if dragging_sb or mx >= m.w - SCROLLBAR_W or (m.gutter_w > 0 and mx < m.gutter_w)
+    let sb_x = m.w - SCROLLBAR_W
+    if dragging_sb or dragging_hsb or mx >= sb_x or (m.has_hscroll and my >= m.content_h) or (m.gutter_w > 0 and mx < m.gutter_w)
       ed.set_cursor("arrow")
     else
       ed.set_cursor("ibeam")
@@ -1982,8 +2251,8 @@ def main() -> int
     if dragging_sb
       let total_lines = gb.line_count()
       if m.max_sc > 0
-        let tg = calc_thumb(m.h, total_lines, m.vis, m.max_sc, scroll_y)
-        let track_avail = m.h - tg.h
+        let tg = calc_thumb(m.content_h, total_lines, m.vis, m.max_sc, scroll_y)
+        let track_avail = m.content_h - tg.h
         if track_avail > 0
           let new_ty = my - drag_thumb_offset
           if new_ty < 0
@@ -2000,14 +2269,28 @@ def main() -> int
       end
       return
     end
-    if dragging_sel
-      let target_line = scroll_y + (my / m.lh)
-      let target_vcol = scroll_x + ((mx - m.code_x + (m.cw / 2)) / m.cw)
-      if target_vcol < 0
-        target_vcol = 0
+    if dragging_hsb
+      if m.max_sx > 0
+        let htg = calc_thumb(sb_x, m.max_line_cols + 4, m.vis_cols, m.max_sx, scroll_x)
+        let htrack_avail = sb_x - htg.h
+        if htrack_avail > 0
+          let new_tx = mx - drag_hthumb_offset
+          if new_tx < 0
+            new_tx = 0
+          elif new_tx > htrack_avail
+            new_tx = htrack_avail
+          end
+          let next_sx = (new_tx * m.max_sx) / htrack_avail
+          if next_sx != scroll_x
+            scroll_x = next_sx
+            render()
+          end
+        end
       end
-      let target_col = syn.byte_col_from_visual(gb.line_text(target_line), target_vcol, cfg.tab_width)
-      let next_pos = gb.line_col_to_pos(target_line, target_col)
+      return
+    end
+    if dragging_sel
+      let next_pos = hit_test_pos(mx, my, true)
       if next_pos != cur_pos
         cur_pos = next_pos
         render()
@@ -2016,8 +2299,9 @@ def main() -> int
   end)
 
   win.on_msg(ed, gui.WM_LBUTTONUP, fn(wp: i64, lp: i64)
-    if dragging_sb or dragging_sel
+    if dragging_sb or dragging_hsb or dragging_sel
       dragging_sb = false
+      dragging_hsb = false
       dragging_sel = false
       if sel_anchor == cur_pos
         sel_anchor = -1
@@ -2308,6 +2592,7 @@ def main() -> int
   win.on_click(btn_new, fn() new_untitled_tab() end)
   win.on_click(btn_open, fn() do_open() end)
   win.on_click(btn_save, fn() save_current_tab() end)
+  win.on_click(btn_wrap, fn() toggle_word_wrap() end)
   win.on_click(btn_find, fn() do_find_next() end)
   win.on_submit(find_box, fn() do_find_next() end)
 
