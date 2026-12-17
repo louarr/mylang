@@ -14,12 +14,13 @@
 #   ./build-cpp/mylangc.exe build examples/spreadsheet.myl --gui --dynamic-crt --size -o spreadsheet.exe
 #   ./spreadsheet.exe [file1.xlsx file2.csv ...] [--new | --demo | --fill <N>] [--title <text>] [-h|--help]
 
-import lib.gui as gui
-import lib.csv as csv
-import lib.xlsx as xlsx
-import lib.str as str
-import lib.path as path
-import lib.os as os
+import gui
+import csv
+import xlsx
+import str
+import path
+import os
+import fs
 
 const MAX_ROWS = 10000
 const MAX_COLS = 52
@@ -31,6 +32,26 @@ const MAX_COL_W = 360
 const CELL_H = 24
 const TAB_BAR_H = 28
 const MAX_UNDO = 64
+
+# Cell Format Codes
+const FMT_GENERAL = 0
+const FMT_NUMBER = 1
+const FMT_CURRENCY = 2
+const FMT_PERCENT = 3
+const FMT_INTEGER = 4
+const FMT_SCIENTIFIC = 5
+const FMT_DATE = 6
+const FMT_TEXT = 7
+
+# Horizontal Alignment
+const ALIGN_AUTO = 0
+const ALIGN_LEFT = 1
+const ALIGN_CENTER = 2
+const ALIGN_RIGHT = 3
+
+# Style Bitmask (1=Bold, 2=Underline)
+const STYLE_BOLD = 1
+const STYLE_UNDERLINE = 2
 
 # Win32 Virtual-Key codes
 const VK_BACK = 8
@@ -50,12 +71,16 @@ const VK_F2 = 113
 const VK_A = 65
 const VK_C = 67
 const VK_D = 68
+const VK_F = 70
+const VK_H = 72
+const VK_O = 79
 const VK_R = 82
 const VK_S = 83
 const VK_T = 84
 const VK_V = 86
 const VK_W = 87
 const VK_X = 88
+const VK_Y = 89
 const VK_Z = 90
 
 const PRINTABLE_ASCII = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
@@ -185,6 +210,211 @@ def format_number(v: float) -> str
   return f"{sign}{whole}.{frac}"
 end
 
+def add_thousands(digits: str) -> str
+  let n = digits.len()
+  if n <= 3
+    return digits
+  end
+  let sb = str.builder()
+  defer sb.free()
+  let first = n % 3
+  if first == 0
+    first = 3
+  end
+  sb.append(digits[0..first])
+  let i = first
+  while i < n
+    sb.append(",")
+    sb.append(digits[i..i + 3])
+    i += 3
+  end
+  return sb.to_str()
+end
+
+def format_fixed(v: float, dec: int, commas: bool) -> str
+  let d = dec
+  if d < 0
+    d = 0
+  elif d > 6
+    d = 6
+  end
+  let scale = pow10_f(d)
+  let scaled = round_f(v * scale)
+  let neg = scaled < 0.0
+  if neg
+    scaled = -scaled
+  end
+  if scaled == 0.0
+    neg = false
+  end
+  let total = i64(scaled)
+  let sc_i = i64(scale)
+  let whole = total / sc_i
+  let frac = total % sc_i
+  let w_str = f"{whole}"
+  if commas
+    w_str = add_thousands(w_str)
+  end
+  let sign = ""
+  if neg
+    sign = "-"
+  end
+  if d == 0
+    return f"{sign}{w_str}"
+  end
+  let f_raw = f"{frac}"
+  let pad = d - f_raw.len()
+  let sb = str.builder()
+  defer sb.free()
+  sb.append(sign)
+  sb.append(w_str)
+  sb.append(".")
+  let pi = 0
+  while pi < pad
+    sb.append("0")
+    pi += 1
+  end
+  sb.append(f_raw)
+  return sb.to_str()
+end
+
+def format_scientific(v: float, dec: int) -> str
+  let d = dec
+  if d < 0
+    d = 2
+  elif d > 6
+    d = 6
+  end
+  if v == 0.0
+    return format_fixed(0.0, d, false) + "E+00"
+  end
+  let neg = v < 0.0
+  let av = v
+  if neg
+    av = -av
+  end
+  let exp = 0
+  while av >= 10.0 and exp < 308
+    av = av / 10.0
+    exp += 1
+  end
+  while av < 1.0 and av > 0.0 and exp > -308
+    av = av * 10.0
+    exp -= 1
+  end
+  let mant = format_fixed(av, d, false)
+  let sgn = ""
+  if neg
+    sgn = "-"
+  end
+  let esgn = "+"
+  let eabs = exp
+  if eabs < 0
+    esgn = "-"
+    eabs = -eabs
+  end
+  let estr = f"{eabs}"
+  if eabs < 10
+    estr = f"0{eabs}"
+  end
+  return f"{sgn}{mant}E{esgn}{estr}"
+end
+
+def format_excel_date(serial: float) -> str
+  let n = int(round_f(serial))
+  if n < 1 or n > 2958465
+    return format_number(serial)
+  end
+  if n == 60
+    return "1900-02-29"
+  end
+  let days_1970 = n - 25569
+  if n < 60
+    days_1970 = n - 25568
+  end
+  let z = days_1970 + 719468
+  let era = z / 146097
+  let doe = z - era * 146097
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let y = yoe + era * 400
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp = (5 * doy + 2) / 153
+  let d = doy - (153 * mp + 2) / 5 + 1
+  let m = mp + 3
+  if mp >= 10
+    m = mp - 9
+  end
+  if m <= 2
+    y += 1
+  end
+  let ms = f"{m}"
+  if m < 10
+    ms = f"0{m}"
+  end
+  let ds = f"{d}"
+  if d < 10
+    ds = f"0{d}"
+  end
+  return f"{y}-{ms}-{ds}"
+end
+
+def format_cell_number(v: float, fmt: int, dec: int) -> str
+  if fmt == FMT_GENERAL
+    if dec >= 0
+      return format_fixed(v, dec, false)
+    end
+    return format_number(v)
+  elif fmt == FMT_NUMBER
+    let d = dec
+    if d < 0
+      d = 2
+    end
+    return format_fixed(v, d, true)
+  elif fmt == FMT_CURRENCY
+    let d = dec
+    if d < 0
+      d = 2
+    end
+    let s = format_fixed(v, d, true)
+    if str.starts_with(s, "-")
+      return "-$" + s[1..]
+    end
+    return "$" + s
+  elif fmt == FMT_PERCENT
+    let d = dec
+    if d < 0
+      d = 1
+    end
+    return format_fixed(v * 100.0, d, false) + "%"
+  elif fmt == FMT_INTEGER
+    return format_fixed(v, 0, true)
+  elif fmt == FMT_SCIENTIFIC
+    return format_scientific(v, dec)
+  elif fmt == FMT_DATE
+    return format_excel_date(v)
+  end
+  return format_number(v)
+end
+
+def fmt_name(fmt: int) -> str
+  if fmt == FMT_NUMBER
+    return "Number"
+  elif fmt == FMT_CURRENCY
+    return "Currency"
+  elif fmt == FMT_PERCENT
+    return "Percent"
+  elif fmt == FMT_INTEGER
+    return "Integer"
+  elif fmt == FMT_SCIENTIFIC
+    return "Scientific"
+  elif fmt == FMT_DATE
+    return "Date"
+  elif fmt == FMT_TEXT
+    return "Text"
+  end
+  return "General"
+end
+
 def is_alpha(b: u8) -> bool
   let v = int(b)
   return (v >= 65 and v <= 90) or (v >= 97 and v <= 122)
@@ -193,6 +423,25 @@ end
 def is_digit(b: u8) -> bool
   let v = int(b)
   return v >= 48 and v <= 57
+end
+
+def str_cmp(a: str, b: str) -> int
+  let na = a.len()
+  let nb = b.len()
+  let n = na
+  if nb < n
+    n = nb
+  end
+  let i = 0
+  while i < n
+    let ca = int(a[i])
+    let cb = int(b[i])
+    if ca != cb
+      return ca - cb
+    end
+    i += 1
+  end
+  return na - nb
 end
 
 def skip_ws(s: str, pos: int) -> int
@@ -207,6 +456,9 @@ end
 def parse_cell_ref(s: str, start: int) -> RefRes
   let n = s.len()
   let i = start
+  if i < n and s[i] == u8(36)
+    i += 1
+  end
   let col = 0
   let letters = 0
   while i < n and is_alpha(s[i])
@@ -221,6 +473,9 @@ def parse_cell_ref(s: str, start: int) -> RefRes
   if letters == 0 or letters > 2
     return RefRes(false, 0, 0, start)
   end
+  if i < n and s[i] == u8(36)
+    i += 1
+  end
   let row = 0
   let digits = 0
   while i < n and is_digit(s[i])
@@ -232,6 +487,224 @@ def parse_cell_ref(s: str, start: int) -> RefRes
     return RefRes(false, 0, 0, start)
   end
   return RefRes(true, row - 1, col - 1, i)
+end
+
+def col_index_to_letters(c: int) -> str
+  if c < 26
+    let sb = str.builder(4)
+    defer sb.free()
+    sb.append_byte(u8(65 + c))
+    return sb.to_str()
+  end
+  let sb = str.builder(4)
+  defer sb.free()
+  sb.append_byte(u8(65 + (c / 26) - 1))
+  sb.append_byte(u8(65 + (c % 26)))
+  return sb.to_str()
+end
+
+# Shift relative cell refs in a formula by (dr, dc), preserving $A$1 / $A1 / A$1 pins
+def shift_formula(raw: str, dr: int, dc: int) -> str
+  if raw.len() == 0 or not str.starts_with(raw, "=") or (dr == 0 and dc == 0)
+    return raw
+  end
+  let n = raw.len()
+  let sb = str.builder(n + 16)
+  defer sb.free()
+  let i = 0
+  while i < n
+    let b = raw[i]
+    if b == u8(34)
+      sb.append_byte(b)
+      i += 1
+      while i < n
+        sb.append_byte(raw[i])
+        if raw[i] == u8(34)
+          if i + 1 < n and raw[i + 1] == u8(34)
+            sb.append_byte(raw[i + 1])
+            i += 2
+          else
+            i += 1
+            break
+          end
+        else
+          i += 1
+        end
+      end
+      continue
+    end
+    let prev_ident = false
+    if i > 0
+      let pb = raw[i - 1]
+      if is_alpha(pb) or is_digit(pb) or pb == u8(95)
+        prev_ident = true
+      end
+    end
+    if not prev_ident and (b == u8(36) or is_alpha(b))
+      let j = i
+      let abs_col = false
+      if j < n and raw[j] == u8(36)
+        abs_col = true
+        j += 1
+      end
+      let col = 0
+      let letters = 0
+      while j < n and is_alpha(raw[j])
+        let v = int(raw[j])
+        if v >= 97
+          v -= 32
+        end
+        col = col * 26 + (v - 64)
+        letters += 1
+        j += 1
+      end
+      let abs_row = false
+      if j < n and raw[j] == u8(36)
+        abs_row = true
+        j += 1
+      end
+      let row = 0
+      let digits = 0
+      while j < n and is_digit(raw[j])
+        row = row * 10 + (int(raw[j]) - 48)
+        digits += 1
+        j += 1
+      end
+      let next_ok = true
+      if j < n
+        let nb = raw[j]
+        if is_alpha(nb) or nb == u8(40) or nb == u8(95)
+          next_ok = false
+        end
+      end
+      if letters >= 1 and letters <= 2 and digits >= 1 and next_ok and row > 0 and row <= MAX_ROWS and col > 0 and col <= MAX_COLS
+        let nr = row - 1
+        let nc = col - 1
+        if not abs_row
+          nr += dr
+        end
+        if not abs_col
+          nc += dc
+        end
+        if nr < 0 or nr >= MAX_ROWS or nc < 0 or nc >= MAX_COLS
+          sb.append("#REF!")
+        else
+          if abs_col
+            sb.append("$")
+          end
+          sb.append(col_index_to_letters(nc))
+          if abs_row
+            sb.append("$")
+          end
+          sb.append(f"{nr + 1}")
+        end
+        i = j
+        continue
+      end
+    end
+    sb.append_byte(b)
+    i += 1
+  end
+  return sb.to_str()
+end
+
+def sqrt_f(x: float) -> float
+  if x <= 0.0
+    return 0.0
+  end
+  let g = x
+  if g < 1.0
+    g = 1.0
+  end
+  let i = 0
+  while i < 24
+    g = 0.5 * (g + x / g)
+    i += 1
+  end
+  return g
+end
+
+def floor_f(x: float) -> float
+  let iv = float(i64(x))
+  if x < iv
+    return iv - 1.0
+  end
+  return iv
+end
+
+def ceil_f(x: float) -> float
+  let iv = float(i64(x))
+  if x > iv
+    return iv + 1.0
+  end
+  return iv
+end
+
+def pow_int_f(base: float, exp_i: int) -> float
+  let e = exp_i
+  let neg = false
+  if e < 0
+    neg = true
+    e = -e
+  end
+  let acc = 1.0
+  let b = base
+  while e > 0
+    if (e & 1) != 0
+      acc = acc * b
+    end
+    b = b * b
+    e = e >> 1
+  end
+  if neg
+    if acc == 0.0
+      return 0.0
+    end
+    return 1.0 / acc
+  end
+  return acc
+end
+
+def matches_criteria(val_num: float, is_num: bool, val_str: str, crit: str) -> bool
+  let c = str.trim(crit)
+  if str.starts_with(c, ">=")
+    match str.parse_float(str.trim(c[2..]))
+      case str.FloatResult.Ok(t): return is_num and val_num >= t
+      case _: return false
+    end
+  elif str.starts_with(c, "<=")
+    match str.parse_float(str.trim(c[2..]))
+      case str.FloatResult.Ok(t): return is_num and val_num <= t
+      case _: return false
+    end
+  elif str.starts_with(c, "<>") or str.starts_with(c, "!=")
+    let rhs = str.trim(c[2..])
+    match str.parse_float(rhs)
+      case str.FloatResult.Ok(t): return (not is_num) or val_num != t
+      case _: return not str.eq_ignore_case(val_str, rhs)
+    end
+  elif str.starts_with(c, ">")
+    match str.parse_float(str.trim(c[1..]))
+      case str.FloatResult.Ok(t): return is_num and val_num > t
+      case _: return false
+    end
+  elif str.starts_with(c, "<")
+    match str.parse_float(str.trim(c[1..]))
+      case str.FloatResult.Ok(t): return is_num and val_num < t
+      case _: return false
+    end
+  elif str.starts_with(c, "=")
+    let rhs = str.trim(c[1..])
+    match str.parse_float(rhs)
+      case str.FloatResult.Ok(t): return is_num and val_num == t
+      case _: return str.eq_ignore_case(val_str, rhs)
+    end
+  end
+  match str.parse_float(c)
+    case str.FloatResult.Ok(t): return is_num and val_num == t
+    case _: return str.eq_ignore_case(val_str, c)
+  end
+  return false
 end
 
 # ---- Sparse Sheet State + Recursive-Descent Formula Evaluator ----
@@ -246,6 +719,12 @@ struct Sheet
   meta: {str: int}
   info: {str: str}
   col_w: {int: int}
+  num_fmt: {i64: int}
+  decimals: {i64: int}
+  align: {i64: int}
+  style_flags: {i64: int}
+  fg_color: {i64: str}
+  bg_color: {i64: str}
 end
 
 def new_sheet(name: str = "Sheet 1") -> Sheet
@@ -270,7 +749,89 @@ def new_sheet(name: str = "Sheet 1") -> Sheet
   info["name"] = name
   info["file"] = ""
   let col_w: {int: int} = {}
-  return Sheet(raw, nums, is_num, is_formula, displays, keys, meta, info, col_w)
+  let num_fmt: {i64: int} = {}
+  let decimals: {i64: int} = {}
+  let align: {i64: int} = {}
+  let style_flags: {i64: int} = {}
+  let fg_color: {i64: str} = {}
+  let bg_color: {i64: str} = {}
+  return Sheet(raw, nums, is_num, is_formula, displays, keys, meta, info, col_w, num_fmt, decimals, align, style_flags, fg_color, bg_color)
+end
+
+def sheet_get_num_fmt(sh: Sheet, k: i64) -> int
+  if sh.num_fmt.has(k)
+    return sh.num_fmt[k]
+  end
+  return FMT_GENERAL
+end
+
+def sheet_get_decimals(sh: Sheet, k: i64) -> int
+  if sh.decimals.has(k)
+    return sh.decimals[k]
+  end
+  return -1
+end
+
+def sheet_get_align(sh: Sheet, k: i64) -> int
+  if sh.align.has(k)
+    return sh.align[k]
+  end
+  return ALIGN_AUTO
+end
+
+def sheet_get_style(sh: Sheet, k: i64) -> int
+  if sh.style_flags.has(k)
+    return sh.style_flags[k]
+  end
+  return 0
+end
+
+def sheet_get_fg(sh: Sheet, k: i64) -> str
+  if sh.fg_color.has(k)
+    return sh.fg_color[k]
+  end
+  return ""
+end
+
+def sheet_get_bg(sh: Sheet, k: i64) -> str
+  if sh.bg_color.has(k)
+    return sh.bg_color[k]
+  end
+  return ""
+end
+
+def sheet_has_fmt(sh: Sheet, k: i64) -> bool
+  return sheet_get_num_fmt(sh, k) != FMT_GENERAL or sheet_get_decimals(sh, k) >= 0 or sheet_get_align(sh, k) != ALIGN_AUTO or sheet_get_style(sh, k) != 0 or sheet_get_fg(sh, k).len() > 0 or sheet_get_bg(sh, k).len() > 0
+end
+
+def sheet_ensure_key(sh: Sheet, r: int, c: int) -> i64
+  let k = cell_key(r, c)
+  if not sh.raw.has(k)
+    sh.raw[k] = ""
+    let idx = sh.meta["count"]
+    sh.keys[idx] = k
+    sh.meta["count"] = idx + 1
+  end
+  return k
+end
+
+def sheet_clear_fmt(sh: Sheet, k: i64) -> void
+  sh.num_fmt[k] = FMT_GENERAL
+  sh.decimals[k] = -1
+  sh.align[k] = ALIGN_AUTO
+  sh.style_flags[k] = 0
+  sh.fg_color[k] = ""
+  sh.bg_color[k] = ""
+end
+
+def sheet_copy_fmt(sh: Sheet, src_k: i64, dst_r: int, dst_c: int) -> void
+  let dst_k = sheet_ensure_key(sh, dst_r, dst_c)
+  sh.num_fmt[dst_k] = sheet_get_num_fmt(sh, src_k)
+  sh.decimals[dst_k] = sheet_get_decimals(sh, src_k)
+  sh.align[dst_k] = sheet_get_align(sh, src_k)
+  sh.style_flags[dst_k] = sheet_get_style(sh, src_k)
+  sh.fg_color[dst_k] = sheet_get_fg(sh, src_k)
+  sh.bg_color[dst_k] = sheet_get_bg(sh, src_k)
 end
 
 def sheet_col_w(sh: Sheet, c: int) -> int
@@ -353,6 +914,7 @@ def sheet_clear(sh: Sheet) -> void
     sh.is_num[k] = false
     sh.is_formula[k] = false
     sh.nums[k] = 0.0
+    sheet_clear_fmt(sh, k)
     i += 1
   end
   sh.meta["populated"] = 0
@@ -443,9 +1005,15 @@ def eval_cell_num(sh: Sheet, r: int, c: int, visiting: {i64: bool}, done: {i64: 
         sh.displays[k] = "#ERR"
         return EvalRes(false, 0.0, "#ERR", rest)
       end
+      if res.err.len() > 0 and res.err[0] == u8(1)
+        sh.nums[k] = 0.0
+        sh.is_num[k] = false
+        sh.displays[k] = res.err[1..]
+        return EvalRes(true, 0.0, res.err, 0)
+      end
       sh.nums[k] = res.val
       sh.is_num[k] = true
-      sh.displays[k] = format_number(res.val)
+      sh.displays[k] = format_cell_number(res.val, sheet_get_num_fmt(sh, k), sheet_get_decimals(sh, k))
       return EvalRes(true, res.val, "", 0)
     else
       sh.nums[k] = 0.0
@@ -455,6 +1023,15 @@ def eval_cell_num(sh: Sheet, r: int, c: int, visiting: {i64: bool}, done: {i64: 
     end
   end
   sh.is_formula[k] = false
+  let cell_nf = sheet_get_num_fmt(sh, k)
+  if cell_nf == FMT_TEXT
+    visiting[k] = false
+    done[k] = true
+    sh.nums[k] = 0.0
+    sh.is_num[k] = false
+    sh.displays[k] = sh.raw[k]
+    return EvalRes(true, 0.0, "", 0)
+  end
   let pf = str.parse_float(raw_s)
   visiting[k] = false
   done[k] = true
@@ -462,7 +1039,7 @@ def eval_cell_num(sh: Sheet, r: int, c: int, visiting: {i64: bool}, done: {i64: 
     case str.FloatResult.Ok(v):
       sh.nums[k] = v
       sh.is_num[k] = true
-      sh.displays[k] = format_number(v)
+      sh.displays[k] = format_cell_number(v, cell_nf, sheet_get_decimals(sh, k))
       return EvalRes(true, v, "", 0)
     case str.FloatResult.Err(_e):
       sh.nums[k] = 0.0
@@ -477,11 +1054,12 @@ def eval_fn_call(sh: Sheet, fname: str, s: str, pos: int, visiting: {i64: bool},
   let n = s.len()
 
   # Aggregate functions supporting comma-separated ranges & expressions
-  if fname == "SUM" or fname == "AVG" or fname == "AVERAGE" or fname == "MIN" or fname == "MAX" or fname == "COUNT"
+  if fname == "SUM" or fname == "AVG" or fname == "AVERAGE" or fname == "MIN" or fname == "MAX" or fname == "COUNT" or fname == "MEDIAN"
     let sum = 0.0
     let cnt = 0
     let mn = 0.0
     let mx = 0.0
+    let vals: [float] = []
     if i < n and s[i] == u8(41)
       return EvalRes(true, 0.0, "", i + 1)
     end
@@ -521,6 +1099,9 @@ def eval_fn_call(sh: Sheet, fname: str, s: str, pos: int, visiting: {i64: bool},
                 if sh.is_num.has(ck) and sh.is_num[ck]
                   let v = cr.val
                   sum += v
+                  if fname == "MEDIAN"
+                    vals.push(v)
+                  end
                   if cnt == 0 or v < mn
                     mn = v
                   end
@@ -545,6 +1126,9 @@ def eval_fn_call(sh: Sheet, fname: str, s: str, pos: int, visiting: {i64: bool},
         end
         let v = ev.val
         sum += v
+        if fname == "MEDIAN"
+          vals.push(v)
+        end
         if cnt == 0 or v < mn
           mn = v
         end
@@ -577,10 +1161,137 @@ def eval_fn_call(sh: Sheet, fname: str, s: str, pos: int, visiting: {i64: bool},
       return EvalRes(true, mx, "", i)
     elif fname == "COUNT"
       return EvalRes(true, float(cnt), "", i)
+    elif fname == "MEDIAN"
+      let vn = vals.len()
+      if vn == 0
+        return EvalRes(true, 0.0, "", i)
+      end
+      let si = 1
+      while si < vn
+        let key_v = vals[si]
+        let sj = si - 1
+        while sj >= 0 and vals[sj] > key_v
+          vals[sj + 1] = vals[sj]
+          sj -= 1
+        end
+        vals[sj + 1] = key_v
+        si += 1
+      end
+      if (vn % 2) == 1
+        return EvalRes(true, vals[vn / 2], "", i)
+      end
+      return EvalRes(true, 0.5 * (vals[vn / 2 - 1] + vals[vn / 2]), "", i)
     end
   end
 
-  # IF(cond, then_val, else_val)
+  # COUNTIF(range, criteria) & SUMIF(range, criteria[, sum_range])
+  if fname == "COUNTIF" or fname == "SUMIF"
+    let r1 = parse_cell_ref(s, i)
+    if not r1.ok
+      return EvalRes(false, 0.0, "#REF!", i)
+    end
+    let j = skip_ws(s, r1.next_pos)
+    if j >= n or s[j] != u8(58)
+      return EvalRes(false, 0.0, "#ERR", j)
+    end
+    let r2 = parse_cell_ref(s, skip_ws(s, j + 1))
+    if not r2.ok
+      return EvalRes(false, 0.0, "#REF!", j)
+    end
+    let k1 = skip_ws(s, r2.next_pos)
+    if k1 >= n or s[k1] != u8(44)
+      return EvalRes(false, 0.0, "#ERR", k1)
+    end
+    let crit_ev = eval_cmp(sh, s, k1 + 1, visiting, done)
+    if not crit_ev.ok
+      return crit_ev
+    end
+    let crit_s = format_number(crit_ev.val)
+    if crit_ev.err.len() > 0 and crit_ev.err[0] == u8(1)
+      crit_s = crit_ev.err[1..]
+    end
+    let k2 = skip_ws(s, crit_ev.pos)
+    let sr1 = r1
+    let sr2 = r2
+    if fname == "SUMIF" and k2 < n and s[k2] == u8(44)
+      sr1 = parse_cell_ref(s, skip_ws(s, k2 + 1))
+      if not sr1.ok
+        return EvalRes(false, 0.0, "#REF!", k2)
+      end
+      let sj = skip_ws(s, sr1.next_pos)
+      if sj >= n or s[sj] != u8(58)
+        return EvalRes(false, 0.0, "#ERR", sj)
+      end
+      sr2 = parse_cell_ref(s, skip_ws(s, sj + 1))
+      if not sr2.ok
+        return EvalRes(false, 0.0, "#REF!", sj)
+      end
+      k2 = skip_ws(s, sr2.next_pos)
+    end
+    if k2 >= n or s[k2] != u8(41)
+      return EvalRes(false, 0.0, "#ERR", k2)
+    end
+    let r_lo = r1.row
+    let r_hi = r2.row
+    if r_lo > r_hi
+      r_lo = r2.row
+      r_hi = r1.row
+    end
+    let c_lo = r1.col
+    let c_hi = r2.col
+    if c_lo > c_hi
+      c_lo = r2.col
+      c_hi = r1.col
+    end
+    let sr_lo = sr1.row
+    if sr2.row < sr_lo
+      sr_lo = sr2.row
+    end
+    let sc_lo = sr1.col
+    if sr2.col < sc_lo
+      sc_lo = sr2.col
+    end
+    let matched_cnt = 0
+    let matched_sum = 0.0
+    let rr = r_lo
+    while rr <= r_hi
+      let cc = c_lo
+      while cc <= c_hi
+        let ck = cell_key(rr, cc)
+        if sh.raw.has(ck) and sh.raw[ck].len() > 0
+          let cr = eval_cell_num(sh, rr, cc, visiting, done)
+          if not cr.ok
+            return cr
+          end
+          let is_n = sh.is_num.has(ck) and sh.is_num[ck]
+          let disp = ""
+          if sh.displays.has(ck)
+            disp = sh.displays[ck]
+          end
+          if matches_criteria(cr.val, is_n, disp, crit_s)
+            matched_cnt += 1
+            let tr = sr_lo + (rr - r_lo)
+            let tc = sc_lo + (cc - c_lo)
+            let tk = cell_key(tr, tc)
+            if sh.raw.has(tk) and sh.raw[tk].len() > 0
+              let svr = eval_cell_num(sh, tr, tc, visiting, done)
+              if svr.ok and sh.is_num.has(tk) and sh.is_num[tk]
+                matched_sum += svr.val
+              end
+            end
+          end
+        end
+        cc += 1
+      end
+      rr += 1
+    end
+    if fname == "COUNTIF"
+      return EvalRes(true, float(matched_cnt), "", k2 + 1)
+    end
+    return EvalRes(true, matched_sum, "", k2 + 1)
+  end
+
+  # IF(cond, then_val, else_val) — supports both numeric and string return values
   if fname == "IF"
     let cond = eval_cmp(sh, s, i, visiting, done)
     if not cond.ok
@@ -607,18 +1318,18 @@ def eval_fn_call(sh: Sheet, fname: str, s: str, pos: int, visiting: {i64: bool},
       return EvalRes(false, 0.0, "#ERR", k3)
     end
     if cond.val != 0.0
-      return EvalRes(true, t_res.val, "", k3 + 1)
+      return EvalRes(true, t_res.val, t_res.err, k3 + 1)
     end
-    return EvalRes(true, f_res.val, "", k3 + 1)
+    return EvalRes(true, f_res.val, f_res.err, k3 + 1)
   end
 
-  # ABS(x), ROUND(x[, digits])
+  # 1-arg / 2-arg math functions: ABS, ROUND, SQRT, FLOOR, CEIL, INT, MOD, POW
   let arg = eval_cmp(sh, s, i, visiting, done)
   if not arg.ok
     return arg
   end
   let k = skip_ws(s, arg.pos)
-  if fname == "ROUND" and k < n and s[k] == u8(44)
+  if (fname == "ROUND" or fname == "MOD" or fname == "POW") and k < n and s[k] == u8(44)
     let arg2 = eval_cmp(sh, s, k + 1, visiting, done)
     if not arg2.ok
       return arg2
@@ -627,7 +1338,17 @@ def eval_fn_call(sh: Sheet, fname: str, s: str, pos: int, visiting: {i64: bool},
     if k_end >= n or s[k_end] != u8(41)
       return EvalRes(false, 0.0, "#ERR", k_end)
     end
-    return EvalRes(true, round_digits(arg.val, int(round_f(arg2.val))), "", k_end + 1)
+    if fname == "ROUND"
+      return EvalRes(true, round_digits(arg.val, int(round_f(arg2.val))), "", k_end + 1)
+    elif fname == "MOD"
+      if arg2.val == 0.0
+        return EvalRes(false, 0.0, "#DIV/0!", k_end + 1)
+      end
+      let q = floor_f(arg.val / arg2.val)
+      return EvalRes(true, arg.val - q * arg2.val, "", k_end + 1)
+    elif fname == "POW"
+      return EvalRes(true, pow_int_f(arg.val, int(round_f(arg2.val))), "", k_end + 1)
+    end
   end
   if k >= n or s[k] != u8(41)
     return EvalRes(false, 0.0, "#ERR", k)
@@ -640,6 +1361,15 @@ def eval_fn_call(sh: Sheet, fname: str, s: str, pos: int, visiting: {i64: bool},
     return EvalRes(true, v, "", k + 1)
   elif fname == "ROUND"
     return EvalRes(true, round_f(arg.val), "", k + 1)
+  elif fname == "SQRT"
+    if arg.val < 0.0
+      return EvalRes(false, 0.0, "#NUM!", k + 1)
+    end
+    return EvalRes(true, sqrt_f(arg.val), "", k + 1)
+  elif fname == "FLOOR" or fname == "INT"
+    return EvalRes(true, floor_f(arg.val), "", k + 1)
+  elif fname == "CEIL"
+    return EvalRes(true, ceil_f(arg.val), "", k + 1)
   end
   return EvalRes(false, 0.0, "#NAME?", k + 1)
 end
@@ -651,7 +1381,35 @@ def eval_atom(sh: Sheet, s: str, pos: int, visiting: {i64: bool}, done: {i64: bo
     return EvalRes(false, 0.0, "#ERR", i)
   end
   let b = s[i]
-  if b == u8(43)  # unary +
+  if b == u8(34)  # string literal "..."
+    let sb = str.builder(32)
+    defer sb.free()
+    let j = i + 1
+    while j < n
+      if s[j] == u8(34)
+        if j + 1 < n and s[j + 1] == u8(34)
+          sb.append_byte(u8(34))
+          j += 2
+        else
+          return EvalRes(true, 0.0, "\x01" + sb.to_str(), j + 1)
+        end
+      else
+        sb.append_byte(s[j])
+        j += 1
+      end
+    end
+    return EvalRes(false, 0.0, "#ERR", n)
+  elif b == u8(36)  # $A$1 absolute cell ref
+    let rr = parse_cell_ref(s, i)
+    if rr.ok
+      let cv = eval_cell_num(sh, rr.row, rr.col, visiting, done)
+      if not cv.ok
+        return cv
+      end
+      return EvalRes(true, cv.val, cv.err, rr.next_pos)
+    end
+    return EvalRes(false, 0.0, "#REF!", i)
+  elif b == u8(43)  # unary +
     return eval_atom(sh, s, i + 1, visiting, done)
   elif b == u8(45)  # unary -
     let sub = eval_atom(sh, s, i + 1, visiting, done)
@@ -899,6 +1657,43 @@ def seed_demo_sheet(sh: Sheet) -> void
   sheet_set_raw(sh, 8, 2, "=MIN(C2:C5)")
   sheet_set_raw(sh, 8, 3, "=COUNT(D2:D5)")
 
+  # Apply default formatting to demo sheet
+  let hc = 0
+  while hc <= 4
+    let hk = cell_key(0, hc)
+    sh.style_flags[hk] = STYLE_BOLD
+    sh.bg_color[hk] = "#1E293B"
+    if hc >= 1
+      sh.align[hk] = ALIGN_RIGHT
+    end
+    hc += 1
+  end
+  let dr = 1
+  while dr <= 8
+    let dc = 1
+    while dc <= 3
+      if dr != 5 and not (dr == 8 and dc == 3)
+        let dk = cell_key(dr, dc)
+        sh.num_fmt[dk] = FMT_CURRENCY
+        sh.decimals[dk] = 0
+      end
+      dc += 1
+    end
+    if dr >= 1 and dr <= 4 or dr == 6
+      let ek = cell_key(dr, 4)
+      sh.num_fmt[ek] = FMT_NUMBER
+      sh.decimals[ek] = 1
+    end
+    dr += 1
+  end
+  let tc = 0
+  while tc <= 4
+    let tk = cell_key(6, tc)
+    sh.style_flags[tk] = STYLE_BOLD
+    sh.bg_color[tk] = "#132238"
+    tc += 1
+  end
+
   sheet_recalc_all(sh)
   sheet_auto_fit_all(sh, 8)
 end
@@ -970,16 +1765,171 @@ def load_csv_into_sheet(sh: Sheet, file_path: str) -> str
   end
 end
 
+def repeat_dec_zeros(d: int) -> str
+  if d <= 0
+    return ""
+  end
+  let n = d
+  if n > 6
+    n = 6
+  end
+  let sb = str.builder()
+  defer sb.free()
+  sb.append(".")
+  let i = 0
+  while i < n
+    sb.append("0")
+    i += 1
+  end
+  return sb.to_str()
+end
+
+def sheet_fmt_to_xlsx_code(nf: int, dec: int) -> str
+  if nf == FMT_TEXT
+    return "@"
+  elif nf == FMT_DATE
+    return "yyyy-mm-dd"
+  elif nf == FMT_INTEGER
+    return "#,##0"
+  elif nf == FMT_NUMBER
+    let d = dec
+    if d < 0
+      d = 2
+    end
+    return "#,##0" + repeat_dec_zeros(d)
+  elif nf == FMT_CURRENCY
+    let d = dec
+    if d < 0
+      d = 2
+    end
+    return "$#,##0" + repeat_dec_zeros(d)
+  elif nf == FMT_PERCENT
+    let d = dec
+    if d < 0
+      d = 1
+    end
+    return "0" + repeat_dec_zeros(d) + "%"
+  elif nf == FMT_SCIENTIFIC
+    let d = dec
+    if d < 0
+      d = 2
+    end
+    return "0" + repeat_dec_zeros(d) + "E+00"
+  elif dec >= 0
+    return "0" + repeat_dec_zeros(dec)
+  end
+  return ""
+end
+
+def count_code_decimals(code: str) -> int
+  let dot = str.find(code, ".")
+  if dot < 0
+    return -1
+  end
+  let cnt = 0
+  let i = dot + 1
+  while i < code.len()
+    let b = code[i]
+    if b == u8(48) or b == u8(35)
+      cnt += 1
+      i += 1
+    else
+      break
+    end
+  end
+  if cnt > 6
+    cnt = 6
+  end
+  return cnt
+end
+
+def apply_xlsx_style_to_sheet(dst: Sheet, r: int, c: int, st: xlsx.CellStyle) -> void
+  let k = sheet_ensure_key(dst, r, c)
+  let code = str.trim(st.num_fmt)
+  let low = str.to_lower(code)
+  let dec = count_code_decimals(code)
+  if code.len() == 0 or low == "general"
+    dst.num_fmt[k] = FMT_GENERAL
+    dst.decimals[k] = -1
+  elif code == "@"
+    dst.num_fmt[k] = FMT_TEXT
+    dst.decimals[k] = -1
+  elif str.find(code, "%") >= 0
+    dst.num_fmt[k] = FMT_PERCENT
+    if dec >= 0
+      dst.decimals[k] = dec
+    else
+      dst.decimals[k] = 0
+    end
+  elif str.find(code, "$") >= 0
+    dst.num_fmt[k] = FMT_CURRENCY
+    if dec >= 0
+      dst.decimals[k] = dec
+    else
+      dst.decimals[k] = 0
+    end
+  elif str.find(low, "e+") >= 0 or str.find(low, "e-") >= 0
+    dst.num_fmt[k] = FMT_SCIENTIFIC
+    if dec >= 0
+      dst.decimals[k] = dec
+    else
+      dst.decimals[k] = 2
+    end
+  elif str.find(low, "yy") >= 0 or str.find(low, "dd") >= 0
+    dst.num_fmt[k] = FMT_DATE
+    dst.decimals[k] = -1
+  elif str.find(code, ",") >= 0
+    if dec <= 0
+      dst.num_fmt[k] = FMT_INTEGER
+      dst.decimals[k] = -1
+    else
+      dst.num_fmt[k] = FMT_NUMBER
+      dst.decimals[k] = dec
+    end
+  elif dec >= 0
+    dst.num_fmt[k] = FMT_GENERAL
+    dst.decimals[k] = dec
+  else
+    dst.num_fmt[k] = FMT_GENERAL
+    dst.decimals[k] = -1
+  end
+
+  let al_s = str.to_lower(st.align)
+  if al_s == "left"
+    dst.align[k] = ALIGN_LEFT
+  elif al_s == "center"
+    dst.align[k] = ALIGN_CENTER
+  elif al_s == "right"
+    dst.align[k] = ALIGN_RIGHT
+  else
+    dst.align[k] = ALIGN_AUTO
+  end
+
+  let flags = 0
+  if st.bold
+    flags += STYLE_BOLD
+  end
+  if st.underline
+    flags += STYLE_UNDERLINE
+  end
+  dst.style_flags[k] = flags
+  dst.fg_color[k] = st.fg_color
+  dst.bg_color[k] = st.bg_color
+end
+
 def copy_xlsx_sheet(xsh: xlsx.XlsxSheet, dst: Sheet) -> void
   let key_cnt = xsh.meta["count"]
   let ki = 0
   while ki < key_cnt
     let k = xsh.keys[ki]
-    if xsh.cells.has(k) and xsh.cells[k].len() > 0
-      let r = int(k / i64(65536))
-      let c = int(k % i64(65536))
-      if r >= 0 and r < MAX_ROWS and c >= 0 and c < MAX_COLS
+    let r = int(k / i64(65536))
+    let c = int(k % i64(65536))
+    if r >= 0 and r < MAX_ROWS and c >= 0 and c < MAX_COLS
+      if xsh.cells.has(k) and xsh.cells[k].len() > 0
         sheet_set_raw(dst, r, c, xsh.cells[k])
+      end
+      if xsh.has_style(r, c)
+        apply_xlsx_style_to_sheet(dst, r, c, xsh.get_style(r, c))
       end
     end
     ki += 1
@@ -1201,22 +2151,114 @@ def main() -> int
   let hover_tab = -1
   let hover_close = -1
   let hover_plus = 0
+  let is_dark = true
+  let freeze_top_row = false
+  let dirty = false
+  let clip_origin_r = -1
+  let clip_origin_c = -1
+  let clip_raw_text = ""
+  let clip_fmt_nf: [int] = []
+  let clip_fmt_dec: [int] = []
+  let clip_fmt_al: [int] = []
+  let clip_fmt_st: [int] = []
+  let clip_fmt_fg: [str] = []
+  let clip_fmt_bg: [str] = []
+  let clip_fmt_cols = 0
+  let last_find_q = ""
+  let last_rep_q = ""
+  let last_match_case = false
+  let recent_files: [str] = []
+  let m_recent = 0
+  let state_file = path.join(os.config_dir(), "mylsheet_session.txt")
+  let redo_sheet: [int] = []
+  let redo_cnt: [int] = []
+  let redo_r: [int] = []
+  let redo_c: [int] = []
+  let redo_v: [str] = []
+  let saved_x = -99999
+  let saved_y = -99999
+  let saved_w = 0
+  let saved_h = 0
+  let saved_max = false
+  let last_nx = 80
+  let last_ny = 60
+  let last_nw = 1160
+  let last_nh = 740
+
+  if path.exists(state_file)
+    let raw_st = fs.read_text_or(state_file, "")
+    let st_lines = str.lines(raw_st)
+    let sli = 0
+    while sli < st_lines.len()
+      let sl = str.trim(st_lines[sli])
+      let eq = str.find(sl, "=")
+      if eq > 0
+        let sk = sl[0..eq]
+        let sv = sl[eq + 1..]
+        if sk == "win_x"
+          match str.parse_int(sv)
+            case str.IntResult.Ok(v): saved_x = v
+            case _: pass
+          end
+        elif sk == "win_y"
+          match str.parse_int(sv)
+            case str.IntResult.Ok(v): saved_y = v
+            case _: pass
+          end
+        elif sk == "win_w"
+          match str.parse_int(sv)
+            case str.IntResult.Ok(v): saved_w = v
+            case _: pass
+          end
+        elif sk == "win_h"
+          match str.parse_int(sv)
+            case str.IntResult.Ok(v): saved_h = v
+            case _: pass
+          end
+        elif sk == "maximized"
+          saved_max = sv == "1"
+        elif sk == "freeze_top"
+          freeze_top_row = sv == "1"
+        elif sk == "dark"
+          is_dark = sv != "0"
+        elif sk == "recent" and sv.len() > 0 and recent_files.len() < 10
+          recent_files.push(sv)
+        end
+      end
+      sli += 1
+    end
+  end
 
   let win = gui.window(title: win_title, width: 1160, height: 740)
-  win.set_dark_mode(true)
+  win.set_min_size(680, 440)
+  win.set_dark_mode(is_dark)
   win.set_flat_borders(true)
-  win.set_theme_colors("#0B1120", "#1E293B", "#E2E8F0", "#334155")
-  win.set_padding(pad: 8, gap: 6)
+  if is_dark
+    win.set_theme_colors("#0B1120", "#1E293B", "#E2E8F0", "#334155")
+  else
+    win.set_theme_colors("#F8FAFC", "#FFFFFF", "#0F172A", "#CBD5E1")
+  end
+  win.set_padding(pad: 6, gap: 4)
+  if saved_w >= 680 and saved_h >= 440
+    win.set_size(saved_w, saved_h)
+    last_nw = saved_w
+    last_nh = saved_h
+  end
+  if saved_x > -90000 and saved_y > -90000
+    win.set_pos(saved_x, saved_y)
+    last_nx = saved_x
+    last_ny = saved_y
+  end
+  if saved_max
+    win.maximize()
+  end
 
-  # Top toolbar + Formula bar
+  # Compact Formula Bar (Name Box + fx + input + Apply; File/Edit/Insert/Data/View in Menu Bar)
   win.begin_row(gap: 6)
-  let btn_new = win.button("New Sheet", width: 78)
-  let btn_open = win.button("Open...", width: 72)
-  let btn_save = win.button("Save...", width: 72)
-  let cell_badge = win.label("A1", width: 64)
-  let fx_lbl = win.label("fx", width: 20)
-  let fx_input = win.input(text: sheet_get_raw(sheet, sel_r, sel_c), width: 520, stretch: true)
-  let btn_apply = win.button("Apply", width: 60)
+  let cell_badge = win.input(text: "A1", width: 76, height: 24)
+  let fx_lbl = win.label("fx", width: 20, height: 24)
+  let fx_input = win.input(text: sheet_get_raw(sheet, sel_r, sel_c), width: 620, height: 24, stretch: true)
+  let btn_apply = win.button("Apply", width: 58, height: 24)
   win.end_row()
 
   let grid = win.add_custom(
@@ -1258,13 +2300,53 @@ def main() -> int
     return sel_c
   end
 
-  # Undo helpers
+  # Undo / Redo helpers (bounded by MAX_UNDO)
+  let clear_redo = fn() -> void
+    redo_sheet.clear()
+    redo_cnt.clear()
+    redo_r.clear()
+    redo_c.clear()
+    redo_v.clear()
+  end
+
+  let trim_undo = fn() -> void
+    while undo_sheet.len() > MAX_UNDO
+      let drop_n = undo_cnt[0]
+      let ns: [int] = []
+      let nc: [int] = []
+      let i = 1
+      while i < undo_sheet.len()
+        ns.push(undo_sheet[i])
+        nc.push(undo_cnt[i])
+        i += 1
+      end
+      undo_sheet = ns
+      undo_cnt = nc
+      let nr: [int] = []
+      let nco: [int] = []
+      let nv: [str] = []
+      let j = drop_n
+      while j < undo_r.len()
+        nr.push(undo_r[j])
+        nco.push(undo_c[j])
+        nv.push(undo_v[j])
+        j += 1
+      end
+      undo_r = nr
+      undo_c = nco
+      undo_v = nv
+    end
+  end
+
   let push_undo_single = fn(r: int, c: int, old_v: str) -> void
+    clear_redo()
+    dirty = true
     undo_sheet.push(active_idx)
     undo_cnt.push(1)
     undo_r.push(r)
     undo_c.push(c)
     undo_v.push(old_v)
+    trim_undo()
   end
 
   let push_undo_batch = fn(rs: [int], cs: [int], vs: [str]) -> void
@@ -1272,6 +2354,8 @@ def main() -> int
     if n == 0
       return
     end
+    clear_redo()
+    dirty = true
     undo_sheet.push(active_idx)
     undo_cnt.push(n)
     let ui = 0
@@ -1281,6 +2365,7 @@ def main() -> int
       undo_v.push(vs[ui])
       ui += 1
     end
+    trim_undo()
   end
 
   # Column geometry helpers (per-sheet variable widths)
@@ -1483,7 +2568,21 @@ def main() -> int
       if editing
         mode_tag = "Editing (Enter: commit, Esc: cancel)"
       end
-      win.set_status(f"{sheet_tag}Cell {ref_s}  |  Value: {disp}  |  {mode_tag}  |  Cells: {populated} / 520,000")
+      let fmt_tag = ""
+      let c_nf = sheet_get_num_fmt(sheet, k)
+      let c_st = sheet_get_style(sheet, k)
+      let c_al = sheet_get_align(sheet, k)
+      if c_nf != FMT_GENERAL or c_st != 0 or c_al != ALIGN_AUTO
+        let ft = fmt_name(c_nf)
+        if (c_st % 2) == 1
+          ft = ft + ", Bold"
+        end
+        if ((c_st / 2) % 2) == 1
+          ft = ft + ", U"
+        end
+        fmt_tag = f"  |  Fmt: {ft}"
+      end
+      win.set_status(f"{sheet_tag}Cell {ref_s}  |  Value: {disp}{fmt_tag}  |  {mode_tag}  |  Cells: {populated} / 520,000")
     end
   end
 
@@ -1525,10 +2624,17 @@ def main() -> int
     grid.frame_fill_rect(0, 0, ROW_HDR_W, grid_h, "#1E293B")
     grid.frame_fill_rect(0, 0, ROW_HDR_W, COL_HDR_H, "#273549")
 
-    # Alternating row shading & row headers
+    # Alternating row shading & row headers (row 0 pinned when freeze_top_row is on)
     let r_off = 0
     while r_off < vis_rows
       let r = top_r + r_off
+      if freeze_top_row and top_r > 0
+        if r_off == 0
+          r = 0
+        else
+          r = top_r + r_off
+        end
+      end
       if r >= MAX_ROWS
         break
       end
@@ -1632,6 +2738,13 @@ def main() -> int
     let r2 = 0
     while r2 < vis_rows
       let r = top_r + r2
+      if freeze_top_row and top_r > 0
+        if r2 == 0
+          r = 0
+        else
+          r = top_r + r2
+        end
+      end
       if r >= MAX_ROWS
         break
       end
@@ -1658,33 +2771,59 @@ def main() -> int
       while c2 < MAX_COLS and x < w
         let w_c = sheet_col_w(sheet, c2)
         let k = cell_key(r, c2)
+        let cell_bg = sheet_get_bg(sheet, k)
+        let in_rng = has_range and r >= r_lo and r <= r_hi and c2 >= c_lo and c2 <= c_hi
+        if cell_bg.len() > 0 and not in_rng
+          grid.frame_fill_rect(x + 1, y + 1, w_c - 2, CELL_H - 2, cell_bg)
+        end
         if sheet.displays.has(k)
           let txt = sheet.displays[k]
           if txt.len() > 0
             let col_hex = "#E2E8F0"
             let tx = x + 6
             let is_form = sheet.is_formula.has(k) and sheet.is_formula[k]
-            if str.starts_with(txt, "#")
+            let is_n = sheet.is_num.has(k) and sheet.is_num[k]
+            let is_err = str.starts_with(txt, "#")
+            if is_err
               grid.frame_fill_rect(x + 1, y + 1, w_c - 2, CELL_H - 2, "#2B141A")
               col_hex = "#F87171"
-            elif sheet.is_num.has(k) and sheet.is_num[k]
+            elif is_n
               if is_form
                 col_hex = "#34D399"
               else
                 col_hex = "#38BDF8"
               end
-              tx = x + w_c - 6 - txt.len() * cw
-              if tx < x + 5
-                tx = x + 5
-              end
             elif r == 0
               col_hex = "#F8FAFC"
+            end
+            let cell_fg = sheet_get_fg(sheet, k)
+            if not is_err and cell_fg.len() > 0
+              col_hex = cell_fg
+            end
+            let al = sheet_get_align(sheet, k)
+            let txt_w = txt.len() * cw
+            if al == ALIGN_RIGHT or (al == ALIGN_AUTO and is_n and not is_err)
+              tx = x + w_c - 6 - txt_w
+            elif al == ALIGN_CENTER
+              tx = x + (w_c - txt_w) / 2
+            end
+            if tx < x + 5
+              tx = x + 5
             end
             if is_form
               grid.frame_fill_rect(x + 1, y + 1, 4, 4, "#10B981")
             end
+            let st = sheet_get_style(sheet, k)
+            let is_bold = (st % 2) == 1
+            let is_ul = ((st / 2) % 2) == 1
             grid.frame_clip(x + 3, y + 1, w_c - 6, CELL_H - 2)
             grid.frame_text_at(txt, tx, y + ty_off, col_hex)
+            if is_bold
+              grid.frame_text_at(txt, tx + 1, y + ty_off, col_hex)
+            end
+            if is_ul
+              grid.frame_draw_line(tx, y + CELL_H - 4, tx + txt_w, y + CELL_H - 4, col_hex, 1)
+            end
             grid.frame_clear_clip()
           end
         end
@@ -1697,6 +2836,9 @@ def main() -> int
     # Crisp header dividers
     grid.frame_draw_line(0, COL_HDR_H, w, COL_HDR_H, "#475569", 1)
     grid.frame_draw_line(ROW_HDR_W, 0, ROW_HDR_W, grid_h, "#475569", 1)
+    if freeze_top_row
+      grid.frame_draw_line(0, COL_HDR_H + CELL_H, w, COL_HDR_H + CELL_H, "#38BDF8", 2)
+    end
 
     # Selection border (full range outline or active cell / inline editor)
     if has_range and not editing and rng_x0 >= 0
@@ -1995,14 +3137,20 @@ def main() -> int
       if target_sh != active_idx
         switch_to_sheet(target_sh)
       end
+      redo_sheet.push(target_sh)
+      redo_cnt.push(batch_n)
       let j = 0
       while j < batch_n and undo_r.len() > 0
         let ur = undo_r.pop()
         let uc = undo_c.pop()
         let uv = undo_v.pop()
+        redo_r.push(ur)
+        redo_c.push(uc)
+        redo_v.push(sheet_get_raw(sheet, ur, uc))
         sheet_set_raw(sheet, ur, uc, uv)
         j += 1
       end
+      dirty = true
       sheet_recalc_all(sheet)
       update_status()
       render_grid()
@@ -2014,6 +3162,38 @@ def main() -> int
         let _uv = undo_v.pop()
         j += 1
       end
+    end
+  end
+
+  let perform_redo = fn() -> void
+    let n_batches = redo_sheet.len()
+    if n_batches == 0
+      win.set_status("Nothing to redo")
+      return
+    end
+    let target_sh = redo_sheet.pop()
+    let batch_n = redo_cnt.pop()
+    if target_sh >= 0 and target_sh < sheets.len()
+      if target_sh != active_idx
+        switch_to_sheet(target_sh)
+      end
+      undo_sheet.push(target_sh)
+      undo_cnt.push(batch_n)
+      let j = 0
+      while j < batch_n and redo_r.len() > 0
+        let rr = redo_r.pop()
+        let rc = redo_c.pop()
+        let rv = redo_v.pop()
+        undo_r.push(rr)
+        undo_c.push(rc)
+        undo_v.push(sheet_get_raw(sheet, rr, rc))
+        sheet_set_raw(sheet, rr, rc, rv)
+        j += 1
+      end
+      dirty = true
+      sheet_recalc_all(sheet)
+      update_status()
+      render_grid()
     end
   end
 
@@ -2051,14 +3231,33 @@ def main() -> int
         let ki = 0
         while ki < key_cnt
           let k = src_sh.keys[ki]
-          if src_sh.raw.has(k) and src_sh.raw[k].len() > 0
-            let r = int(k / i64(65536))
-            let c = int(k % i64(65536))
-            let disp_v = ""
-            if src_sh.displays.has(k)
-              disp_v = src_sh.displays[k]
+          let r = int(k / i64(65536))
+          let c = int(k % i64(65536))
+          let has_v = src_sh.raw.has(k) and src_sh.raw[k].len() > 0
+          if has_v
+            let cached_v = ""
+            if src_sh.is_num.has(k) and src_sh.is_num[k]
+              cached_v = f"{src_sh.nums[k]}"
+            elif src_sh.displays.has(k)
+              cached_v = src_sh.displays[k]
             end
-            xsh.set_raw(r, c, src_sh.raw[k], disp_v)
+            xsh.set_raw(r, c, src_sh.raw[k], cached_v)
+          end
+          if sheet_has_fmt(src_sh, k)
+            let nf_code = sheet_fmt_to_xlsx_code(sheet_get_num_fmt(src_sh, k), sheet_get_decimals(src_sh, k))
+            let st_f = sheet_get_style(src_sh, k)
+            let is_b = (st_f % 2) == 1
+            let is_u = ((st_f / 2) % 2) == 1
+            let al_v = sheet_get_align(src_sh, k)
+            let al_str = ""
+            if al_v == ALIGN_LEFT
+              al_str = "left"
+            elif al_v == ALIGN_CENTER
+              al_str = "center"
+            elif al_v == ALIGN_RIGHT
+              al_str = "right"
+            end
+            xsh.set_style(r, c, xlsx.CellStyle(nf_code, is_b, false, is_u, al_str, sheet_get_fg(src_sh, k), sheet_get_bg(src_sh, k)))
           end
           ki += 1
         end
@@ -2075,9 +3274,10 @@ def main() -> int
       match wb.save(out_path)
         case xlsx.SaveResult.Ok(_ok):
           current_file = out_path
+          dirty = false
           update_window_title()
           render_grid()
-          win.set_status(f"Saved {path.basename(out_path)} ({sheets.len()} sheets, formulas preserved)")
+          win.set_status(f"Saved {path.basename(out_path)} ({sheets.len()} sheets, formulas & formats preserved)")
         case xlsx.SaveResult.Err(err_msg):
           win.alert("XLSX Save Error", err_msg)
       end
@@ -2145,6 +3345,13 @@ def main() -> int
     let c1 = sel_c_max()
     let sb = str.builder()
     defer sb.free()
+    clip_fmt_nf.clear()
+    clip_fmt_dec.clear()
+    clip_fmt_al.clear()
+    clip_fmt_st.clear()
+    clip_fmt_fg.clear()
+    clip_fmt_bg.clear()
+    clip_fmt_cols = c1 - c0 + 1
     let r = r0
     while r <= r1
       if r > r0
@@ -2159,11 +3366,22 @@ def main() -> int
         if raw_v.len() > 0
           sb.append(raw_v)
         end
+        let ck = cell_key(r, c)
+        clip_fmt_nf.push(sheet_get_num_fmt(sheet, ck))
+        clip_fmt_dec.push(sheet_get_decimals(sheet, ck))
+        clip_fmt_al.push(sheet_get_align(sheet, ck))
+        clip_fmt_st.push(sheet_get_style(sheet, ck))
+        clip_fmt_fg.push(sheet_get_fg(sheet, ck))
+        clip_fmt_bg.push(sheet_get_bg(sheet, ck))
         c += 1
       end
       r += 1
     end
-    gui.clipboard_set(sb.to_str())
+    let copied_s = sb.to_str()
+    clip_origin_r = r0
+    clip_origin_c = c0
+    clip_raw_text = copied_s
+    gui.clipboard_set(copied_s)
     win.set_status(f"Copied {cell_ref_name(r0, c0)}:{cell_ref_name(r1, c1)} to clipboard")
   end
 
@@ -2171,6 +3389,13 @@ def main() -> int
     let clip = gui.clipboard_get()
     if clip.len() == 0
       return
+    end
+    let is_internal = (clip_origin_r >= 0 and clip == clip_raw_text)
+    let dr_shift = 0
+    let dc_shift = 0
+    if is_internal
+      dr_shift = sel_r - clip_origin_r
+      dc_shift = sel_c - clip_origin_c
     end
     let lines = split_by_byte(clip, u8(10))
     let nr = lines.len()
@@ -2193,7 +3418,23 @@ def main() -> int
         u_rs.push(rr)
         u_cs.push(cc)
         u_vs.push(sheet_get_raw(sheet, rr, cc))
-        sheet_set_raw(sheet, rr, cc, cols[ci2])
+        let cell_val = cols[ci2]
+        if is_internal and (dr_shift != 0 or dc_shift != 0)
+          cell_val = shift_formula(cell_val, dr_shift, dc_shift)
+        end
+        sheet_set_raw(sheet, rr, cc, cell_val)
+        if is_internal and clip_fmt_cols > 0
+          let fidx = li * clip_fmt_cols + ci2
+          if fidx >= 0 and fidx < clip_fmt_nf.len()
+            let dk = sheet_ensure_key(sheet, rr, cc)
+            sheet.num_fmt[dk] = clip_fmt_nf[fidx]
+            sheet.decimals[dk] = clip_fmt_dec[fidx]
+            sheet.align[dk] = clip_fmt_al[fidx]
+            sheet.style_flags[dk] = clip_fmt_st[fidx]
+            sheet.fg_color[dk] = clip_fmt_fg[fidx]
+            sheet.bg_color[dk] = clip_fmt_bg[fidx]
+          end
+        end
         if rr > r_end
           r_end = rr
         end
@@ -2739,6 +3980,9 @@ def main() -> int
       if vk == VK_Z
         perform_undo()
         return
+      elif vk == VK_Y
+        perform_redo()
+        return
       elif vk == VK_C
         copy_selection()
         return
@@ -2783,7 +4027,7 @@ def main() -> int
         render_grid()
         return
       elif vk == VK_D
-        # Fill down from top row of selection
+        # Fill down from top row of selection (relative formula shifting)
         let dr0 = sel_r_min()
         let dr1 = sel_r_max()
         let dc0 = sel_c_min()
@@ -2800,7 +4044,8 @@ def main() -> int
               u_rs.push(dr)
               u_cs.push(dc)
               u_vs.push(sheet_get_raw(sheet, dr, dc))
-              sheet_set_raw(sheet, dr, dc, src_v)
+              sheet_set_raw(sheet, dr, dc, shift_formula(src_v, dr - dr0, 0))
+              sheet_copy_fmt(sheet, cell_key(dr0, dc), dr, dc)
               dr += 1
             end
             dc += 1
@@ -2812,7 +4057,7 @@ def main() -> int
         end
         return
       elif vk == VK_R
-        # Fill right from left column of selection
+        # Fill right from left column of selection (relative formula shifting)
         let rr0 = sel_r_min()
         let rr1 = sel_r_max()
         let rc0 = sel_c_min()
@@ -2829,7 +4074,8 @@ def main() -> int
               u_rs.push(rr)
               u_cs.push(rc)
               u_vs.push(sheet_get_raw(sheet, rr, rc))
-              sheet_set_raw(sheet, rr, rc, src_v)
+              sheet_set_raw(sheet, rr, rc, shift_formula(src_v, 0, rc - rc0))
+              sheet_copy_fmt(sheet, cell_key(rr, rc0), rr, rc)
               rc += 1
             end
             rr += 1
@@ -2988,6 +4234,42 @@ def main() -> int
     render_grid()
   end)
 
+  # Editable Name Box (jump to A1 or select A1:D10)
+  win.on_submit(cell_badge, fn() -> void
+    let txt = str.trim(cell_badge.text())
+    let col_pos = str.find(txt, ":")
+    if col_pos > 0
+      let r1 = parse_cell_ref(txt, 0)
+      let r2 = parse_cell_ref(txt, col_pos + 1)
+      if r1.ok and r2.ok
+        anchor_r = r1.row
+        anchor_c = r1.col
+        sel_r = r2.row
+        sel_c = r2.col
+        ensure_visible()
+        update_status()
+        render_grid()
+        grid.focus()
+        return
+      end
+    else
+      let r1 = parse_cell_ref(txt, 0)
+      if r1.ok
+        sel_r = r1.row
+        sel_c = r1.col
+        anchor_r = sel_r
+        anchor_c = sel_c
+        ensure_visible()
+        update_status()
+        render_grid()
+        grid.focus()
+        return
+      end
+    end
+    update_status()
+    grid.focus()
+  end)
+
   # Formula bar submit & Apply button
   win.on_submit(fx_input, fn() -> void
     commit_formula_bar(true)
@@ -2999,19 +4281,46 @@ def main() -> int
     grid.focus()
   end)
 
-  # Toolbar buttons
-  win.on_click(btn_new, fn() -> void
-    add_new_sheet(f"Sheet {next_sheet_num}")
-    grid.focus()
-  end)
+  let save_sheet_session = fn() -> void
+    if not win.is_maximized() and not win.is_minimized()
+      last_nx = win.x()
+      last_ny = win.y()
+      last_nw = win.width()
+      last_nh = win.height()
+    end
+    let sb = str.builder(512)
+    defer sb.free()
+    sb.append(f"win_x={last_nx}\nwin_y={last_ny}\nwin_w={last_nw}\nwin_h={last_nh}\n")
+    if win.is_maximized()
+      sb.append("maximized=1\n")
+    else
+      sb.append("maximized=0\n")
+    end
+    if freeze_top_row
+      sb.append("freeze_top=1\n")
+    else
+      sb.append("freeze_top=0\n")
+    end
+    if is_dark
+      sb.append("dark=1\n")
+    else
+      sb.append("dark=0\n")
+    end
+    let ri = 0
+    while ri < recent_files.len()
+      sb.append("recent=" + recent_files[ri] + "\n")
+      ri += 1
+    end
+    let _ = fs.write_text_mkdir(state_file, sb.to_str())
+  end
 
-  win.on_click(btn_open, fn() -> void
-    editing = false
-    renaming_tab = -1
-    let picked = path.expand(gui.open_file("Open Spreadsheet", "Excel / CSV Files", "*.xlsx;*.csv;*.tsv;*.txt"))
-    if picked.len() == 0 or not path.exists(picked)
+  let open_file_core = fn(raw_p: str) -> void
+    let picked = path.expand(raw_p)
+    if picked.len() == 0 or not path.exists(picked) or path.is_dir(picked)
       return
     end
+    editing = false
+    renaming_tab = -1
     if is_xlsx_path(picked)
       match xlsx.open(picked)
         case xlsx.XlsxResult.Ok(wb):
@@ -3037,34 +4346,33 @@ def main() -> int
             si += 1
           end
           switch_to_sheet(first_idx)
-          sel_r = 0
-          sel_c = 0
-          anchor_r = 0
-          anchor_c = 0
-          top_r = 0
-          left_c = 0
-          update_window_title()
-          sync_scrollbars()
-          update_status()
-          render_grid()
-          grid.focus()
         case xlsx.XlsxResult.Err(err_msg):
           win.alert("XLSX Open Error", err_msg)
+          return
       end
-      return
+    else
+      let reuse_current = (sheet.meta["populated"] == 0 and current_file.len() == 0)
+      if not reuse_current
+        add_new_sheet(tab_name_from_path(picked))
+      end
+      let err_msg = load_csv_into_sheet(sheet, picked)
+      if err_msg.len() > 0
+        win.alert("CSV Open Error", err_msg)
+        return
+      end
+      current_file = picked
+      sheet.info["file"] = picked
+      sheet.info["name"] = tab_name_from_path(picked)
     end
-    let reuse_current = (sheet.meta["populated"] == 0 and current_file.len() == 0)
-    if not reuse_current
-      add_new_sheet(tab_name_from_path(picked))
+    let nr_list: [str] = [picked]
+    let ri = 0
+    while ri < recent_files.len() and nr_list.len() < 10
+      if recent_files[ri] != picked
+        nr_list.push(recent_files[ri])
+      end
+      ri += 1
     end
-    let err_msg = load_csv_into_sheet(sheet, picked)
-    if err_msg.len() > 0
-      win.alert("CSV Open Error", err_msg)
-      return
-    end
-    current_file = picked
-    sheet.info["file"] = picked
-    sheet.info["name"] = tab_name_from_path(picked)
+    recent_files = nr_list
     sel_r = 0
     sel_c = 0
     anchor_r = 0
@@ -3076,17 +4384,828 @@ def main() -> int
     update_status()
     render_grid()
     grid.focus()
-  end)
+  end
 
-  win.on_click(btn_save, fn() -> void
+  let rebuild_recent_menu = fn() -> void
+    if m_recent == 0
+      return
+    end
+    win.clear_menu(m_recent)
+    if recent_files.len() == 0
+      let em = win.add_menu_item(m_recent, "(No recent files)", fn() pass end)
+      win.set_menu_item_enabled(em, false)
+      return
+    end
+    let mi = 0
+    while mi < recent_files.len()
+      let rfp = recent_files[mi]
+      let _mri = win.add_menu_item(m_recent, f"&{mi + 1}  {path.contract_tilde(rfp)}", fn() open_file_core(rfp) end)
+      mi += 1
+    end
+    win.add_menu_separator(m_recent)
+    let _mrc = win.add_menu_item(m_recent, "Clear Recent Files", fn()
+      recent_files.clear()
+      win.clear_menu(m_recent)
+      let em = win.add_menu_item(m_recent, "(No recent files)", fn() pass end)
+      win.set_menu_item_enabled(em, false)
+      save_sheet_session()
+    end)
+  end
+
+  let open_file_path = fn(raw_p: str) -> void
+    open_file_core(raw_p)
+    rebuild_recent_menu()
+  end
+
+  let do_open_dialog = fn() -> void
+    let picked = gui.open_file("Open Spreadsheet", "Excel / CSV Files", "*.xlsx;*.csv;*.tsv;*.txt")
+    if picked.len() > 0
+      open_file_path(picked)
+    end
+  end
+
+  let do_save_as = fn() -> void
     editing = false
     renaming_tab = -1
     let out_path = gui.save_file("Save Spreadsheet", "Excel / CSV Files", "*.xlsx;*.csv")
-    if out_path.len() == 0
+    if out_path.len() > 0
+      save_to_path(out_path)
+      dirty = false
+      grid.focus()
+    end
+  end
+
+  let do_save = fn() -> void
+    if current_file.len() > 0
+      save_to_path(current_file)
+      dirty = false
+      grid.focus()
+    else
+      do_save_as()
+    end
+  end
+
+  # Insert / Delete Row or Column (shifts cells, formats & adjusts relative formulas)
+  let shift_sheet_rows = fn(at_row: int, delta: int) -> void
+    let ks: [i64] = []
+    let vs: [str] = []
+    let nfs: [int] = []
+    let dcs: [int] = []
+    let als: [int] = []
+    let sts: [int] = []
+    let fgs: [str] = []
+    let bgs: [str] = []
+    let key_cnt = sheet.meta["count"]
+    let ki = 0
+    while ki < key_cnt
+      let k = sheet.keys[ki]
+      let has_v = sheet.raw.has(k) and sheet.raw[k].len() > 0
+      if has_v or sheet_has_fmt(sheet, k)
+        ks.push(k)
+        if has_v
+          vs.push(sheet.raw[k])
+        else
+          vs.push("")
+        end
+        nfs.push(sheet_get_num_fmt(sheet, k))
+        dcs.push(sheet_get_decimals(sheet, k))
+        als.push(sheet_get_align(sheet, k))
+        sts.push(sheet_get_style(sheet, k))
+        fgs.push(sheet_get_fg(sheet, k))
+        bgs.push(sheet_get_bg(sheet, k))
+      end
+      ki += 1
+    end
+    let sname = sheet.info["name"]
+    let sfile = sheet.info["file"]
+    sheet_clear(sheet)
+    sheet.info["name"] = sname
+    sheet.info["file"] = sfile
+    let i = 0
+    while i < ks.len()
+      let r = int(ks[i] / i64(65536))
+      let c = int(ks[i] % i64(65536))
+      let v = vs[i]
+      if delta < 0 and r == at_row
+        i += 1
+        continue
+      end
+      let nr = r
+      if r >= at_row
+        nr = r + delta
+      end
+      if nr >= 0 and nr < MAX_ROWS
+        if str.starts_with(v, "=") and r >= at_row
+          v = shift_formula(v, delta, 0)
+        end
+        if v.len() > 0
+          sheet_set_raw(sheet, nr, c, v)
+        end
+        let nk = sheet_ensure_key(sheet, nr, c)
+        sheet.num_fmt[nk] = nfs[i]
+        sheet.decimals[nk] = dcs[i]
+        sheet.align[nk] = als[i]
+        sheet.style_flags[nk] = sts[i]
+        sheet.fg_color[nk] = fgs[i]
+        sheet.bg_color[nk] = bgs[i]
+      end
+      i += 1
+    end
+    dirty = true
+    sheet_recalc_all(sheet)
+    sync_scrollbars()
+    update_status()
+    render_grid()
+  end
+
+  let shift_sheet_cols = fn(at_col: int, delta: int) -> void
+    let ks: [i64] = []
+    let vs: [str] = []
+    let nfs: [int] = []
+    let dcs: [int] = []
+    let als: [int] = []
+    let sts: [int] = []
+    let fgs: [str] = []
+    let bgs: [str] = []
+    let key_cnt = sheet.meta["count"]
+    let ki = 0
+    while ki < key_cnt
+      let k = sheet.keys[ki]
+      let has_v = sheet.raw.has(k) and sheet.raw[k].len() > 0
+      if has_v or sheet_has_fmt(sheet, k)
+        ks.push(k)
+        if has_v
+          vs.push(sheet.raw[k])
+        else
+          vs.push("")
+        end
+        nfs.push(sheet_get_num_fmt(sheet, k))
+        dcs.push(sheet_get_decimals(sheet, k))
+        als.push(sheet_get_align(sheet, k))
+        sts.push(sheet_get_style(sheet, k))
+        fgs.push(sheet_get_fg(sheet, k))
+        bgs.push(sheet_get_bg(sheet, k))
+      end
+      ki += 1
+    end
+    let sname = sheet.info["name"]
+    let sfile = sheet.info["file"]
+    sheet_clear(sheet)
+    sheet.info["name"] = sname
+    sheet.info["file"] = sfile
+    let i = 0
+    while i < ks.len()
+      let r = int(ks[i] / i64(65536))
+      let c = int(ks[i] % i64(65536))
+      let v = vs[i]
+      if delta < 0 and c == at_col
+        i += 1
+        continue
+      end
+      let nc = c
+      if c >= at_col
+        nc = c + delta
+      end
+      if nc >= 0 and nc < MAX_COLS
+        if str.starts_with(v, "=") and c >= at_col
+          v = shift_formula(v, 0, delta)
+        end
+        if v.len() > 0
+          sheet_set_raw(sheet, r, nc, v)
+        end
+        let nk = sheet_ensure_key(sheet, r, nc)
+        sheet.num_fmt[nk] = nfs[i]
+        sheet.decimals[nk] = dcs[i]
+        sheet.align[nk] = als[i]
+        sheet.style_flags[nk] = sts[i]
+        sheet.fg_color[nk] = fgs[i]
+        sheet.bg_color[nk] = bgs[i]
+      end
+      i += 1
+    end
+    dirty = true
+    sheet_recalc_all(sheet)
+    sync_scrollbars()
+    update_status()
+    render_grid()
+  end
+
+  # Sort rows by active column (keeps row 0 as header when sorting whole sheet)
+  let sort_by_col = fn(asc: bool) -> void
+    let r0 = sel_r_min()
+    let r1 = sel_r_max()
+    if r0 == r1
+      r0 = 1
+      r1 = sheet.meta["max_row"]
+    end
+    if r1 <= r0
       return
     end
-    save_to_path(out_path)
+    let mc = sheet.meta["max_col"]
+    let sort_c = sel_c
+    let nrows = r1 - r0 + 1
+    let order: [int] = []
+    let i = 0
+    while i < nrows
+      order.push(r0 + i)
+      i += 1
+    end
+    # Insertion sort row indices by numeric value (numbers first) then lexicographical display
+    let a = 1
+    while a < nrows
+      let cur_r = order[a]
+      let ck = cell_key(cur_r, sort_c)
+      let cur_n = sheet.is_num.has(ck) and sheet.is_num[ck]
+      let cur_v = 0.0
+      if cur_n
+        cur_v = sheet.nums[ck]
+      end
+      let cur_s = ""
+      if sheet.displays.has(ck)
+        cur_s = str.to_lower(sheet.displays[ck])
+      end
+      let b = a - 1
+      while b >= 0
+        let pr = order[b]
+        let pk = cell_key(pr, sort_c)
+        let pn = sheet.is_num.has(pk) and sheet.is_num[pk]
+        let pv = 0.0
+        if pn
+          pv = sheet.nums[pk]
+        end
+        let ps = ""
+        if sheet.displays.has(pk)
+          ps = str.to_lower(sheet.displays[pk])
+        end
+        let greater = false
+        if pn and cur_n
+          if asc
+            greater = pv > cur_v
+          else
+            greater = pv < cur_v
+          end
+        else
+          if asc
+            greater = str_cmp(ps, cur_s) > 0
+          else
+            greater = str_cmp(ps, cur_s) < 0
+          end
+        end
+        if not greater
+          break
+        end
+        order[b + 1] = pr
+        b -= 1
+      end
+      order[b + 1] = cur_r
+      a += 1
+    end
+    # Snapshot sorted rows (values + formats) then write back
+    let snap_r: [int] = []
+    let snap_c: [int] = []
+    let snap_v: [str] = []
+    let snap_nf: [int] = []
+    let snap_dc: [int] = []
+    let snap_al: [int] = []
+    let snap_st: [int] = []
+    let snap_fg: [str] = []
+    let snap_bg: [str] = []
+    let u_rs: [int] = []
+    let u_cs: [int] = []
+    let u_vs: [str] = []
+    let ri = 0
+    while ri < nrows
+      let dst_r = r0 + ri
+      let src_r = order[ri]
+      if dst_r != src_r
+        let cc = 0
+        while cc <= mc
+          let old_v = sheet_get_raw(sheet, dst_r, cc)
+          let new_v = sheet_get_raw(sheet, src_r, cc)
+          let sk = cell_key(src_r, cc)
+          if old_v != new_v
+            u_rs.push(dst_r)
+            u_cs.push(cc)
+            u_vs.push(old_v)
+          end
+          snap_r.push(dst_r)
+          snap_c.push(cc)
+          snap_v.push(new_v)
+          snap_nf.push(sheet_get_num_fmt(sheet, sk))
+          snap_dc.push(sheet_get_decimals(sheet, sk))
+          snap_al.push(sheet_get_align(sheet, sk))
+          snap_st.push(sheet_get_style(sheet, sk))
+          snap_fg.push(sheet_get_fg(sheet, sk))
+          snap_bg.push(sheet_get_bg(sheet, sk))
+          cc += 1
+        end
+      end
+      ri += 1
+    end
+    if snap_r.len() > 0
+      let si = 0
+      while si < snap_r.len()
+        sheet_set_raw(sheet, snap_r[si], snap_c[si], snap_v[si])
+        let dk = sheet_ensure_key(sheet, snap_r[si], snap_c[si])
+        sheet.num_fmt[dk] = snap_nf[si]
+        sheet.decimals[dk] = snap_dc[si]
+        sheet.align[dk] = snap_al[si]
+        sheet.style_flags[dk] = snap_st[si]
+        sheet.fg_color[dk] = snap_fg[si]
+        sheet.bg_color[dk] = snap_bg[si]
+        si += 1
+      end
+      if u_rs.len() > 0
+        push_undo_batch(u_rs, u_cs, u_vs)
+      end
+      sheet_recalc_all(sheet)
+      update_status()
+      render_grid()
+    end
+  end
+
+  # Find & Replace Dialog (Ctrl+F / Ctrl+H)
+  let open_find_dialog = fn(focus_rep: bool) -> void
+    let dlg = gui.window(title: "Find & Replace", width: 420, height: 158, resizable: false)
+    dlg.set_dark_mode(is_dark)
+    if is_dark
+      dlg.set_theme_colors("#0B1120", "#1E293B", "#E2E8F0", "#334155")
+    else
+      dlg.set_theme_colors("#F8FAFC", "#FFFFFF", "#0F172A", "#CBD5E1")
+    end
+    dlg.set_padding(pad: 12, gap: 8)
+    dlg.set_pos(win.x() + win.width() - 446, win.y() + 72)
+    dlg.set_topmost(true)
+
+    dlg.begin_row(gap: 8)
+    let _fl = dlg.label("Find:", width: 64, height: 24)
+    let f_in = dlg.input(text: last_find_q, placeholder: "Text or value...", width: 310, height: 24, stretch: true)
+    dlg.end_row()
+
+    dlg.begin_row(gap: 8)
+    let _rl = dlg.label("Replace:", width: 64, height: 24)
+    let r_in = dlg.input(text: last_rep_q, placeholder: "Replacement...", width: 310, height: 24, stretch: true)
+    dlg.end_row()
+
+    dlg.begin_row(gap: 8)
+    let cb_mc = dlg.checkbox("Match case", checked: last_match_case, width: 120, height: 22)
+    let st_l = dlg.label("", width: 240, height: 22, stretch: true, color: "muted")
+    dlg.end_row()
+
+    dlg.begin_row(gap: 6)
+    let b_next = dlg.button("Find Next", width: 82, height: 26)
+    let b_rep = dlg.button("Replace", width: 76, height: 26)
+    let b_all = dlg.button("Replace All", width: 88, height: 26)
+    let b_cls = dlg.button("Close", width: 64, height: 26)
+    dlg.end_row()
+
+    let find_next_cell = fn() -> bool
+      last_find_q = f_in.text()
+      last_rep_q = r_in.text()
+      last_match_case = cb_mc.checked()
+      if last_find_q.len() == 0
+        return false
+      end
+      let q = last_find_q
+      if not last_match_case
+        q = str.to_lower(q)
+      end
+      let mr = sheet.meta["max_row"]
+      let mc = sheet.meta["max_col"]
+      let pass_n = 0
+      while pass_n < 2
+        let r = 0
+        if pass_n == 0
+          r = sel_r
+        end
+        while r <= mr
+          let c = 0
+          if pass_n == 0 and r == sel_r
+            c = sel_c + 1
+          end
+          while c <= mc
+            let rv = sheet_get_raw(sheet, r, c)
+            let k = cell_key(r, c)
+            let dv = ""
+            if sheet.displays.has(k)
+              dv = sheet.displays[k]
+            end
+            let hay_r = rv
+            let hay_d = dv
+            if not last_match_case
+              hay_r = str.to_lower(rv)
+              hay_d = str.to_lower(dv)
+            end
+            if str.contains(hay_r, q) or str.contains(hay_d, q)
+              sel_r = r
+              sel_c = c
+              anchor_r = r
+              anchor_c = c
+              ensure_visible()
+              update_status()
+              render_grid()
+              st_l.set_text(f"Found at {cell_ref_name(r, c)}")
+              return true
+            end
+            c += 1
+          end
+          r += 1
+        end
+        pass_n += 1
+      end
+      st_l.set_text("No match")
+      return false
+    end
+
+    dlg.on_click(b_next, fn() let _ = find_next_cell() end)
+    dlg.on_submit(f_in, fn() let _ = find_next_cell() end)
+    dlg.on_click(b_rep, fn()
+      last_find_q = f_in.text()
+      last_rep_q = r_in.text()
+      last_match_case = cb_mc.checked()
+      if last_find_q.len() == 0
+        return
+      end
+      let ov = sheet_get_raw(sheet, sel_r, sel_c)
+      let nv = str.replace(ov, last_find_q, last_rep_q)
+      if nv != ov
+        push_undo_single(sel_r, sel_c, ov)
+        sheet_set_raw(sheet, sel_r, sel_c, nv)
+        sheet_recalc_all(sheet)
+        update_status()
+        render_grid()
+        st_l.set_text(f"Replaced at {cell_ref_name(sel_r, sel_c)}")
+      end
+      let _ = find_next_cell()
+    end)
+    dlg.on_click(b_all, fn()
+      last_find_q = f_in.text()
+      last_rep_q = r_in.text()
+      if last_find_q.len() == 0
+        return
+      end
+      let u_rs: [int] = []
+      let u_cs: [int] = []
+      let u_vs: [str] = []
+      let key_cnt = sheet.meta["count"]
+      let ki = 0
+      while ki < key_cnt
+        let k = sheet.keys[ki]
+        if sheet.raw.has(k) and sheet.raw[k].len() > 0
+          let ov = sheet.raw[k]
+          let nv = str.replace(ov, last_find_q, last_rep_q)
+          if nv != ov
+            let rr = int(k / i64(65536))
+            let cc = int(k % i64(65536))
+            u_rs.push(rr)
+            u_cs.push(cc)
+            u_vs.push(ov)
+            sheet_set_raw(sheet, rr, cc, nv)
+          end
+        end
+        ki += 1
+      end
+      if u_rs.len() > 0
+        push_undo_batch(u_rs, u_cs, u_vs)
+        sheet_recalc_all(sheet)
+        update_status()
+        render_grid()
+        st_l.set_text(f"Replaced {u_rs.len()} cell(s)")
+      else
+        st_l.set_text("No match")
+      end
+    end)
+    dlg.on_click(b_cls, fn() dlg.close() end)
+    let _sc_e = dlg.add_shortcut("Escape", fn() dlg.close() end)
+    if focus_rep
+      r_in.focus()
+    else
+      f_in.focus()
+    end
+    dlg.show()
+    dlg.run()
+    dlg.free()
     grid.focus()
+  end
+
+  # --- Cell Format Actions (apply across current selection) ---
+  let apply_num_fmt = fn(fmt: int) -> void
+    let r0 = sel_r_min()
+    let r1 = sel_r_max()
+    let c0 = sel_c_min()
+    let c1 = sel_c_max()
+    let r = r0
+    while r <= r1
+      let c = c0
+      while c <= c1
+        let k = sheet_ensure_key(sheet, r, c)
+        sheet.num_fmt[k] = fmt
+        if fmt == FMT_GENERAL or fmt == FMT_INTEGER or fmt == FMT_DATE or fmt == FMT_TEXT
+          sheet.decimals[k] = -1
+        end
+        c += 1
+      end
+      r += 1
+    end
+    dirty = true
+    sheet_recalc_all(sheet)
+    update_status()
+    render_grid()
+  end
+
+  let adjust_decimals = fn(delta: int) -> void
+    let r0 = sel_r_min()
+    let r1 = sel_r_max()
+    let c0 = sel_c_min()
+    let c1 = sel_c_max()
+    let r = r0
+    while r <= r1
+      let c = c0
+      while c <= c1
+        let k = sheet_ensure_key(sheet, r, c)
+        let cur_d = sheet_get_decimals(sheet, k)
+        if cur_d < 0
+          let nf = sheet_get_num_fmt(sheet, k)
+          if nf == FMT_PERCENT
+            cur_d = 1
+          elif nf == FMT_INTEGER
+            cur_d = 0
+          else
+            cur_d = 2
+          end
+        end
+        let nd = cur_d + delta
+        if nd < 0
+          nd = 0
+        elif nd > 6
+          nd = 6
+        end
+        sheet.decimals[k] = nd
+        c += 1
+      end
+      r += 1
+    end
+    dirty = true
+    sheet_recalc_all(sheet)
+    update_status()
+    render_grid()
+  end
+
+  let toggle_style_bit = fn(bit: int) -> void
+    let ak = cell_key(sel_r, sel_c)
+    let cur_st = sheet_get_style(sheet, ak)
+    let has_bit = false
+    if bit == STYLE_BOLD
+      has_bit = (cur_st % 2) == 1
+    elif bit == STYLE_UNDERLINE
+      has_bit = ((cur_st / 2) % 2) == 1
+    end
+    let r0 = sel_r_min()
+    let r1 = sel_r_max()
+    let c0 = sel_c_min()
+    let c1 = sel_c_max()
+    let r = r0
+    while r <= r1
+      let c = c0
+      while c <= c1
+        let k = sheet_ensure_key(sheet, r, c)
+        let st = sheet_get_style(sheet, k)
+        let b_on = (st % 2) == 1
+        let u_on = ((st / 2) % 2) == 1
+        if bit == STYLE_BOLD
+          b_on = not has_bit
+        elif bit == STYLE_UNDERLINE
+          u_on = not has_bit
+        end
+        let nst = 0
+        if b_on
+          nst += STYLE_BOLD
+        end
+        if u_on
+          nst += STYLE_UNDERLINE
+        end
+        sheet.style_flags[k] = nst
+        c += 1
+      end
+      r += 1
+    end
+    dirty = true
+    update_status()
+    render_grid()
+  end
+
+  let apply_align = fn(al: int) -> void
+    let r0 = sel_r_min()
+    let r1 = sel_r_max()
+    let c0 = sel_c_min()
+    let c1 = sel_c_max()
+    let r = r0
+    while r <= r1
+      let c = c0
+      while c <= c1
+        let k = sheet_ensure_key(sheet, r, c)
+        sheet.align[k] = al
+        c += 1
+      end
+      r += 1
+    end
+    dirty = true
+    update_status()
+    render_grid()
+  end
+
+  let apply_fg_color = fn(hex: str) -> void
+    let r0 = sel_r_min()
+    let r1 = sel_r_max()
+    let c0 = sel_c_min()
+    let c1 = sel_c_max()
+    let r = r0
+    while r <= r1
+      let c = c0
+      while c <= c1
+        let k = sheet_ensure_key(sheet, r, c)
+        sheet.fg_color[k] = hex
+        c += 1
+      end
+      r += 1
+    end
+    dirty = true
+    render_grid()
+  end
+
+  let apply_bg_color = fn(hex: str) -> void
+    let r0 = sel_r_min()
+    let r1 = sel_r_max()
+    let c0 = sel_c_min()
+    let c1 = sel_c_max()
+    let r = r0
+    while r <= r1
+      let c = c0
+      while c <= c1
+        let k = sheet_ensure_key(sheet, r, c)
+        sheet.bg_color[k] = hex
+        c += 1
+      end
+      r += 1
+    end
+    dirty = true
+    render_grid()
+  end
+
+  let clear_sel_format = fn() -> void
+    let r0 = sel_r_min()
+    let r1 = sel_r_max()
+    let c0 = sel_c_min()
+    let c1 = sel_c_max()
+    let r = r0
+    while r <= r1
+      let c = c0
+      while c <= c1
+        let k = cell_key(r, c)
+        sheet_clear_fmt(sheet, k)
+        c += 1
+      end
+      r += 1
+    end
+    dirty = true
+    sheet_recalc_all(sheet)
+    update_status()
+    render_grid()
+  end
+
+  # --- Menu Bar ---
+  let m_file = win.add_menu("File")
+  let _mf_new = win.add_menu_item(m_file, "New Sheet\tCtrl+T", fn() add_new_sheet(f"Sheet {next_sheet_num}") end)
+  let _mf_open = win.add_menu_item(m_file, "Open...\tCtrl+O", fn() do_open_dialog() end)
+  m_recent = win.add_submenu(m_file, "Recent Files")
+  rebuild_recent_menu()
+  let _mf_save = win.add_menu_item(m_file, "Save\tCtrl+S", fn() do_save() end)
+  let _mf_saveas = win.add_menu_item(m_file, "Save As...", fn() do_save_as() end)
+  win.add_menu_separator(m_file)
+  let _mf_close = win.add_menu_item(m_file, "Close Sheet\tCtrl+W", fn() close_sheet(active_idx) end)
+  let _mf_exit = win.add_menu_item(m_file, "Exit", fn() win.request_close() end)
+
+  let m_edit = win.add_menu("Edit")
+  let _me_undo = win.add_menu_item(m_edit, "Undo\tCtrl+Z", fn() perform_undo() end)
+  let _me_redo = win.add_menu_item(m_edit, "Redo\tCtrl+Y", fn() perform_redo() end)
+  win.add_menu_separator(m_edit)
+  let _me_copy = win.add_menu_item(m_edit, "Copy\tCtrl+C", fn() copy_selection() end)
+  let _me_paste = win.add_menu_item(m_edit, "Paste (Relative)\tCtrl+V", fn() paste_clipboard() end)
+  win.add_menu_separator(m_edit)
+  let _me_find = win.add_menu_item(m_edit, "Find...\tCtrl+F", fn() open_find_dialog(false) end)
+  let _me_rep = win.add_menu_item(m_edit, "Replace...\tCtrl+H", fn() open_find_dialog(true) end)
+
+  let m_ins = win.add_menu("Insert")
+  let _mi_ir = win.add_menu_item(m_ins, "Insert Row Above", fn() shift_sheet_rows(sel_r, 1) end)
+  let _mi_dr = win.add_menu_item(m_ins, "Delete Current Row", fn() shift_sheet_rows(sel_r, -1) end)
+  win.add_menu_separator(m_ins)
+  let _mi_ic = win.add_menu_item(m_ins, "Insert Column Left", fn() shift_sheet_cols(sel_c, 1) end)
+  let _mi_dc = win.add_menu_item(m_ins, "Delete Current Column", fn() shift_sheet_cols(sel_c, -1) end)
+
+  let m_fmt = win.add_menu("Format")
+  let m_nf = win.add_submenu(m_fmt, "Number Format")
+  let _mnf_0 = win.add_menu_item(m_nf, "General", fn() apply_num_fmt(FMT_GENERAL) end)
+  let _mnf_1 = win.add_menu_item(m_nf, "Number (1,234.56)", fn() apply_num_fmt(FMT_NUMBER) end)
+  let _mnf_2 = win.add_menu_item(m_nf, "Currency ($1,234.56)", fn() apply_num_fmt(FMT_CURRENCY) end)
+  let _mnf_3 = win.add_menu_item(m_nf, "Percent (12.3%)", fn() apply_num_fmt(FMT_PERCENT) end)
+  let _mnf_4 = win.add_menu_item(m_nf, "Integer (1,235)", fn() apply_num_fmt(FMT_INTEGER) end)
+  let _mnf_5 = win.add_menu_item(m_nf, "Scientific (1.23E+04)", fn() apply_num_fmt(FMT_SCIENTIFIC) end)
+  let _mnf_6 = win.add_menu_item(m_nf, "Date (YYYY-MM-DD)", fn() apply_num_fmt(FMT_DATE) end)
+  let _mnf_7 = win.add_menu_item(m_nf, "Plain Text (@)", fn() apply_num_fmt(FMT_TEXT) end)
+  let _m_incd = win.add_menu_item(m_fmt, "Increase Decimals (.0 -> .00)", fn() adjust_decimals(1) end)
+  let _m_decd = win.add_menu_item(m_fmt, "Decrease Decimals (.00 -> .0)", fn() adjust_decimals(-1) end)
+  win.add_menu_separator(m_fmt)
+  let _m_bold = win.add_menu_item(m_fmt, "Bold\tCtrl+B", fn() toggle_style_bit(STYLE_BOLD) end)
+  let _m_ul = win.add_menu_item(m_fmt, "Underline\tCtrl+U", fn() toggle_style_bit(STYLE_UNDERLINE) end)
+  win.add_menu_separator(m_fmt)
+  let m_al = win.add_submenu(m_fmt, "Align")
+  let _mal_0 = win.add_menu_item(m_al, "Auto (Default)", fn() apply_align(ALIGN_AUTO) end)
+  let _mal_1 = win.add_menu_item(m_al, "Left", fn() apply_align(ALIGN_LEFT) end)
+  let _mal_2 = win.add_menu_item(m_al, "Center", fn() apply_align(ALIGN_CENTER) end)
+  let _mal_3 = win.add_menu_item(m_al, "Right", fn() apply_align(ALIGN_RIGHT) end)
+  let m_fg = win.add_submenu(m_fmt, "Text Color")
+  let _mfg_0 = win.add_menu_item(m_fg, "Default", fn() apply_fg_color("") end)
+  let _mfg_1 = win.add_menu_item(m_fg, "White", fn() apply_fg_color("#F8FAFC") end)
+  let _mfg_2 = win.add_menu_item(m_fg, "Sky Blue", fn() apply_fg_color("#38BDF8") end)
+  let _mfg_3 = win.add_menu_item(m_fg, "Emerald", fn() apply_fg_color("#34D399") end)
+  let _mfg_4 = win.add_menu_item(m_fg, "Amber", fn() apply_fg_color("#FBBF24") end)
+  let _mfg_5 = win.add_menu_item(m_fg, "Rose", fn() apply_fg_color("#FB7185") end)
+  let _mfg_6 = win.add_menu_item(m_fg, "Violet", fn() apply_fg_color("#C084FC") end)
+  let _mfg_7 = win.add_menu_item(m_fg, "Muted Slate", fn() apply_fg_color("#94A3B8") end)
+  let m_bg = win.add_submenu(m_fmt, "Fill Color")
+  let _mbg_0 = win.add_menu_item(m_bg, "None (Default)", fn() apply_bg_color("") end)
+  let _mbg_1 = win.add_menu_item(m_bg, "Slate Header", fn() apply_bg_color("#1E293B") end)
+  let _mbg_2 = win.add_menu_item(m_bg, "Navy Tint", fn() apply_bg_color("#172554") end)
+  let _mbg_3 = win.add_menu_item(m_bg, "Emerald Tint", fn() apply_bg_color("#064E3B") end)
+  let _mbg_4 = win.add_menu_item(m_bg, "Amber Tint", fn() apply_bg_color("#451A03") end)
+  let _mbg_5 = win.add_menu_item(m_bg, "Rose Tint", fn() apply_bg_color("#4C0519") end)
+  let _mbg_6 = win.add_menu_item(m_bg, "Purple Tint", fn() apply_bg_color("#3B0764") end)
+  win.add_menu_separator(m_fmt)
+  let _m_clrf = win.add_menu_item(m_fmt, "Clear Formatting", fn() clear_sel_format() end)
+
+  let m_data = win.add_menu("Data")
+  let _md_asc = win.add_menu_item(m_data, "Sort Column A -> Z", fn() sort_by_col(true) end)
+  let _md_desc = win.add_menu_item(m_data, "Sort Column Z -> A", fn() sort_by_col(false) end)
+
+  let m_view = win.add_menu("View")
+  let mi_frz = 0
+  mi_frz = win.add_menu_item(m_view, "Freeze Top Row", fn()
+    freeze_top_row = not freeze_top_row
+    win.set_menu_item_checked(mi_frz, freeze_top_row)
+    render_grid()
+  end, checked: freeze_top_row)
+  let mi_dark = 0
+  mi_dark = win.add_menu_item(m_view, "Dark Mode", fn()
+    is_dark = not is_dark
+    win.set_dark_mode(is_dark)
+    if is_dark
+      win.set_theme_colors("#0B1120", "#1E293B", "#E2E8F0", "#334155")
+    else
+      win.set_theme_colors("#F8FAFC", "#FFFFFF", "#0F172A", "#CBD5E1")
+    end
+    win.set_menu_item_checked(mi_dark, is_dark)
+    render_grid()
+  end, checked: is_dark)
+
+  # Global shortcuts & Drag-and-Drop & Close protection
+  let _sc_o = win.add_shortcut("Ctrl+O", fn() do_open_dialog() end)
+  let _sc_f = win.add_shortcut("Ctrl+F", fn() open_find_dialog(false) end)
+  let _sc_h = win.add_shortcut("Ctrl+H", fn() open_find_dialog(true) end)
+  let _sc_y = win.add_shortcut("Ctrl+Y", fn() perform_redo() end)
+  let _sc_b = win.add_shortcut("Ctrl+B", fn() toggle_style_bit(STYLE_BOLD) end)
+  let _sc_u = win.add_shortcut("Ctrl+U", fn() toggle_style_bit(STYLE_UNDERLINE) end)
+
+  win.on_drop_files(fn(files: [str]) -> void
+    let fi = 0
+    while fi < files.len()
+      open_file_path(files[fi])
+      fi += 1
+    end
+  end)
+
+  win.on_resize(fn() -> void
+    if not win.is_maximized() and not win.is_minimized()
+      last_nx = win.x()
+      last_ny = win.y()
+      last_nw = win.width()
+      last_nh = win.height()
+    end
+  end)
+
+  win.on_close(fn() -> bool
+    if dirty
+      let ch = win.confirm_save("Unsaved Changes", "Save changes to spreadsheet before closing?")
+      if ch == 1
+        do_save()
+        if dirty
+          return false
+        end
+      elif ch != 0
+        return false
+      end
+    end
+    save_sheet_session()
+    return true
   end)
 
   sync_scrollbars()

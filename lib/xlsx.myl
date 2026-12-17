@@ -23,12 +23,23 @@ struct CellPos
   col: int
 end
 
+struct CellStyle
+  num_fmt: str
+  bold: bool
+  italic: bool
+  underline: bool
+  align: str
+  fg_color: str
+  bg_color: str
+end
+
 struct XlsxSheet
   cells: {i64: str}
   cached: {i64: str}
   kinds: {i64: int}
   keys: {int: i64}
   col_widths: {int: float}
+  styles: {i64: CellStyle}
   meta: {str: int}
   info: {str: str}
 end
@@ -309,12 +320,69 @@ end
 
 # ---- Sheet & Workbook Constructors / Methods ----
 
+def default_style() -> CellStyle
+  return CellStyle("", false, false, false, "", "", "")
+end
+
+def style_is_default(st: CellStyle) -> bool
+  return (st.num_fmt.len() == 0 or st.num_fmt == "General") and not st.bold and not st.italic and not st.underline and st.align.len() == 0 and st.fg_color.len() == 0 and st.bg_color.len() == 0
+end
+
+def style_sig(st: CellStyle) -> str
+  let nf = st.num_fmt
+  if nf == "General"
+    nf = ""
+  end
+  let b = "0"
+  if st.bold
+    b = "1"
+  end
+  let it = "0"
+  if st.italic
+    it = "1"
+  end
+  let u = "0"
+  if st.underline
+    u = "1"
+  end
+  return f"{nf}|{b}|{it}|{u}|{str.to_lower(st.align)}|{str.to_upper(st.fg_color)}|{str.to_upper(st.bg_color)}"
+end
+
+def hex_to_argb(hex: str) -> str
+  let s = str.trim(hex)
+  if str.starts_with(s, "#")
+    s = s[1..]
+  end
+  s = str.to_upper(s)
+  if s.len() == 6
+    return "FF" + s
+  elif s.len() == 8
+    return s
+  end
+  return ""
+end
+
+def argb_to_hex(rgb: str) -> str
+  let s = str.trim(rgb)
+  if str.starts_with(s, "#")
+    s = s[1..]
+  end
+  s = str.to_upper(s)
+  if s.len() == 8
+    return "#" + s[2..8]
+  elif s.len() == 6
+    return "#" + s
+  end
+  return ""
+end
+
 def new_xlsx_sheet(name: str = "Sheet1") -> XlsxSheet
   let cells: {i64: str} = {}
   let cached: {i64: str} = {}
   let kinds: {i64: int} = {}
   let keys: {int: i64} = {}
   let col_widths: {int: float} = {}
+  let styles: {i64: CellStyle} = {}
   let meta: {str: int} = {}
   meta["count"] = 0
   meta["populated"] = 0
@@ -322,7 +390,7 @@ def new_xlsx_sheet(name: str = "Sheet1") -> XlsxSheet
   meta["max_col"] = -1
   let info: {str: str} = {}
   info["name"] = name
-  return XlsxSheet(cells, cached, kinds, keys, col_widths, meta, info)
+  return XlsxSheet(cells, cached, kinds, keys, col_widths, styles, meta, info)
 end
 
 def new_workbook() -> Workbook
@@ -473,6 +541,46 @@ def XlsxSheet.col_width(self, c: int) -> float
   return 0.0
 end
 
+def XlsxSheet.set_style(self, r: int, c: int, style: CellStyle) -> void
+  if r < 0 or c < 0
+    return
+  end
+  let k = xlsx_cell_key(r, c)
+  if not self.cells.has(k)
+    self.cells[k] = ""
+    self.kinds[k] = KIND_STR
+    self.cached[k] = ""
+    let idx = self.meta["count"]
+    self.keys[idx] = k
+    self.meta["count"] = idx + 1
+  end
+  self.styles[k] = style
+  if not style_is_default(style)
+    if r > self.meta["max_row"]
+      self.meta["max_row"] = r
+    end
+    if c > self.meta["max_col"]
+      self.meta["max_col"] = c
+    end
+  end
+end
+
+def XlsxSheet.get_style(self, r: int, c: int) -> CellStyle
+  let k = xlsx_cell_key(r, c)
+  if self.styles.has(k)
+    return self.styles[k]
+  end
+  return default_style()
+end
+
+def XlsxSheet.has_style(self, r: int, c: int) -> bool
+  let k = xlsx_cell_key(r, c)
+  if self.styles.has(k)
+    return not style_is_default(self.styles[k])
+  end
+  return false
+end
+
 def XlsxSheet.max_row(self) -> int
   return self.meta["max_row"]
 end
@@ -582,8 +690,228 @@ def build_workbook_rels_xml(sheet_count: int) -> str
   return sb.to_str()
 end
 
-def build_styles_xml() -> str
-  return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs><cellXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/></cellXfs></styleSheet>"
+def builtin_num_fmt_id(code: str) -> int
+  if code.len() == 0 or code == "General"
+    return 0
+  elif code == "0"
+    return 1
+  elif code == "0.00"
+    return 2
+  elif code == "#,##0"
+    return 3
+  elif code == "#,##0.00"
+    return 4
+  elif code == "0%"
+    return 9
+  elif code == "0.00%"
+    return 10
+  elif code == "0.00E+00"
+    return 11
+  elif code == "@"
+    return 49
+  end
+  return -1
+end
+
+def builtin_num_fmt_code(id: int) -> str
+  if id == 1
+    return "0"
+  elif id == 2
+    return "0.00"
+  elif id == 3
+    return "#,##0"
+  elif id == 4
+    return "#,##0.00"
+  elif id == 9
+    return "0%"
+  elif id == 10
+    return "0.00%"
+  elif id == 11
+    return "0.00E+00"
+  elif id == 14 or id == 15 or id == 16 or id == 17 or id == 22
+    return "yyyy-mm-dd"
+  elif id == 49
+    return "@"
+  end
+  return ""
+end
+
+struct StyleTable
+  xml: str
+  sig_to_xf: {str: int}
+end
+
+def build_styles_table(wb: Workbook) -> StyleTable
+  let custom_nf_codes: [str] = []
+  let nf_map: {str: int} = {}
+  let font_xmls: [str] = []
+  let font_map: {str: int} = {}
+  let fill_xmls: [str] = []
+  let fill_map: {str: int} = {}
+  let xf_xmls: [str] = []
+  let sig_to_xf: {str: int} = {}
+
+  # Default entries (OOXML mandates 2 fills: none, gray125)
+  font_xmls.push("<font><sz val=\"11\"/><name val=\"Calibri\"/></font>")
+  font_map["0|0|0|"] = 0
+  fill_xmls.push("<fill><patternFill patternType=\"none\"/></fill>")
+  fill_xmls.push("<fill><patternFill patternType=\"gray125\"/></fill>")
+  fill_map[""] = 0
+  xf_xmls.push("<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>")
+  sig_to_xf["|0|0|0|||"] = 0
+
+  let n_sheets = wb.meta["count"]
+  let si = 0
+  while si < n_sheets
+    let sh = wb.sheets[si]
+    let kcnt = sh.meta["count"]
+    let ki = 0
+    while ki < kcnt
+      let k = sh.keys[ki]
+      if sh.styles.has(k)
+        let st = sh.styles[k]
+        if not style_is_default(st)
+          let sig = style_sig(st)
+          if not sig_to_xf.has(sig)
+            # 1. Number format
+            let nf_code = st.num_fmt
+            if nf_code == "General"
+              nf_code = ""
+            end
+            let nf_id = builtin_num_fmt_id(nf_code)
+            if nf_id < 0
+              if nf_map.has(nf_code)
+                nf_id = nf_map[nf_code]
+              else
+                nf_id = 164 + custom_nf_codes.len()
+                custom_nf_codes.push(nf_code)
+                nf_map[nf_code] = nf_id
+              end
+            end
+
+            # 2. Font
+            let fg_argb = hex_to_argb(st.fg_color)
+            let b_s = "0"
+            if st.bold
+              b_s = "1"
+            end
+            let i_s = "0"
+            if st.italic
+              i_s = "1"
+            end
+            let u_s = "0"
+            if st.underline
+              u_s = "1"
+            end
+            let f_sig = f"{b_s}|{i_s}|{u_s}|{fg_argb}"
+            let font_id = 0
+            if font_map.has(f_sig)
+              font_id = font_map[f_sig]
+            else
+              let fsb = str.builder()
+              defer fsb.free()
+              fsb.append("<font>")
+              if st.bold
+                fsb.append("<b/>")
+              end
+              if st.italic
+                fsb.append("<i/>")
+              end
+              if st.underline
+                fsb.append("<u/>")
+              end
+              fsb.append("<sz val=\"11\"/>")
+              if fg_argb.len() > 0
+                fsb.append(f"<color rgb=\"{fg_argb}\"/>")
+              end
+              fsb.append("<name val=\"Calibri\"/></font>")
+              font_id = font_xmls.len()
+              font_xmls.push(fsb.to_str())
+              font_map[f_sig] = font_id
+            end
+
+            # 3. Fill
+            let bg_argb = hex_to_argb(st.bg_color)
+            let fill_id = 0
+            if bg_argb.len() > 0
+              if fill_map.has(bg_argb)
+                fill_id = fill_map[bg_argb]
+              else
+                fill_id = fill_xmls.len()
+                fill_xmls.push(f"<fill><patternFill patternType=\"solid\"><fgColor rgb=\"{bg_argb}\"/><bgColor indexed=\"64\"/></patternFill></fill>")
+                fill_map[bg_argb] = fill_id
+              end
+            end
+
+            # 4. CellXf
+            let al = str.to_lower(str.trim(st.align))
+            let xsb = str.builder()
+            defer xsb.free()
+            xsb.append(f"<xf numFmtId=\"{nf_id}\" fontId=\"{font_id}\" fillId=\"{fill_id}\" borderId=\"0\" xfId=\"0\"")
+            if nf_id != 0
+              xsb.append(" applyNumberFormat=\"1\"")
+            end
+            if font_id != 0
+              xsb.append(" applyFont=\"1\"")
+            end
+            if fill_id != 0
+              xsb.append(" applyFill=\"1\"")
+            end
+            if al == "left" or al == "center" or al == "right"
+              xsb.append(f" applyAlignment=\"1\"><alignment horizontal=\"{al}\"/></xf>")
+            else
+              xsb.append("/>")
+            end
+            let xf_idx = xf_xmls.len()
+            xf_xmls.push(xsb.to_str())
+            sig_to_xf[sig] = xf_idx
+          end
+        end
+      end
+      ki += 1
+    end
+    si += 1
+  end
+
+  let sb = str.builder()
+  defer sb.free()
+  sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n")
+  sb.append("<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">")
+  if custom_nf_codes.len() > 0
+    sb.append(f"<numFmts count=\"{custom_nf_codes.len()}\">")
+    let ni = 0
+    while ni < custom_nf_codes.len()
+      let nid = 164 + ni
+      let nesc = xml_escape(custom_nf_codes[ni])
+      sb.append(f"<numFmt numFmtId=\"{nid}\" formatCode=\"{nesc}\"/>")
+      ni += 1
+    end
+    sb.append("</numFmts>")
+  end
+  sb.append(f"<fonts count=\"{font_xmls.len()}\">")
+  let fi = 0
+  while fi < font_xmls.len()
+    sb.append(font_xmls[fi])
+    fi += 1
+  end
+  sb.append("</fonts>")
+  sb.append(f"<fills count=\"{fill_xmls.len()}\">")
+  let li = 0
+  while li < fill_xmls.len()
+    sb.append(fill_xmls[li])
+    li += 1
+  end
+  sb.append("</fills>")
+  sb.append("<borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>")
+  sb.append("<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>")
+  sb.append(f"<cellXfs count=\"{xf_xmls.len()}\">")
+  let xi = 0
+  while xi < xf_xmls.len()
+    sb.append(xf_xmls[xi])
+    xi += 1
+  end
+  sb.append("</cellXfs></styleSheet>")
+  return StyleTable(sb.to_str(), sig_to_xf)
 end
 
 def needs_xml_preserve(s: str) -> bool
@@ -596,7 +924,7 @@ def needs_xml_preserve(s: str) -> bool
   return first == u8(32) or first == u8(9) or last == u8(32) or last == u8(9) or str.find(s, "\n") >= 0
 end
 
-def build_sheet_xml(sh: XlsxSheet) -> str
+def build_sheet_xml(sh: XlsxSheet, sig_to_xf: {str: int}) -> str
   let sb = str.builder()
   defer sb.free()
   sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n")
@@ -628,13 +956,15 @@ def build_sheet_xml(sh: XlsxSheet) -> str
 
   sb.append("<sheetData>")
 
-  # Track which rows actually have populated cells so empty rows are skipped in O(1)
+  # Track which rows actually have populated or styled cells so empty rows are skipped in O(1)
   let row_has: {int: bool} = {}
   let key_cnt = sh.meta["count"]
   let ki = 0
   while ki < key_cnt
     let k = sh.keys[ki]
-    if sh.cells.has(k) and sh.cells[k].len() > 0
+    let has_val = sh.cells.has(k) and sh.cells[k].len() > 0
+    let has_st = sh.styles.has(k) and not style_is_default(sh.styles[k])
+    if has_val or has_st
       let kr = int(k / i64(65536))
       row_has[kr] = true
     end
@@ -650,57 +980,73 @@ def build_sheet_xml(sh: XlsxSheet) -> str
       let c = 0
       while c <= mc
         let k = xlsx_cell_key(r, c)
-        if sh.cells.has(k) and sh.cells[k].len() > 0
-          let val = sh.cells[k]
-          let kd = KIND_STR
-          if sh.kinds.has(k)
-            kd = sh.kinds[k]
+        let has_val = sh.cells.has(k) and sh.cells[k].len() > 0
+        let s_idx = 0
+        if sh.styles.has(k) and not style_is_default(sh.styles[k])
+          let sig = style_sig(sh.styles[k])
+          if sig_to_xf.has(sig)
+            s_idx = sig_to_xf[sig]
           end
+        end
+        if has_val or s_idx > 0
           let cref = cell_ref(r, c)
-          if kd == KIND_FORMULA
-            let f_body = val
-            if str.starts_with(f_body, "=")
-              f_body = f_body[1..]
-            end
-            let f_esc = xml_escape(f_body)
-            let cv = ""
-            if sh.cached.has(k)
-              cv = sh.cached[k]
-            end
-            if cv.len() > 0 and str.starts_with(cv, "#")
-              let cv_esc = xml_escape(cv)
-              sb.append(f"<c r=\"{cref}\" t=\"e\"><f>{f_esc}</f><v>{cv_esc}</v></c>")
-            elif cv.len() > 0
-              let pf = str.parse_float(cv)
-              match pf
-                case str.FloatResult.Ok(_nv):
-                  let cv_esc = xml_escape(cv)
-                  sb.append(f"<c r=\"{cref}\"><f>{f_esc}</f><v>{cv_esc}</v></c>")
-                case str.FloatResult.Err(_e):
-                  let cv_esc = xml_escape(cv)
-                  sb.append(f"<c r=\"{cref}\" t=\"str\"><f>{f_esc}</f><v>{cv_esc}</v></c>")
-              end
-            else
-              sb.append(f"<c r=\"{cref}\"><f>{f_esc}</f></c>")
-            end
-          elif kd == KIND_NUM
-            let n_esc = xml_escape(val)
-            sb.append(f"<c r=\"{cref}\"><v>{n_esc}</v></c>")
-          elif kd == KIND_BOOL
-            let bv = "0"
-            if str.to_upper(val) == "TRUE" or val == "1"
-              bv = "1"
-            end
-            sb.append(f"<c r=\"{cref}\" t=\"b\"><v>{bv}</v></c>")
-          elif kd == KIND_ERR
-            let e_esc = xml_escape(val)
-            sb.append(f"<c r=\"{cref}\" t=\"e\"><v>{e_esc}</v></c>")
+          let s_attr = ""
+          if s_idx > 0
+            s_attr = f" s=\"{s_idx}\""
+          end
+          if not has_val
+            sb.append(f"<c r=\"{cref}\"{s_attr}/>")
           else
-            let s_esc = xml_escape(val)
-            if needs_xml_preserve(val)
-              sb.append(f"<c r=\"{cref}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">{s_esc}</t></is></c>")
+            let val = sh.cells[k]
+            let kd = KIND_STR
+            if sh.kinds.has(k)
+              kd = sh.kinds[k]
+            end
+            if kd == KIND_FORMULA
+              let f_body = val
+              if str.starts_with(f_body, "=")
+                f_body = f_body[1..]
+              end
+              let f_esc = xml_escape(f_body)
+              let cv = ""
+              if sh.cached.has(k)
+                cv = sh.cached[k]
+              end
+              if cv.len() > 0 and str.starts_with(cv, "#")
+                let cv_esc = xml_escape(cv)
+                sb.append(f"<c r=\"{cref}\"{s_attr} t=\"e\"><f>{f_esc}</f><v>{cv_esc}</v></c>")
+              elif cv.len() > 0
+                let pf = str.parse_float(cv)
+                match pf
+                  case str.FloatResult.Ok(_nv):
+                    let cv_esc = xml_escape(cv)
+                    sb.append(f"<c r=\"{cref}\"{s_attr}><f>{f_esc}</f><v>{cv_esc}</v></c>")
+                  case str.FloatResult.Err(_e):
+                    let cv_esc = xml_escape(cv)
+                    sb.append(f"<c r=\"{cref}\"{s_attr} t=\"str\"><f>{f_esc}</f><v>{cv_esc}</v></c>")
+                end
+              else
+                sb.append(f"<c r=\"{cref}\"{s_attr}><f>{f_esc}</f></c>")
+              end
+            elif kd == KIND_NUM
+              let n_esc = xml_escape(val)
+              sb.append(f"<c r=\"{cref}\"{s_attr}><v>{n_esc}</v></c>")
+            elif kd == KIND_BOOL
+              let bv = "0"
+              if str.to_upper(val) == "TRUE" or val == "1"
+                bv = "1"
+              end
+              sb.append(f"<c r=\"{cref}\"{s_attr} t=\"b\"><v>{bv}</v></c>")
+            elif kd == KIND_ERR
+              let e_esc = xml_escape(val)
+              sb.append(f"<c r=\"{cref}\"{s_attr} t=\"e\"><v>{e_esc}</v></c>")
             else
-              sb.append(f"<c r=\"{cref}\" t=\"inlineStr\"><is><t>{s_esc}</t></is></c>")
+              let s_esc = xml_escape(val)
+              if needs_xml_preserve(val)
+                sb.append(f"<c r=\"{cref}\"{s_attr} t=\"inlineStr\"><is><t xml:space=\"preserve\">{s_esc}</t></is></c>")
+              else
+                sb.append(f"<c r=\"{cref}\"{s_attr} t=\"inlineStr\"><is><t>{s_esc}</t></is></c>")
+              end
             end
           end
         end
@@ -747,7 +1093,8 @@ def Workbook.save(self, out_path: str) -> SaveResult
     case zip.BoolResult.Ok(_ok):
       let _x = 0
   end
-  match w.add_text("xl/styles.xml", build_styles_xml())
+  let st_tbl = build_styles_table(self)
+  match w.add_text("xl/styles.xml", st_tbl.xml)
     case zip.BoolResult.Err(e):
       return SaveResult.Err(e)
     case zip.BoolResult.Ok(_ok):
@@ -757,7 +1104,7 @@ def Workbook.save(self, out_path: str) -> SaveResult
   let i = 0
   while i < n_sheets
     let spath = f"xl/worksheets/sheet{i + 1}.xml"
-    let sxml = build_sheet_xml(self.sheets[i])
+    let sxml = build_sheet_xml(self.sheets[i], st_tbl.sig_to_xf)
     match w.add_text(spath, sxml)
       case zip.BoolResult.Err(e):
         return SaveResult.Err(e)
@@ -838,7 +1185,188 @@ def parse_workbook_rels(xml: str) -> {str: str}
   return rels
 end
 
-def parse_sheet_xml(sh: XlsxSheet, xml: str, shared_strings: [str]) -> void
+def parse_styles_xml(xml: str) -> [CellStyle]
+  let out: [CellStyle] = []
+  # 1. Custom number formats
+  let nf_codes: {int: str} = {}
+  let nfs_st = str.find(xml, "<numFmts")
+  if nfs_st >= 0
+    let nfs_et = str.find_from(xml, "</numFmts>", nfs_st)
+    if nfs_et > nfs_st
+      let frag = xml[nfs_st..nfs_et]
+      let p = 0
+      while p < frag.len()
+        let st = str.find_from(frag, "<numFmt ", p)
+        if st < 0
+          break
+        end
+        let gt = str.find_from(frag, ">", st)
+        if gt < 0
+          break
+        end
+        let tag = frag[st..gt + 1]
+        let nid = str.parse_int_or(xml_attr(tag, "numFmtId"), -1)
+        let fcode = xml_attr(tag, "formatCode")
+        if nid >= 0
+          nf_codes[nid] = fcode
+        end
+        p = gt + 1
+      end
+    end
+  end
+
+  # 2. Fonts
+  let f_bold: [bool] = []
+  let f_ital: [bool] = []
+  let f_ul: [bool] = []
+  let f_fg: [str] = []
+  let fts_st = str.find(xml, "<fonts")
+  if fts_st >= 0
+    let fts_et = str.find_from(xml, "</fonts>", fts_st)
+    if fts_et > fts_st
+      let frag = xml[fts_st..fts_et]
+      let p = 0
+      while p < frag.len()
+        let st = str.find_from(frag, "<font", p)
+        if st < 0
+          break
+        end
+        # Skip <fonts ...>
+        if st + 5 < frag.len() and frag[st + 5] == u8(115)
+          p = st + 6
+          continue
+        end
+        let et = str.find_from(frag, "</font>", st)
+        if et < 0
+          break
+        end
+        let inner = frag[st..et]
+        let b = str.find(inner, "<b/>") >= 0 or str.find(inner, "<b ") >= 0
+        let it = str.find(inner, "<i/>") >= 0 or str.find(inner, "<i ") >= 0
+        let u = str.find(inner, "<u/>") >= 0 or str.find(inner, "<u ") >= 0
+        let fg = ""
+        let cst = str.find(inner, "<color ")
+        if cst >= 0
+          let cgt = str.find_from(inner, ">", cst)
+          if cgt > cst
+            fg = argb_to_hex(xml_attr(inner[cst..cgt + 1], "rgb"))
+          end
+        end
+        f_bold.push(b)
+        f_ital.push(it)
+        f_ul.push(u)
+        f_fg.push(fg)
+        p = et + 7
+      end
+    end
+  end
+
+  # 3. Fills
+  let fill_bg: [str] = []
+  let fls_st = str.find(xml, "<fills")
+  if fls_st >= 0
+    let fls_et = str.find_from(xml, "</fills>", fls_st)
+    if fls_et > fls_st
+      let frag = xml[fls_st..fls_et]
+      let p = 0
+      while p < frag.len()
+        let st = str.find_from(frag, "<fill", p)
+        if st < 0
+          break
+        end
+        if st + 5 < frag.len() and frag[st + 5] == u8(115)
+          p = st + 6
+          continue
+        end
+        let et = str.find_from(frag, "</fill>", st)
+        if et < 0
+          break
+        end
+        let inner = frag[st..et]
+        let bg = ""
+        if str.find(inner, "patternType=\"solid\"") >= 0
+          let fst = str.find(inner, "<fgColor ")
+          if fst >= 0
+            let fgt = str.find_from(inner, ">", fst)
+            if fgt > fst
+              bg = argb_to_hex(xml_attr(inner[fst..fgt + 1], "rgb"))
+            end
+          end
+        end
+        fill_bg.push(bg)
+        p = et + 7
+      end
+    end
+  end
+
+  # 4. CellXfs
+  let xfs_st = str.find(xml, "<cellXfs")
+  if xfs_st >= 0
+    let xfs_et = str.find_from(xml, "</cellXfs>", xfs_st)
+    if xfs_et > xfs_st
+      let frag = xml[xfs_st..xfs_et]
+      let p = 0
+      while p < frag.len()
+        let st = str.find_from(frag, "<xf", p)
+        if st < 0
+          break
+        end
+        let gt = str.find_from(frag, ">", st)
+        if gt < 0
+          break
+        end
+        let open_tag = frag[st..gt + 1]
+        let inner = ""
+        if gt > st and frag[gt - 1] == u8(47)
+          p = gt + 1
+        else
+          let et = str.find_from(frag, "</xf>", gt + 1)
+          if et < 0
+            p = gt + 1
+          else
+            inner = frag[gt + 1..et]
+            p = et + 5
+          end
+        end
+        let nid = str.parse_int_or(xml_attr(open_tag, "numFmtId"), 0)
+        let fid = str.parse_int_or(xml_attr(open_tag, "fontId"), 0)
+        let lid = str.parse_int_or(xml_attr(open_tag, "fillId"), 0)
+        let nf_s = ""
+        if nf_codes.has(nid)
+          nf_s = nf_codes[nid]
+        else
+          nf_s = builtin_num_fmt_code(nid)
+        end
+        let b = false
+        let it = false
+        let u = false
+        let fg = ""
+        if fid >= 0 and fid < f_bold.len()
+          b = f_bold[fid]
+          it = f_ital[fid]
+          u = f_ul[fid]
+          fg = f_fg[fid]
+        end
+        let bg = ""
+        if lid >= 0 and lid < fill_bg.len()
+          bg = fill_bg[lid]
+        end
+        let al = ""
+        let ast = str.find(inner, "<alignment ")
+        if ast >= 0
+          let agt = str.find_from(inner, ">", ast)
+          if agt > ast
+            al = str.to_lower(xml_attr(inner[ast..agt + 1], "horizontal"))
+          end
+        end
+        out.push(CellStyle(nf_s, b, it, u, al, fg, bg))
+      end
+    end
+  end
+  return out
+end
+
+def parse_sheet_xml(sh: XlsxSheet, xml: str, shared_strings: [str], xf_styles: [CellStyle]) -> void
   # 1. Parse optional <cols> column widths
   let cols_st = str.find(xml, "<cols>")
   if cols_st >= 0
@@ -897,24 +1425,37 @@ def parse_sheet_xml(sh: XlsxSheet, xml: str, shared_strings: [str]) -> void
     if gt < 0
       break
     end
-    # Skip self-closing empty cell <c r="A1"/>
+    let open_tag = xml[c_st..gt + 1]
+    let r_attr = xml_attr(open_tag, "r")
+    let s_attr = xml_attr(open_tag, "s")
+    let cp = parse_ref(r_attr)
+    # Self-closing empty cell <c r="A1" s="3"/>
     if gt > c_st and xml[gt - 1] == u8(47)
       pos = gt + 1
+      if cp.ok and s_attr.len() > 0
+        let s_idx = str.parse_int_or(s_attr, 0)
+        if s_idx > 0 and s_idx < xf_styles.len()
+          sh.set_style(cp.row, cp.col, xf_styles[s_idx])
+        end
+      end
       continue
     end
     let c_et = str.find_from(xml, "</c>", gt + 1)
     if c_et < 0
       break
     end
-    let open_tag = xml[c_st..gt + 1]
     let inner = xml[gt + 1..c_et]
     pos = c_et + 4
 
-    let r_attr = xml_attr(open_tag, "r")
     let t_attr = xml_attr(open_tag, "t")
-    let cp = parse_ref(r_attr)
     if not cp.ok
       continue
+    end
+    if s_attr.len() > 0
+      let s_idx = str.parse_int_or(s_attr, 0)
+      if s_idx > 0 and s_idx < xf_styles.len()
+        sh.set_style(cp.row, cp.col, xf_styles[s_idx])
+      end
     end
 
     if has_tag(inner, "f")
@@ -972,6 +1513,17 @@ def open(file_path: str) -> XlsxResult
         end
       end
 
+      # Cell styles (optional)
+      let xf_styles: [CellStyle] = []
+      if arc.has("xl/styles.xml")
+        match arc.read_text("xl/styles.xml")
+          case zip.TextResult.Ok(st_xml):
+            xf_styles = parse_styles_xml(st_xml)
+          case zip.TextResult.Err(_e):
+            let _ignore = 0
+        end
+      end
+
       # Workbook relationships (maps rId -> xl/worksheets/sheetN.xml)
       let rels: {str: str} = {}
       if arc.has("xl/_rels/workbook.xml.rels")
@@ -1021,7 +1573,7 @@ def open(file_path: str) -> XlsxResult
         if arc.has(target)
           match arc.read_text(target)
             case zip.TextResult.Ok(s_xml):
-              parse_sheet_xml(sh, s_xml, shared)
+              parse_sheet_xml(sh, s_xml, shared, xf_styles)
             case zip.TextResult.Err(_e):
               let _ignore = 0
           end

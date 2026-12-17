@@ -360,8 +360,8 @@ end
 ### `xlsx`
 Pure-Mylang OOXML (`.xlsx`) workbook reader & writer built on `zip` + `str` (`lib/xlsx.myl`).
 
-- **Types:** `Workbook`, `XlsxSheet`, `CellPos`, `XlsxResult`, `SaveResult`
-- **API:** `open`, `new_workbook`, `Workbook.add_sheet`, `sheet_count`, `sheet`, `sheet_by_name`, `save`; `XlsxSheet.name`, `set_name`, `set_str`, `set_num`, `set_bool`, `set_formula`, `set_err`, `set_raw`, `get`, `get_cached`, `kind`, `has`, `set_col_width`, `col_width`, `max_row`, `max_col`, `populated_count`
+- **Types:** `Workbook`, `XlsxSheet`, `CellStyle`, `CellPos`, `XlsxResult`, `SaveResult`
+- **API:** `open`, `new_workbook`, `default_style`, `Workbook.add_sheet`, `sheet_count`, `sheet`, `sheet_by_name`, `save`; `XlsxSheet.name`, `set_name`, `set_str`, `set_num`, `set_bool`, `set_formula`, `set_err`, `set_raw`, `get`, `get_cached`, `kind`, `has`, `set_col_width`, `col_width`, `set_style`, `get_style`, `has_style`, `max_row`, `max_col`, `populated_count` (persists OOXML `xl/styles.xml`: number formats, bold/italic/underline, alignment, text/fill colors)
 
 ```mylang
 import xlsx
