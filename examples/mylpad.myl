@@ -2,7 +2,7 @@
 # Uses lib/mylang_syntax + lib/gui (CustomControl) for instant startup and minimal footprint.
 # Features:
 #   - Multi-tab editing (+ new, x close, middle-click close, unsaved * marker, Ctrl+T/N/W/PgUp/PgDn)
-#   - Syntax coloring for .myl, .md, .xml/.html/.svg, .json, .toml, and .bat/.cmd (+ manual Syntax menu override)
+#   - Syntax coloring for 17 formats: .myl, .md, .xml/.html/.svg, .json, .toml, .yaml, .ini/.env, .c/.cpp/.h, .py, .js/.ts, .ps1/.sh, .sql, .css, .diff/.patch, .ll (LLVM IR), Makefile/.mk/.mak, .bat/.cmd (+ Syntax menu)
 #   - GapBuffer + viewport-only rendering, dynamic line numbers, bracket matching, Undo/Redo, Find
 #   - Drag & Drop file opening, interactive Vertical & Horizontal Scrollbars, Word Wrap (Alt+Z), Full Dark/Light Themes
 #   - CLI arguments with ~ and environment variable expansion ($VAR, ${VAR}, %VAR%)
@@ -46,6 +46,17 @@ const LANG_XML = 3
 const LANG_JSON = 4
 const LANG_TOML = 5
 const LANG_BAT = 6
+const LANG_YAML = 7
+const LANG_INI = 8
+const LANG_CPP = 9
+const LANG_PY = 10
+const LANG_JS = 11
+const LANG_SHELL = 12
+const LANG_SQL = 13
+const LANG_CSS = 14
+const LANG_DIFF = 15
+const LANG_LLVM = 16
+const LANG_MAKE = 17
 
 struct EditorMetrics
   w: int
@@ -90,6 +101,28 @@ def detect_lang(file_path: str) -> int
     return LANG_TOML
   elif path.has_ext(file_path, "bat", ignore_case: true) or path.has_ext(file_path, "cmd", ignore_case: true)
     return LANG_BAT
+  elif path.has_ext(file_path, "yml", ignore_case: true) or path.has_ext(file_path, "yaml", ignore_case: true)
+    return LANG_YAML
+  elif path.has_ext(file_path, "ini", ignore_case: true) or path.has_ext(file_path, "env", ignore_case: true) or path.has_ext(file_path, "cfg", ignore_case: true) or path.has_ext(file_path, "conf", ignore_case: true) or path.has_ext(file_path, "properties", ignore_case: true) or str.eq_ignore_case(path.basename(file_path), ".env")
+    return LANG_INI
+  elif path.has_ext(file_path, "c", ignore_case: true) or path.has_ext(file_path, "h", ignore_case: true) or path.has_ext(file_path, "cpp", ignore_case: true) or path.has_ext(file_path, "hpp", ignore_case: true) or path.has_ext(file_path, "cc", ignore_case: true) or path.has_ext(file_path, "cxx", ignore_case: true) or path.has_ext(file_path, "rs", ignore_case: true) or path.has_ext(file_path, "go", ignore_case: true) or path.has_ext(file_path, "java", ignore_case: true) or path.has_ext(file_path, "cs", ignore_case: true)
+    return LANG_CPP
+  elif path.has_ext(file_path, "py", ignore_case: true) or path.has_ext(file_path, "pyw", ignore_case: true)
+    return LANG_PY
+  elif path.has_ext(file_path, "js", ignore_case: true) or path.has_ext(file_path, "mjs", ignore_case: true) or path.has_ext(file_path, "cjs", ignore_case: true) or path.has_ext(file_path, "ts", ignore_case: true) or path.has_ext(file_path, "tsx", ignore_case: true) or path.has_ext(file_path, "jsx", ignore_case: true)
+    return LANG_JS
+  elif path.has_ext(file_path, "ps1", ignore_case: true) or path.has_ext(file_path, "psm1", ignore_case: true) or path.has_ext(file_path, "sh", ignore_case: true) or path.has_ext(file_path, "bash", ignore_case: true) or path.has_ext(file_path, "zsh", ignore_case: true)
+    return LANG_SHELL
+  elif path.has_ext(file_path, "sql", ignore_case: true)
+    return LANG_SQL
+  elif path.has_ext(file_path, "css", ignore_case: true) or path.has_ext(file_path, "scss", ignore_case: true)
+    return LANG_CSS
+  elif path.has_ext(file_path, "diff", ignore_case: true) or path.has_ext(file_path, "patch", ignore_case: true)
+    return LANG_DIFF
+  elif path.has_ext(file_path, "ll", ignore_case: true)
+    return LANG_LLVM
+  elif path.has_ext(file_path, "mk", ignore_case: true) or path.has_ext(file_path, "mak", ignore_case: true) or path.has_ext(file_path, "nmake", ignore_case: true) or str.eq_ignore_case(path.basename(file_path), "Makefile") or str.eq_ignore_case(path.basename(file_path), "GNUmakefile") or str.eq_ignore_case(path.basename(file_path), "NMakefile")
+    return LANG_MAKE
   end
   return LANG_PLAIN
 end
@@ -107,6 +140,28 @@ def lang_label(lang: int) -> str
     return "TOML"
   elif lang == LANG_BAT
     return "Batch"
+  elif lang == LANG_YAML
+    return "YAML"
+  elif lang == LANG_INI
+    return "INI / .env"
+  elif lang == LANG_CPP
+    return "C / C++"
+  elif lang == LANG_PY
+    return "Python"
+  elif lang == LANG_JS
+    return "JS / TS"
+  elif lang == LANG_SHELL
+    return "Shell / PS1"
+  elif lang == LANG_SQL
+    return "SQL"
+  elif lang == LANG_CSS
+    return "CSS"
+  elif lang == LANG_DIFF
+    return "Diff / Patch"
+  elif lang == LANG_LLVM
+    return "LLVM IR"
+  elif lang == LANG_MAKE
+    return "Make / NMake"
   end
   return "Plain Text"
 end
@@ -623,6 +678,459 @@ def tokenize_bat_line(line: str) -> [syn.TokenSpan]
   return spans
 end
 
+def is_code_word_start(c: int) -> bool
+  return (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
+end
+
+def is_code_word_char(c: int) -> bool
+  return is_code_word_start(c) or (c >= 48 and c <= 57)
+end
+
+def is_cpp_kw(w: str) -> bool
+  return w == "if" or w == "else" or w == "for" or w == "while" or w == "do" or w == "switch" or w == "case" or w == "default" or w == "break" or w == "continue" or w == "return" or w == "struct" or w == "class" or w == "enum" or w == "union" or w == "typedef" or w == "using" or w == "namespace" or w == "template" or w == "typename" or w == "public" or w == "private" or w == "protected" or w == "virtual" or w == "override" or w == "const" or w == "constexpr" or w == "static" or w == "extern" or w == "inline" or w == "auto" or w == "new" or w == "delete" or w == "sizeof" or w == "nullptr" or w == "NULL" or w == "true" or w == "false" or w == "try" or w == "catch" or w == "throw" or w == "fn" or w == "let" or w == "mut" or w == "pub" or w == "impl" or w == "match" or w == "func" or w == "defer" or w == "package" or w == "import"
+end
+
+def is_cpp_type(w: str) -> bool
+  return w == "void" or w == "bool" or w == "char" or w == "short" or w == "int" or w == "long" or w == "float" or w == "double" or w == "unsigned" or w == "signed" or w == "size_t" or w == "ssize_t" or w == "uintptr_t" or w == "int8_t" or w == "uint8_t" or w == "int16_t" or w == "uint16_t" or w == "int32_t" or w == "uint32_t" or w == "int64_t" or w == "uint64_t" or w == "std" or w == "string" or w == "vector" or w == "DWORD" or w == "HANDLE" or w == "HWND" or w == "LPARAM" or w == "WPARAM" or w == "LRESULT"
+end
+
+def is_py_kw(w: str) -> bool
+  return w == "def" or w == "class" or w == "if" or w == "elif" or w == "else" or w == "for" or w == "while" or w == "in" or w == "not" or w == "and" or w == "or" or w == "is" or w == "return" or w == "yield" or w == "import" or w == "from" or w == "as" or w == "try" or w == "except" or w == "finally" or w == "raise" or w == "with" or w == "pass" or w == "break" or w == "continue" or w == "lambda" or w == "async" or w == "await" or w == "match" or w == "case" or w == "True" or w == "False" or w == "None" or w == "self"
+end
+
+def is_js_kw(w: str) -> bool
+  return w == "function" or w == "const" or w == "let" or w == "var" or w == "if" or w == "else" or w == "for" or w == "while" or w == "do" or w == "switch" or w == "case" or w == "default" or w == "break" or w == "continue" or w == "return" or w == "class" or w == "extends" or w == "new" or w == "this" or w == "super" or w == "import" or w == "export" or w == "from" or w == "async" or w == "await" or w == "try" or w == "catch" or w == "finally" or w == "throw" or w == "typeof" or w == "instanceof" or w == "interface" or w == "type" or w == "enum" or w == "true" or w == "false" or w == "null" or w == "undefined"
+end
+
+def is_shell_kw(w: str) -> bool
+  let lw = str.to_lower(w)
+  return lw == "if" or lw == "then" or lw == "else" or lw == "elif" or lw == "elseif" or lw == "fi" or lw == "for" or lw == "foreach" or lw == "in" or lw == "do" or lw == "done" or lw == "while" or lw == "until" or lw == "case" or lw == "esac" or lw == "function" or lw == "return" or lw == "exit" or lw == "local" or lw == "export" or lw == "param" or lw == "try" or lw == "catch" or lw == "finally" or lw == "throw" or lw == "switch" or lw == "break" or lw == "continue" or lw == "echo" or lw == "set"
+end
+
+def is_sql_kw(w: str) -> bool
+  let u = str.to_upper(w)
+  return u == "SELECT" or u == "FROM" or u == "WHERE" or u == "INSERT" or u == "INTO" or u == "VALUES" or u == "UPDATE" or u == "SET" or u == "DELETE" or u == "CREATE" or u == "DROP" or u == "ALTER" or u == "TABLE" or u == "INDEX" or u == "VIEW" or u == "JOIN" or u == "LEFT" or u == "RIGHT" or u == "INNER" or u == "OUTER" or u == "ON" or u == "AS" or u == "AND" or u == "OR" or u == "NOT" or u == "NULL" or u == "IS" or u == "IN" or u == "LIKE" or u == "ORDER" or u == "BY" or u == "GROUP" or u == "HAVING" or u == "LIMIT" or u == "OFFSET" or u == "DISTINCT" or u == "PRIMARY" or u == "KEY" or u == "FOREIGN" or u == "REFERENCES" or u == "BEGIN" or u == "COMMIT" or u == "ROLLBACK" or u == "PRAGMA" or u == "CASE" or u == "WHEN" or u == "THEN" or u == "ELSE" or u == "END"
+end
+
+def is_llvm_kw(w: str) -> bool
+  return w == "define" or w == "declare" or w == "ret" or w == "br" or w == "switch" or w == "call" or w == "invoke" or w == "alloca" or w == "load" or w == "store" or w == "getelementptr" or w == "inbounds" or w == "icmp" or w == "fcmp" or w == "phi" or w == "select" or w == "add" or w == "sub" or w == "mul" or w == "sdiv" or w == "udiv" or w == "srem" or w == "and" or w == "or" or w == "xor" or w == "shl" or w == "lshr" or w == "ashr" or w == "bitcast" or w == "zext" or w == "sext" or w == "trunc" or w == "inttoptr" or w == "ptrtoint" or w == "internal" or w == "private" or w == "external" or w == "constant" or w == "global" or w == "type" or w == "align" or w == "to" or w == "label" or w == "null" or w == "true" or w == "false"
+end
+
+def tokenize_yaml_line(line: str) -> [syn.TokenSpan]
+  let spans: [syn.TokenSpan] = []
+  let n = line.len()
+  let tr = str.trim(line)
+  if tr == "---" or tr == "..."
+    spans.push(syn.TokenSpan(0, n, syn.TOK_OP))
+    return spans
+  end
+  let i = 0
+  let seen_colon = false
+  while i < n
+    let c = int(line[i])
+    if c == 35 and (i == 0 or int(line[i - 1]) == 32 or int(line[i - 1]) == 9)
+      spans.push(syn.TokenSpan(i, n, syn.TOK_COMMENT))
+      return spans
+    elif c == 34 or c == 39
+      let q = c
+      let s = i
+      i += 1
+      while i < n
+        if int(line[i]) == 92 and q == 34 and i + 1 < n
+          i += 2
+        elif int(line[i]) == q
+          i += 1
+          break
+        else
+          i += 1
+        end
+      end
+      spans.push(syn.TokenSpan(s, i, syn.TOK_STRING))
+    elif not seen_colon and (is_ident_char(c) or c == 46)
+      let s = i
+      while i < n and (is_ident_char(int(line[i])) or int(line[i]) == 46 or int(line[i]) == 47)
+        i += 1
+      end
+      if i < n and int(line[i]) == 58
+        spans.push(syn.TokenSpan(s, i, syn.TOK_TYPE))
+        spans.push(syn.TokenSpan(i, i + 1, syn.TOK_OP))
+        i += 1
+        seen_colon = true
+      else
+        spans.push(syn.TokenSpan(s, i, syn.TOK_PLAIN))
+      end
+    elif c == 38 or c == 42
+      let s = i
+      i += 1
+      while i < n and is_ident_char(int(line[i]))
+        i += 1
+      end
+      spans.push(syn.TokenSpan(s, i, syn.TOK_BUILTIN))
+    elif seen_colon and ((c >= 48 and c <= 57) or ((c == 45 or c == 43) and i + 1 < n and int(line[i + 1]) >= 48 and int(line[i + 1]) <= 57))
+      let s = i
+      i += 1
+      while i < n and is_num_char(int(line[i]))
+        i += 1
+      end
+      spans.push(syn.TokenSpan(s, i, syn.TOK_NUMBER))
+    elif seen_colon and is_ident_char(c)
+      let s = i
+      while i < n and is_ident_char(int(line[i]))
+        i += 1
+      end
+      let w = str.to_lower(line[s..i])
+      if w == "true" or w == "false" or w == "null" or w == "yes" or w == "no"
+        spans.push(syn.TokenSpan(s, i, syn.TOK_KEYWORD))
+      else
+        spans.push(syn.TokenSpan(s, i, syn.TOK_PLAIN))
+      end
+    elif c == 58 or c == 45 or c == 91 or c == 93 or c == 123 or c == 125 or c == 44
+      if c == 58
+        seen_colon = true
+      end
+      spans.push(syn.TokenSpan(i, i + 1, syn.TOK_OP))
+      i += 1
+    else
+      spans.push(syn.TokenSpan(i, i + 1, syn.TOK_PLAIN))
+      i += 1
+    end
+  end
+  return spans
+end
+
+def tokenize_ini_line(line: str) -> [syn.TokenSpan]
+  let spans: [syn.TokenSpan] = []
+  let n = line.len()
+  let i = 0
+  while i < n and (int(line[i]) == 32 or int(line[i]) == 9)
+    i += 1
+  end
+  if i > 0
+    spans.push(syn.TokenSpan(0, i, syn.TOK_PLAIN))
+  end
+  if i >= n
+    return spans
+  end
+  let c0 = int(line[i])
+  if c0 == 35 or c0 == 59
+    spans.push(syn.TokenSpan(i, n, syn.TOK_COMMENT))
+    return spans
+  elif c0 == 91
+    spans.push(syn.TokenSpan(i, n, syn.TOK_KEYWORD))
+    return spans
+  end
+  let eq = str.find_from(line, "=", i)
+  if eq > i
+    spans.push(syn.TokenSpan(i, eq, syn.TOK_TYPE))
+    spans.push(syn.TokenSpan(eq, eq + 1, syn.TOK_OP))
+    let vi = eq + 1
+    if vi < n
+      spans.push(syn.TokenSpan(vi, n, syn.TOK_STRING))
+    end
+    return spans
+  end
+  spans.push(syn.TokenSpan(i, n, syn.TOK_PLAIN))
+  return spans
+end
+
+def tokenize_diff_line(line: str) -> [syn.TokenSpan]
+  let spans: [syn.TokenSpan] = []
+  let n = line.len()
+  if n == 0
+    return spans
+  end
+  if str.starts_with(line, "diff ") or str.starts_with(line, "index ") or str.starts_with(line, "--- ") or str.starts_with(line, "+++ ")
+    spans.push(syn.TokenSpan(0, n, syn.TOK_KEYWORD))
+  elif str.starts_with(line, "@@")
+    spans.push(syn.TokenSpan(0, n, syn.TOK_BUILTIN))
+  elif int(line[0]) == 43
+    spans.push(syn.TokenSpan(0, n, syn.TOK_STRING))
+  elif int(line[0]) == 45
+    spans.push(syn.TokenSpan(0, n, syn.TOK_NUMBER))
+  else
+    spans.push(syn.TokenSpan(0, n, syn.TOK_PLAIN))
+  end
+  return spans
+end
+
+def tokenize_llvm_line(line: str) -> [syn.TokenSpan]
+  let spans: [syn.TokenSpan] = []
+  let n = line.len()
+  let i = 0
+  while i < n
+    let c = int(line[i])
+    if c == 59
+      spans.push(syn.TokenSpan(i, n, syn.TOK_COMMENT))
+      return spans
+    elif c == 34
+      let s = i
+      i += 1
+      while i < n
+        if int(line[i]) == 92 and i + 1 < n
+          i += 2
+        elif int(line[i]) == 34
+          i += 1
+          break
+        else
+          i += 1
+        end
+      end
+      spans.push(syn.TokenSpan(s, i, syn.TOK_STRING))
+    elif c == 37 or c == 64
+      let s = i
+      i += 1
+      while i < n and (is_ident_char(int(line[i])) or int(line[i]) == 46)
+        i += 1
+      end
+      if c == 64
+        spans.push(syn.TokenSpan(s, i, syn.TOK_BUILTIN))
+      else
+        spans.push(syn.TokenSpan(s, i, syn.TOK_TYPE))
+      end
+    elif (c >= 48 and c <= 57) or (c == 45 and i + 1 < n and int(line[i + 1]) >= 48 and int(line[i + 1]) <= 57)
+      let s = i
+      i += 1
+      while i < n and is_num_char(int(line[i]))
+        i += 1
+      end
+      spans.push(syn.TokenSpan(s, i, syn.TOK_NUMBER))
+    elif is_code_word_start(c)
+      let s = i
+      while i < n and is_code_word_char(int(line[i]))
+        i += 1
+      end
+      let w = line[s..i]
+      if is_llvm_kw(w)
+        spans.push(syn.TokenSpan(s, i, syn.TOK_KEYWORD))
+      elif w == "void" or w == "ptr" or w == "float" or w == "double" or (w.len() >= 2 and int(w[0]) == 105 and int(w[1]) >= 48 and int(w[1]) <= 57)
+        spans.push(syn.TokenSpan(s, i, syn.TOK_TYPE))
+      else
+        spans.push(syn.TokenSpan(s, i, syn.TOK_PLAIN))
+      end
+    else
+      spans.push(syn.TokenSpan(i, i + 1, syn.TOK_PLAIN))
+      i += 1
+    end
+  end
+  return spans
+end
+
+def tokenize_code_line(line: str, lang: int) -> [syn.TokenSpan]
+  let spans: [syn.TokenSpan] = []
+  let n = line.len()
+  let i = 0
+  if lang == LANG_CPP
+    let lead = 0
+    while lead < n and (int(line[lead]) == 32 or int(line[lead]) == 9)
+      lead += 1
+    end
+    if lead < n and int(line[lead]) == 35
+      if lead > 0
+        spans.push(syn.TokenSpan(0, lead, syn.TOK_PLAIN))
+      end
+      spans.push(syn.TokenSpan(lead, n, syn.TOK_BUILTIN))
+      return spans
+    end
+  end
+  while i < n
+    let c = int(line[i])
+    # Line comments
+    if (lang == LANG_CPP or lang == LANG_JS) and c == 47 and i + 1 < n and int(line[i + 1]) == 47
+      spans.push(syn.TokenSpan(i, n, syn.TOK_COMMENT))
+      return spans
+    elif (lang == LANG_PY or lang == LANG_SHELL) and c == 35
+      spans.push(syn.TokenSpan(i, n, syn.TOK_COMMENT))
+      return spans
+    elif lang == LANG_SQL and c == 45 and i + 1 < n and int(line[i + 1]) == 45
+      spans.push(syn.TokenSpan(i, n, syn.TOK_COMMENT))
+      return spans
+    elif (lang == LANG_CPP or lang == LANG_JS or lang == LANG_CSS or lang == LANG_SQL) and c == 47 and i + 1 < n and int(line[i + 1]) == 42
+      let s = i
+      i += 2
+      while i + 1 < n and not (int(line[i]) == 42 and int(line[i + 1]) == 47)
+        i += 1
+      end
+      if i + 1 < n
+        i += 2
+      else
+        i = n
+      end
+      spans.push(syn.TokenSpan(s, i, syn.TOK_COMMENT))
+    elif c == 34 or c == 39 or (lang == LANG_JS and c == 96)
+      let q = c
+      let s = i
+      i += 1
+      while i < n
+        if int(line[i]) == 92 and i + 1 < n
+          i += 2
+        elif int(line[i]) == q
+          i += 1
+          break
+        else
+          i += 1
+        end
+      end
+      spans.push(syn.TokenSpan(s, i, syn.TOK_STRING))
+    elif (lang == LANG_PY and c == 64) or (lang == LANG_SHELL and c == 36) or (lang == LANG_CSS and (c == 35 or c == 46 or c == 64))
+      let s = i
+      i += 1
+      while i < n and (is_ident_char(int(line[i])) or int(line[i]) == 123 or int(line[i]) == 125)
+        i += 1
+      end
+      if lang == LANG_CSS and c == 35
+        spans.push(syn.TokenSpan(s, i, syn.TOK_NUMBER))
+      else
+        spans.push(syn.TokenSpan(s, i, syn.TOK_BUILTIN))
+      end
+    elif c >= 48 and c <= 57
+      let s = i
+      i += 1
+      while i < n and (is_num_char(int(line[i])) or (lang == LANG_CSS and ((int(line[i]) >= 97 and int(line[i]) <= 122) or int(line[i]) == 37)))
+        i += 1
+      end
+      spans.push(syn.TokenSpan(s, i, syn.TOK_NUMBER))
+    elif is_code_word_start(c)
+      let s = i
+      while i < n and (is_code_word_char(int(line[i])) or ((lang == LANG_CSS or lang == LANG_SHELL) and int(line[i]) == 45))
+        i += 1
+      end
+      let w = line[s..i]
+      if lang == LANG_CPP and is_cpp_kw(w)
+        spans.push(syn.TokenSpan(s, i, syn.TOK_KEYWORD))
+      elif lang == LANG_CPP and is_cpp_type(w)
+        spans.push(syn.TokenSpan(s, i, syn.TOK_TYPE))
+      elif lang == LANG_PY and is_py_kw(w)
+        spans.push(syn.TokenSpan(s, i, syn.TOK_KEYWORD))
+      elif lang == LANG_JS and is_js_kw(w)
+        spans.push(syn.TokenSpan(s, i, syn.TOK_KEYWORD))
+      elif lang == LANG_SHELL and is_shell_kw(w)
+        spans.push(syn.TokenSpan(s, i, syn.TOK_KEYWORD))
+      elif lang == LANG_SQL and is_sql_kw(w)
+        spans.push(syn.TokenSpan(s, i, syn.TOK_KEYWORD))
+      elif lang == LANG_CSS and i < n and int(line[i]) == 58
+        spans.push(syn.TokenSpan(s, i, syn.TOK_TYPE))
+      else
+        spans.push(syn.TokenSpan(s, i, syn.TOK_PLAIN))
+      end
+    else
+      spans.push(syn.TokenSpan(i, i + 1, syn.TOK_PLAIN))
+      i += 1
+    end
+  end
+  return spans
+end
+
+def is_make_directive(w: str) -> bool
+  let u = str.to_upper(w)
+  return u == "IFEQ" or u == "IFNEQ" or u == "IFDEF" or u == "IFNDEF" or u == "ELSE" or u == "ENDIF" or u == "INCLUDE" or u == "-INCLUDE" or u == "EXPORT" or u == "UNEXPORT" or u == "DEFINE" or u == "ENDEF" or u == "OVERRIDE" or u == "VPATH" or u == "!IF" or u == "!IFDEF" or u == "!IFNDEF" or u == "!ELSE" or u == "!ELSEIF" or u == "!ENDIF" or u == "!INCLUDE" or u == "!ERROR" or u == "!MESSAGE" or u == "!UNDEF"
+end
+
+def tokenize_make_line(line: str) -> [syn.TokenSpan]
+  let spans: [syn.TokenSpan] = []
+  let n = line.len()
+  if n == 0
+    return spans
+  end
+  let is_recipe = int(line[0]) == 9
+  let i = 0
+  if not is_recipe
+    let lead = 0
+    while lead < n and int(line[lead]) == 32
+      lead += 1
+    end
+    if lead < n and int(line[lead]) == 35
+      if lead > 0
+        spans.push(syn.TokenSpan(0, lead, syn.TOK_PLAIN))
+      end
+      spans.push(syn.TokenSpan(lead, n, syn.TOK_COMMENT))
+      return spans
+    end
+    # Check directive at line start (GNU make or NMake !IF / !INCLUDE)
+    if lead < n
+      let ds = lead
+      let di = lead
+      while di < n and int(line[di]) != 32 and int(line[di]) != 9
+        di += 1
+      end
+      if is_make_directive(line[ds..di])
+        if lead > 0
+          spans.push(syn.TokenSpan(0, lead, syn.TOK_PLAIN))
+        end
+        spans.push(syn.TokenSpan(ds, di, syn.TOK_KEYWORD))
+        i = di
+      end
+    end
+    # Check target: or VAR = / := / ?= / +=
+    if i == 0
+      let col_p = str.find(line, ":")
+      let eq_p = str.find(line, "=")
+      let hash_p = str.find(line, "#")
+      if eq_p > 0 and (col_p < 0 or eq_p <= col_p + 1) and (hash_p < 0 or eq_p < hash_p)
+        let lhs_end = eq_p
+        if lhs_end > 0 and (int(line[lhs_end - 1]) == 58 or int(line[lhs_end - 1]) == 63 or int(line[lhs_end - 1]) == 43)
+          lhs_end -= 1
+        end
+        spans.push(syn.TokenSpan(0, lhs_end, syn.TOK_TYPE))
+        spans.push(syn.TokenSpan(lhs_end, eq_p + 1, syn.TOK_OP))
+        i = eq_p + 1
+      elif col_p > 0 and (hash_p < 0 or col_p < hash_p)
+        if int(line[0]) == 46
+          spans.push(syn.TokenSpan(0, col_p, syn.TOK_BUILTIN))
+        else
+          spans.push(syn.TokenSpan(0, col_p, syn.TOK_KEYWORD))
+        end
+        spans.push(syn.TokenSpan(col_p, col_p + 1, syn.TOK_OP))
+        i = col_p + 1
+      end
+    end
+  end
+  while i < n
+    let c = int(line[i])
+    if c == 35
+      spans.push(syn.TokenSpan(i, n, syn.TOK_COMMENT))
+      return spans
+    elif c == 36
+      let s = i
+      i += 1
+      if i < n and (int(line[i]) == 40 or int(line[i]) == 123)
+        let close_c = 41
+        if int(line[i]) == 123
+          close_c = 125
+        end
+        i += 1
+        while i < n and int(line[i]) != close_c
+          i += 1
+        end
+        if i < n
+          i += 1
+        end
+      elif i < n
+        i += 1
+      end
+      spans.push(syn.TokenSpan(s, i, syn.TOK_BUILTIN))
+    elif c == 34 or c == 39
+      let q = c
+      let s = i
+      i += 1
+      while i < n
+        if int(line[i]) == 92 and i + 1 < n
+          i += 2
+        elif int(line[i]) == q
+          i += 1
+          break
+        else
+          i += 1
+        end
+      end
+      spans.push(syn.TokenSpan(s, i, syn.TOK_STRING))
+    else
+      spans.push(syn.TokenSpan(i, i + 1, syn.TOK_PLAIN))
+      i += 1
+    end
+  end
+  return spans
+end
+
 def tokenize_for_lang(lang: int, line: str, myl_state: int) -> [syn.TokenSpan]
   if lang == LANG_MYL
     let lt = syn.tokenize_line(line, myl_state)
@@ -637,6 +1145,18 @@ def tokenize_for_lang(lang: int, line: str, myl_state: int) -> [syn.TokenSpan]
     return tokenize_toml_line(line)
   elif lang == LANG_BAT
     return tokenize_bat_line(line)
+  elif lang == LANG_YAML
+    return tokenize_yaml_line(line)
+  elif lang == LANG_INI
+    return tokenize_ini_line(line)
+  elif lang == LANG_DIFF
+    return tokenize_diff_line(line)
+  elif lang == LANG_LLVM
+    return tokenize_llvm_line(line)
+  elif lang == LANG_MAKE
+    return tokenize_make_line(line)
+  elif lang == LANG_CPP or lang == LANG_PY or lang == LANG_JS or lang == LANG_SHELL or lang == LANG_SQL or lang == LANG_CSS
+    return tokenize_code_line(line, lang)
   end
   let out: [syn.TokenSpan] = []
   if line.len() > 0
@@ -845,6 +1365,7 @@ def main() -> int
   let cfg = syn.editor_config_default()
   cfg.show_markers = false
   let theme = syn.theme_dark()
+  let theme_name = "dark"
   let is_dark_theme = true
   ed.set_font(cfg.font_family, cfg.font_size, bold: cfg.font_bold, ligatures: cfg.ligatures)
 
@@ -876,6 +1397,196 @@ def main() -> int
   let drag_thumb_offset = 0
   let drag_hthumb_offset = 0
   let dragging_sel = false
+  let recent_files: [str] = []
+  let m_recent = 0
+  let session_dir = path.join(os.config_dir(), "mylpad_session")
+  let state_file = path.join(session_dir, "session.txt")
+  let saved_x = -99999
+  let saved_y = -99999
+  let saved_w = 0
+  let saved_h = 0
+  let saved_max = false
+  let saved_wrap = false
+  let saved_active = 0
+  let saved_tab_lines: [str] = []
+  let last_normal_x = 80
+  let last_normal_y = 60
+  let last_normal_w = 1120
+  let last_normal_h = 740
+
+  # Load persisted session (geometry, theme, font, word wrap, line numbers, recent files, all open/dirty tabs)
+  if path.exists(state_file)
+    let raw_st = fs.read_text_or(state_file, "")
+    let st_lines = str.lines(raw_st)
+    let sli = 0
+    while sli < st_lines.len()
+      let sl = st_lines[sli]
+      if sl.len() > 0 and int(sl[sl.len() - 1]) == 13
+        sl = sl[0..sl.len() - 1]
+      end
+      let eq = str.find(sl, "=")
+      if eq > 0
+        let sk = sl[0..eq]
+        let sv = sl[eq + 1..]
+        if sk == "win_x"
+          match str.parse_int(sv)
+            case str.IntResult.Ok(v): saved_x = v
+            case _: pass
+          end
+        elif sk == "win_y"
+          match str.parse_int(sv)
+            case str.IntResult.Ok(v): saved_y = v
+            case _: pass
+          end
+        elif sk == "win_w"
+          match str.parse_int(sv)
+            case str.IntResult.Ok(v): saved_w = v
+            case _: pass
+          end
+        elif sk == "win_h"
+          match str.parse_int(sv)
+            case str.IntResult.Ok(v): saved_h = v
+            case _: pass
+          end
+        elif sk == "maximized"
+          saved_max = sv == "1"
+        elif sk == "word_wrap"
+          saved_wrap = sv == "1"
+        elif sk == "show_line_numbers"
+          cfg.show_line_numbers = sv != "0"
+        elif sk == "theme"
+          if sv == "monokai"
+            theme = syn.theme_monokai()
+            theme_name = "monokai"
+            is_dark_theme = true
+          elif sv == "light"
+            theme = syn.theme_light()
+            theme_name = "light"
+            is_dark_theme = false
+          else
+            theme = syn.theme_dark()
+            theme_name = "dark"
+            is_dark_theme = true
+          end
+        elif sk == "font_family" and sv.len() > 0
+          cfg.font_family = sv
+        elif sk == "font_size"
+          match str.parse_int(sv)
+            case str.IntResult.Ok(v):
+              if v >= 10 and v <= 32
+                cfg.font_size = v
+              end
+            case _: pass
+          end
+        elif sk == "font_bold"
+          cfg.font_bold = sv == "1"
+        elif sk == "untitled_seq"
+          match str.parse_int(sv)
+            case str.IntResult.Ok(v):
+              if v >= 1
+                untitled_seq = v
+              end
+            case _: pass
+          end
+        elif sk == "active_tab"
+          match str.parse_int(sv)
+            case str.IntResult.Ok(v): saved_active = v
+            case _: pass
+          end
+        elif sk == "recent" and sv.len() > 0 and recent_files.len() < 10
+          recent_files.push(sv)
+        elif sk == "tab" and sv.len() > 0
+          saved_tab_lines.push(sv)
+        end
+      end
+      sli += 1
+    end
+  end
+
+  # Apply restored theme, font, geometry & wrap
+  win.set_dark_mode(is_dark_theme)
+  if is_dark_theme
+    win.set_theme_colors("#0B1120", "#1E293B", "#E2E8F0", "#334155")
+  else
+    win.set_theme_colors("#F8FAFC", "#FFFFFF", "#0F172A", "#CBD5E1")
+  end
+  ed.set_font(cfg.font_family, cfg.font_size, bold: cfg.font_bold, ligatures: cfg.ligatures)
+  if saved_w >= 640 and saved_h >= 420
+    win.set_size(saved_w, saved_h)
+    last_normal_w = saved_w
+    last_normal_h = saved_h
+  end
+  if saved_x > -90000 and saved_y > -90000
+    win.set_pos(saved_x, saved_y)
+    last_normal_x = saved_x
+    last_normal_y = saved_y
+  end
+  if saved_max
+    win.maximize()
+  end
+  if saved_wrap
+    word_wrap = true
+    btn_wrap.set_text("Wrap: On")
+  end
+
+  let save_session = fn() -> void
+    if not win.is_maximized() and not win.is_minimized()
+      last_normal_x = win.x()
+      last_normal_y = win.y()
+      last_normal_w = win.width()
+      last_normal_h = win.height()
+    end
+    let sb = str.builder(2048)
+    defer sb.free()
+    sb.append(f"win_x={last_normal_x}\n")
+    sb.append(f"win_y={last_normal_y}\n")
+    sb.append(f"win_w={last_normal_w}\n")
+    sb.append(f"win_h={last_normal_h}\n")
+    if win.is_maximized()
+      sb.append("maximized=1\n")
+    else
+      sb.append("maximized=0\n")
+    end
+    if word_wrap
+      sb.append("word_wrap=1\n")
+    else
+      sb.append("word_wrap=0\n")
+    end
+    if cfg.show_line_numbers
+      sb.append("show_line_numbers=1\n")
+    else
+      sb.append("show_line_numbers=0\n")
+    end
+    sb.append("theme=" + theme_name + "\n")
+    sb.append("font_family=" + cfg.font_family + "\n")
+    sb.append(f"font_size={cfg.font_size}\n")
+    if cfg.font_bold
+      sb.append("font_bold=1\n")
+    else
+      sb.append("font_bold=0\n")
+    end
+    sb.append(f"untitled_seq={untitled_seq}\n")
+    sb.append(f"active_tab={active_tab}\n")
+    let ri = 0
+    while ri < recent_files.len()
+      sb.append("recent=" + recent_files[ri] + "\n")
+      ri += 1
+    end
+    let oi = 0
+    while oi < tab_title.len()
+      let is_dirty = tab_mod[oi] != 0
+      let is_untitled = tab_path[oi].len() == 0
+      let has_buf = 0
+      if is_dirty or is_untitled
+        has_buf = 1
+        let buf_p = path.join(session_dir, f"tab_{oi}.buf")
+        let _ = fs.write_text_mkdir(buf_p, tab_text[oi])
+      end
+      sb.append(f"tab={tab_mod[oi]}\t{tab_lang[oi]}\t{tab_cur[oi]}\t{tab_sy[oi]}\t{tab_sx[oi]}\t{has_buf}\t{tab_title[oi]}\t{tab_path[oi]}\n")
+      oi += 1
+    end
+    let _ = fs.write_text_mkdir(state_file, sb.to_str())
+  end
   let hover_tab = -1
   let hover_close = -1
   let hover_plus = false
@@ -1476,7 +2187,7 @@ def main() -> int
     ed.focus()
   end
 
-  let open_file_in_tab = fn(raw_fp: str) -> void
+  let open_file_core = fn(raw_fp: str) -> void
     let fp = path.expand(raw_fp)
     if fp.len() == 0 or path.is_dir(fp)
       return
@@ -1512,7 +2223,48 @@ def main() -> int
     else
       add_tab(ttl, fp, content, lang, false)
     end
+    # Push onto MRU recent_files (deduped, max 10)
+    let next_rec: [str] = [fp]
+    let ri = 0
+    while ri < recent_files.len() and next_rec.len() < 10
+      if recent_files[ri] != fp
+        next_rec.push(recent_files[ri])
+      end
+      ri += 1
+    end
+    recent_files = next_rec
     ed.focus()
+  end
+
+  let rebuild_recent_menu = fn() -> void
+    if m_recent == 0
+      return
+    end
+    win.clear_menu(m_recent)
+    if recent_files.len() == 0
+      let em = win.add_menu_item(m_recent, "(No recent files)", fn() pass end)
+      win.set_menu_item_enabled(em, false)
+      return
+    end
+    let mi = 0
+    while mi < recent_files.len()
+      let rfp = recent_files[mi]
+      let _mri = win.add_menu_item(m_recent, f"&{mi + 1}  {path.contract_tilde(rfp)}", fn() open_file_core(rfp) end)
+      mi += 1
+    end
+    win.add_menu_separator(m_recent)
+    let _mrc = win.add_menu_item(m_recent, "Clear Recent Files", fn()
+      recent_files.clear()
+      win.clear_menu(m_recent)
+      let em = win.add_menu_item(m_recent, "(No recent files)", fn() pass end)
+      win.set_menu_item_enabled(em, false)
+      save_session()
+    end)
+  end
+
+  let open_file_in_tab = fn(raw_fp: str) -> void
+    open_file_core(raw_fp)
+    rebuild_recent_menu()
   end
 
   let save_tab_as = fn() -> bool
@@ -1855,8 +2607,9 @@ def main() -> int
     render()
   end
 
-  let set_theme = fn(t: syn.EditorTheme, dark_flag: bool) -> void
+  let set_theme = fn(t: syn.EditorTheme, dark_flag: bool, tname: str) -> void
     theme = t
+    theme_name = tname
     is_dark_theme = dark_flag
     win.set_dark_mode(dark_flag)
     if dark_flag
@@ -1872,6 +2625,8 @@ def main() -> int
   let m_file = win.add_menu("File")
   let _mf_new = win.add_menu_item(m_file, "New Tab\tCtrl+N", fn() new_untitled_tab() end)
   let _mf_open = win.add_menu_item(m_file, "Open...\tCtrl+O", fn() do_open() end)
+  m_recent = win.add_submenu(m_file, "Recent Files")
+  rebuild_recent_menu()
   let _mf_save = win.add_menu_item(m_file, "Save\tCtrl+S", fn() save_current_tab() end)
   let _mf_saveas = win.add_menu_item(m_file, "Save As...", fn() save_tab_as() end)
   win.add_menu_separator(m_file)
@@ -1934,16 +2689,16 @@ def main() -> int
   let _me_find = win.add_menu_item(m_edit, "Find...\tCtrl+F", fn() find_box.focus() end)
 
   let m_view = win.add_menu("View")
-  let _mv_dark = win.add_menu_item(m_view, "Theme: Dark Slate", fn() set_theme(syn.theme_dark(), true) end)
-  let _mv_mon = win.add_menu_item(m_view, "Theme: Monokai", fn() set_theme(syn.theme_monokai(), true) end)
-  let _mv_lit = win.add_menu_item(m_view, "Theme: Light", fn() set_theme(syn.theme_light(), false) end)
+  let _mv_dark = win.add_menu_item(m_view, "Theme: Dark Slate", fn() set_theme(syn.theme_dark(), true, "dark") end)
+  let _mv_mon = win.add_menu_item(m_view, "Theme: Monokai", fn() set_theme(syn.theme_monokai(), true, "monokai") end)
+  let _mv_lit = win.add_menu_item(m_view, "Theme: Light", fn() set_theme(syn.theme_light(), false, "light") end)
   win.add_menu_separator(m_view)
   let mi_ln = 0
   mi_ln = win.add_menu_item(m_view, "Show Line Numbers", fn()
     cfg.show_line_numbers = not cfg.show_line_numbers
     win.set_menu_item_checked(mi_ln, cfg.show_line_numbers)
     render()
-  end, checked: true)
+  end, checked: cfg.show_line_numbers)
   let mi_wrap = 0
   let toggle_word_wrap = fn() -> void
     word_wrap = not word_wrap
@@ -1961,7 +2716,7 @@ def main() -> int
   end
   mi_wrap = win.add_menu_item(m_view, "Word Wrap\tAlt+Z", fn()
     toggle_word_wrap()
-  end, checked: false)
+  end, checked: word_wrap)
   let _sc_wrap = win.add_shortcut("Alt+Z", fn() toggle_word_wrap() end)
 
   let m_font = win.add_menu("Font")
@@ -2061,6 +2816,18 @@ def main() -> int
   let _ms_json = win.add_menu_item(m_syn, "JSON (.json)", fn() set_lang(LANG_JSON) end)
   let _ms_toml = win.add_menu_item(m_syn, "TOML (.toml)", fn() set_lang(LANG_TOML) end)
   let _ms_bat = win.add_menu_item(m_syn, "Batch (.bat)", fn() set_lang(LANG_BAT) end)
+  win.add_menu_separator(m_syn)
+  let _ms_yaml = win.add_menu_item(m_syn, "YAML (.yml/.yaml)", fn() set_lang(LANG_YAML) end)
+  let _ms_ini = win.add_menu_item(m_syn, "INI / .env (.ini/.cfg)", fn() set_lang(LANG_INI) end)
+  let _ms_cpp = win.add_menu_item(m_syn, "C / C++ (.c/.cpp/.h)", fn() set_lang(LANG_CPP) end)
+  let _ms_py = win.add_menu_item(m_syn, "Python (.py)", fn() set_lang(LANG_PY) end)
+  let _ms_js = win.add_menu_item(m_syn, "JavaScript / TypeScript", fn() set_lang(LANG_JS) end)
+  let _ms_sh = win.add_menu_item(m_syn, "PowerShell / Shell (.ps1/.sh)", fn() set_lang(LANG_SHELL) end)
+  let _ms_sql = win.add_menu_item(m_syn, "SQL (.sql)", fn() set_lang(LANG_SQL) end)
+  let _ms_css = win.add_menu_item(m_syn, "CSS (.css/.scss)", fn() set_lang(LANG_CSS) end)
+  let _ms_diff = win.add_menu_item(m_syn, "Diff / Patch (.diff/.patch)", fn() set_lang(LANG_DIFF) end)
+  let _ms_llvm = win.add_menu_item(m_syn, "LLVM IR (.ll)", fn() set_lang(LANG_LLVM) end)
+  let _ms_make = win.add_menu_item(m_syn, "Make / NMake (Makefile/.mk/.mak)", fn() set_lang(LANG_MAKE) end)
 
   # --- Tab Bar Events ---
   win.on_msg(tab_bar, gui.WM_SIZE, fn(wp: i64, lp: i64)
@@ -2597,6 +3364,12 @@ def main() -> int
   win.on_submit(find_box, fn() do_find_next() end)
 
   win.on_resize(fn() -> void
+    if not win.is_maximized() and not win.is_minimized()
+      last_normal_x = win.x()
+      last_normal_y = win.y()
+      last_normal_w = win.width()
+      last_normal_h = win.height()
+    end
     render_tabs()
     render()
   end)
@@ -2609,35 +3382,98 @@ def main() -> int
     end
   end)
 
+  # Win11-Notepad-style close: silently snapshot all open/unsaved tabs and exit without prompts
   win.on_close(fn() -> bool
     save_active_tab_state()
-    let i = 0
-    while i < tab_mod.len()
-      if tab_mod[i] != 0
-        switch_tab(i)
-        let ch = win.confirm_save("Unsaved Changes", f"Save changes to {tab_title[i]} before exiting?")
-        if ch == 1
-          if not save_current_tab()
-            return false
-          end
-        elif ch != 0
-          return false
-        end
-      end
-      i += 1
-    end
+    save_session()
     return true
   end)
 
-  # Load initial CLI files or welcome Markdown tab
+  sync_font_checks()
+
+  # Restore all tabs from previous session (including unsaved Untitled & dirty edits)
+  let restored_any = false
+  let si = 0
+  while si < saved_tab_lines.len()
+    let cols = str.split(saved_tab_lines[si], "\t")
+    if cols.len() >= 8
+      let t_mod = 0
+      let t_lang = LANG_PLAIN
+      let t_cur = 0
+      let t_sy = 0
+      let t_sx = 0
+      let t_has_buf = 0
+      match str.parse_int(cols[0])
+        case str.IntResult.Ok(v): t_mod = v
+        case _: pass
+      end
+      match str.parse_int(cols[1])
+        case str.IntResult.Ok(v): t_lang = v
+        case _: pass
+      end
+      match str.parse_int(cols[2])
+        case str.IntResult.Ok(v): t_cur = v
+        case _: pass
+      end
+      match str.parse_int(cols[3])
+        case str.IntResult.Ok(v): t_sy = v
+        case _: pass
+      end
+      match str.parse_int(cols[4])
+        case str.IntResult.Ok(v): t_sx = v
+        case _: pass
+      end
+      match str.parse_int(cols[5])
+        case str.IntResult.Ok(v): t_has_buf = v
+        case _: pass
+      end
+      let t_ttl = cols[6]
+      let t_fp = cols[7]
+      let buf_p = path.join(session_dir, f"tab_{si}.buf")
+      let loaded = false
+      let body = ""
+      if t_has_buf != 0 and path.exists(buf_p)
+        body = fs.read_text_or(buf_p, "")
+        loaded = true
+      elif t_fp.len() > 0 and path.exists(t_fp) and not path.is_dir(t_fp)
+        body = fs.read_text_or(t_fp, "")
+        t_mod = 0
+        loaded = true
+      end
+      if loaded
+        add_tab(t_ttl, t_fp, body, t_lang, t_mod != 0)
+        let tidx = tab_title.len() - 1
+        if t_cur < 0
+          t_cur = 0
+        elif t_cur > body.len()
+          t_cur = body.len()
+        end
+        tab_cur[tidx] = t_cur
+        tab_sy[tidx] = t_sy
+        tab_sx[tidx] = t_sx
+        restored_any = true
+      end
+    end
+    si += 1
+  end
+  if restored_any
+    let target_tab = saved_active
+    if target_tab < 0 or target_tab >= tab_title.len()
+      target_tab = 0
+    end
+    load_tab_at(target_tab)
+  end
+
   if start_files.len() > 0
     let fi = 0
     while fi < start_files.len()
       open_file_in_tab(start_files[fi])
       fi += 1
     end
-    switch_tab(0)
-  else
+    if not restored_any
+      switch_tab(0)
+    end
+  elif not restored_any
     add_tab("Welcome.md", "", welcome_md(), LANG_MD, false)
   end
 

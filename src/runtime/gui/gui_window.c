@@ -535,6 +535,54 @@ void mylang_gui_window_set_min_size(void* wp, int32_t min_w, int32_t min_h) {
   }
 }
 
+int32_t mylang_gui_window_x(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return 0;
+#ifdef _WIN32
+  if (win->hwnd) {
+    RECT wr;
+    if (GetWindowRect(win->hwnd, &wr)) return (int32_t)wr.left;
+  }
+#endif
+  return 0;
+}
+
+int32_t mylang_gui_window_y(void* wp) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return 0;
+#ifdef _WIN32
+  if (win->hwnd) {
+    RECT wr;
+    if (GetWindowRect(win->hwnd, &wr)) return (int32_t)wr.top;
+  }
+#endif
+  return 0;
+}
+
+void mylang_gui_window_set_pos(void* wp, int32_t x, int32_t y) {
+  MylangGuiWindow* win = (MylangGuiWindow*)wp;
+  if (!win) return;
+#ifdef _WIN32
+  if (win->hwnd) {
+    int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    if (vw > 0 && vh > 0) {
+      if (x < vx) x = vx;
+      if (y < vy) y = vy;
+      if (x > vx + vw - 100) x = vx + vw - 100;
+      if (y > vy + vh - 60) y = vy + vh - 60;
+    }
+    SetWindowPos(win->hwnd, NULL, x, y, 0, 0,
+                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+  }
+#else
+  (void)x;
+  (void)y;
+#endif
+}
+
 void mylang_gui_window_center(void* wp) {
   MylangGuiWindow* win = (MylangGuiWindow*)wp;
   if (!win) return;

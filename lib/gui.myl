@@ -35,6 +35,9 @@ extern def raw_drop_files_commit as "mylang_gui_drop_files_commit"(win: ptr) -> 
 extern def raw_win_width as "mylang_gui_window_width"(win: ptr) -> int
 extern def raw_win_height as "mylang_gui_window_height"(win: ptr) -> int
 extern def raw_win_set_size as "mylang_gui_window_set_size"(win: ptr, w: int, h: int) -> void
+extern def raw_win_x as "mylang_gui_window_x"(win: ptr) -> int
+extern def raw_win_y as "mylang_gui_window_y"(win: ptr) -> int
+extern def raw_win_set_pos as "mylang_gui_window_set_pos"(win: ptr, x: int, y: int) -> void
 extern def raw_win_set_min_size as "mylang_gui_window_set_min_size"(win: ptr, min_w: int, min_h: int) -> void
 extern def raw_win_set_title as "mylang_gui_window_set_title"(win: ptr, title: str) -> void
 extern def raw_win_get_title as "mylang_gui_window_get_title"(win: ptr) -> str
@@ -1034,6 +1037,18 @@ end
 
 def Window.set_size(self, width: int, height: int) -> void
   raw_win_set_size(self.handle, width, height)
+end
+
+def Window.x(self) -> int
+  return raw_win_x(self.handle)
+end
+
+def Window.y(self) -> int
+  return raw_win_y(self.handle)
+end
+
+def Window.set_pos(self, x: int, y: int) -> void
+  raw_win_set_pos(self.handle, x, y)
 end
 
 def Window.set_min_size(self, width: int, height: int) -> void
