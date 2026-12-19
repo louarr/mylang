@@ -1,0 +1,603 @@
+import zip
+import fs
+import path
+import str
+import os
+
+def hex_nibble(n: int) -> u8
+  if n < 10
+    return u8(48 + n)
+  end
+  return u8(87 + n)
+end
+
+def hex_u32(val: i64) -> str
+  let v = val
+  if v < i64(0)
+    v = i64(0)
+  end
+  let digits = "0123456789ABCDEF"
+  let sb = str.builder()
+  defer sb.free()
+  let shift = 28
+  while shift >= 0
+    let nib = int((v >> i64(shift)) & i64(15))
+    sb.append_byte(digits[nib])
+    shift = shift - 4
+  end
+  return sb.to_str()
+end
+
+def json_esc(s: str) -> str
+  let sb = str.builder()
+  defer sb.free()
+  sb.append_byte(u8(34))
+  let n = len(s)
+  let i = 0
+  while i < n
+    let b = s[i]
+    if b == u8(34)
+      sb.append("\\\"")
+    elif b == u8(92)
+      sb.append("\\\\")
+    elif b == u8(8)
+      sb.append("\\b")
+    elif b == u8(12)
+      sb.append("\\f")
+    elif b == u8(10)
+      sb.append("\\n")
+    elif b == u8(13)
+      sb.append("\\r")
+    elif b == u8(9)
+      sb.append("\\t")
+    elif b < u8(32)
+      sb.append("\\u00")
+      let bi = int(b)
+      sb.append_byte(hex_nibble(bi / 16))
+      sb.append_byte(hex_nibble(bi % 16))
+    else
+      sb.append_byte(b)
+    end
+    i = i + 1
+  end
+  sb.append_byte(u8(34))
+  return sb.to_str()
+end
+
+def norm_vpath(vp: str) -> str
+  let s = str.replace(str.trim(vp), "\\", "/")
+  while str.starts_with(s, "/")
+    s = s[1..len(s)]
+  end
+  while str.ends_with(s, "/")
+    s = s[0..len(s) - 1]
+  end
+  return s
+end
+
+def method_name(m: int) -> str
+  if m == zip.STORE
+    return "Store"
+  elif m == zip.DEFLATE
+    return "Deflate"
+  end
+  return f"Method({m})"
+end
+
+def list_disk_json(dir_path: str) -> str
+  let target = str.trim(dir_path)
+  if len(target) == 0
+    target = os.cwd()
+  end
+  if not path.is_dir(target)
+    return "{\"ok\":false,\"error\":" + json_esc("Directory not found: " + target) + "}"
+  end
+
+  let names = path.list_dir(target)
+  let parent = path.dirname(target)
+  if parent == target
+    parent = ""
+  end
+
+  let sb = str.builder()
+  defer sb.free()
+  sb.append("{\"ok\":true,\"mode\":\"disk\",\"path\":")
+  sb.append(json_esc(target))
+  sb.append(",\"parent\":")
+  sb.append(json_esc(parent))
+  sb.append(",\"entries\":[")
+
+  let i = 0
+  let first = true
+  while i < len(names)
+    let nm = names[i]
+    let full = path.join(target, nm)
+    let is_d = path.is_dir(full)
+    let is_z = false
+    let sz: i64 = i64(0)
+    if not is_d
+      sz = i64(fs.file_size(full))
+      if str.ends_with(str.to_lower(nm), ".zip")
+        is_z = true
+      end
+    end
+    if not first
+      sb.append(",")
+    end
+    first = false
+    let d_s = "false"
+    if is_d
+      d_s = "true"
+    end
+    let z_s = "false"
+    if is_z
+      z_s = "true"
+    end
+    sb.append("{\"name\":")
+    sb.append(json_esc(nm))
+    sb.append(",\"full_path\":")
+    sb.append(json_esc(full))
+    sb.append(f",\"is_dir\":{d_s},\"is_archive\":{z_s},\"size\":{sz},\"packed\":{sz},\"method\":")
+    if is_d
+      sb.append("\"Folder\"")
+    elif is_z
+      sb.append("\"ZIP\"")
+    else
+      sb.append("\"File\"")
+    end
+    sb.append(",\"crc\":\"\"}")
+    i = i + 1
+  end
+
+  sb.append("]}")
+  return sb.to_str()
+end
+
+def list_archive_json(zip_path: str, vpath: str) -> str
+  let vp = norm_vpath(vpath)
+  let prefix = ""
+  if len(vp) > 0
+    prefix = vp + "/"
+  end
+
+  match zip.open(zip_path)
+    case zip.ZipResult.Err(e):
+      return "{\"ok\":false,\"error\":" + json_esc(e) + "}"
+    case zip.ZipResult.Ok(arc):
+      defer arc.free()
+      let all = arc.entries()
+      let dir_size: {str: i64} = {}
+      let dir_packed: {str: i64} = {}
+      let dir_count: {str: int} = {}
+      let dir_names: [str] = []
+      defer dir_names.free()
+      let file_indices: [int] = []
+      defer file_indices.free()
+
+      let total_size: i64 = i64(0)
+      let total_packed: i64 = i64(0)
+      let total_files = 0
+
+      let i = 0
+      while i < len(all)
+        let e = all[i]
+        let nm = norm_vpath(e.name)
+        if not e.is_dir
+          total_size = total_size + e.size
+          total_packed = total_packed + e.compressed_size
+          total_files = total_files + 1
+        end
+        if len(nm) > 0 and (len(prefix) == 0 or str.starts_with(nm, prefix))
+          let rel = nm
+          if len(prefix) > 0
+            rel = nm[len(prefix)..len(nm)]
+          end
+          if len(rel) > 0
+            let slash = str.find(rel, "/")
+            if slash >= 0
+              let sub = rel[0..slash]
+              if not dir_size.has(sub)
+                dir_size[sub] = i64(0)
+                dir_packed[sub] = i64(0)
+                dir_count[sub] = 0
+                dir_names.push(sub)
+              end
+              if not e.is_dir
+                dir_size[sub] = dir_size[sub] + e.size
+                dir_packed[sub] = dir_packed[sub] + e.compressed_size
+                dir_count[sub] = dir_count[sub] + 1
+              end
+            elif e.is_dir
+              if not dir_size.has(rel)
+                dir_size[rel] = i64(0)
+                dir_packed[rel] = i64(0)
+                dir_count[rel] = 0
+                dir_names.push(rel)
+              end
+            else
+              file_indices.push(i)
+            end
+          end
+        end
+        i = i + 1
+      end
+
+      let sb = str.builder()
+      defer sb.free()
+      sb.append("{\"ok\":true,\"mode\":\"archive\",\"archive_path\":")
+      sb.append(json_esc(zip_path))
+      sb.append(",\"archive_name\":")
+      sb.append(json_esc(path.basename(zip_path)))
+      sb.append(",\"parent_dir\":")
+      sb.append(json_esc(path.dirname(zip_path)))
+      sb.append(",\"vpath\":")
+      sb.append(json_esc(vp))
+      sb.append(f",\"total_files\":{total_files},\"total_size\":{total_size},\"total_packed\":{total_packed},\"comment\":")
+      sb.append(json_esc(arc.comment()))
+      sb.append(",\"entries\":[")
+
+      let first = true
+      let d = 0
+      while d < len(dir_names)
+        let dn = dir_names[d]
+        let dvp = dn
+        if len(prefix) > 0
+          dvp = prefix + dn
+        end
+        let dsz = dir_size[dn]
+        let dpk = dir_packed[dn]
+        let dcnt = dir_count[dn]
+        if not first
+          sb.append(",")
+        end
+        first = false
+        sb.append("{\"name\":")
+        sb.append(json_esc(dn))
+        sb.append(",\"entry_name\":")
+        sb.append(json_esc(dvp + "/"))
+        sb.append(",\"vpath\":")
+        sb.append(json_esc(dvp))
+        sb.append(f",\"is_dir\":true,\"is_archive\":false,\"size\":{dsz},\"packed\":{dpk},\"items\":{dcnt},\"method\":\"Folder\",\"crc\":\"\"}}")
+        d = d + 1
+      end
+
+      let f = 0
+      while f < len(file_indices)
+        let e = all[file_indices[f]]
+        let nm = norm_vpath(e.name)
+        let leaf = nm
+        if len(prefix) > 0 and str.starts_with(nm, prefix)
+          leaf = nm[len(prefix)..len(nm)]
+        end
+        if not first
+          sb.append(",")
+        end
+        first = false
+        sb.append("{\"name\":")
+        sb.append(json_esc(leaf))
+        sb.append(",\"entry_name\":")
+        sb.append(json_esc(e.name))
+        sb.append(",\"vpath\":")
+        sb.append(json_esc(nm))
+        let fsz = e.size
+        let fpk = e.compressed_size
+        let fmc = method_name(e.method)
+        let fcrc = hex_u32(e.crc32)
+        sb.append(f",\"is_dir\":false,\"is_archive\":false,\"size\":{fsz},\"packed\":{fpk},\"method\":")
+        sb.append(json_esc(fmc))
+        sb.append(",\"crc\":")
+        sb.append(json_esc(fcrc))
+        sb.append("}")
+        f = f + 1
+      end
+
+      sb.append("]}")
+      return sb.to_str()
+  end
+end
+
+def preview_entry_json(zip_path: str, entry_name: str) -> str
+  match zip.open(zip_path)
+    case zip.ZipResult.Err(e):
+      return "{\"ok\":false,\"error\":" + json_esc(e) + "}"
+    case zip.ZipResult.Ok(arc):
+      defer arc.free()
+      match arc.stat(entry_name)
+        case zip.EntryResult.Err(se):
+          return "{\"ok\":false,\"error\":" + json_esc(se) + "}"
+        case zip.EntryResult.Ok(ent):
+          let sz = ent.size
+          let pk = ent.compressed_size
+          let crc = hex_u32(ent.crc32)
+          let meth = method_name(ent.method)
+          let preview = ""
+          let truncated = false
+          if ent.is_dir
+            preview = "Directory entry"
+          elif sz > i64(262144)
+            preview = f"Binary or large file ({sz} bytes) — extract to view."
+            truncated = true
+          else
+            match arc.read_bytes(entry_name)
+              case zip.BytesResult.Err(re):
+                preview = "Could not read preview: " + re
+              case zip.BytesResult.Ok(raw):
+                let n = len(raw)
+                let limit = n
+                if limit > 8192
+                  limit = 8192
+                  truncated = true
+                end
+                let is_bin = false
+                let bi = 0
+                while bi < limit
+                  let b = raw[bi]
+                  if b == u8(0)
+                    is_bin = true
+                    break
+                  end
+                  bi = bi + 1
+                end
+                if is_bin
+                  let hsb = str.builder()
+                  defer hsb.free()
+                  let hlim = n
+                  if hlim > 256
+                    hlim = 256
+                    truncated = true
+                  end
+                  let digits = "0123456789abcdef"
+                  let hi = 0
+                  while hi < hlim
+                    if hi > 0 and (hi % 16) == 0
+                      hsb.append("\n")
+                    elif hi > 0
+                      hsb.append(" ")
+                    end
+                    let v = int(raw[hi])
+                    hsb.append_byte(digits[v / 16])
+                    hsb.append_byte(digits[v % 16])
+                    hi = hi + 1
+                  end
+                  preview = "[Hex preview — first " + f"{hlim}" + " bytes]\n" + hsb.to_str()
+                else
+                  let tsb = str.builder()
+                  defer tsb.free()
+                  let ti = 0
+                  while ti < limit
+                    tsb.append_byte(raw[ti])
+                    ti = ti + 1
+                  end
+                  preview = tsb.to_str()
+                end
+            end
+          end
+          let tr_s = "false"
+          if truncated
+            tr_s = "true"
+          end
+          return "{\"ok\":true,\"name\":" + json_esc(path.basename(entry_name)) + ",\"entry_name\":" + json_esc(entry_name) + f",\"size\":{sz},\"packed\":{pk},\"method\":" + json_esc(meth) + ",\"crc\":" + json_esc(crc) + f",\"truncated\":{tr_s},\"preview\":" + json_esc(preview) + "}"
+      end
+  end
+end
+
+def verify_archive_json(zip_path: str) -> str
+  match zip.open(zip_path)
+    case zip.ZipResult.Err(e):
+      return "{\"ok\":false,\"error\":" + json_esc(e) + "}"
+    case zip.ZipResult.Ok(arc):
+      defer arc.free()
+      let cnt = arc.count()
+      match arc.verify()
+        case zip.BoolResult.Err(ve):
+          return "{\"ok\":false,\"error\":" + json_esc(ve) + "}"
+        case zip.BoolResult.Ok(valid):
+          if valid
+            return f"{{\"ok\":true,\"valid\":true,\"count\":{cnt},\"message\":\"All {cnt} entries verified (CRC32 OK)\"}}"
+          end
+          return "{\"ok\":false,\"valid\":false,\"error\":\"CRC32 verification failed\"}"
+      end
+  end
+end
+
+def extract_entries_json(zip_path: str, dest_dir: str, entry_names: [str]) -> str
+  if len(str.trim(dest_dir)) == 0
+    return "{\"ok\":false,\"error\":\"No destination folder selected\"}"
+  end
+  path.mkdir_all(dest_dir)
+  match zip.open(zip_path)
+    case zip.ZipResult.Err(e):
+      return "{\"ok\":false,\"error\":" + json_esc(e) + "}"
+    case zip.ZipResult.Ok(arc):
+      defer arc.free()
+      if len(entry_names) == 0
+        match arc.extract_all(dest_dir)
+          case zip.IntResult.Err(ee):
+            return "{\"ok\":false,\"error\":" + json_esc(ee) + "}"
+          case zip.IntResult.Ok(cnt):
+            return f"{{\"ok\":true,\"extracted\":{cnt},\"dest\":" + json_esc(dest_dir) + "}"
+        end
+      end
+      let all = arc.entries()
+      let extracted = 0
+      let i = 0
+      while i < len(entry_names)
+        let target = entry_names[i]
+        let is_prefix = str.ends_with(target, "/")
+        if is_prefix
+          let j = 0
+          while j < len(all)
+            let e = all[j]
+            if not e.is_dir and str.starts_with(e.name, target)
+              let out_p = path.join(dest_dir, e.name)
+              path.mkdir_all(path.dirname(out_p))
+              match arc.extract_entry(e.name, out_p)
+                case zip.BoolResult.Ok(_):
+                  extracted = extracted + 1
+                case zip.BoolResult.Err(ee):
+                  return "{\"ok\":false,\"error\":" + json_esc(ee) + "}"
+              end
+            end
+            j = j + 1
+          end
+        else
+          let out_p = path.join(dest_dir, target)
+          path.mkdir_all(path.dirname(out_p))
+          match arc.extract_entry(target, out_p)
+            case zip.BoolResult.Ok(_):
+              extracted = extracted + 1
+            case zip.BoolResult.Err(ee):
+              return "{\"ok\":false,\"error\":" + json_esc(ee) + "}"
+          end
+        end
+        i = i + 1
+      end
+      return f"{{\"ok\":true,\"extracted\":{extracted},\"dest\":" + json_esc(dest_dir) + "}"
+  end
+end
+
+def add_paths_to_archive_json(zip_path: str, vpath: str, src_paths: [str], level: int = 6) -> str
+  if len(src_paths) == 0
+    return "{\"ok\":false,\"error\":\"No files selected\"}"
+  end
+  let vp = norm_vpath(vpath)
+  let prefix = ""
+  if len(vp) > 0
+    prefix = vp + "/"
+  end
+
+  let w = zip.writer()
+  defer w.free()
+  w.set_level(level)
+
+  if fs.exists(zip_path)
+    match zip.open(zip_path)
+      case zip.ZipResult.Err(e):
+        return "{\"ok\":false,\"error\":" + json_esc(e) + "}"
+      case zip.ZipResult.Ok(arc):
+        defer arc.free()
+        match w.copy_from(arc, "")
+          case zip.IntResult.Err(ce):
+            return "{\"ok\":false,\"error\":" + json_esc(ce) + "}"
+          case zip.IntResult.Ok(_):
+            # copied existing entries
+        end
+    end
+  end
+
+  let added = 0
+  let i = 0
+  while i < len(src_paths)
+    let sp = str.trim(src_paths[i])
+    if len(sp) > 0
+      if path.is_dir(sp)
+        let dir_prefix = prefix + path.basename(sp)
+        match w.add_dir(sp, dir_prefix)
+          case zip.IntResult.Err(de):
+            return "{\"ok\":false,\"error\":" + json_esc(de) + "}"
+          case zip.IntResult.Ok(cnt):
+            added = added + cnt
+        end
+      else
+        let arc_name = prefix + path.basename(sp)
+        match w.add_file(arc_name, sp)
+          case zip.BoolResult.Err(fe):
+            return "{\"ok\":false,\"error\":" + json_esc(fe) + "}"
+          case zip.BoolResult.Ok(_):
+            added = added + 1
+        end
+      end
+    end
+    i = i + 1
+  end
+
+  let tmp_out = zip_path + ".mylzip.tmp"
+  match w.save(tmp_out)
+    case zip.BoolResult.Err(se):
+      return "{\"ok\":false,\"error\":" + json_esc(se) + "}"
+    case zip.BoolResult.Ok(_):
+      if fs.exists(zip_path)
+        fs.remove(zip_path)
+      end
+      if not fs.rename(tmp_out, zip_path)
+        return "{\"ok\":false,\"error\":\"Failed to replace archive file\"}"
+      end
+      return f"{{\"ok\":true,\"added\":{added}}}"
+  end
+end
+
+def delete_entries_json(zip_path: str, targets: [str]) -> str
+  if len(targets) == 0
+    return "{\"ok\":false,\"error\":\"No entries selected\"}"
+  end
+  let exact_del: {str: bool} = {}
+  let prefix_del: [str] = []
+  defer prefix_del.free()
+  let ti = 0
+  while ti < len(targets)
+    let t = targets[ti]
+    if str.ends_with(t, "/")
+      prefix_del.push(t)
+    else
+      exact_del[t] = true
+    end
+    ti = ti + 1
+  end
+
+  let w = zip.writer()
+  defer w.free()
+  w.set_level(6)
+  let removed = 0
+
+  match zip.open(zip_path)
+    case zip.ZipResult.Err(e):
+      return "{\"ok\":false,\"error\":" + json_esc(e) + "}"
+    case zip.ZipResult.Ok(arc):
+      defer arc.free()
+      let all = arc.entries()
+      let i = 0
+      while i < len(all)
+        let e = all[i]
+        let drop = exact_del.has(e.name)
+        if not drop
+          let p = 0
+          while p < len(prefix_del)
+            if str.starts_with(e.name, prefix_del[p])
+              drop = true
+              break
+            end
+            p = p + 1
+          end
+        end
+        if drop
+          removed = removed + 1
+        else
+          if e.is_dir
+            w.add_dir_entry(e.name)
+          else
+            match arc.read_bytes(e.name)
+              case zip.BytesResult.Ok(raw):
+                w.add_bytes(e.name, raw)
+              case zip.BytesResult.Err(re):
+                return "{\"ok\":false,\"error\":" + json_esc(re) + "}"
+            end
+          end
+        end
+        i = i + 1
+      end
+  end
+
+  let tmp_out = zip_path + ".mylzip.tmp"
+  match w.save(tmp_out)
+    case zip.BoolResult.Err(se):
+      return "{\"ok\":false,\"error\":" + json_esc(se) + "}"
+    case zip.BoolResult.Ok(_):
+      if fs.exists(zip_path)
+        fs.remove(zip_path)
+      end
+      if not fs.rename(tmp_out, zip_path)
+        return "{\"ok\":false,\"error\":\"Failed to replace archive file\"}"
+      end
+      return f"{{\"ok\":true,\"removed\":{removed}}}"
+  end
+end

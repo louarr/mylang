@@ -1,0 +1,316 @@
+import args
+import fs
+import gui
+import json
+import os
+import path
+import str
+import sys
+import webview
+import zip
+import archive
+
+def own_str(s: str) -> str
+  if len(s) == 0
+    return ""
+  end
+  let sb = str.builder()
+  defer sb.free()
+  sb.append(s)
+  return sb.to_str()
+end
+
+def jstr(v: ptr, key: str) -> str
+  if json.has(v, key)
+    return own_str(json.as_str(json.get(v, key)))
+  end
+  return ""
+end
+
+def jint(v: ptr, key: str) -> int
+  if json.has(v, key)
+    return json.as_int(json.get(v, key))
+  end
+  return 0
+end
+
+def jstr_array(v: ptr, key: str) -> [str]
+  let out: [str] = []
+  if json.has(v, key)
+    let arr = json.get(v, key)
+    let n = json.len(arr)
+    let i = 0
+    while i < n
+      out.push(own_str(json.as_str(json.at(arr, i))))
+      i = i + 1
+    end
+  end
+  return out
+end
+
+def resolve_webview_dir() -> str
+  let base = os.env_or("APPDATA", "")
+  if len(base) == 0
+    base = os.temp_dir()
+  end
+  let dir = path.join(base, "mylzip_webview2")
+  path.mkdir_all(dir)
+  return dir
+end
+
+def resolve_html_path() -> str
+  let exe_p = sys.executable()
+  if len(exe_p) > 0
+    let cand = path.join(path.dirname(exe_p), "assets/ui.html")
+    if fs.exists(cand)
+      return cand
+    end
+  end
+  if fs.exists("assets/ui.html")
+    return "assets/ui.html"
+  end
+  return "mylzip/assets/ui.html"
+end
+
+def check_cond(cond: bool, msg: str) -> void
+  if not cond
+    print("FAIL: " + msg)
+    os.exit(1)
+  end
+end
+
+def run_headless_check() -> int
+  let tmp = path.join(os.temp_dir(), "mylzip_headless_test")
+  path.mkdir_all(tmp)
+  let f1 = path.join(tmp, "hello.txt")
+  let f2 = path.join(tmp, "notes.md")
+  let zpath = path.join(tmp, "sample.zip")
+  let ext_dir = path.join(tmp, "extracted")
+  if fs.exists(zpath)
+    fs.remove(zpath)
+  end
+  fs.write_text(f1, "Hello from MylZip!\nLine 2\n")
+  fs.write_text(f2, "# Notes\nPacked by MylZip")
+
+  let paths1: [str] = [f1, f2]
+  defer paths1.free()
+  let add_r = archive.add_paths_to_archive_json(zpath, "docs", paths1, 6)
+  check_cond(str.contains(add_r, "\"ok\":true"), "create/add ok: " + add_r)
+
+  let list_root = archive.list_archive_json(zpath, "")
+  check_cond(str.contains(list_root, "\"name\":\"docs\""), "virtual folder docs: " + list_root)
+
+  let list_sub = archive.list_archive_json(zpath, "docs")
+  check_cond(str.contains(list_sub, "\"name\":\"hello.txt\""), "entry hello.txt: " + list_sub)
+
+  let prev = archive.preview_entry_json(zpath, "docs/hello.txt")
+  check_cond(str.contains(prev, "Hello from MylZip!"), "preview text: " + prev)
+
+  let ver = archive.verify_archive_json(zpath)
+  check_cond(str.contains(ver, "\"valid\":true"), "verify crc: " + ver)
+
+  let sel_ext: [str] = ["docs/hello.txt"]
+  defer sel_ext.free()
+  let ext_r = archive.extract_entries_json(zpath, ext_dir, sel_ext)
+  check_cond(str.contains(ext_r, "\"extracted\":1"), "extract 1 file: " + ext_r)
+  check_cond(fs.exists(path.join(ext_dir, "docs/hello.txt")), "extracted file on disk")
+
+  let del_sel: [str] = ["docs/notes.md"]
+  defer del_sel.free()
+  let del_r = archive.delete_entries_json(zpath, del_sel)
+  check_cond(str.contains(del_r, "\"removed\":1"), "delete 1 entry: " + del_r)
+
+  let list_after = archive.list_archive_json(zpath, "docs")
+  check_cond(not str.contains(list_after, "notes.md"), "notes.md removed")
+
+  let disk_r = archive.list_disk_json(tmp)
+  check_cond(str.contains(disk_r, "sample.zip"), "list_disk sees sample.zip")
+
+  fs.remove(zpath)
+  fs.remove(f1)
+  fs.remove(f2)
+  fs.remove(path.join(ext_dir, "docs/hello.txt"))
+  print("MYLZIP_HEADLESS_OK")
+  return 0
+end
+
+def main() -> int
+  let parser = args.new_parser("mylzip", "MylZip — Modern Archive Manager").flag("headless-check", "", "Run automated headless verification")
+  defer parser.free()
+  let parsed = parser.parse_os_or_exit()
+  defer parsed.free()
+  if parsed.flag("headless-check")
+    return run_headless_check()
+  end
+
+  let start_target = ""
+  let pos = parsed.positionals
+  if len(pos) > 0
+    start_target = str.trim(pos[0])
+  end
+  let start_cwd = os.cwd()
+
+  let html = fs.read_text_or(resolve_html_path(), "<h1>Missing assets/ui.html</h1>")
+  let view = webview.WebView.create("MylZip", 1180, 760, resolve_webview_dir())
+
+  view.bind("init_state", fn(payload: str) -> str
+    let _p = payload
+    if len(start_target) > 0 and fs.exists(start_target)
+      if not path.is_dir(start_target) and zip.is_zip(start_target)
+        return "{\"ok\":true,\"mode\":\"archive\",\"path\":" + archive.json_esc(start_target) + ",\"cwd\":" + archive.json_esc(path.dirname(start_target)) + "}"
+      elif path.is_dir(start_target)
+        return "{\"ok\":true,\"mode\":\"disk\",\"path\":" + archive.json_esc(start_target) + ",\"cwd\":" + archive.json_esc(start_target) + "}"
+      end
+    end
+    return "{\"ok\":true,\"mode\":\"disk\",\"path\":" + archive.json_esc(start_cwd) + ",\"cwd\":" + archive.json_esc(start_cwd) + "}"
+  end)
+
+  view.bind("list_disk", fn(payload: str) -> str
+    match json.parse(payload)
+      case json.JsonResult.Err(e):
+        return "{\"ok\":false,\"error\":" + archive.json_esc(e) + "}"
+      case json.JsonResult.Ok(v):
+        defer json.free(v)
+        return archive.list_disk_json(jstr(v, "path"))
+    end
+  end)
+
+  view.bind("list_archive", fn(payload: str) -> str
+    match json.parse(payload)
+      case json.JsonResult.Err(e):
+        return "{\"ok\":false,\"error\":" + archive.json_esc(e) + "}"
+      case json.JsonResult.Ok(v):
+        defer json.free(v)
+        return archive.list_archive_json(jstr(v, "archive_path"), jstr(v, "vpath"))
+    end
+  end)
+
+  view.bind("preview_entry", fn(payload: str) -> str
+    match json.parse(payload)
+      case json.JsonResult.Err(e):
+        return "{\"ok\":false,\"error\":" + archive.json_esc(e) + "}"
+      case json.JsonResult.Ok(v):
+        defer json.free(v)
+        return archive.preview_entry_json(jstr(v, "archive_path"), jstr(v, "entry_name"))
+    end
+  end)
+
+  view.bind("verify_archive", fn(payload: str) -> str
+    match json.parse(payload)
+      case json.JsonResult.Err(e):
+        return "{\"ok\":false,\"error\":" + archive.json_esc(e) + "}"
+      case json.JsonResult.Ok(v):
+        defer json.free(v)
+        return archive.verify_archive_json(jstr(v, "archive_path"))
+    end
+  end)
+
+  view.bind("extract_entries", fn(payload: str) -> str
+    match json.parse(payload)
+      case json.JsonResult.Err(e):
+        return "{\"ok\":false,\"error\":" + archive.json_esc(e) + "}"
+      case json.JsonResult.Ok(v):
+        defer json.free(v)
+        let zp = jstr(v, "archive_path")
+        let dest = jstr(v, "dest_dir")
+        let ents = jstr_array(v, "entries")
+        defer ents.free()
+        if len(str.trim(dest)) == 0
+          dest = gui.open_folder("Select Extraction Folder")
+          if len(str.trim(dest)) == 0
+            return "{\"ok\":false,\"cancelled\":true}"
+          end
+        end
+        return archive.extract_entries_json(zp, dest, ents)
+    end
+  end)
+
+  view.bind("add_files", fn(payload: str) -> str
+    match json.parse(payload)
+      case json.JsonResult.Err(e):
+        return "{\"ok\":false,\"error\":" + archive.json_esc(e) + "}"
+      case json.JsonResult.Ok(v):
+        defer json.free(v)
+        let zp = jstr(v, "archive_path")
+        let vp = jstr(v, "vpath")
+        let lvl = jint(v, "level")
+        if lvl <= 0
+          lvl = 6
+        end
+        let paths = jstr_array(v, "paths")
+        defer paths.free()
+        if len(paths) == 0
+          let picked = gui.open_files("Select Files to Add", "All Files", "*.*")
+          if len(picked) == 0
+            return "{\"ok\":false,\"cancelled\":true}"
+          end
+          return archive.add_paths_to_archive_json(zp, vp, picked, lvl)
+        end
+        return archive.add_paths_to_archive_json(zp, vp, paths, lvl)
+    end
+  end)
+
+  view.bind("add_folder", fn(payload: str) -> str
+    match json.parse(payload)
+      case json.JsonResult.Err(e):
+        return "{\"ok\":false,\"error\":" + archive.json_esc(e) + "}"
+      case json.JsonResult.Ok(v):
+        defer json.free(v)
+        let zp = jstr(v, "archive_path")
+        let vp = jstr(v, "vpath")
+        let dir = gui.open_folder("Select Folder to Add")
+        if len(str.trim(dir)) == 0
+          return "{\"ok\":false,\"cancelled\":true}"
+        end
+        let arr: [str] = [dir]
+        defer arr.free()
+        return archive.add_paths_to_archive_json(zp, vp, arr, 6)
+    end
+  end)
+
+  view.bind("delete_entries", fn(payload: str) -> str
+    match json.parse(payload)
+      case json.JsonResult.Err(e):
+        return "{\"ok\":false,\"error\":" + archive.json_esc(e) + "}"
+      case json.JsonResult.Ok(v):
+        defer json.free(v)
+        let zp = jstr(v, "archive_path")
+        let ents = jstr_array(v, "entries")
+        defer ents.free()
+        return archive.delete_entries_json(zp, ents)
+    end
+  end)
+
+  view.bind("pick_archive", fn(payload: str) -> str
+    let _p = payload
+    let fp = gui.open_file("Open ZIP Archive", "ZIP Archives", "*.zip")
+    if len(str.trim(fp)) == 0
+      return "{\"ok\":false,\"cancelled\":true}"
+    end
+    return "{\"ok\":true,\"path\":" + archive.json_esc(fp) + "}"
+  end)
+
+  view.bind("create_archive", fn(payload: str) -> str
+    let _p = payload
+    let dst = gui.save_file("Create New ZIP Archive", "ZIP Archives", "*.zip")
+    if len(str.trim(dst)) == 0
+      return "{\"ok\":false,\"cancelled\":true}"
+    end
+    if not str.ends_with(str.to_lower(dst), ".zip")
+      dst = dst + ".zip"
+    end
+    let files = gui.open_files("Select Files to Pack", "All Files", "*.*")
+    if len(files) == 0
+      return "{\"ok\":false,\"cancelled\":true}"
+    end
+    let r = archive.add_paths_to_archive_json(dst, "", files, 6)
+    if str.contains(r, "\"ok\":true")
+      return "{\"ok\":true,\"path\":" + archive.json_esc(dst) + "}"
+    end
+    return r
+  end)
+
+  view.set_html(html)
+  view.run()
+  return 0
+end

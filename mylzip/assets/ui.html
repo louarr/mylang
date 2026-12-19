@@ -1,0 +1,703 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MylZip</title>
+<style>
+  :root {
+    --bg: #151820;
+    --sidebar: #101319;
+    --card: #1d222e;
+    --hover: #252c3c;
+    --sel: rgba(79, 140, 255, 0.22);
+    --border: #2a3142;
+    --text: #eef1f8;
+    --muted: #8b95ab;
+    --accent: #5596ff;
+    --green: #3ecf8e;
+    --red: #f26d6d;
+    --font-sans: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    --font-mono: "Cascadia Code", Consolas, monospace;
+  }
+  body.light {
+    --bg: #f7f9fc;
+    --sidebar: #edf1f7;
+    --card: #ffffff;
+    --hover: #eaf0ff;
+    --sel: rgba(37, 99, 235, 0.14);
+    --border: #d8dfec;
+    --text: #161b26;
+    --muted: #5a6478;
+    --accent: #2563eb;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: var(--font-sans);
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    user-select: none;
+  }
+
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    background: var(--sidebar);
+    border-bottom: 1px solid var(--border);
+  }
+  .btn {
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--text);
+    padding: 6px 11px;
+    border-radius: 6px;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: 0.12s;
+  }
+  .btn:hover:not(:disabled) { background: var(--hover); border-color: var(--accent); }
+  .btn:disabled { opacity: 0.42; cursor: not-allowed; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.primary:hover:not(:disabled) { filter: brightness(1.08); }
+  .btn.danger:hover:not(:disabled) { border-color: var(--red); color: var(--red); }
+  .btn.active { background: var(--sel); border-color: var(--accent); color: var(--accent); }
+  .sep { width: 1px; height: 22px; background: var(--border); margin: 0 2px; }
+  .search {
+    margin-left: auto;
+    background: var(--card);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 12.5px;
+    width: 210px;
+    outline: none;
+  }
+  .search:focus { border-color: var(--accent); }
+
+  .breadcrumbs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 12px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border);
+    font-size: 12.5px;
+    overflow-x: auto;
+  }
+  .crumb {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    padding: 3px 7px;
+    border-radius: 5px;
+    cursor: pointer;
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+  .crumb:hover { background: var(--hover); color: var(--text); }
+  .crumb.current { color: var(--text); font-weight: 600; }
+  .crumb-sep { color: var(--muted); opacity: 0.5; }
+
+  .workspace {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 1fr;
+    min-height: 0;
+  }
+  .workspace.with-preview { grid-template-columns: 1fr 290px; }
+  .workspace.dual-pane { grid-template-columns: 1fr 1fr; }
+
+  .pane {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+  .pane + .pane { border-left: 1px solid var(--border); }
+  .pane-header {
+    padding: 6px 12px;
+    font-size: 12px;
+    color: var(--muted);
+    background: var(--sidebar);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .table-wrap {
+    flex: 1;
+    overflow: auto;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  th {
+    position: sticky;
+    top: 0;
+    text-align: left;
+    padding: 8px 10px;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    background: var(--bg);
+    border-bottom: 1px solid var(--border);
+    cursor: pointer;
+    white-space: nowrap;
+    z-index: 1;
+  }
+  th:hover { color: var(--text); }
+  td {
+    padding: 7px 10px;
+    border-bottom: 1px solid rgba(128,128,128,0.08);
+    white-space: nowrap;
+  }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover { background: var(--hover); }
+  tbody tr.selected { background: var(--sel); }
+  .name-cell { display: flex; align-items: center; gap: 8px; font-weight: 500; }
+  .mono { font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+  .ratio { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+  .bar { width: 42px; height: 5px; background: var(--border); border-radius: 99px; overflow: hidden; }
+  .bar-fill { height: 100%; background: var(--green); }
+
+  .preview {
+    border-left: 1px solid var(--border);
+    background: var(--sidebar);
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-height: 0;
+  }
+  .preview h3 { font-size: 13.5px; word-break: break-all; }
+  .kv { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+  .kv strong { color: var(--text); font-weight: 500; }
+  .preview-box {
+    flex: 1;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    line-height: 1.5;
+    color: var(--muted);
+    white-space: pre-wrap;
+    word-break: break-word;
+    overflow: auto;
+    user-select: text;
+  }
+
+  .statusbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 6px 12px;
+    background: var(--sidebar);
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .toast {
+    position: fixed;
+    bottom: 36px;
+    right: 16px;
+    background: var(--card);
+    color: var(--text);
+    border: 1px solid var(--accent);
+    padding: 9px 14px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    box-shadow: 0 10px 26px rgba(0,0,0,0.4);
+    opacity: 0;
+    transform: translateY(8px);
+    pointer-events: none;
+    transition: 0.18s;
+    z-index: 40;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+  .toast.err { border-color: var(--red); }
+</style>
+</head>
+<body>
+
+<div class="toolbar">
+  <button class="btn primary" id="btn-open">Open ZIP</button>
+  <button class="btn" id="btn-new">New ZIP</button>
+  <div class="sep"></div>
+  <button class="btn" id="btn-extract" disabled>Extract</button>
+  <button class="btn" id="btn-add-files" disabled>+ Add Files</button>
+  <button class="btn" id="btn-add-folder" disabled>+ Add Folder</button>
+  <button class="btn" id="btn-test" disabled>Test CRC</button>
+  <button class="btn danger" id="btn-delete" disabled>Delete</button>
+  <div class="sep"></div>
+  <button class="btn" id="btn-up">↑ Up</button>
+  <button class="btn" id="btn-refresh">↻</button>
+  <input class="search" id="search" type="text" placeholder="Filter entries...">
+  <button class="btn" id="btn-dual">Dual (F9)</button>
+  <button class="btn active" id="btn-preview">Preview</button>
+  <button class="btn" id="btn-theme">☀ / ☾</button>
+</div>
+
+<div class="breadcrumbs" id="breadcrumbs"></div>
+
+<div class="workspace with-preview" id="workspace">
+  <div class="pane">
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:30px"><input type="checkbox" id="check-all"></th>
+            <th data-sort="name">Name</th>
+            <th data-sort="size">Size</th>
+            <th data-sort="packed">Packed</th>
+            <th data-sort="method">Method</th>
+            <th data-sort="crc">CRC32</th>
+          </tr>
+        </thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <aside class="preview" id="preview-pane">
+    <h3 id="prev-name">Select a file</h3>
+    <div class="kv"><span>Size</span><strong id="prev-size">—</strong></div>
+    <div class="kv"><span>Packed</span><strong id="prev-packed">—</strong></div>
+    <div class="kv"><span>Method</span><strong id="prev-method">—</strong></div>
+    <div class="kv"><span>CRC32</span><strong id="prev-crc" class="mono">—</strong></div>
+    <div class="preview-box" id="prev-text">Double-click any .zip file to browse its contents, or click an entry inside an archive to inspect it here.</div>
+  </aside>
+
+  <div class="pane" id="right-pane" style="display:none">
+    <div class="pane-header">
+      <span id="right-path">Disk</span>
+      <div>
+        <button class="btn" id="right-up" style="padding:3px 8px;font-size:11.5px">↑ Up</button>
+        <button class="btn primary" id="right-extract-here" style="padding:3px 8px;font-size:11.5px">Extract Here →</button>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Name</th><th>Size</th><th>Type</th></tr>
+        </thead>
+        <tbody id="right-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<div class="statusbar">
+  <span id="status-left">Ready</span>
+  <span id="status-right">MylZip • ZIP</span>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+async function rpc(name, payload = {}) {
+  const fn = window[name];
+  if (typeof fn !== "function") return { ok: false, error: "RPC unavailable: " + name };
+  const raw = await fn(JSON.stringify(payload));
+  if (typeof raw === "string") return JSON.parse(raw);
+  return raw;
+}
+
+const state = {
+  mode: "disk",
+  diskPath: "",
+  diskParent: "",
+  archivePath: "",
+  archiveName: "",
+  archiveParentDir: "",
+  vpath: "",
+  entries: [],
+  totalFiles: 0,
+  totalSize: 0,
+  totalPacked: 0,
+  selected: new Set(),
+  filter: "",
+  sortBy: "name",
+  sortAsc: true,
+  showPreview: true,
+  dualPane: false,
+  rightPath: "",
+  rightParent: "",
+  rightEntries: []
+};
+
+let toastTimer = null;
+function toast(msg, isErr = false) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.className = "toast show" + (isErr ? " err" : "");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 3000);
+}
+
+function fmtSize(n) {
+  if (!n || n < 0) return "0 B";
+  if (n < 1024) return n + " B";
+  if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
+  return (n / 1048576).toFixed(2) + " MB";
+}
+
+function iconFor(e) {
+  if (e.is_dir) return "📁";
+  if (e.is_archive || e.name.toLowerCase().endsWith(".zip")) return "📦";
+  const low = e.name.toLowerCase();
+  if (low.endsWith(".myl") || low.endsWith(".cpp") || low.endsWith(".c") || low.endsWith(".h") || low.endsWith(".js") || low.endsWith(".py")) return "⚡";
+  if (low.endsWith(".png") || low.endsWith(".jpg") || low.endsWith(".gif") || low.endsWith(".svg")) return "🖼️";
+  return "📄";
+}
+
+async function openDisk(p) {
+  const res = await rpc("list_disk", { path: p });
+  if (!res.ok) { toast(res.error || "Failed to list directory", true); return; }
+  state.mode = "disk";
+  state.diskPath = res.path;
+  state.diskParent = res.parent || "";
+  state.entries = res.entries || [];
+  state.selected.clear();
+  render();
+}
+
+async function openArchive(zipPath, vpath = "") {
+  const res = await rpc("list_archive", { archive_path: zipPath, vpath });
+  if (!res.ok) { toast(res.error || "Failed to open archive", true); return; }
+  state.mode = "archive";
+  state.archivePath = res.archive_path;
+  state.archiveName = res.archive_name;
+  state.archiveParentDir = res.parent_dir || "";
+  state.vpath = res.vpath || "";
+  state.totalFiles = res.total_files || 0;
+  state.totalSize = res.total_size || 0;
+  state.totalPacked = res.total_packed || 0;
+  state.entries = res.entries || [];
+  state.selected.clear();
+  render();
+}
+
+async function openRightDisk(p) {
+  const res = await rpc("list_disk", { path: p });
+  if (!res.ok) return;
+  state.rightPath = res.path;
+  state.rightParent = res.parent || "";
+  state.rightEntries = res.entries || [];
+  renderRightPane();
+}
+
+async function loadPreview(entry) {
+  if (state.mode !== "archive" || !entry || entry.is_dir) {
+    document.getElementById("prev-name").textContent = entry ? entry.name : "Select a file";
+    document.getElementById("prev-size").textContent = entry ? fmtSize(entry.size) : "—";
+    document.getElementById("prev-packed").textContent = entry ? fmtSize(entry.packed) : "—";
+    document.getElementById("prev-method").textContent = entry ? entry.method : "—";
+    document.getElementById("prev-crc").textContent = entry && entry.crc ? entry.crc : "—";
+    document.getElementById("prev-text").textContent = entry && entry.is_dir
+      ? `Folder (${entry.items || 0} files inside)`
+      : "Double-click a .zip archive to inspect entries.";
+    return;
+  }
+  const res = await rpc("preview_entry", { archive_path: state.archivePath, entry_name: entry.entry_name });
+  if (!res.ok) { toast(res.error || "Preview failed", true); return; }
+  const pct = res.size > 0 ? Math.max(0, Math.round((1 - res.packed / res.size) * 100)) : 0;
+  document.getElementById("prev-name").textContent = res.name;
+  document.getElementById("prev-size").textContent = fmtSize(res.size);
+  document.getElementById("prev-packed").textContent = `${fmtSize(res.packed)} (${pct}% saved)`;
+  document.getElementById("prev-method").textContent = res.method;
+  document.getElementById("prev-crc").textContent = res.crc || "—";
+  document.getElementById("prev-text").textContent = res.preview || "(empty file)";
+}
+
+function getSortedEntries() {
+  const q = state.filter.trim().toLowerCase();
+  const arr = q ? state.entries.filter(e => e.name.toLowerCase().includes(q)) : state.entries.slice();
+  arr.sort((a, b) => {
+    if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+    let c = 0;
+    if (state.sortBy === "name") c = a.name.localeCompare(b.name);
+    else if (state.sortBy === "size") c = (a.size || 0) - (b.size || 0);
+    else if (state.sortBy === "packed") c = (a.packed || 0) - (b.packed || 0);
+    else if (state.sortBy === "method") c = (a.method || "").localeCompare(b.method || "");
+    else if (state.sortBy === "crc") c = (a.crc || "").localeCompare(b.crc || "");
+    return state.sortAsc ? c : -c;
+  });
+  return arr;
+}
+
+function renderBreadcrumbs() {
+  const el = document.getElementById("breadcrumbs");
+  el.innerHTML = "";
+  if (state.mode === "disk") {
+    const parts = state.diskPath.split(/[\\/]+/).filter(Boolean);
+    let acc = "";
+    parts.forEach((p, idx) => {
+      if (idx > 0) {
+        const sep = document.createElement("span");
+        sep.className = "crumb-sep";
+        sep.textContent = "›";
+        el.appendChild(sep);
+      }
+      acc = idx === 0 ? p + "\\" : acc + p + "\\";
+      const target = acc;
+      const b = document.createElement("button");
+      b.className = "crumb" + (idx === parts.length - 1 ? " current" : "");
+      b.textContent = p;
+      b.addEventListener("click", () => openDisk(target));
+      el.appendChild(b);
+    });
+  } else {
+    const exitBtn = document.createElement("button");
+    exitBtn.className = "crumb";
+    exitBtn.textContent = "← Folder";
+    exitBtn.addEventListener("click", () => openDisk(state.archiveParentDir));
+    el.appendChild(exitBtn);
+
+    const sep0 = document.createElement("span");
+    sep0.className = "crumb-sep";
+    sep0.textContent = "›";
+    el.appendChild(sep0);
+
+    const rootBtn = document.createElement("button");
+    rootBtn.className = "crumb" + (!state.vpath ? " current" : "");
+    rootBtn.textContent = "📦 " + state.archiveName;
+    rootBtn.addEventListener("click", () => openArchive(state.archivePath, ""));
+    el.appendChild(rootBtn);
+
+    if (state.vpath) {
+      const parts = state.vpath.split("/").filter(Boolean);
+      let acc = "";
+      parts.forEach((p, idx) => {
+        const sep = document.createElement("span");
+        sep.className = "crumb-sep";
+        sep.textContent = "›";
+        el.appendChild(sep);
+        acc = acc ? acc + "/" + p : p;
+        const target = acc;
+        const b = document.createElement("button");
+        b.className = "crumb" + (idx === parts.length - 1 ? " current" : "");
+        b.textContent = p;
+        b.addEventListener("click", () => openArchive(state.archivePath, target));
+        el.appendChild(b);
+      });
+    }
+  }
+}
+
+function renderRightPane() {
+  document.getElementById("right-path").textContent = state.rightPath || "Disk";
+  const tb = document.getElementById("right-tbody");
+  tb.innerHTML = "";
+  const sorted = state.rightEntries.slice().sort((a, b) => (a.is_dir !== b.is_dir ? (a.is_dir ? -1 : 1) : a.name.localeCompare(b.name)));
+  sorted.forEach(e => {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td class="name-cell">${iconFor(e)} ${e.name}</td><td>${e.is_dir ? "—" : fmtSize(e.size)}</td><td class="mono">${e.method}</td>`;
+    tr.addEventListener("dblclick", () => {
+      if (e.is_dir) openRightDisk(e.full_path);
+    });
+    tb.appendChild(tr);
+  });
+}
+
+function render() {
+  const isArc = state.mode === "archive";
+  document.getElementById("btn-extract").disabled = !isArc;
+  document.getElementById("btn-add-files").disabled = !isArc;
+  document.getElementById("btn-add-folder").disabled = !isArc;
+  document.getElementById("btn-test").disabled = !isArc;
+  document.getElementById("btn-delete").disabled = !isArc || state.selected.size === 0;
+
+  const ws = document.getElementById("workspace");
+  const prev = document.getElementById("preview-pane");
+  const right = document.getElementById("right-pane");
+  ws.classList.remove("with-preview", "dual-pane");
+  if (state.dualPane) {
+    ws.classList.add("dual-pane");
+    prev.style.display = "none";
+    right.style.display = "flex";
+  } else if (state.showPreview) {
+    ws.classList.add("with-preview");
+    prev.style.display = "flex";
+    right.style.display = "none";
+  } else {
+    prev.style.display = "none";
+    right.style.display = "none";
+  }
+
+  renderBreadcrumbs();
+  const entries = getSortedEntries();
+  const tb = document.getElementById("tbody");
+  tb.innerHTML = "";
+
+  entries.forEach(e => {
+    const key = isArc ? e.entry_name : e.full_path;
+    const isSel = state.selected.has(key);
+    const ratio = isArc && e.size > 0 ? Math.max(0, Math.round((1 - e.packed / e.size) * 100)) : 0;
+    const tr = document.createElement("tr");
+    if (isSel) tr.className = "selected";
+    tr.innerHTML = `
+      <td><input type="checkbox" ${isSel ? "checked" : ""}></td>
+      <td class="name-cell">${iconFor(e)} <span>${e.name}</span></td>
+      <td>${e.is_dir && !isArc ? "—" : fmtSize(e.size)}</td>
+      <td>${isArc ? `<span class="ratio">${fmtSize(e.packed)} <span class="bar"><span class="bar-fill" style="width:${ratio}%"></span></span></span>` : "—"}</td>
+      <td>${e.method}</td>
+      <td class="mono">${e.crc || "—"}</td>
+    `;
+    const cb = tr.querySelector("input");
+    cb.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (state.selected.has(key)) state.selected.delete(key);
+      else state.selected.add(key);
+      render();
+      loadPreview(e);
+    });
+    tr.addEventListener("click", () => {
+      state.selected.clear();
+      state.selected.add(key);
+      render();
+      loadPreview(e);
+    });
+    tr.addEventListener("dblclick", () => {
+      if (isArc) {
+        if (e.is_dir) openArchive(state.archivePath, e.vpath);
+        else loadPreview(e);
+      } else {
+        if (e.is_dir) openDisk(e.full_path);
+        else if (e.is_archive) openArchive(e.full_path, "");
+      }
+    });
+    tb.appendChild(tr);
+  });
+
+  document.getElementById("status-left").textContent = `${state.selected.size} selected • ${entries.length} item(s)`;
+  if (isArc) {
+    const saved = state.totalSize > 0 ? Math.max(0, Math.round((1 - state.totalPacked / state.totalSize) * 100)) : 0;
+    document.getElementById("status-right").textContent = `${state.totalFiles} files • ${fmtSize(state.totalSize)} → ${fmtSize(state.totalPacked)} (${saved}% saved)`;
+  } else {
+    document.getElementById("status-right").textContent = "Filesystem • Double-click a .zip to inspect";
+  }
+}
+
+function goUp() {
+  if (state.mode === "archive") {
+    if (!state.vpath) openDisk(state.archiveParentDir);
+    else {
+      const idx = state.vpath.lastIndexOf("/");
+      openArchive(state.archivePath, idx >= 0 ? state.vpath.slice(0, idx) : "");
+    }
+  } else if (state.diskParent) {
+    openDisk(state.diskParent);
+  }
+}
+
+document.getElementById("btn-open").addEventListener("click", async () => {
+  const r = await rpc("pick_archive");
+  if (r.ok && r.path) openArchive(r.path, "");
+});
+document.getElementById("btn-new").addEventListener("click", async () => {
+  const r = await rpc("create_archive");
+  if (r.ok && r.path) { toast("Created " + r.path); openArchive(r.path, ""); }
+  else if (!r.cancelled) toast(r.error || "Create failed", true);
+});
+document.getElementById("btn-extract").addEventListener("click", async () => {
+  const entries = Array.from(state.selected);
+  const r = await rpc("extract_entries", { archive_path: state.archivePath, dest_dir: "", entries });
+  if (r.ok) toast(`Extracted ${r.extracted} file(s) to ${r.dest}`);
+  else if (!r.cancelled) toast(r.error || "Extract failed", true);
+});
+document.getElementById("btn-add-files").addEventListener("click", async () => {
+  const r = await rpc("add_files", { archive_path: state.archivePath, vpath: state.vpath, paths: [] });
+  if (r.ok) { toast(`Added ${r.added} file(s)`); openArchive(state.archivePath, state.vpath); }
+  else if (!r.cancelled) toast(r.error || "Add failed", true);
+});
+document.getElementById("btn-add-folder").addEventListener("click", async () => {
+  const r = await rpc("add_folder", { archive_path: state.archivePath, vpath: state.vpath });
+  if (r.ok) { toast(`Added ${r.added} file(s) from folder`); openArchive(state.archivePath, state.vpath); }
+  else if (!r.cancelled) toast(r.error || "Add folder failed", true);
+});
+document.getElementById("btn-test").addEventListener("click", async () => {
+  const r = await rpc("verify_archive", { archive_path: state.archivePath });
+  if (r.ok) toast(r.message || "CRC32 OK");
+  else toast(r.error || "Archive verification failed", true);
+});
+document.getElementById("btn-delete").addEventListener("click", async () => {
+  const entries = Array.from(state.selected);
+  if (entries.length === 0) return;
+  const r = await rpc("delete_entries", { archive_path: state.archivePath, entries });
+  if (r.ok) { toast(`Removed ${r.removed} entry/entries`); openArchive(state.archivePath, state.vpath); }
+  else toast(r.error || "Delete failed", true);
+});
+document.getElementById("btn-up").addEventListener("click", goUp);
+document.getElementById("btn-refresh").addEventListener("click", () => {
+  if (state.mode === "archive") openArchive(state.archivePath, state.vpath);
+  else openDisk(state.diskPath);
+});
+document.getElementById("search").addEventListener("input", (e) => { state.filter = e.target.value; render(); });
+document.getElementById("check-all").addEventListener("change", (e) => {
+  const isArc = state.mode === "archive";
+  if (e.target.checked) getSortedEntries().forEach(x => state.selected.add(isArc ? x.entry_name : x.full_path));
+  else state.selected.clear();
+  render();
+});
+document.getElementById("btn-theme").addEventListener("click", () => document.body.classList.toggle("light"));
+document.getElementById("btn-preview").addEventListener("click", (e) => {
+  state.showPreview = !state.showPreview;
+  if (state.showPreview) { state.dualPane = false; document.getElementById("btn-dual").classList.remove("active"); }
+  e.target.classList.toggle("active", state.showPreview);
+  render();
+});
+document.getElementById("btn-dual").addEventListener("click", async (e) => {
+  state.dualPane = !state.dualPane;
+  e.target.classList.toggle("active", state.dualPane);
+  if (state.dualPane) await openRightDisk(state.rightPath || state.archiveParentDir || state.diskPath);
+  render();
+});
+document.getElementById("right-up").addEventListener("click", () => { if (state.rightParent) openRightDisk(state.rightParent); });
+document.getElementById("right-extract-here").addEventListener("click", async () => {
+  if (state.mode !== "archive" || !state.rightPath) return;
+  const r = await rpc("extract_entries", { archive_path: state.archivePath, dest_dir: state.rightPath, entries: Array.from(state.selected) });
+  if (r.ok) { toast(`Extracted ${r.extracted} file(s) to ${state.rightPath}`); openRightDisk(state.rightPath); }
+  else toast(r.error || "Extract failed", true);
+});
+document.querySelectorAll("th[data-sort]").forEach(th => {
+  th.addEventListener("click", () => {
+    const col = th.getAttribute("data-sort");
+    if (state.sortBy === col) state.sortAsc = !state.sortAsc;
+    else { state.sortBy = col; state.sortAsc = true; }
+    render();
+  });
+});
+window.addEventListener("keydown", (e) => {
+  if (e.key === "F9") { e.preventDefault(); document.getElementById("btn-dual").click(); }
+  else if (e.key === "Backspace" && document.activeElement.tagName !== "INPUT") { e.preventDefault(); goUp(); }
+});
+
+(async () => {
+  const init = await rpc("init_state");
+  state.rightPath = init.cwd || "";
+  if (init.mode === "archive") await openArchive(init.path, "");
+  else await openDisk(init.path || "");
+})();
+</script>
+</body>
+</html>

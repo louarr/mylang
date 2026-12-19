@@ -1,0 +1,11 @@
+[project]
+name = "mylzip"
+version = "0.1.0"
+entry = "src/main.myl"
+
+[build]
+output = "out/mylzip.exe"
+gui = true
+dynamic_crt = true
+optimize_size = true
+assets = ["assets"]
