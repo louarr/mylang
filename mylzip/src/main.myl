@@ -157,6 +157,13 @@ def run_headless_check() -> int
   check_cond(str.contains(ext_r, "\"extracted\":1"), "extract 1 file: " + ext_r)
   check_cond(fs.exists(path.join(ext_dir, "docs/hello.txt")), "extracted file on disk")
 
+  let all_ext_dir = path.join(tmp, "extracted_all")
+  let empty_sel: [str] = []
+  defer empty_sel.free()
+  let ext_all_r = archive.extract_entries_json(zpath, all_ext_dir, empty_sel)
+  check_cond(str.contains(ext_all_r, "\"extracted\":2"), "extract all 2 files: " + ext_all_r)
+  check_cond(fs.exists(path.join(all_ext_dir, "docs/hello.txt")), "extract all hello.txt on disk")
+
   let del_sel: [str] = ["docs/notes.md"]
   defer del_sel.free()
   let del_r = archive.delete_entries_json(zpath, del_sel)
@@ -172,6 +179,8 @@ def run_headless_check() -> int
   fs.remove(f1)
   fs.remove(f2)
   fs.remove(path.join(ext_dir, "docs/hello.txt"))
+  fs.remove(path.join(all_ext_dir, "docs/hello.txt"))
+  fs.remove(path.join(all_ext_dir, "docs/notes.md"))
   print("MYLZIP_HEADLESS_OK")
   return 0
 end
@@ -193,7 +202,7 @@ def main() -> int
   let start_cwd = os.cwd()
 
   let job_mu = thread.mutex()
-  let job_next = thread.atomic_int(i64(0))
+  let job_next = thread.atomic_int(i64(1))
   let job_results: {str: str} = {}
 
   let html = fs.read_text_or(resolve_html_path(), "<h1>Missing assets/ui.html</h1>")
@@ -337,7 +346,7 @@ def main() -> int
         let dest = jstr(v, "dest_dir")
         let ents = jstr_array(v, "entries")
         if len(str.trim(dest)) == 0
-          dest = gui.open_folder("Select Extraction Folder")
+          dest = own_str(gui.open_folder("Select Extraction Folder"))
           if len(str.trim(dest)) == 0
             ents.free()
             return "{\"ok\":false,\"cancelled\":true}"

@@ -164,7 +164,7 @@
     grid-template-columns: 1fr;
     min-height: 0;
   }
-  .workspace.with-preview { grid-template-columns: 1fr 295px; }
+  .workspace.with-preview { grid-template-columns: 1fr 260px; }
   .workspace.dual-pane { grid-template-columns: 1fr 1fr; }
 
   .pane {
@@ -456,7 +456,7 @@ async function rpc(name, payload = {}, busyLabel = "") {
   try {
     const raw = await window.mylang.invoke(name, JSON.stringify(payload));
     const res = typeof raw === "string" ? JSON.parse(raw) : raw;
-    if (res && res.pending && res.job_id) {
+    if (res && res.pending && res.job_id !== undefined && res.job_id !== null) {
       if (!busyLabel) setBusy(true, "Working...");
       try {
         while (true) {
