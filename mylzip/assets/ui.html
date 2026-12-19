@@ -160,12 +160,71 @@
 
   .workspace {
     flex: 1;
-    display: grid;
-    grid-template-columns: 1fr;
+    display: flex;
     min-height: 0;
+    overflow: hidden;
   }
-  .workspace.with-preview { grid-template-columns: 1fr 260px; }
-  .workspace.dual-pane { grid-template-columns: 1fr 1fr; }
+  .workspace > .pane:first-child { flex: 1 1 auto; }
+  .workspace.dual-pane > .pane { flex: 1 1 50%; }
+  .resizer {
+    width: 5px;
+    background: transparent;
+    border-left: 1px solid var(--border);
+    cursor: col-resize;
+    flex: 0 0 5px;
+    transition: background 0.12s;
+  }
+  .resizer:hover, .resizer.dragging { background: var(--accent); }
+
+  .recent-wrap { position: relative; }
+  .recent-menu {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    width: 340px;
+    max-height: 360px;
+    overflow: auto;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px;
+    box-shadow: 0 14px 32px rgba(0,0,0,0.48);
+    display: none;
+    z-index: 65;
+  }
+  .recent-menu.show { display: block; }
+  .recent-sec {
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    padding: 6px 8px 3px;
+  }
+  .recent-item {
+    display: block;
+    width: 100%;
+    text-align: left;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    padding: 6px 8px;
+    border-radius: 5px;
+    font-size: 12px;
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .recent-item:hover { background: var(--hover); }
+  .recent-empty { font-size: 12px; color: var(--muted); padding: 4px 8px 6px; }
+  .check-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--text);
+    cursor: pointer;
+  }
 
   .pane {
     display: flex;
@@ -219,7 +278,10 @@
   .bar-fill { height: 100%; background: var(--green); }
 
   .preview {
-    border-left: 1px solid var(--border);
+    width: 280px;
+    min-width: 180px;
+    max-width: 620px;
+    flex: 0 0 auto;
     background: var(--sidebar);
     padding: 14px;
     display: flex;
@@ -344,6 +406,10 @@
 <div class="toolbar">
   <button class="btn primary" id="btn-open">Open ZIP</button>
   <button class="btn" id="btn-new">New ZIP</button>
+  <div class="recent-wrap">
+    <button class="btn" id="btn-recent">Recent ▾</button>
+    <div class="recent-menu" id="recent-menu"></div>
+  </div>
   <div class="sep"></div>
   <button class="btn" id="btn-extract" disabled>Extract All</button>
   <button class="btn" id="btn-add-files" disabled>+ Add Files</button>
@@ -384,6 +450,8 @@
       </table>
     </div>
   </div>
+
+  <div class="resizer" id="preview-resizer" title="Drag to resize information panel"></div>
 
   <aside class="preview" id="preview-pane">
     <div class="preview-head">
@@ -431,6 +499,23 @@
     <div class="modal-actions">
       <button class="btn" id="confirm-cancel">Cancel</button>
       <button class="btn danger" id="confirm-ok">Delete</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="overwrite-modal">
+  <div class="modal" style="width:440px">
+    <h3>File Already Exists</h3>
+    <p id="ow-file" class="mono" style="color:var(--text);word-break:break-all"></p>
+    <p id="ow-detail"></p>
+    <label class="check-row">
+      <input type="checkbox" id="ow-apply-all">
+      <span>Do this action for all remaining conflicts</span>
+    </label>
+    <div class="modal-actions">
+      <button class="btn" id="ow-cancel">Cancel</button>
+      <button class="btn" id="ow-skip">Skip</button>
+      <button class="btn primary" id="ow-overwrite">Overwrite</button>
     </div>
   </div>
 </div>
@@ -493,7 +578,9 @@ const state = {
   sortBy: "name",
   sortAsc: true,
   showPreview: true,
+  previewWidth: 280,
   dualPane: false,
+  recents: { archives: [], folders: [] },
   rightPath: "",
   rightParent: "",
   rightEntries: []
@@ -501,6 +588,8 @@ const state = {
 
 try {
   if (localStorage.getItem("mylzip_theme") === "light") document.body.classList.add("light");
+  const savedW = parseInt(localStorage.getItem("mylzip_preview_w") || "280", 10);
+  if (!isNaN(savedW) && savedW >= 180 && savedW <= 620) state.previewWidth = savedW;
 } catch (_) {}
 
 let toastTimer = null;
@@ -528,7 +617,7 @@ function iconFor(e) {
   return "📄";
 }
 
-async function openDisk(p) {
+async function openDisk(p, record = true) {
   const res = await rpc("list_disk", { path: p });
   if (!res.ok) { toast(res.error || "Failed to list directory", true); return; }
   state.mode = "disk";
@@ -540,9 +629,13 @@ async function openDisk(p) {
   document.getElementById("check-all").checked = false;
   syncDriveDropdown(res.path);
   render();
+  if (record && res.path) {
+    const rr = await rpc("record_recent", { kind: "folder", path: res.path });
+    if (rr && rr.ok) state.recents = { archives: rr.archives || [], folders: rr.folders || [] };
+  }
 }
 
-async function openArchive(zipPath, vpath = "") {
+async function openArchive(zipPath, vpath = "", record = true) {
   const res = await rpc("list_archive", { archive_path: zipPath, vpath });
   if (!res.ok) { toast(res.error || "Failed to open archive", true); return; }
   state.mode = "archive";
@@ -558,6 +651,10 @@ async function openArchive(zipPath, vpath = "") {
   state.activeEntry = null;
   document.getElementById("check-all").checked = false;
   render();
+  if (record && res.archive_path) {
+    const rr = await rpc("record_recent", { kind: "archive", path: res.archive_path });
+    if (rr && rr.ok) state.recents = { archives: rr.archives || [], folders: rr.folders || [] };
+  }
 }
 
 async function openRightDisk(p) {
@@ -575,12 +672,17 @@ async function loadPreview(entry) {
   if (state.mode !== "archive" || !entry || entry.is_dir) {
     extBtn.style.display = "none";
     document.getElementById("prev-name").textContent = entry ? entry.name : "Select a file";
-    document.getElementById("prev-size").textContent = entry ? fmtSize(entry.size) : "—";
-    document.getElementById("prev-packed").textContent = entry ? fmtSize(entry.packed) : "—";
+    document.getElementById("prev-size").textContent = entry && !(entry.is_dir && state.mode === "disk") ? fmtSize(entry.size) : "—";
+    if (state.mode === "archive" && entry && entry.is_dir) {
+      const pct = entry.size > 0 ? Math.max(0, Math.round((1 - entry.packed / entry.size) * 100)) : 0;
+      document.getElementById("prev-packed").textContent = `${fmtSize(entry.packed)} (${pct}% saved)`;
+    } else {
+      document.getElementById("prev-packed").textContent = "—";
+    }
     document.getElementById("prev-method").textContent = entry ? entry.method : "—";
     document.getElementById("prev-crc").textContent = entry && entry.crc ? entry.crc : "—";
     document.getElementById("prev-text").textContent = entry && entry.is_dir
-      ? `Folder (${entry.items || 0} files inside)`
+      ? (state.mode === "archive" ? `Folder (${entry.items || 0} files inside)` : "Filesystem folder — double-click to open.")
       : "Double-click a .zip archive to inspect entries.";
     return;
   }
@@ -743,18 +845,22 @@ function render() {
 
   const ws = document.getElementById("workspace");
   const prev = document.getElementById("preview-pane");
+  const resizer = document.getElementById("preview-resizer");
   const right = document.getElementById("right-pane");
-  ws.classList.remove("with-preview", "dual-pane");
+  ws.classList.remove("dual-pane");
   if (state.dualPane) {
     ws.classList.add("dual-pane");
     prev.style.display = "none";
+    resizer.style.display = "none";
     right.style.display = "flex";
   } else if (state.showPreview) {
-    ws.classList.add("with-preview");
     prev.style.display = "flex";
+    prev.style.width = state.previewWidth + "px";
+    resizer.style.display = "block";
     right.style.display = "none";
   } else {
     prev.style.display = "none";
+    resizer.style.display = "none";
     right.style.display = "none";
   }
 
@@ -837,11 +943,130 @@ function goUp() {
   }
 }
 
+function askOverwriteConflict(conflict, idx, total) {
+  return new Promise((resolve) => {
+    const modal = document.getElementById("overwrite-modal");
+    document.getElementById("ow-file").textContent = conflict.entry_name;
+    document.getElementById("ow-detail").textContent =
+      `Conflict ${idx + 1} of ${total} — Existing: ${fmtSize(conflict.existing_size)} → Archive: ${fmtSize(conflict.new_size)}`;
+    const chk = document.getElementById("ow-apply-all");
+    chk.checked = false;
+    modal.classList.add("show");
+
+    const done = (action) => {
+      modal.classList.remove("show");
+      btnOw.onclick = null;
+      btnSk.onclick = null;
+      btnCa.onclick = null;
+      resolve({ action, applyAll: chk.checked });
+    };
+    const btnOw = document.getElementById("ow-overwrite");
+    const btnSk = document.getElementById("ow-skip");
+    const btnCa = document.getElementById("ow-cancel");
+    btnOw.onclick = () => done("overwrite");
+    btnSk.onclick = () => done("skip");
+    btnCa.onclick = () => done("cancel");
+  });
+}
+
 async function triggerExtract(destDir = "") {
+  let targetDest = destDir;
+  if (!targetDest) {
+    const pf = await rpc("pick_folder", { title: "Select Extraction Folder" });
+    if (!pf.ok || !pf.path) return;
+    targetDest = pf.path;
+  }
   const entries = Array.from(state.selected);
-  const r = await rpc("extract_entries", { archive_path: state.archivePath, dest_dir: destDir, entries }, "Extracting...");
-  if (r.ok) { toast(`Extracted ${r.extracted} file(s) to ${r.dest}`); if (destDir) openRightDisk(destDir); }
-  else if (!r.cancelled) toast(r.error || "Extract failed", true);
+  const check = await rpc("check_extract_conflicts", {
+    archive_path: state.archivePath,
+    dest_dir: targetDest,
+    entries
+  }, "Checking destination...");
+  if (!check.ok) { toast(check.error || "Could not check destination", true); return; }
+
+  const conflicts = check.conflicts || [];
+  const skipEntries = [];
+  let bulkAction = "";
+  for (let i = 0; i < conflicts.length; i++) {
+    const c = conflicts[i];
+    if (bulkAction === "overwrite") continue;
+    if (bulkAction === "skip") { skipEntries.push(c.entry_name); continue; }
+    const ans = await askOverwriteConflict(c, i, conflicts.length);
+    if (ans.action === "cancel") { toast("Extraction cancelled"); return; }
+    if (ans.action === "skip") skipEntries.push(c.entry_name);
+    if (ans.applyAll) bulkAction = ans.action;
+  }
+
+  const r = await rpc("extract_entries", {
+    archive_path: state.archivePath,
+    dest_dir: targetDest,
+    entries,
+    skip_entries: skipEntries
+  }, "Extracting...");
+  if (r.ok) {
+    const skipNote = r.skipped > 0 ? `, ${r.skipped} skipped` : "";
+    toast(`Extracted ${r.extracted} file(s)${skipNote} to ${r.dest}`);
+    if (destDir) openRightDisk(destDir);
+  } else if (!r.cancelled) {
+    toast(r.error || "Extract failed", true);
+  }
+}
+
+function renderRecentMenu() {
+  const menu = document.getElementById("recent-menu");
+  menu.innerHTML = "";
+  const addSec = (title) => {
+    const d = document.createElement("div");
+    d.className = "recent-sec";
+    d.textContent = title;
+    menu.appendChild(d);
+  };
+  addSec("Recent Archives");
+  if (!state.recents.archives.length) {
+    const e = document.createElement("div");
+    e.className = "recent-empty";
+    e.textContent = "No recent archives";
+    menu.appendChild(e);
+  } else {
+    state.recents.archives.forEach(p => {
+      const b = document.createElement("button");
+      b.className = "recent-item";
+      b.title = p;
+      b.textContent = "📦 " + p;
+      b.addEventListener("click", () => { menu.classList.remove("show"); openArchive(p, ""); });
+      menu.appendChild(b);
+    });
+  }
+  addSec("Recent Folders");
+  if (!state.recents.folders.length) {
+    const e = document.createElement("div");
+    e.className = "recent-empty";
+    e.textContent = "No recent folders";
+    menu.appendChild(e);
+  } else {
+    state.recents.folders.forEach(p => {
+      const b = document.createElement("button");
+      b.className = "recent-item";
+      b.title = p;
+      b.textContent = "📁 " + p;
+      b.addEventListener("click", () => { menu.classList.remove("show"); openDisk(p); });
+      menu.appendChild(b);
+    });
+  }
+  if (state.recents.archives.length || state.recents.folders.length) {
+    const clr = document.createElement("button");
+    clr.className = "recent-item";
+    clr.style.color = "var(--red)";
+    clr.style.marginTop = "4px";
+    clr.textContent = "Clear Recent History";
+    clr.addEventListener("click", async () => {
+      menu.classList.remove("show");
+      const r = await rpc("clear_recents");
+      if (r && r.ok) state.recents = { archives: [], folders: [] };
+      toast("Cleared recent history");
+    });
+    menu.appendChild(clr);
+  }
 }
 
 function askDelete() {
@@ -958,7 +1183,44 @@ document.querySelectorAll("th[data-sort]").forEach(th => {
     render();
   });
 });
-window.addEventListener("click", hideCtxMenu);
+window.addEventListener("click", (e) => {
+  hideCtxMenu();
+  const rm = document.getElementById("recent-menu");
+  if (!e.target.closest(".recent-wrap")) rm.classList.remove("show");
+});
+document.getElementById("btn-recent").addEventListener("click", async (e) => {
+  e.stopPropagation();
+  const rm = document.getElementById("recent-menu");
+  if (rm.classList.contains("show")) { rm.classList.remove("show"); return; }
+  const r = await rpc("get_recents");
+  if (r && r.ok) state.recents = { archives: r.archives || [], folders: r.folders || [] };
+  renderRecentMenu();
+  rm.classList.add("show");
+});
+
+// Resizable preview/information panel
+(() => {
+  const resizer = document.getElementById("preview-resizer");
+  const prev = document.getElementById("preview-pane");
+  let dragging = false;
+  resizer.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    dragging = true;
+    resizer.classList.add("dragging");
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (!dragging) return;
+    const w = Math.max(180, Math.min(620, window.innerWidth - e.clientX));
+    state.previewWidth = w;
+    prev.style.width = w + "px";
+  });
+  window.addEventListener("mouseup", () => {
+    if (!dragging) return;
+    dragging = false;
+    resizer.classList.remove("dragging");
+    try { localStorage.setItem("mylzip_preview_w", String(state.previewWidth)); } catch (_) {}
+  });
+})();
 window.addEventListener("keydown", (e) => {
   if (e.key === "F9") { e.preventDefault(); document.getElementById("btn-dual").click(); }
   else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") { e.preventDefault(); togglePathEdit(true); }
@@ -978,10 +1240,12 @@ window.addEventListener("keydown", (e) => {
       sel.appendChild(opt);
     });
   }
+  const rr = await rpc("get_recents");
+  if (rr && rr.ok) state.recents = { archives: rr.archives || [], folders: rr.folders || [] };
   const init = await rpc("init_state");
   state.rightPath = init.cwd || "";
-  if (init.mode === "archive") await openArchive(init.path, "");
-  else await openDisk(init.path || "");
+  if (init.mode === "archive") await openArchive(init.path, "", true);
+  else await openDisk(init.path || "", false);
 })();
 </script>
 </body>

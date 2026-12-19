@@ -11,6 +11,7 @@ import thread
 import webview
 import zip
 import archive
+import settings
 
 def own_str(s: str) -> str
   if len(s) == 0
@@ -146,21 +147,28 @@ def run_headless_check() -> int
   let ver = archive.verify_archive_json(zpath)
   check_cond(str.contains(ver, "\"valid\":true"), "verify crc: " + ver)
 
+  let empty_skip: [str] = []
+  defer empty_skip.free()
   let bad_sel: [str] = ["../escape.txt"]
   defer bad_sel.free()
-  let bad_ext = archive.extract_entries_json(zpath, ext_dir, bad_sel)
+  let bad_ext = archive.extract_entries_json(zpath, ext_dir, bad_sel, empty_skip)
   check_cond(str.contains(bad_ext, "Blocked unsafe archive path"), "zip slip blocked: " + bad_ext)
 
   let sel_ext: [str] = ["docs/hello.txt"]
   defer sel_ext.free()
-  let ext_r = archive.extract_entries_json(zpath, ext_dir, sel_ext)
+  let ext_r = archive.extract_entries_json(zpath, ext_dir, sel_ext, empty_skip)
   check_cond(str.contains(ext_r, "\"extracted\":1"), "extract 1 file: " + ext_r)
   check_cond(fs.exists(path.join(ext_dir, "docs/hello.txt")), "extracted file on disk")
+
+  let conf_r = archive.check_extract_conflicts_json(zpath, ext_dir, sel_ext)
+  check_cond(str.contains(conf_r, "docs/hello.txt"), "conflict detected: " + conf_r)
+  let skip_r = archive.extract_entries_json(zpath, ext_dir, sel_ext, sel_ext)
+  check_cond(str.contains(skip_r, "\"skipped\":1"), "skip existing works: " + skip_r)
 
   let all_ext_dir = path.join(tmp, "extracted_all")
   let empty_sel: [str] = []
   defer empty_sel.free()
-  let ext_all_r = archive.extract_entries_json(zpath, all_ext_dir, empty_sel)
+  let ext_all_r = archive.extract_entries_json(zpath, all_ext_dir, empty_sel, empty_skip)
   check_cond(str.contains(ext_all_r, "\"extracted\":2"), "extract all 2 files: " + ext_all_r)
   check_cond(fs.exists(path.join(all_ext_dir, "docs/hello.txt")), "extract all hello.txt on disk")
 
@@ -204,9 +212,15 @@ def main() -> int
   let job_mu = thread.mutex()
   let job_next = thread.atomic_int(i64(1))
   let job_results: {str: str} = {}
+  let cfg = settings.load_settings()
 
   let html = fs.read_text_or(resolve_html_path(), "<h1>Missing assets/ui.html</h1>")
-  let view = webview.WebView.create("MylZip", 1180, 760, resolve_webview_dir())
+  let view = webview.WebView.create("MylZip", cfg.win_w, cfg.win_h, resolve_webview_dir())
+  if cfg.has_pos
+    view.set_window_bounds(cfg.win_x, cfg.win_y, cfg.win_w, cfg.win_h, cfg.win_max)
+  elif cfg.win_max
+    view.set_window_bounds(80, 60, cfg.win_w, cfg.win_h, true)
+  end
 
   view.bind("poll_job", fn(payload: str) -> str
     let jid = 0
@@ -336,6 +350,72 @@ def main() -> int
     end
   end)
 
+  view.bind("get_recents", fn(payload: str) -> str
+    let _p = payload
+    return settings.recents_json(cfg)
+  end)
+
+  view.bind("record_recent", fn(payload: str) -> str
+    match json.parse(payload)
+      case json.JsonResult.Err(e):
+        return "{\"ok\":false,\"error\":" + archive.json_esc(e) + "}"
+      case json.JsonResult.Ok(v):
+        defer json.free(v)
+        let kind = jstr(v, "kind")
+        let p = jstr(v, "path")
+        if kind == "archive"
+          cfg.recent_archives = settings.push_recent(cfg.recent_archives, p, 10)
+        elif kind == "folder"
+          cfg.recent_folders = settings.push_recent(cfg.recent_folders, p, 10)
+        end
+        settings.save_settings(cfg)
+        return settings.recents_json(cfg)
+    end
+  end)
+
+  view.bind("clear_recents", fn(payload: str) -> str
+    let _p = payload
+    let ea: [str] = []
+    let ef: [str] = []
+    cfg.recent_archives = ea
+    cfg.recent_folders = ef
+    settings.save_settings(cfg)
+    return settings.recents_json(cfg)
+  end)
+
+  view.bind("pick_folder", fn(payload: str) -> str
+    let title = "Select Extraction Folder"
+    match json.parse(payload)
+      case json.JsonResult.Ok(v):
+        defer json.free(v)
+        let t = jstr(v, "title")
+        if len(t) > 0
+          title = t
+        end
+      case json.JsonResult.Err(_):
+        # default title
+    end
+    let dir = own_str(gui.open_folder(title))
+    if len(str.trim(dir)) == 0
+      return "{\"ok\":false,\"cancelled\":true}"
+    end
+    return "{\"ok\":true,\"path\":" + archive.json_esc(dir) + "}"
+  end)
+
+  view.bind("check_extract_conflicts", fn(payload: str) -> str
+    match json.parse(payload)
+      case json.JsonResult.Err(e):
+        return "{\"ok\":false,\"error\":" + archive.json_esc(e) + "}"
+      case json.JsonResult.Ok(v):
+        defer json.free(v)
+        let zp = jstr(v, "archive_path")
+        let dest = jstr(v, "dest_dir")
+        let ents = jstr_array(v, "entries")
+        defer ents.free()
+        return archive.check_extract_conflicts_json(zp, dest, ents)
+    end
+  end)
+
   view.bind("extract_entries", fn(payload: str) -> str
     match json.parse(payload)
       case json.JsonResult.Err(e):
@@ -345,17 +425,20 @@ def main() -> int
         let zp = jstr(v, "archive_path")
         let dest = jstr(v, "dest_dir")
         let ents = jstr_array(v, "entries")
+        let skips = jstr_array(v, "skip_entries")
         if len(str.trim(dest)) == 0
           dest = own_str(gui.open_folder("Select Extraction Folder"))
           if len(str.trim(dest)) == 0
             ents.free()
+            skips.free()
             return "{\"ok\":false,\"cancelled\":true}"
           end
         end
         let jid = job_next.add(i64(1))
         let t = thread.spawn(fn() -> void
-          let r = archive.extract_entries_json(zp, dest, ents)
+          let r = archive.extract_entries_json(zp, dest, ents, skips)
           ents.free()
+          skips.free()
           let k = f"{jid}"
           job_mu.lock()
           job_results[k] = r
@@ -499,5 +582,16 @@ def main() -> int
 
   view.set_html(html)
   view.run()
+  let fw = view.window_w()
+  let fh = view.window_h()
+  if fw >= 320 and fh >= 240
+    cfg.has_pos = true
+    cfg.win_x = view.window_x()
+    cfg.win_y = view.window_y()
+    cfg.win_w = fw
+    cfg.win_h = fh
+    cfg.win_max = view.is_maximized()
+    settings.save_settings(cfg)
+  end
   return 0
 end

@@ -483,18 +483,87 @@ def verify_archive_json(zip_path: str) -> str
   end
 end
 
-def extract_entries_json(zip_path: str, dest_dir: str, entry_names: [str]) -> str
+def check_extract_conflicts_json(zip_path: str, dest_dir: str, entry_names: [str]) -> str
   if len(str.trim(dest_dir)) == 0
     return "{\"ok\":false,\"error\":\"No destination folder selected\"}"
   end
-  path.mkdir_all(dest_dir)
   match zip.open(zip_path)
     case zip.ZipResult.Err(e):
       return "{\"ok\":false,\"error\":" + json_esc(e) + "}"
     case zip.ZipResult.Ok(arc):
       defer arc.free()
       let all = arc.entries()
-      if len(entry_names) == 0
+      let sb = str.builder()
+      defer sb.free()
+      sb.append("{\"ok\":true,\"dest\":")
+      sb.append(json_esc(dest_dir))
+      sb.append(",\"conflicts\":[")
+      let first = true
+
+      let i = 0
+      while i < len(all)
+        let e = all[i]
+        if not e.is_dir and is_safe_archive_entry(e.name)
+          let matched = len(entry_names) == 0
+          if not matched
+            let k = 0
+            while k < len(entry_names)
+              let t = entry_names[k]
+              if str.ends_with(t, "/")
+                if str.starts_with(e.name, t)
+                  matched = true
+                  break
+                end
+              elif e.name == t
+                matched = true
+                break
+              end
+              k = k + 1
+            end
+          end
+          if matched
+            let out_p = path.join(dest_dir, e.name)
+            if fs.exists(out_p) and not path.is_dir(out_p)
+              let ex_sz: i64 = i64(fs.file_size(out_p))
+              let nw_sz: i64 = e.size
+              if not first
+                sb.append(",")
+              end
+              first = false
+              sb.append("{\"entry_name\":")
+              sb.append(json_esc(e.name))
+              sb.append(",\"dest_path\":")
+              sb.append(json_esc(out_p))
+              sb.append(f",\"existing_size\":{ex_sz},\"new_size\":{nw_sz}}}")
+            end
+          end
+        end
+        i = i + 1
+      end
+      sb.append("]}")
+      return sb.to_str()
+  end
+end
+
+def extract_entries_json(zip_path: str, dest_dir: str, entry_names: [str], skip_names: [str]) -> str
+  if len(str.trim(dest_dir)) == 0
+    return "{\"ok\":false,\"error\":\"No destination folder selected\"}"
+  end
+  path.mkdir_all(dest_dir)
+  let skip_set: {str: bool} = {}
+  let si = 0
+  while si < len(skip_names)
+    skip_set[skip_names[si]] = true
+    si = si + 1
+  end
+
+  match zip.open(zip_path)
+    case zip.ZipResult.Err(e):
+      return "{\"ok\":false,\"error\":" + json_esc(e) + "}"
+    case zip.ZipResult.Ok(arc):
+      defer arc.free()
+      let all = arc.entries()
+      if len(entry_names) == 0 and len(skip_names) == 0
         let k = 0
         while k < len(all)
           if not is_safe_archive_entry(all[k].name)
@@ -506,49 +575,57 @@ def extract_entries_json(zip_path: str, dest_dir: str, entry_names: [str]) -> st
           case zip.IntResult.Err(ee):
             return "{\"ok\":false,\"error\":" + json_esc(ee) + "}"
           case zip.IntResult.Ok(cnt):
-            return f"{{\"ok\":true,\"extracted\":{cnt},\"dest\":" + json_esc(dest_dir) + "}"
+            return f"{{\"ok\":true,\"extracted\":{cnt},\"skipped\":0,\"dest\":" + json_esc(dest_dir) + "}"
         end
       end
+
       let extracted = 0
+      let skipped = 0
       let i = 0
-      while i < len(entry_names)
-        let target = entry_names[i]
-        if not is_safe_archive_entry(target)
-          return "{\"ok\":false,\"error\":" + json_esc("Blocked unsafe archive path: " + target) + "}"
-        end
-        let is_prefix = str.ends_with(target, "/")
-        if is_prefix
-          let j = 0
-          while j < len(all)
-            let e = all[j]
-            if not e.is_dir and str.starts_with(e.name, target)
-              if not is_safe_archive_entry(e.name)
-                return "{\"ok\":false,\"error\":" + json_esc("Blocked unsafe archive path: " + e.name) + "}"
-              end
-              let out_p = path.join(dest_dir, e.name)
-              path.mkdir_all(path.dirname(out_p))
-              match arc.extract_entry(e.name, out_p)
-                case zip.BoolResult.Ok(_):
-                  extracted = extracted + 1
-                case zip.BoolResult.Err(ee):
-                  return "{\"ok\":false,\"error\":" + json_esc(ee) + "}"
-              end
+      while i < len(all)
+        let e = all[i]
+        let matched = len(entry_names) == 0
+        if not matched
+          let k = 0
+          while k < len(entry_names)
+            let target = entry_names[k]
+            if not is_safe_archive_entry(target)
+              return "{\"ok\":false,\"error\":" + json_esc("Blocked unsafe archive path: " + target) + "}"
             end
-            j = j + 1
+            if str.ends_with(target, "/")
+              if str.starts_with(e.name, target)
+                matched = true
+                break
+              end
+            elif e.name == target
+              matched = true
+              break
+            end
+            k = k + 1
           end
-        else
-          let out_p = path.join(dest_dir, target)
-          path.mkdir_all(path.dirname(out_p))
-          match arc.extract_entry(target, out_p)
-            case zip.BoolResult.Ok(_):
-              extracted = extracted + 1
-            case zip.BoolResult.Err(ee):
-              return "{\"ok\":false,\"error\":" + json_esc(ee) + "}"
+        end
+        if matched
+          if not is_safe_archive_entry(e.name)
+            return "{\"ok\":false,\"error\":" + json_esc("Blocked unsafe archive path: " + e.name) + "}"
+          end
+          if e.is_dir
+            path.mkdir_all(path.join(dest_dir, e.name))
+          elif skip_set.has(e.name)
+            skipped = skipped + 1
+          else
+            let out_p = path.join(dest_dir, e.name)
+            path.mkdir_all(path.dirname(out_p))
+            match arc.extract_entry(e.name, out_p)
+              case zip.BoolResult.Ok(_):
+                extracted = extracted + 1
+              case zip.BoolResult.Err(ee):
+                return "{\"ok\":false,\"error\":" + json_esc(ee) + "}"
+            end
           end
         end
         i = i + 1
       end
-      return f"{{\"ok\":true,\"extracted\":{extracted},\"dest\":" + json_esc(dest_dir) + "}"
+      return f"{{\"ok\":true,\"extracted\":{extracted},\"skipped\":{skipped},\"dest\":" + json_esc(dest_dir) + "}"
   end
 end
 

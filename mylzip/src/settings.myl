@@ -1,0 +1,165 @@
+import fs
+import json
+import os
+import path
+import str
+import archive
+
+struct AppSettings
+  has_pos: bool
+  win_x: int
+  win_y: int
+  win_w: int
+  win_h: int
+  win_max: bool
+  recent_archives: [str]
+  recent_folders: [str]
+end
+
+def settings_path() -> str
+  let base = os.env_or("APPDATA", "")
+  if len(base) == 0
+    base = os.temp_dir()
+  end
+  let dir = path.join(base, "mylzip")
+  path.mkdir_all(dir)
+  return path.join(dir, "settings.json")
+end
+
+def own_str(s: str) -> str
+  if len(s) == 0
+    return ""
+  end
+  let sb = str.builder()
+  defer sb.free()
+  sb.append(s)
+  return sb.to_str()
+end
+
+def default_settings() -> AppSettings
+  let ra: [str] = []
+  let rf: [str] = []
+  return AppSettings(false, 80, 60, 1180, 760, false, ra, rf)
+end
+
+def load_settings() -> AppSettings
+  let cfg = default_settings()
+  let sp = settings_path()
+  if not fs.exists(sp)
+    return cfg
+  end
+  let raw = fs.read_text_or(sp, "")
+  if len(raw) == 0
+    return cfg
+  end
+  match json.parse(raw)
+    case json.JsonResult.Err(_):
+      return cfg
+    case json.JsonResult.Ok(v):
+      defer json.free(v)
+      if json.has(v, "win_x") and json.has(v, "win_y")
+        cfg.has_pos = true
+        cfg.win_x = json.as_int(json.get(v, "win_x"))
+        cfg.win_y = json.as_int(json.get(v, "win_y"))
+      end
+      if json.has(v, "win_w")
+        let w = json.as_int(json.get(v, "win_w"))
+        if w >= 640
+          cfg.win_w = w
+        end
+      end
+      if json.has(v, "win_h")
+        let h = json.as_int(json.get(v, "win_h"))
+        if h >= 420
+          cfg.win_h = h
+        end
+      end
+      if json.has(v, "win_max")
+        cfg.win_max = json.as_bool(json.get(v, "win_max"))
+      end
+      if json.has(v, "recent_archives")
+        let arr = json.get(v, "recent_archives")
+        let n = json.len(arr)
+        let i = 0
+        while i < n and i < 12
+          let s = own_str(json.as_str(json.at(arr, i)))
+          if len(s) > 0
+            cfg.recent_archives.push(s)
+          end
+          i = i + 1
+        end
+      end
+      if json.has(v, "recent_folders")
+        let arr = json.get(v, "recent_folders")
+        let n = json.len(arr)
+        let i = 0
+        while i < n and i < 12
+          let s = own_str(json.as_str(json.at(arr, i)))
+          if len(s) > 0
+            cfg.recent_folders.push(s)
+          end
+          i = i + 1
+        end
+      end
+      return cfg
+  end
+end
+
+def append_str_array_json(sb: str.StringBuilder, items: [str]) -> void
+  sb.append("[")
+  let i = 0
+  while i < len(items)
+    if i > 0
+      sb.append(",")
+    end
+    sb.append(archive.json_esc(items[i]))
+    i = i + 1
+  end
+  sb.append("]")
+end
+
+def save_settings(cfg: AppSettings) -> bool
+  let sb = str.builder()
+  defer sb.free()
+  let max_s = "false"
+  if cfg.win_max
+    max_s = "true"
+  end
+  let wx = cfg.win_x
+  let wy = cfg.win_y
+  let ww = cfg.win_w
+  let wh = cfg.win_h
+  sb.append(f"{{\"win_x\":{wx},\"win_y\":{wy},\"win_w\":{ww},\"win_h\":{wh},\"win_max\":{max_s},\"recent_archives\":")
+  append_str_array_json(sb, cfg.recent_archives)
+  sb.append(",\"recent_folders\":")
+  append_str_array_json(sb, cfg.recent_folders)
+  sb.append("}")
+  return fs.write_text(settings_path(), sb.to_str())
+end
+
+def push_recent(list: [str], item: str, max_items: int = 10) -> [str]
+  let clean = str.trim(item)
+  if len(clean) == 0
+    return list
+  end
+  let out: [str] = [clean]
+  let i = 0
+  while i < len(list) and len(out) < max_items
+    if not str.eq_ignore_case(list[i], clean)
+      out.push(list[i])
+    end
+    i = i + 1
+  end
+  return out
+end
+
+def recents_json(cfg: AppSettings) -> str
+  let sb = str.builder()
+  defer sb.free()
+  sb.append("{\"ok\":true,\"archives\":")
+  append_str_array_json(sb, cfg.recent_archives)
+  sb.append(",\"folders\":")
+  append_str_array_json(sb, cfg.recent_folders)
+  sb.append("}")
+  return sb.to_str()
+end
