@@ -55,6 +55,7 @@ endif()
 function(mylang_golden name source expected)
   add_test(
     NAME ${name}
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     COMMAND ${MYLANG_RUN_GOLDEN}
             $<TARGET_FILE:mylangc>
             ${CMAKE_SOURCE_DIR}/${source}
@@ -132,7 +133,24 @@ mylang_golden(mime_basic tests/golden/mime_basic.myl tests/golden/mime_basic.out
 mylang_golden(smtp_basic tests/golden/smtp_basic.myl tests/golden/smtp_basic.out)
 mylang_golden(imap_basic tests/golden/imap_basic.myl tests/golden/imap_basic.out)
 mylang_golden(mail_basic tests/golden/mail_basic.myl tests/golden/mail_basic.out)
+mylang_golden(alloc_basic tests/golden/alloc_basic.myl tests/golden/alloc_basic.out)
+mylang_golden(bin_basic tests/golden/bin_basic.myl tests/golden/bin_basic.out)
+mylang_golden(bits_basic tests/golden/bits_basic.myl tests/golden/bits_basic.out)
+mylang_golden(datetime_format tests/golden/datetime_format.myl tests/golden/datetime_format.out)
+mylang_golden(fstring_quotes tests/golden/fstring_quotes.myl tests/golden/fstring_quotes.out)
+mylang_golden(http_server_demo tests/golden/http_server_demo.myl tests/golden/http_server_demo.out)
+mylang_golden(md_demo tests/golden/md_demo.myl tests/golden/md_demo.out)
+mylang_golden(mmap_basic tests/golden/mmap_basic.myl tests/golden/mmap_basic.out)
+mylang_golden(net_tcp tests/golden/net_tcp.myl tests/golden/net_tcp.out)
+mylang_golden(ringbuf_basic tests/golden/ringbuf_basic.myl tests/golden/ringbuf_basic.out)
+mylang_golden(sqlite_demo tests/golden/sqlite_demo.myl tests/golden/sqlite_demo.out)
+mylang_golden(term_demo tests/golden/term_demo.myl tests/golden/term_demo.out)
+mylang_golden(ws_basic tests/golden/ws_basic.myl tests/golden/ws_basic.out)
+mylang_golden(xlsx_demo tests/golden/xlsx_demo.myl tests/golden/xlsx_demo.out)
+mylang_golden(xml_basic tests/golden/xml_basic.myl tests/golden/xml_basic.out)
+mylang_golden(yaml_basic tests/golden/yaml_basic.myl tests/golden/yaml_basic.out)
 if(WIN32)
+  mylang_golden(gui_tray_clip_drop tests/golden/gui_tray_clip_drop.myl tests/golden/gui_tray_clip_drop.out)
   mylang_golden(ffi_kernel32 tests/golden/ffi_kernel32.myl tests/golden/ffi_kernel32.out)
   mylang_golden(ffi_win32_window tests/golden/ffi_win32_window.myl tests/golden/ffi_win32_window.out)
   add_test(

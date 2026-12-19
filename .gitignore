@@ -9,3 +9,4 @@ out/
 *.obj
 *.o
 ide/ide_settings.toml
+CMakeUserPresets.json
