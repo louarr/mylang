@@ -1,0 +1,20 @@
+preset_gmail=imap.gmail.com:993/tls smtp.gmail.com:587/starttls
+preset_fastmail=465/tls
+role_sent=sent
+role_trash=trash
+role_archive=archive
+thread=<m0@ex>
+auto_noreply=1 auto_human=0
+rcpts_count=3 r0=bob@ex.com r2=sec@ex.com
+cid=<img src="data:text/plain;base64,QUJD">
+reply_to=Alice <alice@ex.com>|cc=Carol <carol@ex.com>, Dave <dave@ex.com>|subj=Re: Status Update|irt=<m2@ex>|refs=<m0@ex> <m1@ex> <m2@ex>
+fwd_subj=Fwd: Status Update|has_hdr=1
+test_imap=1/3 folders test_smtp=1
+boxes=3 b1=Sent:sent
+sync1_new=2 uv=555 reset=0
+sync2_new=1 removed=1 flag_upd=1
+fetched_subj=First body=Hello body
+del_move=ok
+del_expunge=expunged
+wire_has_bcc=0 sent_has_sig=1 rcpts=2
+send_ok=1

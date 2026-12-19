@@ -1,0 +1,291 @@
+import mail
+import imap
+import net
+import str
+import thread
+
+def main() -> int
+  let g = mail.gmail("alice@gmail.com", "app-pw", "Alice")
+  print(f"preset_gmail={g.imap_host}:{g.imap_port}/{g.imap_tls} {g.smtp_host}:{g.smtp_port}/{g.smtp_tls}")
+  let fm = mail.fastmail("bob@fastmail.com", "pw")
+  print(f"preset_fastmail={fm.smtp_port}/{fm.smtp_tls}")
+
+  print("role_sent=" + mail.detect_mailbox_role("[Gmail]/Sent Mail", "\\HasNoChildren \\Sent"))
+  print("role_trash=" + mail.detect_mailbox_role("Deleted Items", ""))
+  print("role_archive=" + mail.detect_mailbox_role("Archive", "\\Archive"))
+  print("thread=" + mail.thread_root("<m3@ex>", "<m2@ex>", "<m0@ex> <m1@ex>"))
+  let a1 = mail.is_automated_sender("No-Reply <no-reply@svc.io>")
+  let a2 = mail.is_automated_sender("bob@ex.com")
+  print(f"auto_noreply={a1} auto_human={a2}")
+
+  let rcpts = mail.collect_recipients("Bob <bob@ex.com>, alice@ex.com", "ALICE@EX.COM", "Secret <sec@ex.com>")
+  defer rcpts.free()
+  print(f"rcpts_count={len(rcpts)} r0={rcpts[0]} r2={rcpts[2]}")
+
+  let cid_bytes: [u8] = [u8(65), u8(66), u8(67)]
+  defer cid_bytes.free()
+  let cid_atts: [mail.Attachment] = [mail.Attachment("a.txt", "text/plain", "<img1@ex>", true, cid_bytes)]
+  defer cid_atts.free()
+  print("cid=" + mail.inline_cid_to_data_uri("<img src=\"cid:img1@ex\">", cid_atts))
+
+  let empty_atts: [mail.Attachment] = []
+  defer empty_atts.free()
+  let orig = mail.Message(i64(10), "INBOX", "\\Seen", "Alice <alice@ex.com>", "Me <me@ex.com>, Carol <carol@ex.com>", "Dave <dave@ex.com>", "", "Status Update", "Tue, 15 Dec 2026 10:00:00 +0000", "<m2@ex>", "<m1@ex>", "<m0@ex> <m1@ex>", "Hello there", "", empty_atts)
+  let rep = mail.build_reply(orig, "me@ex.com", "Me", true, "Sounds good")
+  print(f"reply_to={rep.to}|cc={rep.cc}|subj={rep.subject}|irt={rep.in_reply_to}|refs={rep.references}")
+  let fwd = mail.build_forward(orig, "me@ex.com", "Me", "eve@ex.com", "FYI")
+  let has_fwd_hdr = str.contains(fwd.text_body, "Forwarded message")
+  print(f"fwd_subj={fwd.subject}|has_hdr={has_fwd_hdr}")
+
+  match net.tcp_listen("127.0.0.1", 0)
+    case net.ListenerResult.Err(e):
+      print("IMAP_LISTEN_ERR=" + e)
+      return 1
+    case net.ListenerResult.Ok(imap_ln):
+      defer imap_ln.free()
+      let imap_port = imap_ln.local_port()
+
+      match net.tcp_listen("127.0.0.1", 0)
+        case net.ListenerResult.Err(e):
+          print("SMTP_LISTEN_ERR=" + e)
+          return 1
+        case net.ListenerResult.Ok(smtp_ln):
+          defer smtp_ln.free()
+          let smtp_port = smtp_ln.local_port()
+
+          let imap_srv = thread.spawn(fn() -> void
+            let conns = 0
+            while conns < 3
+              match imap_ln.accept(5000)
+                case net.StreamResult.Err(_):
+                  break
+                case net.StreamResult.Ok(conn):
+                  defer conn.free()
+                  conns = conns + 1
+                  conn.set_nodelay(true)
+                  conn.write("* OK [CAPABILITY IMAP4rev1 UIDPLUS MOVE] mock imap\r\n")
+                  let hdr1 = "Date: Tue, 15 Dec 2026 10:00:00 +0000\r\nFrom: Alice <alice@ex.com>\r\nTo: Me <me@mylang.local>\r\nSubject: First\r\nMessage-ID: <m1@ex.com>\r\n\r\n"
+                  let hdr2 = "Date: Tue, 15 Dec 2026 11:00:00 +0000\r\nFrom: Bob <bob@ex.com>\r\nTo: Me <me@mylang.local>\r\nSubject: Second\r\nMessage-ID: <m2@ex.com>\r\n\r\n"
+                  let full1 = "From: Alice <alice@ex.com>\r\nTo: Me <me@mylang.local>\r\nSubject: First\r\nMessage-ID: <m1@ex.com>\r\nContent-Type: text/plain; charset=\"utf-8\"\r\n\r\nHello body\r\n"
+                  while true
+                    match conn.try_read_line(65536)
+                      case net.ReadResult.Ok(line):
+                        let sp = str.find(line, " ")
+                        if sp < 0
+                          continue
+                        end
+                        let tag = line[0..sp]
+                        let rest = line[sp + 1..len(line)]
+                        if str.starts_with(rest, "LOGIN ")
+                          conn.write(tag + " OK LOGIN\r\n")
+                        elif str.starts_with(rest, "LIST ")
+                          conn.write("* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n")
+                          conn.write("* LIST (\\HasNoChildren \\Sent) \"/\" \"Sent\"\r\n")
+                          conn.write("* LIST (\\HasNoChildren \\Trash) \"/\" \"Trash\"\r\n")
+                          conn.write(tag + " OK LIST\r\n")
+                        elif str.starts_with(rest, "STATUS ")
+                          conn.write("* STATUS \"INBOX\" (MESSAGES 2 UNSEEN 1 UIDVALIDITY 555 UIDNEXT 103)\r\n")
+                          conn.write(tag + " OK STATUS\r\n")
+                        elif str.starts_with(rest, "SELECT ")
+                          conn.write("* 2 EXISTS\r\n* OK [UIDVALIDITY 555] ok\r\n* OK [UIDNEXT 103] ok\r\n")
+                          conn.write(tag + " OK [READ-WRITE] SELECT\r\n")
+                        elif str.starts_with(rest, "UID SEARCH ")
+                          conn.write("* SEARCH 101 102\r\n")
+                          conn.write(tag + " OK SEARCH\r\n")
+                        elif str.starts_with(rest, "UID FETCH ") and str.contains(rest, "(UID FLAGS)")
+                          conn.write("* 1 FETCH (UID 101 FLAGS (\\Seen \\Flagged))\r\n")
+                          conn.write(tag + " OK FLAGS\r\n")
+                        elif str.starts_with(rest, "UID FETCH ") and str.contains(rest, "BODY.PEEK[]")
+                          let nf = len(full1)
+                          conn.write(f"* 1 FETCH (UID 101 BODY[] {{{nf}}}\r\n")
+                          conn.write(full1)
+                          conn.write(")\r\n")
+                          conn.write(tag + " OK FETCH\r\n")
+                        elif str.starts_with(rest, "UID FETCH ") and str.contains(rest, "HEADER.FIELDS")
+                          let n1 = len(hdr1)
+                          let n2 = len(hdr2)
+                          if str.contains(rest, "101")
+                            conn.write(f"* 1 FETCH (UID 101 FLAGS (\\Seen) RFC822.SIZE 128 BODY[HEADER.FIELDS (DATE FROM TO SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES)] {{{n1}}}\r\n")
+                            conn.write(hdr1)
+                            conn.write(")\r\n")
+                          end
+                          if str.contains(rest, "102")
+                            conn.write(f"* 2 FETCH (UID 102 FLAGS () RFC822.SIZE 128 BODY[HEADER.FIELDS (DATE FROM TO SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES)] {{{n2}}}\r\n")
+                            conn.write(hdr2)
+                            conn.write(")\r\n")
+                          end
+                          conn.write(tag + " OK FETCH\r\n")
+                        elif str.starts_with(rest, "UID MOVE ")
+                          conn.write(tag + " OK MOVE\r\n")
+                        elif str.starts_with(rest, "UID STORE ")
+                          conn.write(tag + " OK STORE\r\n")
+                        elif str.starts_with(rest, "UID EXPUNGE ")
+                          conn.write(tag + " OK EXPUNGE\r\n")
+                        elif str.starts_with(rest, "APPEND ")
+                          let lb = str.rfind(rest, "{")
+                          let rb = str.rfind(rest, "}")
+                          let app_n = str.parse_int_or(rest[lb + 1..rb], 0)
+                          conn.write("+ ready\r\n")
+                          if app_n > 0
+                            conn.read_exact(app_n)
+                            conn.try_read_line(1024)
+                          end
+                          conn.write(tag + " OK APPEND\r\n")
+                        elif rest == "LOGOUT"
+                          conn.write("* BYE\r\n" + tag + " OK LOGOUT\r\n")
+                          break
+                        else
+                          conn.write(tag + " OK\r\n")
+                        end
+                      case _:
+                        break
+                    end
+                  end
+                  conn.close()
+              end
+            end
+          end)
+
+          let smtp_srv = thread.spawn(fn() -> void
+            let conns = 0
+            while conns < 2
+              match smtp_ln.accept(5000)
+                case net.StreamResult.Err(_):
+                  break
+                case net.StreamResult.Ok(conn):
+                  defer conn.free()
+                  conns = conns + 1
+                  conn.set_nodelay(true)
+                  conn.write("220 mock smtp\r\n")
+                  let in_data = false
+                  let saw_bcc = false
+                  let rcpt_n = 0
+                  while true
+                    match conn.try_read_line(65536)
+                      case net.ReadResult.Ok(line):
+                        if in_data
+                          if line == "."
+                            in_data = false
+                            conn.write(f"250 OK rcpts={rcpt_n} bcc={saw_bcc}\r\n")
+                          elif str.starts_with(str.to_lower(line), "bcc:")
+                            saw_bcc = true
+                          end
+                        elif str.starts_with(line, "EHLO ")
+                          conn.write("250-mock\r\n250 AUTH PLAIN\r\n")
+                        elif str.starts_with(line, "AUTH ")
+                          conn.write("235 OK\r\n")
+                        elif str.starts_with(line, "MAIL FROM:")
+                          rcpt_n = 0
+                          saw_bcc = false
+                          conn.write("250 OK\r\n")
+                        elif str.starts_with(line, "RCPT TO:")
+                          rcpt_n = rcpt_n + 1
+                          conn.write("250 OK\r\n")
+                        elif line == "DATA"
+                          in_data = true
+                          conn.write("354 Go\r\n")
+                        elif line == "NOOP"
+                          conn.write("250 OK\r\n")
+                        elif line == "QUIT"
+                          conn.write("221 Bye\r\n")
+                          break
+                        else
+                          conn.write("250 OK\r\n")
+                        end
+                      case _:
+                        break
+                    end
+                  end
+                  conn.close()
+              end
+            end
+          end)
+
+          let cfg = mail.local_dev(imap_port, smtp_port)
+          cfg.signature = "Best, Me"
+
+          let ti = mail.test_imap(cfg)
+          let ts = mail.test_smtp(cfg)
+          print(f"test_imap={ti.ok}/{ti.details} test_smtp={ts.ok}")
+
+          match mail.connect_imap(cfg)
+            case mail.ImapConnResult.Err(e):
+              print("IMAP_ERR=" + e.to_str())
+              return 1
+            case mail.ImapConnResult.Ok(ic):
+              defer ic.free()
+              let boxes = mail.list_mailboxes(ic)
+              print(f"boxes={len(boxes)} b1={boxes[1].name}:{boxes[1].role}")
+
+              let empty_cached: [mail.CachedUid] = []
+              defer empty_cached.free()
+              match mail.sync_delta(ic, "INBOX", i64(0), i64(0), empty_cached, 50)
+                case mail.DeltaResult.Err(e):
+                  print("SYNC1_ERR=" + e.to_str())
+                  return 1
+                case mail.DeltaResult.Ok(d1):
+                  print(f"sync1_new={len(d1.new_headers)} uv={d1.uid_validity} reset={d1.reset_required}")
+              end
+
+              let cached2: [mail.CachedUid] = [mail.CachedUid(i64(101), "\\Seen"), mail.CachedUid(i64(99), "\\Seen")]
+              defer cached2.free()
+              match mail.sync_delta(ic, "INBOX", i64(555), i64(101), cached2, 50)
+                case mail.DeltaResult.Err(e):
+                  print("SYNC2_ERR=" + e.to_str())
+                  return 1
+                case mail.DeltaResult.Ok(d2):
+                  print(f"sync2_new={len(d2.new_headers)} removed={len(d2.removed_uids)} flag_upd={len(d2.flag_updates)}")
+              end
+
+              match mail.fetch_message(ic, "INBOX", i64(101))
+                case mail.MessageResult.Err(e):
+                  print("FETCH_ERR=" + e.to_str())
+                  return 1
+                case mail.MessageResult.Ok(msg):
+                  print(f"fetched_subj={msg.subject} body={str.trim(msg.text_body)}")
+              end
+
+              let mv_uids: [i64] = [i64(101)]
+              defer mv_uids.free()
+              match mail.delete_uids(ic, "INBOX", mv_uids, "Trash")
+                case mail.OpResult.Ok(_):
+                  print("del_move=ok")
+                case mail.OpResult.Err(e):
+                  print("DEL1_ERR=" + e.to_str())
+              end
+              match mail.delete_uids(ic, "Trash", mv_uids, "Trash")
+                case mail.OpResult.Ok(s):
+                  print("del_expunge=" + s)
+                case mail.OpResult.Err(e):
+                  print("DEL2_ERR=" + e.to_str())
+              end
+              ic.logout()
+          end
+
+          let out = mail.compose("", "bob@ex.com", "Hi Bob", "Quick note")
+          out.bcc = "secret@ex.com"
+          match mail.build_message(cfg, out)
+            case mail.BuildResult.Err(e):
+              print("BUILD_ERR=" + e.to_str())
+              return 1
+            case mail.BuildResult.Ok(bm):
+              defer bm.recipients.free()
+              let has_bcc = str.contains(bm.wire_eml, "secret@ex.com")
+              let has_sig = str.contains(bm.sent_eml, "Best, Me")
+              print(f"wire_has_bcc={has_bcc} sent_has_sig={has_sig} rcpts={len(bm.recipients)}")
+          end
+
+          match mail.send(cfg, out, true)
+            case mail.SendResult.Ok(mid):
+              print(f"send_ok={len(mid) > 0}")
+            case mail.SendResult.Err(e):
+              print("SEND_ERR=" + e.to_str())
+              return 1
+          end
+
+          imap_srv.join()
+          smtp_srv.join()
+      end
+  end
+  return 0
+end

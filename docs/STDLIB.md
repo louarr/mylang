@@ -1,6 +1,6 @@
 # Mylang Standard Library Reference (`lib/`)
 
-All 48 standard library modules live in `lib/` and are resolved globally from any directory using bare imports:
+All 49 standard library modules live in `lib/` and are resolved globally from any directory using bare imports:
 
 ```mylang
 import str
@@ -18,7 +18,7 @@ Any module can also be aliased with `as` (for example, `import mylang_syntax as 
 | **Core, Collections & Text** | [`str`](#str), [`regex`](#regex), [`iter`](#iter), [`result`](#result), [`math`](#math) |
 | **Filesystem, OS & CLI** | [`fs`](#fs), [`path`](#path), [`os`](#os), [`sys`](#sys), [`process`](#process), [`args`](#args), [`time`](#time), [`datetime`](#datetime), [`log`](#log) |
 | **Data Formats & Documents** | [`json`](#json), [`toml`](#toml), [`yaml`](#yaml), [`xml`](#xml), [`mime`](#mime), [`csv`](#csv), [`xlsx`](#xlsx), [`md`](#md), [`soup`](#soup), [`zip`](#zip), [`sqlite`](#sqlite), [`crypto`](#crypto) |
-| **Networking & Web** | [`net`](#net), [`smtp`](#smtp), [`imap`](#imap), [`http`](#http), [`http_server`](#http_server), [`ws`](#ws) |
+| **Networking & Web** | [`net`](#net), [`smtp`](#smtp), [`imap`](#imap), [`mail`](#mail), [`http`](#http), [`http_server`](#http_server), [`ws`](#ws) |
 | **GUI, Graphics & Terminal** | [`gui`](#gui), [`webview`](#webview), [`plot`](#plot), [`term`](#term), [`mylang_syntax`](#mylang_syntax) |
 | **Concurrency & Testing** | [`thread`](#thread), [`test`](#test) |
 | **Memory & Low-Level FFI** | [`alloc`](#alloc), [`bin`](#bin), [`bits`](#bits), [`mmap`](#mmap), [`ringbuf`](#ringbuf), [`mem`](#mem), [`ffi`](#ffi), [`c_rt`](#c_rt), [`user32`](#user32) |
@@ -527,6 +527,25 @@ match imap.connect_tls("imap.example.com", 993)
     cli.logout()
   case imap.ImapResult.Err(e):
     print("error: " + e)
+end
+```
+
+### `mail`
+High-level pure-Mylang email facade over `imap`, `smtp`, and `mime` (`lib/mail.myl`): unified `AccountConfig` & provider presets (`gmail`, `outlook`, `fastmail`, `icloud`, `local_dev`), TLS/STARTTLS/XOAUTH2 connection factories and diagnostics, RFC 6154 special-use mailbox role detection, `Bcc`-safe MIME building & sending with Sent-folder append, deduplicated reply/reply-all/forward builders, `cid:` → `data:` URI rewriting, and storage-agnostic incremental `sync_delta`.
+
+- **Types:** `AccountConfig`, `MailError`, `Mailbox`, `Attachment`, `Message`, `OutgoingMessage`, `CachedUid`, `SyncDelta`, `TestReport`, `BuiltMessage`, `ImapConnResult`, `SmtpConnResult`, `BuildResult`, `SendResult`, `MessageResult`, `DeltaResult`, `OpResult`
+- **API:** `config`, `gmail`, `outlook`, `fastmail`, `icloud`, `local_dev`, `connect_imap`, `connect_smtp`, `test_imap`, `test_smtp`, `list_mailboxes`, `detect_mailbox_role`, `mailbox_leaf`, `compose`, `build_reply`, `build_forward`, `build_message`, `send`, `fetch_message`, `fetch_headers_chunked`, `sync_delta`, `move_uids`, `delete_uids`, `collect_recipients`, `strip_bcc_header`, `thread_root`, `inline_cid_to_data_uri`, `is_automated_sender`, `guess_mime_type`
+
+```mylang
+import mail
+
+let cfg = mail.gmail("alice@gmail.com", "app-password", "Alice")
+let msg = mail.compose("", "bob@example.com", "Hello", "Sent from Mylang!")
+match mail.send(cfg, msg, true)
+  case mail.SendResult.Ok(mid):
+    print("sent: " + mid)
+  case mail.SendResult.Err(e):
+    print("error: " + e.to_str())
 end
 ```
 

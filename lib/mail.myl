@@ -1,0 +1,1095 @@
+import imap
+import smtp
+import mime
+import str
+import datetime
+import path
+
+struct AccountConfig
+  email: str
+  display_name: str
+  imap_host: str
+  imap_port: int
+  imap_tls: str
+  smtp_host: str
+  smtp_port: int
+  smtp_tls: str
+  auth_type: str
+  username: str
+  secret: str
+  smtp_username: str
+  smtp_secret: str
+  sent_mailbox: str
+  archive_mailbox: str
+  trash_mailbox: str
+  drafts_mailbox: str
+  signature: str
+  imap_timeout_ms: int
+  smtp_timeout_ms: int
+  tls_verify: bool
+end
+
+struct MailError
+  stage: str
+  code: int
+  message: str
+end
+
+struct Mailbox
+  name: str
+  delimiter: str
+  flags: str
+  role: str
+end
+
+struct Attachment
+  filename: str
+  content_type: str
+  content_id: str
+  is_inline: bool
+  data: [u8]
+end
+
+struct Message
+  uid: i64
+  mailbox: str
+  flags: str
+  from: str
+  to: str
+  cc: str
+  reply_to: str
+  subject: str
+  date: str
+  message_id: str
+  in_reply_to: str
+  references: str
+  text_body: str
+  html_body: str
+  attachments: [Attachment]
+end
+
+struct OutgoingMessage
+  from: str
+  to: str
+  cc: str
+  bcc: str
+  reply_to: str
+  subject: str
+  text_body: str
+  html_body: str
+  in_reply_to: str
+  references: str
+  attachment_paths: [str]
+  attachments: [Attachment]
+end
+
+struct CachedUid
+  uid: i64
+  flags: str
+end
+
+struct SyncDelta
+  reset_required: bool
+  uid_validity: i64
+  uid_next: i64
+  exists: int
+  unseen: int
+  new_headers: [imap.ImapHeader]
+  removed_uids: [i64]
+  flag_updates: [imap.ImapFlagEntry]
+end
+
+struct TestReport
+  ok: bool
+  step: str
+  host: str
+  port: int
+  tls: bool
+  greeting: str
+  details: str
+  error: str
+end
+
+struct BuiltMessage
+  from_email: str
+  recipients: [str]
+  wire_eml: str
+  sent_eml: str
+  message_id: str
+end
+
+enum ImapConnResult
+  Ok(imap.ImapClient)
+  Err(MailError)
+end
+
+enum SmtpConnResult
+  Ok(smtp.SmtpClient)
+  Err(MailError)
+end
+
+enum BuildResult
+  Ok(BuiltMessage)
+  Err(MailError)
+end
+
+enum SendResult
+  Ok(str)
+  Err(MailError)
+end
+
+enum MessageResult
+  Ok(Message)
+  Err(MailError)
+end
+
+enum DeltaResult
+  Ok(SyncDelta)
+  Err(MailError)
+end
+
+enum OpResult
+  Ok(str)
+  Err(MailError)
+end
+
+def MailError.to_str(self) -> str
+  if self.code > 0
+    return f"[{self.stage} {self.code}] {self.message}"
+  end
+  return f"[{self.stage}] {self.message}"
+end
+
+def MailError.is_transient(self) -> bool
+  return self.code >= 400 and self.code < 500
+end
+
+def config(email: str, secret: str, imap_host: str, imap_port: int, imap_tls: str, smtp_host: str, smtp_port: int, smtp_tls: str, display_name: str = "", auth_type: str = "password") -> AccountConfig
+  return AccountConfig(email, display_name, imap_host, imap_port, imap_tls, smtp_host, smtp_port, smtp_tls, auth_type, email, secret, "", "", "Sent", "Archive", "Trash", "Drafts", "", 15000, 15000, true)
+end
+
+def gmail(email: str, app_password: str, display_name: str = "") -> AccountConfig
+  return AccountConfig(email, display_name, "imap.gmail.com", 993, "tls", "smtp.gmail.com", 587, "starttls", "password", email, app_password, "", "", "[Gmail]/Sent Mail", "[Gmail]/All Mail", "[Gmail]/Trash", "[Gmail]/Drafts", "", 15000, 15000, true)
+end
+
+def outlook(email: str, secret: str, display_name: str = "", auth_type: str = "xoauth2") -> AccountConfig
+  return AccountConfig(email, display_name, "outlook.office365.com", 993, "tls", "smtp.office365.com", 587, "starttls", auth_type, email, secret, "", "", "Sent Items", "Archive", "Deleted Items", "Drafts", "", 15000, 15000, true)
+end
+
+def fastmail(email: str, app_password: str, display_name: str = "") -> AccountConfig
+  return AccountConfig(email, display_name, "imap.fastmail.com", 993, "tls", "smtp.fastmail.com", 465, "tls", "password", email, app_password, "", "", "Sent", "Archive", "Trash", "Drafts", "", 15000, 15000, true)
+end
+
+def icloud(email: str, app_password: str, display_name: str = "") -> AccountConfig
+  return AccountConfig(email, display_name, "imap.mail.me.com", 993, "tls", "smtp.mail.me.com", 587, "starttls", "password", email, app_password, "", "", "Sent Messages", "Archive", "Deleted Messages", "Drafts", "", 15000, 15000, true)
+end
+
+def local_dev(imap_port: int, smtp_port: int, email: str = "me@mylang.local", username: str = "dev@mylang.local", secret: str = "dev", display_name: str = "You") -> AccountConfig
+  return AccountConfig(email, display_name, "127.0.0.1", imap_port, "plain", "127.0.0.1", smtp_port, "plain", "password", username, secret, "", "", "Sent", "Archive", "Trash", "Drafts", "", 10000, 8000, false)
+end
+
+def guess_mime_type(filename: str) -> str
+  return mime.guess_mime_type(filename)
+end
+
+def extract_domain(email: str) -> str
+  let clean = mime.extract_email(email)
+  if len(clean) == 0
+    clean = str.trim(email)
+  end
+  let at_idx = str.find(clean, "@")
+  if at_idx >= 0 and at_idx + 1 < len(clean)
+    return clean[at_idx + 1..len(clean)]
+  end
+  return "localhost"
+end
+
+def format_address(name: str, email: str) -> str
+  let n = str.trim(name)
+  let e = str.trim(email)
+  if len(n) == 0
+    return e
+  end
+  if len(e) == 0
+    return n
+  end
+  return n + " <" + e + ">"
+end
+
+def sanitize_addr(s: str) -> str
+  let em = str.trim(mime.extract_email(s))
+  if len(em) == 0
+    em = str.trim(s)
+  end
+  let out = str.builder()
+  defer out.free()
+  let i = 0
+  while i < len(em)
+    let b = em[i]
+    if b != u8(13) and b != u8(10) and b != u8(0)
+      out.append_byte(b)
+    end
+    i = i + 1
+  end
+  return out.to_str()
+end
+
+def collect_recipients(to_addr: str, cc_addr: str, bcc_addr: str) -> [str]
+  let rcpts: [str] = []
+  let fields: [str] = [to_addr, cc_addr, bcc_addr]
+  defer fields.free()
+  let f = 0
+  while f < len(fields)
+    let raw = str.trim(fields[f])
+    if len(raw) > 0
+      let addrs = mime.parse_addresses(raw)
+      let j = 0
+      while j < len(addrs)
+        let em = sanitize_addr(addrs[j].email)
+        if len(em) > 0
+          let exists = false
+          let k = 0
+          while k < len(rcpts)
+            if str.eq_ignore_case(rcpts[k], em)
+              exists = true
+              break
+            end
+            k = k + 1
+          end
+          if not exists
+            rcpts.push(em)
+          end
+        end
+        j = j + 1
+      end
+      if len(addrs) == 0
+        let em = sanitize_addr(raw)
+        if len(em) > 0
+          let exists = false
+          let k = 0
+          while k < len(rcpts)
+            if str.eq_ignore_case(rcpts[k], em)
+              exists = true
+              break
+            end
+            k = k + 1
+          end
+          if not exists
+            rcpts.push(em)
+          end
+        end
+      end
+    end
+    f = f + 1
+  end
+  return rcpts
+end
+
+def strip_bcc_header(raw_eml: str) -> str
+  let sep = str.find(raw_eml, "\r\n\r\n")
+  let sep_len = 4
+  if sep < 0
+    sep = str.find(raw_eml, "\n\n")
+    sep_len = 2
+  end
+  let hdr_part = raw_eml
+  let body_part = ""
+  if sep >= 0
+    hdr_part = raw_eml[0..sep]
+    body_part = raw_eml[sep..len(raw_eml)]
+  end
+  let lines = str.split(hdr_part, "\n")
+  let sb = str.builder()
+  defer sb.free()
+  let skipping = false
+  let first = true
+  let i = 0
+  while i < len(lines)
+    let ln = lines[i]
+    let clean = ln
+    if len(clean) > 0 and clean[len(clean) - 1] == u8(13)
+      clean = clean[0..len(clean) - 1]
+    end
+    if skipping
+      if len(clean) > 0 and (clean[0] == u8(32) or clean[0] == u8(9))
+        i = i + 1
+        continue
+      end
+      skipping = false
+    end
+    if str.starts_with(str.to_lower(clean), "bcc:")
+      skipping = true
+      i = i + 1
+      continue
+    end
+    if not first
+      sb.append("\r\n")
+    end
+    sb.append(clean)
+    first = false
+    i = i + 1
+  end
+  if sep >= 0
+    if sep_len == 4
+      sb.append(body_part)
+    else
+      sb.append(body_part)
+    end
+  end
+  return sb.to_str()
+end
+
+def mailbox_leaf(name: str) -> str
+  let p1 = str.rfind(name, "/")
+  let p2 = str.rfind(name, ".")
+  let cut = p1
+  if p2 > cut
+    cut = p2
+  end
+  if cut >= 0 and cut + 1 < len(name)
+    return name[cut + 1..len(name)]
+  end
+  return name
+end
+
+def detect_mailbox_role(name: str, flags: str) -> str
+  if str.eq_ignore_case(name, "INBOX")
+    return "inbox"
+  end
+  let leaf = mailbox_leaf(name)
+  if str.contains_ignore_case(flags, "\\Sent") or str.eq_ignore_case(leaf, "Sent") or str.eq_ignore_case(leaf, "Sent Items") or str.eq_ignore_case(leaf, "Sent Mail") or str.eq_ignore_case(leaf, "Sent Messages") or str.contains_ignore_case(name, "Sent Mail")
+    return "sent"
+  end
+  if str.contains_ignore_case(flags, "\\Drafts") or str.eq_ignore_case(leaf, "Drafts") or str.eq_ignore_case(leaf, "Draft")
+    return "drafts"
+  end
+  if str.contains_ignore_case(flags, "\\Archive") or str.contains_ignore_case(flags, "\\All") or str.eq_ignore_case(leaf, "Archive") or str.eq_ignore_case(leaf, "All Mail")
+    return "archive"
+  end
+  if str.contains_ignore_case(flags, "\\Trash") or str.eq_ignore_case(leaf, "Trash") or str.eq_ignore_case(leaf, "Deleted Items") or str.eq_ignore_case(leaf, "Deleted Messages") or str.eq_ignore_case(leaf, "Deleted") or str.eq_ignore_case(leaf, "Bin")
+    return "trash"
+  end
+  if str.contains_ignore_case(flags, "\\Junk") or str.eq_ignore_case(leaf, "Spam") or str.eq_ignore_case(leaf, "Junk") or str.eq_ignore_case(leaf, "Junk Email")
+    return "junk"
+  end
+  return "other"
+end
+
+def thread_root(message_id: str, in_reply_to: str, references: str) -> str
+  let refs = str.trim(references)
+  if len(refs) > 0
+    let toks = str.split(refs, " ")
+    let i = 0
+    while i < len(toks)
+      let t = str.trim(toks[i])
+      if len(t) > 0
+        return t
+      end
+      i = i + 1
+    end
+  end
+  let irt = str.trim(in_reply_to)
+  if len(irt) > 0
+    return irt
+  end
+  return str.trim(message_id)
+end
+
+def is_automated_sender(email: str) -> bool
+  let low = str.to_lower(sanitize_addr(email))
+  if str.contains(low, "noreply") or str.contains(low, "no-reply") or str.contains(low, "donotreply") or str.contains(low, "do-not-reply") or str.contains(low, "mailer-daemon") or str.contains(low, "postmaster@") or str.contains(low, "notifications@") or str.contains(low, "bounces@")
+    return true
+  end
+  return false
+end
+
+def inline_cid_to_data_uri(html: str, attachments: [Attachment]) -> str
+  let out = html
+  let i = 0
+  while i < len(attachments)
+    let att = attachments[i]
+    let cid = str.trim(att.content_id)
+    if len(cid) >= 2 and cid[0] == u8(60) and cid[len(cid) - 1] == u8(62)
+      cid = cid[1..len(cid) - 1]
+    end
+    if len(cid) > 0 and len(att.data) > 0
+      let ct = att.content_type
+      if len(ct) == 0
+        ct = "application/octet-stream"
+      end
+      let b64 = mime.b64_encode_bytes(att.data, false)
+      let uri = "data:" + ct + ";base64," + b64
+      out = str.replace(out, "cid:" + cid, uri)
+    end
+    i = i + 1
+  end
+  return out
+end
+
+def connect_imap(cfg: AccountConfig) -> ImapConnResult
+  let timeout_ms = cfg.imap_timeout_ms
+  if timeout_ms <= 0
+    timeout_ms = 15000
+  end
+  let conn_res = imap.ImapResult.Err("unsupported imap_tls mode: " + cfg.imap_tls)
+  if cfg.imap_tls == "tls"
+    conn_res = imap.connect_tls(cfg.imap_host, cfg.imap_port, timeout_ms, cfg.tls_verify)
+  elif cfg.imap_tls == "starttls"
+    conn_res = imap.connect_starttls(cfg.imap_host, cfg.imap_port, timeout_ms, cfg.tls_verify)
+  elif cfg.imap_tls == "plain"
+    conn_res = imap.connect(cfg.imap_host, cfg.imap_port, timeout_ms)
+  end
+
+  match conn_res
+    case imap.ImapResult.Err(e):
+      return ImapConnResult.Err(MailError("connect", 0, "IMAP (" + cfg.imap_host + "): " + e))
+    case imap.ImapResult.Ok(c):
+      let user = cfg.username
+      if len(user) == 0
+        user = cfg.email
+      end
+      let auth_res = imap.CmdResult.Err("auth not run")
+      if cfg.auth_type == "xoauth2"
+        auth_res = c.auth_xoauth2(user, cfg.secret)
+      else
+        auth_res = c.login(user, cfg.secret)
+      end
+      match auth_res
+        case imap.CmdResult.Ok(_):
+          return ImapConnResult.Ok(c)
+        case imap.CmdResult.Err(e):
+          c.free()
+          return ImapConnResult.Err(MailError("auth", 0, "IMAP auth failed: " + e))
+      end
+  end
+end
+
+def connect_smtp(cfg: AccountConfig) -> SmtpConnResult
+  let timeout_ms = cfg.smtp_timeout_ms
+  if timeout_ms <= 0
+    timeout_ms = 15000
+  end
+  let domain = extract_domain(cfg.email)
+  let conn_res = smtp.SmtpResult.Err("unsupported smtp_tls mode: " + cfg.smtp_tls)
+  if cfg.smtp_tls == "tls"
+    conn_res = smtp.connect_tls(cfg.smtp_host, cfg.smtp_port, timeout_ms, domain, cfg.tls_verify)
+  elif cfg.smtp_tls == "starttls"
+    conn_res = smtp.connect_starttls(cfg.smtp_host, cfg.smtp_port, timeout_ms, domain, cfg.tls_verify)
+  elif cfg.smtp_tls == "plain"
+    conn_res = smtp.connect(cfg.smtp_host, cfg.smtp_port, timeout_ms, domain)
+  end
+
+  match conn_res
+    case smtp.SmtpResult.Err(e):
+      return SmtpConnResult.Err(MailError("connect", 0, "SMTP (" + cfg.smtp_host + "): " + e))
+    case smtp.SmtpResult.Ok(sc):
+      let user = cfg.smtp_username
+      if len(user) == 0
+        user = cfg.username
+      end
+      if len(user) == 0
+        user = cfg.email
+      end
+      let sec = cfg.smtp_secret
+      if len(sec) == 0
+        sec = cfg.secret
+      end
+      if len(user) > 0 or len(sec) > 0
+        if cfg.auth_type == "xoauth2"
+          match sc.auth_xoauth2(user, sec)
+            case smtp.SendResult.Ok(_):
+              return SmtpConnResult.Ok(sc)
+            case smtp.SendResult.Err(se):
+              sc.free()
+              return SmtpConnResult.Err(MailError("auth", se.code, "SMTP auth failed: " + se.message))
+          end
+        else
+          match sc.auth(user, sec)
+            case smtp.SendResult.Ok(_):
+              return SmtpConnResult.Ok(sc)
+            case smtp.SendResult.Err(se):
+              sc.free()
+              return SmtpConnResult.Err(MailError("auth", se.code, "SMTP auth failed: " + se.message))
+          end
+        end
+      end
+      return SmtpConnResult.Ok(sc)
+  end
+end
+
+def test_imap(cfg: AccountConfig) -> TestReport
+  match connect_imap(cfg)
+    case ImapConnResult.Err(e):
+      return TestReport(false, e.stage, cfg.imap_host, cfg.imap_port, false, "", "", e.message)
+    case ImapConnResult.Ok(c):
+      defer c.free()
+      let boxes = c.list("", "*")
+      let n = len(boxes)
+      let greet = c.greeting()
+      let is_t = c.is_tls()
+      c.logout()
+      return TestReport(true, "ok", cfg.imap_host, cfg.imap_port, is_t, greet, f"{n} folders", "")
+  end
+end
+
+def test_smtp(cfg: AccountConfig) -> TestReport
+  match connect_smtp(cfg)
+    case SmtpConnResult.Err(e):
+      return TestReport(false, e.stage, cfg.smtp_host, cfg.smtp_port, false, "", "", e.message)
+    case SmtpConnResult.Ok(sc):
+      defer sc.free()
+      let greet = sc.greeting()
+      let is_t = sc.is_tls()
+      let caps = sc.capabilities()
+      let sb = str.builder()
+      defer sb.free()
+      let i = 0
+      while i < len(caps)
+        if i > 0
+          sb.append(", ")
+        end
+        sb.append(caps[i])
+        i = i + 1
+      end
+      let caps_s = sb.to_str()
+      sc.noop()
+      sc.quit()
+      return TestReport(true, "ok", cfg.smtp_host, cfg.smtp_port, is_t, greet, caps_s, "")
+  end
+end
+
+def list_mailboxes(client: imap.ImapClient) -> [Mailbox]
+  let raw = client.list("", "*")
+  let out: [Mailbox] = []
+  let i = 0
+  while i < len(raw)
+    let mb = raw[i]
+    let role = detect_mailbox_role(mb.name, mb.flags)
+    out.push(Mailbox(mb.name, mb.delimiter, mb.flags, role))
+    i = i + 1
+  end
+  return out
+end
+
+def compose(from: str, to: str, subject: str, text_body: str) -> OutgoingMessage
+  let paths: [str] = []
+  let atts: [Attachment] = []
+  return OutgoingMessage(from, to, "", "", "", subject, text_body, "", "", "", paths, atts)
+end
+
+def ensure_prefix(subject: str, prefix: str) -> str
+  let s = str.trim(subject)
+  if str.starts_with(str.to_lower(s), str.to_lower(prefix))
+    return s
+  end
+  return prefix + s
+end
+
+def append_unique_addr(dst: [str], seen: {str: bool}, addr_str: str, exclude_email: str) -> [str]
+  let addrs = mime.parse_addresses(addr_str)
+  let i = 0
+  while i < len(addrs)
+    let em = sanitize_addr(addrs[i].email)
+    let low = str.to_lower(em)
+    if len(low) > 0 and not str.eq_ignore_case(low, exclude_email) and not seen.has(low)
+      seen[low] = true
+      dst.push(format_address(addrs[i].name, em))
+    end
+    i = i + 1
+  end
+  return dst
+end
+
+def join_addrs(items: [str]) -> str
+  let sb = str.builder()
+  defer sb.free()
+  let i = 0
+  while i < len(items)
+    if i > 0
+      sb.append(", ")
+    end
+    sb.append(items[i])
+    i = i + 1
+  end
+  return sb.to_str()
+end
+
+def build_reply(orig: Message, my_email: str, my_display_name: str = "", reply_all: bool = false, body_text: str = "") -> OutgoingMessage
+  let me = sanitize_addr(my_email)
+  let from_hdr = format_address(my_display_name, me)
+  let reply_target = str.trim(orig.reply_to)
+  if len(reply_target) == 0
+    reply_target = str.trim(orig.from)
+  end
+
+  let to_list: [str] = []
+  defer to_list.free()
+  let cc_list: [str] = []
+  defer cc_list.free()
+  let seen: {str: bool} = {}
+
+  to_list = append_unique_addr(to_list, seen, reply_target, me)
+  if len(to_list) == 0 and len(reply_target) > 0
+    to_list.push(reply_target)
+  end
+
+  if reply_all
+    cc_list = append_unique_addr(cc_list, seen, orig.to, me)
+    cc_list = append_unique_addr(cc_list, seen, orig.cc, me)
+  end
+
+  let refs = str.trim(orig.references)
+  let mid = str.trim(orig.message_id)
+  if len(mid) > 0
+    if len(refs) == 0
+      refs = mid
+    elif not str.contains(refs, mid)
+      refs = refs + " " + mid
+    end
+  end
+
+  let subj = ensure_prefix(orig.subject, "Re: ")
+  let paths: [str] = []
+  let atts: [Attachment] = []
+  return OutgoingMessage(from_hdr, join_addrs(to_list), join_addrs(cc_list), "", "", subj, body_text, "", mid, refs, paths, atts)
+end
+
+def build_forward(orig: Message, my_email: str, my_display_name: str = "", to_addr: str = "", intro_text: str = "") -> OutgoingMessage
+  let from_hdr = format_address(my_display_name, sanitize_addr(my_email))
+  let subj = ensure_prefix(orig.subject, "Fwd: ")
+  let sb = str.builder()
+  defer sb.free()
+  if len(intro_text) > 0
+    sb.append(intro_text)
+    sb.append("\n\n")
+  end
+  sb.append("---------- Forwarded message ----------\n")
+  sb.append("From: " + orig.from + "\n")
+  if len(orig.date) > 0
+    sb.append("Date: " + orig.date + "\n")
+  end
+  sb.append("Subject: " + orig.subject + "\n")
+  sb.append("To: " + orig.to + "\n\n")
+  sb.append(orig.text_body)
+
+  let paths: [str] = []
+  let atts: [Attachment] = []
+  let i = 0
+  while i < len(orig.attachments)
+    atts.push(orig.attachments[i])
+    i = i + 1
+  end
+  return OutgoingMessage(from_hdr, to_addr, "", "", "", subj, sb.to_str(), "", "", "", paths, atts)
+end
+
+def build_message(cfg: AccountConfig, msg: OutgoingMessage) -> BuildResult
+  let from_hdr = str.trim(msg.from)
+  if len(from_hdr) == 0
+    from_hdr = format_address(cfg.display_name, cfg.email)
+  end
+  let from_email = sanitize_addr(from_hdr)
+  if len(from_email) == 0
+    return BuildResult.Err(MailError("mime", 0, "Message has no From address"))
+  end
+
+  let rcpts = collect_recipients(msg.to, msg.cc, msg.bcc)
+  if len(rcpts) == 0
+    rcpts.free()
+    return BuildResult.Err(MailError("mime", 0, "Message has no valid recipients"))
+  end
+
+  let m = mime.new_message()
+  defer m.free()
+  m.set_from(from_hdr)
+  if len(str.trim(msg.to)) > 0
+    m.set_to(msg.to)
+  end
+  if len(str.trim(msg.cc)) > 0
+    m.set_cc(msg.cc)
+  end
+  if len(str.trim(msg.bcc)) > 0
+    m.set_bcc(msg.bcc)
+  end
+  if len(str.trim(msg.reply_to)) > 0
+    m.set_reply_to(msg.reply_to)
+  end
+  m.set_subject(msg.subject)
+  m.set_date(datetime.rfc2822(datetime.local_now()))
+  let mid = mime.generate_message_id(extract_domain(from_email))
+  m.set_message_id(mid)
+
+  if len(str.trim(msg.in_reply_to)) > 0
+    m.set_in_reply_to(msg.in_reply_to)
+  end
+  if len(str.trim(msg.references)) > 0
+    m.set_references(msg.references)
+  elif len(str.trim(msg.in_reply_to)) > 0
+    m.set_references(msg.in_reply_to)
+  end
+
+  let text_body = msg.text_body
+  let sig = str.trim(cfg.signature)
+  if len(sig) > 0 and not str.contains(text_body, sig)
+    if len(text_body) > 0
+      text_body = text_body + "\n\n-- \n" + sig
+    else
+      text_body = "-- \n" + sig
+    end
+  end
+  if len(text_body) > 0 or len(msg.html_body) == 0
+    m.set_text(text_body)
+  end
+  if len(msg.html_body) > 0
+    m.set_html(msg.html_body)
+  end
+
+  let i = 0
+  while i < len(msg.attachment_paths)
+    let fp = str.trim(msg.attachment_paths[i])
+    if len(fp) > 0
+      let fname = path.basename(fp)
+      if not m.add_attachment_file(fp, mime.guess_mime_type(fname))
+        rcpts.free()
+        let me = mime.last_error()
+        if len(me) == 0
+          me = "could not read file"
+        end
+        return BuildResult.Err(MailError("mime", 0, "Attachment read failed (" + fp + "): " + me))
+      end
+    end
+    i = i + 1
+  end
+
+  i = 0
+  while i < len(msg.attachments)
+    let att = msg.attachments[i]
+    let ct = att.content_type
+    if len(ct) == 0
+      ct = mime.guess_mime_type(att.filename)
+    end
+    if att.is_inline and len(att.content_id) > 0
+      m.add_inline(att.filename, att.content_id, att.data, ct)
+    else
+      m.add_attachment(att.filename, att.data, ct)
+    end
+    i = i + 1
+  end
+
+  let sent_eml = m.build()
+  let wire_eml = strip_bcc_header(sent_eml)
+  return BuildResult.Ok(BuiltMessage(from_email, rcpts, wire_eml, sent_eml, mid))
+end
+
+def send(cfg: AccountConfig, msg: OutgoingMessage, save_to_sent: bool = true) -> SendResult
+  match build_message(cfg, msg)
+    case BuildResult.Err(e):
+      return SendResult.Err(e)
+    case BuildResult.Ok(built):
+      defer built.recipients.free()
+      match connect_smtp(cfg)
+        case SmtpConnResult.Err(e):
+          return SendResult.Err(e)
+        case SmtpConnResult.Ok(sc):
+          defer sc.free()
+          let send_res = sc.send_raw(built.from_email, built.recipients, built.wire_eml)
+          sc.quit()
+          match send_res
+            case smtp.SendResult.Err(se):
+              return SendResult.Err(MailError("smtp", se.code, se.message))
+            case smtp.SendResult.Ok(_):
+              if save_to_sent and len(cfg.imap_host) > 0
+                let sent_box = cfg.sent_mailbox
+                if len(sent_box) == 0
+                  sent_box = "Sent"
+                end
+                match connect_imap(cfg)
+                  case ImapConnResult.Ok(ic):
+                    defer ic.free()
+                    ic.append(sent_box, built.sent_eml, "\\Seen")
+                    ic.logout()
+                  case ImapConnResult.Err(_):
+                    # SMTP delivery already succeeded; ignore optional Sent append error
+                end
+              end
+              return SendResult.Ok(built.message_id)
+          end
+      end
+  end
+end
+
+def fetch_message(client: imap.ImapClient, mailbox: str, uid: i64, peek: bool = true) -> MessageResult
+  if not str.eq_ignore_case(client.selected_mailbox(), mailbox)
+    match client.select(mailbox)
+      case imap.SelectResult.Err(e):
+        return MessageResult.Err(MailError("imap", 0, "SELECT " + mailbox + ": " + e))
+      case imap.SelectResult.Ok(_):
+        # selected
+    end
+  end
+  match client.uid_fetch_message(uid, peek)
+    case mime.MimeResult.Err(e):
+      return MessageResult.Err(MailError("imap", 0, e))
+    case mime.MimeResult.Ok(mm):
+      defer mm.free()
+      let atts: [Attachment] = []
+      let ac = mm.attachment_count()
+      let i = 0
+      while i < ac
+        let p = mm.attachment_at(i)
+        let cid = p.content_id()
+        let is_inl = str.eq_ignore_case(p.disposition(), "inline") or len(cid) > 0
+        atts.push(Attachment(p.filename(), p.content_type(), cid, is_inl, p.body_bytes()))
+        i = i + 1
+      end
+      let flags = ""
+      let fl_entries = client.uid_fetch_flags(f"{uid}")
+      if len(fl_entries) > 0
+        flags = fl_entries[0].flags
+      end
+      return MessageResult.Ok(Message(uid, mailbox, flags, mm.from(), mm.to(), mm.cc(), mm.reply_to(), mm.subject(), mm.date(), mm.message_id(), mm.in_reply_to(), mm.references(), mm.text_body(), mm.html_body(), atts))
+  end
+end
+
+def join_uids(uids: [i64], start_idx: int, end_idx: int) -> str
+  let sb = str.builder()
+  defer sb.free()
+  let i = start_idx
+  while i < end_idx
+    if i > start_idx
+      sb.append(",")
+    end
+    let u = uids[i]
+    sb.append(f"{u}")
+    i = i + 1
+  end
+  return sb.to_str()
+end
+
+def fetch_headers_chunked(client: imap.ImapClient, uids: [i64], chunk_size: int = 40) -> [imap.ImapHeader]
+  let out: [imap.ImapHeader] = []
+  let step = chunk_size
+  if step <= 0
+    step = 40
+  end
+  let pos = 0
+  while pos < len(uids)
+    let end_i = pos + step
+    if end_i > len(uids)
+      end_i = len(uids)
+    end
+    let uid_set = join_uids(uids, pos, end_i)
+    let hdrs = client.uid_fetch_headers(uid_set)
+    let h = 0
+    while h < len(hdrs)
+      out.push(hdrs[h])
+      h = h + 1
+    end
+    pos = end_i
+  end
+  return out
+end
+
+def sync_delta(client: imap.ImapClient, mailbox: str, prev_uid_validity: i64, prev_max_uid: i64, cached: [CachedUid], initial_limit: int = 100) -> DeltaResult
+  let st_exists = 0
+  let st_unseen = 0
+  let st_uv = i64(0)
+  let st_un = i64(0)
+  match client.status(mailbox)
+    case imap.SelectResult.Ok(st):
+      st_exists = st.exists
+      st_unseen = st.unseen
+      st_uv = st.uid_validity
+      st_un = st.uid_next
+    case imap.SelectResult.Err(_):
+      # fall through to SELECT
+  end
+
+  let reset_req = false
+  let max_uid = prev_max_uid
+  if st_uv > i64(0) and prev_uid_validity > i64(0) and st_uv != prev_uid_validity
+    reset_req = true
+    max_uid = i64(0)
+  end
+
+  let new_hdrs: [imap.ImapHeader] = []
+  let removed: [i64] = []
+  let flag_ups: [imap.ImapFlagEntry] = []
+
+  match client.select(mailbox)
+    case imap.SelectResult.Err(e):
+      return DeltaResult.Err(MailError("imap", 0, "SELECT " + mailbox + ": " + e))
+    case imap.SelectResult.Ok(sel):
+      if st_uv == i64(0)
+        st_uv = sel.uid_validity
+      end
+      if st_un == i64(0)
+        st_un = sel.uid_next
+      end
+      if st_exists == 0
+        st_exists = sel.exists
+      end
+      if sel.exists == 0
+        reset_req = true
+        return DeltaResult.Ok(SyncDelta(reset_req, st_uv, st_un, 0, 0, new_hdrs, removed, flag_ups))
+      end
+
+      let search_crit = "ALL"
+      if not reset_req and max_uid > i64(0) and len(cached) > 0
+        let min_c = cached[0].uid
+        let ci = 1
+        while ci < len(cached)
+          if cached[ci].uid < min_c
+            min_c = cached[ci].uid
+          end
+          ci = ci + 1
+        end
+        if min_c > i64(1)
+          search_crit = f"UID {min_c}:*"
+        end
+      end
+
+      let all_uids = client.uid_search(search_crit)
+      let server_set: {str: bool} = {}
+      let u = 0
+      while u < len(all_uids)
+        let uv = all_uids[u]
+        server_set[f"{uv}"] = true
+        u = u + 1
+      end
+
+      if not reset_req and len(all_uids) > 0 and len(cached) > 0
+        let cached_flags: {str: str} = {}
+        let min_alive = i64(0)
+        let max_alive = i64(0)
+        let alive_cnt = 0
+        let ci = 0
+        while ci < len(cached)
+          let cu = cached[ci].uid
+          let ck = f"{cu}"
+          if not server_set.has(ck)
+            removed.push(cu)
+          else
+            cached_flags[ck] = cached[ci].flags
+            if alive_cnt < 100
+              if min_alive == i64(0) or cu < min_alive
+                min_alive = cu
+              end
+              if cu > max_alive
+                max_alive = cu
+              end
+              alive_cnt = alive_cnt + 1
+            end
+          end
+          ci = ci + 1
+        end
+
+        if min_alive > i64(0)
+          let srv_flags = client.uid_fetch_flags(f"{min_alive}:{max_alive}")
+          let fi = 0
+          while fi < len(srv_flags)
+            let fe = srv_flags[fi]
+            let fk = f"{fe.uid}"
+            if cached_flags.has(fk) and cached_flags[fk] != fe.flags
+              flag_ups.push(fe)
+            end
+            fi = fi + 1
+          end
+        end
+      end
+
+      let new_uids: [i64] = []
+      defer new_uids.free()
+      u = 0
+      while u < len(all_uids)
+        if all_uids[u] > max_uid
+          new_uids.push(all_uids[u])
+        end
+        u = u + 1
+      end
+
+      let start_idx = 0
+      if max_uid == i64(0) and initial_limit > 0 and len(new_uids) > initial_limit
+        start_idx = len(new_uids) - initial_limit
+      end
+      if start_idx > 0
+        let sliced: [i64] = []
+        defer sliced.free()
+        let k = start_idx
+        while k < len(new_uids)
+          sliced.push(new_uids[k])
+          k = k + 1
+        end
+        new_hdrs = fetch_headers_chunked(client, sliced, 40)
+      else
+        new_hdrs = fetch_headers_chunked(client, new_uids, 40)
+      end
+
+      return DeltaResult.Ok(SyncDelta(reset_req, st_uv, st_un, st_exists, st_unseen, new_hdrs, removed, flag_ups))
+  end
+end
+
+def move_uids(client: imap.ImapClient, mailbox: str, uids: [i64], dest_mailbox: str) -> OpResult
+  if len(uids) == 0
+    return OpResult.Ok("noop")
+  end
+  if not str.eq_ignore_case(client.selected_mailbox(), mailbox)
+    match client.select(mailbox)
+      case imap.SelectResult.Err(e):
+        return OpResult.Err(MailError("imap", 0, "SELECT " + mailbox + ": " + e))
+      case imap.SelectResult.Ok(_):
+        # selected
+    end
+  end
+  let uid_set = join_uids(uids, 0, len(uids))
+  match client.uid_move(uid_set, dest_mailbox)
+    case imap.CmdResult.Err(e):
+      return OpResult.Err(MailError("imap", 0, e))
+    case imap.CmdResult.Ok(r):
+      if r.status != "OK"
+        return OpResult.Err(MailError("imap", 0, r.text))
+      end
+      return OpResult.Ok(r.text)
+  end
+end
+
+def delete_uids(client: imap.ImapClient, mailbox: str, uids: [i64], trash_mailbox: str = "Trash") -> OpResult
+  if len(uids) == 0
+    return OpResult.Ok("noop")
+  end
+  let trash = trash_mailbox
+  if len(trash) == 0
+    trash = "Trash"
+  end
+  if not str.eq_ignore_case(mailbox, trash)
+    return move_uids(client, mailbox, uids, trash)
+  end
+  if not str.eq_ignore_case(client.selected_mailbox(), mailbox)
+    match client.select(mailbox)
+      case imap.SelectResult.Err(e):
+        return OpResult.Err(MailError("imap", 0, "SELECT " + mailbox + ": " + e))
+      case imap.SelectResult.Ok(_):
+        # selected
+    end
+  end
+  let uid_set = join_uids(uids, 0, len(uids))
+  match client.uid_add_flags(uid_set, "\\Deleted")
+    case imap.CmdResult.Err(e):
+      return OpResult.Err(MailError("imap", 0, e))
+    case imap.CmdResult.Ok(_):
+      let exp_res = imap.CmdResult.Err("expunge not run")
+      if client.supports("UIDPLUS")
+        exp_res = client.uid_expunge(uid_set)
+      else
+        exp_res = client.expunge()
+      end
+      match exp_res
+        case imap.CmdResult.Err(e2):
+          return OpResult.Err(MailError("imap", 0, e2))
+        case imap.CmdResult.Ok(r):
+          if r.status != "OK"
+            return OpResult.Err(MailError("imap", 0, r.text))
+          end
+          return OpResult.Ok("expunged")
+      end
+  end
+end
