@@ -22,10 +22,27 @@ namespace fs = std::filesystem;
 namespace {
 
 std::string find_clang() {
-  if (const char* env = std::getenv("MYLANG_CLANG")) return env;
+  if (const char* env = std::getenv("MYLANG_CLANG")) {
+    if (*env) return env;
+  }
 #ifdef _WIN32
-  const char* def = "C:\\Program Files\\LLVM\\bin\\clang.exe";
-  if (fs::exists(def)) return def;
+  std::error_code ec;
+  const char* cands[] = {
+      "C:\\Program Files\\LLVM\\bin\\clang.exe",
+      "C:\\bin\\llvm-mingw\\bin\\clang.exe",
+      "C:\\llvm-mingw\\bin\\clang.exe",
+      "C:\\msys64\\ucrt64\\bin\\clang.exe",
+      "C:\\msys64\\mingw64\\bin\\clang.exe",
+  };
+  for (const char* p : cands) {
+    if (fs::exists(p, ec) && !ec) return p;
+  }
+  if (const char* home = std::getenv("USERPROFILE")) {
+    if (*home) {
+      fs::path p = fs::path(home) / "bin" / "llvm-mingw" / "bin" / "clang.exe";
+      if (fs::exists(p, ec) && !ec) return p.string();
+    }
+  }
 #endif
   return "clang";
 }

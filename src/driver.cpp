@@ -26,6 +26,7 @@
 #endif
 #include <windows.h>
 #else
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -315,10 +316,10 @@ static bool env_flag_enabled(const char* name) {
 
 static std::string clang_target_triple(const std::string& clang_exe) {
 #ifdef _WIN32
-  std::string cmd = "\"" + clang_exe + "\" -dumpmachine";
+  std::string cmd = "\"" + clang_exe + "\" -dumpmachine 2>NUL";
   FILE* fp = _popen(cmd.c_str(), "r");
 #else
-  std::string cmd = "'" + clang_exe + "' -dumpmachine";
+  std::string cmd = "'" + clang_exe + "' -dumpmachine 2>/dev/null";
   FILE* fp = popen(cmd.c_str(), "r");
 #endif
   if (!fp) return "";
@@ -389,18 +390,37 @@ static std::string resolve_clang(const std::string& toolchain,
     std::string env_c = non_empty_env("MYLANG_CLANG");
     if (!env_c.empty()) {
       chosen = env_c;
-    } else {
-#ifdef _WIN32
-      const char* def = "C:\\Program Files\\LLVM\\bin\\clang.exe";
-      std::error_code ec;
-      if (fs::exists(def, ec))
-        chosen = def;
-      else
-        chosen = "clang";
-#else
-      chosen = "clang";
-#endif
+      out_triple = clang_target_triple(chosen);
+      out_is_mingw = is_mingw_triple(out_triple);
+      return chosen;
     }
+#ifdef _WIN32
+    std::vector<std::string> auto_cands = {
+        "C:\\Program Files\\LLVM\\bin\\clang.exe",
+        "clang",
+        "C:\\bin\\llvm-mingw\\bin\\clang.exe",
+        "C:\\llvm-mingw\\bin\\clang.exe",
+    };
+    if (auto home = non_empty_env("USERPROFILE"); !home.empty()) {
+      auto_cands.push_back(
+          (fs::path(home) / "bin" / "llvm-mingw" / "bin" / "clang.exe")
+              .string());
+    }
+    auto_cands.push_back("C:\\msys64\\ucrt64\\bin\\clang.exe");
+    auto_cands.push_back("C:\\msys64\\mingw64\\bin\\clang.exe");
+    for (const auto& c : auto_cands) {
+      std::string triple;
+      bool mingw = false;
+      if (try_candidate(c, triple, mingw)) {
+        out_triple = triple;
+        out_is_mingw = mingw;
+        return c;
+      }
+    }
+    chosen = "clang";
+#else
+    chosen = "clang";
+#endif
     out_triple = clang_target_triple(chosen);
     out_is_mingw = is_mingw_triple(out_triple);
     return chosen;
@@ -437,6 +457,7 @@ static std::string resolve_clang(const std::string& toolchain,
   if (auto v = non_empty_env("MYLANG_CLANG"); !v.empty())
     candidates.push_back(v);
 #ifdef _WIN32
+  candidates.push_back("C:\\bin\\llvm-mingw\\bin\\clang.exe");
   if (auto home = non_empty_env("USERPROFILE"); !home.empty()) {
     candidates.push_back((fs::path(home) / "bin" / "llvm-mingw" / "bin" / "clang.exe").string());
   }
@@ -1242,12 +1263,14 @@ static uint64_t fnv1a_str(uint64_t h, const std::string& s) {
 
 static std::string runtime_cache_key(const fs::path& rt_file,
                                      const std::string& clang,
+                                     const std::string& clang_triple,
                                      const std::string& opt_flag,
                                      bool is_mingw, bool dynamic_crt) {
   uint64_t h = 14695981039346656037ULL;
-  h = fnv1a_str(h, "v1");
+  h = fnv1a_str(h, "v2");
   h = fnv1a_str(h, rt_file.string());
   h = fnv1a_str(h, clang);
+  h = fnv1a_str(h, clang_triple);
   h = fnv1a_str(h, opt_flag);
   h = fnv1a_str(h, is_mingw ? "mingw" : "native");
   h = fnv1a_str(h, dynamic_crt ? "hybrid_crt" : "static_crt");
@@ -1298,9 +1321,33 @@ static std::string runtime_cache_key(const fs::path& rt_file,
   return out;
 }
 
+static bool try_create_lock_file(const fs::path& lock_path) {
+#ifdef _WIN32
+  HANDLE h = CreateFileA(lock_path.string().c_str(), GENERIC_WRITE, 0, nullptr,
+                         CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return false;
+  CloseHandle(h);
+  return true;
+#else
+  int fd = ::open(lock_path.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0644);
+  if (fd < 0) return false;
+  ::close(fd);
+  return true;
+#endif
+}
+
+static void sleep_ms_short(int ms) {
+#ifdef _WIN32
+  Sleep(static_cast<DWORD>(ms));
+#else
+  usleep(static_cast<useconds_t>(ms) * 1000);
+#endif
+}
+
 static fs::path ensure_cached_runtime_object(const fs::path& tmp_dir,
                                              const fs::path& rt_file,
                                              const std::string& clang,
+                                             const std::string& clang_triple,
                                              const std::string& opt_flag,
                                              bool is_mingw, bool dynamic_crt,
                                              bool verbose) {
@@ -1312,16 +1359,55 @@ static fs::path ensure_cached_runtime_object(const fs::path& tmp_dir,
 #else
   const char* obj_ext = ".o";
 #endif
-  std::string key =
-      runtime_cache_key(rt_file, clang, opt_flag, is_mingw, dynamic_crt);
-  fs::path cached_obj = cache_dir / ("mylang_rt_" + key + obj_ext);
-  if (fs::exists(cached_obj, ec) && !ec && fs::file_size(cached_obj, ec) > 0 &&
-      !ec) {
+  std::string key = runtime_cache_key(rt_file, clang, clang_triple, opt_flag,
+                                      is_mingw, dynamic_crt);
+  fs::path cached_obj =
+      cache_dir / (rt_file.stem().string() + "_" + key + obj_ext);
+  auto obj_ready = [&]() -> bool {
+    std::error_code rec;
+    return fs::exists(cached_obj, rec) && !rec &&
+           fs::file_size(cached_obj, rec) > 0 && !rec;
+  };
+  if (obj_ready()) {
     if (verbose) {
       std::cerr << "[mylangc] runtime: cached " << cached_obj.string() << "\n";
     }
     return cached_obj;
   }
+
+  fs::path lock_path = cached_obj.string() + ".lock";
+  bool owns_lock = try_create_lock_file(lock_path);
+  if (!owns_lock) {
+    // Wait for peer process compiling the same runtime object (prevents -j N stampede).
+    for (int wait_i = 0; wait_i < 1500; ++wait_i) {
+      sleep_ms_short(40);
+      if (obj_ready()) {
+        if (verbose) {
+          std::cerr << "[mylangc] runtime: waited & cached "
+                    << cached_obj.string() << "\n";
+        }
+        return cached_obj;
+      }
+      if (!fs::exists(lock_path, ec)) {
+        owns_lock = try_create_lock_file(lock_path);
+        if (owns_lock) break;
+      }
+    }
+    if (!owns_lock && obj_ready()) return cached_obj;
+  }
+
+  struct LockGuard {
+    fs::path p;
+    bool active;
+    ~LockGuard() {
+      if (active) {
+        std::error_code rec;
+        fs::remove(p, rec);
+      }
+    }
+  } lock_guard{lock_path, owns_lock};
+
+  if (obj_ready()) return cached_obj;
 
   if (verbose) {
     std::cerr << "[mylangc] runtime: compiling " << rt_file.string() << " -> "
@@ -1344,8 +1430,7 @@ static fs::path ensure_cached_runtime_object(const fs::path& tmp_dir,
   }
   fs::rename(tmp_obj, cached_obj, ec);
   if (ec) {
-    if (fs::exists(cached_obj, ec) && !ec &&
-        fs::file_size(cached_obj, ec) > 0 && !ec) {
+    if (obj_ready()) {
       fs::remove(tmp_obj, ec);
       return cached_obj;
     }
@@ -1486,7 +1571,8 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
   const bool use_rt_cache = (std::getenv("MYLANG_NO_RT_CACHE") == nullptr);
   if (use_rt_cache) {
     fs::path rt_obj = ensure_cached_runtime_object(
-        tmp_dir, rt_file, clang, opt_flag, is_mingw, dynamic_crt, verbose);
+        tmp_dir, rt_file, clang, clang_triple, opt_flag, is_mingw, dynamic_crt,
+        verbose);
     link_args.push_back(rt_obj.string());
   } else {
     link_args.push_back(rt_file.string());
@@ -1496,7 +1582,14 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
     if (!fs::exists(dbg_file)) {
       diag::fail(0, 0, "mylang debug runtime not found: " + dbg_file.string());
     }
-    link_args.push_back(dbg_file.string());
+    if (use_rt_cache) {
+      fs::path dbg_obj = ensure_cached_runtime_object(
+          tmp_dir, dbg_file, clang, clang_triple, opt_flag, is_mingw,
+          dynamic_crt, verbose);
+      link_args.push_back(dbg_obj.string());
+    } else {
+      link_args.push_back(dbg_file.string());
+    }
   }
 #ifdef _WIN32
   if (is_mingw) {
