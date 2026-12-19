@@ -43,6 +43,24 @@
     user-select: none;
   }
 
+  .progress-line {
+    height: 2px;
+    width: 100%;
+    background: transparent;
+    overflow: hidden;
+    position: relative;
+  }
+  .progress-line.busy::after {
+    content: "";
+    position: absolute;
+    left: -35%;
+    width: 35%;
+    height: 100%;
+    background: var(--accent);
+    animation: slide 1s linear infinite;
+  }
+  @keyframes slide { from { left: -35%; } to { left: 100%; } }
+
   .toolbar {
     display: flex;
     flex-wrap: wrap;
@@ -70,7 +88,8 @@
   .btn:disabled { opacity: 0.42; cursor: not-allowed; }
   .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   .btn.primary:hover:not(:disabled) { filter: brightness(1.08); }
-  .btn.danger:hover:not(:disabled) { border-color: var(--red); color: var(--red); }
+  .btn.danger { color: var(--red); }
+  .btn.danger:hover:not(:disabled) { border-color: var(--red); background: rgba(242,109,109,0.12); }
   .btn.active { background: var(--sel); border-color: var(--accent); color: var(--accent); }
   .sep { width: 1px; height: 22px; background: var(--border); margin: 0 2px; }
   .search {
@@ -81,20 +100,49 @@
     border-radius: 6px;
     padding: 6px 10px;
     font-size: 12.5px;
-    width: 210px;
+    width: 190px;
     outline: none;
   }
   .search:focus { border-color: var(--accent); }
 
-  .breadcrumbs {
+  .nav-bar {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 8px;
     padding: 6px 12px;
     background: var(--bg);
     border-bottom: 1px solid var(--border);
+  }
+  .drive-select {
+    background: var(--card);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-size: 12px;
+    outline: none;
+    cursor: pointer;
+  }
+  .breadcrumbs {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 4px;
     font-size: 12.5px;
     overflow-x: auto;
+    min-width: 0;
+  }
+  .path-edit {
+    flex: 1;
+    background: var(--card);
+    border: 1px solid var(--accent);
+    color: var(--text);
+    border-radius: 6px;
+    padding: 4px 9px;
+    font-size: 12.5px;
+    font-family: var(--font-mono);
+    outline: none;
+    display: none;
   }
   .crumb {
     border: none;
@@ -116,7 +164,7 @@
     grid-template-columns: 1fr;
     min-height: 0;
   }
-  .workspace.with-preview { grid-template-columns: 1fr 290px; }
+  .workspace.with-preview { grid-template-columns: 1fr 295px; }
   .workspace.dual-pane { grid-template-columns: 1fr 1fr; }
 
   .pane {
@@ -138,15 +186,8 @@
     gap: 8px;
   }
 
-  .table-wrap {
-    flex: 1;
-    overflow: auto;
-  }
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 13px;
-  }
+  .table-wrap { flex: 1; overflow: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th {
     position: sticky;
     top: 0;
@@ -183,9 +224,10 @@
     padding: 14px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 9px;
     min-height: 0;
   }
+  .preview-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .preview h3 { font-size: 13.5px; word-break: break-all; }
   .kv { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
   .kv strong { color: var(--text); font-weight: 500; }
@@ -215,6 +257,64 @@
     font-size: 12px;
     color: var(--muted);
   }
+  .busy-pill {
+    display: none;
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .busy-pill.show { display: inline; }
+
+  .ctx-menu {
+    position: fixed;
+    min-width: 175px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 5px;
+    box-shadow: 0 12px 30px rgba(0,0,0,0.45);
+    display: none;
+    z-index: 60;
+  }
+  .ctx-menu.show { display: block; }
+  .ctx-item {
+    display: block;
+    width: 100%;
+    text-align: left;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    padding: 7px 10px;
+    border-radius: 5px;
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+  .ctx-item:hover { background: var(--hover); }
+  .ctx-item.danger { color: var(--red); }
+
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,0.55);
+    display: none;
+    place-items: center;
+    z-index: 70;
+  }
+  .modal-backdrop.show { display: grid; }
+  .modal {
+    width: 380px;
+    max-width: 92vw;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    box-shadow: 0 18px 40px rgba(0,0,0,0.5);
+  }
+  .modal h3 { font-size: 15px; }
+  .modal p { font-size: 13px; color: var(--muted); line-height: 1.45; }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 
   .toast {
     position: fixed;
@@ -231,7 +331,7 @@
     transform: translateY(8px);
     pointer-events: none;
     transition: 0.18s;
-    z-index: 40;
+    z-index: 50;
   }
   .toast.show { opacity: 1; transform: translateY(0); }
   .toast.err { border-color: var(--red); }
@@ -239,11 +339,13 @@
 </head>
 <body>
 
+<div class="progress-line" id="progress-line"></div>
+
 <div class="toolbar">
   <button class="btn primary" id="btn-open">Open ZIP</button>
   <button class="btn" id="btn-new">New ZIP</button>
   <div class="sep"></div>
-  <button class="btn" id="btn-extract" disabled>Extract</button>
+  <button class="btn" id="btn-extract" disabled>Extract All</button>
   <button class="btn" id="btn-add-files" disabled>+ Add Files</button>
   <button class="btn" id="btn-add-folder" disabled>+ Add Folder</button>
   <button class="btn" id="btn-test" disabled>Test CRC</button>
@@ -257,7 +359,12 @@
   <button class="btn" id="btn-theme">☀ / ☾</button>
 </div>
 
-<div class="breadcrumbs" id="breadcrumbs"></div>
+<div class="nav-bar">
+  <select class="drive-select" id="drive-select" title="Switch drive"></select>
+  <div class="breadcrumbs" id="breadcrumbs"></div>
+  <input class="path-edit" id="path-edit" type="text" placeholder="Type folder or .zip path and press Enter...">
+  <button class="btn" id="btn-edit-path" style="padding:3px 8px;font-size:11.5px" title="Edit path (Ctrl+L)">Go</button>
+</div>
 
 <div class="workspace with-preview" id="workspace">
   <div class="pane">
@@ -279,7 +386,10 @@
   </div>
 
   <aside class="preview" id="preview-pane">
-    <h3 id="prev-name">Select a file</h3>
+    <div class="preview-head">
+      <h3 id="prev-name">Select a file</h3>
+      <button class="btn" id="btn-open-ext" style="padding:3px 8px;font-size:11.5px;display:none">Open ↗</button>
+    </div>
     <div class="kv"><span>Size</span><strong id="prev-size">—</strong></div>
     <div class="kv"><span>Packed</span><strong id="prev-packed">—</strong></div>
     <div class="kv"><span>Method</span><strong id="prev-method">—</strong></div>
@@ -308,18 +418,61 @@
 
 <div class="statusbar">
   <span id="status-left">Ready</span>
+  <span class="busy-pill" id="busy-pill">Working...</span>
   <span id="status-right">MylZip • ZIP</span>
+</div>
+
+<div class="ctx-menu" id="ctx-menu"></div>
+
+<div class="modal-backdrop" id="confirm-modal">
+  <div class="modal">
+    <h3>Delete from Archive?</h3>
+    <p id="confirm-msg">Are you sure you want to remove the selected entries?</p>
+    <div class="modal-actions">
+      <button class="btn" id="confirm-cancel">Cancel</button>
+      <button class="btn danger" id="confirm-ok">Delete</button>
+    </div>
+  </div>
 </div>
 
 <div class="toast" id="toast"></div>
 
 <script>
-async function rpc(name, payload = {}) {
-  const fn = window[name];
-  if (typeof fn !== "function") return { ok: false, error: "RPC unavailable: " + name };
-  const raw = await fn(JSON.stringify(payload));
-  if (typeof raw === "string") return JSON.parse(raw);
-  return raw;
+let busyCount = 0;
+function setBusy(on, label = "Working...") {
+  busyCount = Math.max(0, busyCount + (on ? 1 : -1));
+  const active = busyCount > 0;
+  document.getElementById("progress-line").classList.toggle("busy", active);
+  const pill = document.getElementById("busy-pill");
+  pill.textContent = label;
+  pill.classList.toggle("show", active);
+}
+
+async function rpc(name, payload = {}, busyLabel = "") {
+  if (!window.mylang || typeof window.mylang.invoke !== "function") {
+    return { ok: false, error: "WebView bridge unavailable: " + name };
+  }
+  if (busyLabel) setBusy(true, busyLabel);
+  try {
+    const raw = await window.mylang.invoke(name, JSON.stringify(payload));
+    const res = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (res && res.pending && res.job_id) {
+      if (!busyLabel) setBusy(true, "Working...");
+      try {
+        while (true) {
+          await new Promise(r => setTimeout(r, 60));
+          const pr = await window.mylang.invoke("poll_job", JSON.stringify({ job_id: res.job_id }));
+          const p = typeof pr === "string" ? JSON.parse(pr) : pr;
+          if (p && p.done) return p.result;
+        }
+      } finally {
+        if (!busyLabel) setBusy(false);
+      }
+    }
+    return res;
+  } finally {
+    if (busyLabel) setBusy(false);
+  }
 }
 
 const state = {
@@ -335,6 +488,7 @@ const state = {
   totalSize: 0,
   totalPacked: 0,
   selected: new Set(),
+  activeEntry: null,
   filter: "",
   sortBy: "name",
   sortAsc: true,
@@ -344,6 +498,10 @@ const state = {
   rightParent: "",
   rightEntries: []
 };
+
+try {
+  if (localStorage.getItem("mylzip_theme") === "light") document.body.classList.add("light");
+} catch (_) {}
 
 let toastTimer = null;
 function toast(msg, isErr = false) {
@@ -378,6 +536,9 @@ async function openDisk(p) {
   state.diskParent = res.parent || "";
   state.entries = res.entries || [];
   state.selected.clear();
+  state.activeEntry = null;
+  document.getElementById("check-all").checked = false;
+  syncDriveDropdown(res.path);
   render();
 }
 
@@ -394,6 +555,8 @@ async function openArchive(zipPath, vpath = "") {
   state.totalPacked = res.total_packed || 0;
   state.entries = res.entries || [];
   state.selected.clear();
+  state.activeEntry = null;
+  document.getElementById("check-all").checked = false;
   render();
 }
 
@@ -407,7 +570,10 @@ async function openRightDisk(p) {
 }
 
 async function loadPreview(entry) {
+  state.activeEntry = entry || null;
+  const extBtn = document.getElementById("btn-open-ext");
   if (state.mode !== "archive" || !entry || entry.is_dir) {
+    extBtn.style.display = "none";
     document.getElementById("prev-name").textContent = entry ? entry.name : "Select a file";
     document.getElementById("prev-size").textContent = entry ? fmtSize(entry.size) : "—";
     document.getElementById("prev-packed").textContent = entry ? fmtSize(entry.packed) : "—";
@@ -418,6 +584,7 @@ async function loadPreview(entry) {
       : "Double-click a .zip archive to inspect entries.";
     return;
   }
+  extBtn.style.display = "inline-flex";
   const res = await rpc("preview_entry", { archive_path: state.archivePath, entry_name: entry.entry_name });
   if (!res.ok) { toast(res.error || "Preview failed", true); return; }
   const pct = res.size > 0 ? Math.max(0, Math.round((1 - res.packed / res.size) * 100)) : 0;
@@ -443,6 +610,15 @@ function getSortedEntries() {
     return state.sortAsc ? c : -c;
   });
   return arr;
+}
+
+function syncDriveDropdown(p) {
+  const sel = document.getElementById("drive-select");
+  if (!p || p.length < 2) return;
+  const pref = p.slice(0, 2).toUpperCase() + "\\";
+  for (const opt of sel.options) {
+    if (opt.value.toUpperCase() === pref) { sel.value = opt.value; break; }
+  }
 }
 
 function renderBreadcrumbs() {
@@ -519,9 +695,47 @@ function renderRightPane() {
   });
 }
 
+function hideCtxMenu() { document.getElementById("ctx-menu").classList.remove("show"); }
+function showCtxMenu(x, y, entry) {
+  const menu = document.getElementById("ctx-menu");
+  menu.innerHTML = "";
+  const isArc = state.mode === "archive";
+  const add = (label, fn, danger = false) => {
+    const b = document.createElement("button");
+    b.className = "ctx-item" + (danger ? " danger" : "");
+    b.textContent = label;
+    b.addEventListener("click", () => { hideCtxMenu(); fn(); });
+    menu.appendChild(b);
+  };
+  if (isArc) {
+    if (entry.is_dir) add("Open Folder", () => openArchive(state.archivePath, entry.vpath));
+    else {
+      add("Preview", () => loadPreview(entry));
+      add("Open with Default App ↗", () => openEntryExternally(entry));
+    }
+    add("Extract Selected…", () => triggerExtract());
+    add("Delete from ZIP…", () => askDelete(), true);
+  } else {
+    if (entry.is_dir) add("Open Folder", () => openDisk(entry.full_path));
+    else if (entry.is_archive) add("Open ZIP Archive", () => openArchive(entry.full_path, ""));
+  }
+  if (menu.children.length === 0) return;
+  menu.style.left = Math.min(x, window.innerWidth - 190) + "px";
+  menu.style.top = Math.min(y, window.innerHeight - 160) + "px";
+  menu.classList.add("show");
+}
+
+async function openEntryExternally(entry) {
+  if (!entry || entry.is_dir || state.mode !== "archive") return;
+  const r = await rpc("open_entry", { archive_path: state.archivePath, entry_name: entry.entry_name }, "Opening...");
+  if (!r.ok) toast(r.error || "Could not open entry", true);
+}
+
 function render() {
   const isArc = state.mode === "archive";
-  document.getElementById("btn-extract").disabled = !isArc;
+  const extBtn = document.getElementById("btn-extract");
+  extBtn.disabled = !isArc;
+  extBtn.textContent = state.selected.size > 0 ? `Extract (${state.selected.size})` : "Extract All";
   document.getElementById("btn-add-files").disabled = !isArc;
   document.getElementById("btn-add-folder").disabled = !isArc;
   document.getElementById("btn-test").disabled = !isArc;
@@ -548,6 +762,14 @@ function render() {
   const entries = getSortedEntries();
   const tb = document.getElementById("tbody");
   tb.innerHTML = "";
+
+  const canGoUp = (isArc) || (state.diskParent && state.diskParent !== state.diskPath);
+  if (canGoUp) {
+    const upTr = document.createElement("tr");
+    upTr.innerHTML = `<td></td><td class="name-cell">↩ ..</td><td>—</td><td>—</td><td>Parent</td><td class="mono">—</td>`;
+    upTr.addEventListener("dblclick", goUp);
+    tb.appendChild(upTr);
+  }
 
   entries.forEach(e => {
     const key = isArc ? e.entry_name : e.full_path;
@@ -580,11 +802,16 @@ function render() {
     tr.addEventListener("dblclick", () => {
       if (isArc) {
         if (e.is_dir) openArchive(state.archivePath, e.vpath);
-        else loadPreview(e);
+        else openEntryExternally(e);
       } else {
         if (e.is_dir) openDisk(e.full_path);
         else if (e.is_archive) openArchive(e.full_path, "");
       }
+    });
+    tr.addEventListener("contextmenu", (ev) => {
+      ev.preventDefault();
+      if (!state.selected.has(key)) { state.selected.clear(); state.selected.add(key); render(); }
+      showCtxMenu(ev.clientX, ev.clientY, e);
     });
     tb.appendChild(tr);
   });
@@ -610,43 +837,70 @@ function goUp() {
   }
 }
 
+async function triggerExtract(destDir = "") {
+  const entries = Array.from(state.selected);
+  const r = await rpc("extract_entries", { archive_path: state.archivePath, dest_dir: destDir, entries }, "Extracting...");
+  if (r.ok) { toast(`Extracted ${r.extracted} file(s) to ${r.dest}`); if (destDir) openRightDisk(destDir); }
+  else if (!r.cancelled) toast(r.error || "Extract failed", true);
+}
+
+function askDelete() {
+  if (state.selected.size === 0) return;
+  document.getElementById("confirm-msg").textContent = `Remove ${state.selected.size} selected item(s) from ${state.archiveName}?`;
+  document.getElementById("confirm-modal").classList.add("show");
+}
+
+function togglePathEdit(show) {
+  const bc = document.getElementById("breadcrumbs");
+  const pe = document.getElementById("path-edit");
+  if (show) {
+    pe.value = state.mode === "archive" ? state.archivePath : state.diskPath;
+    bc.style.display = "none";
+    pe.style.display = "block";
+    pe.focus();
+    pe.select();
+  } else {
+    pe.style.display = "none";
+    bc.style.display = "flex";
+  }
+}
+
 document.getElementById("btn-open").addEventListener("click", async () => {
   const r = await rpc("pick_archive");
   if (r.ok && r.path) openArchive(r.path, "");
 });
 document.getElementById("btn-new").addEventListener("click", async () => {
-  const r = await rpc("create_archive");
+  const r = await rpc("create_archive", {}, "Creating ZIP...");
   if (r.ok && r.path) { toast("Created " + r.path); openArchive(r.path, ""); }
   else if (!r.cancelled) toast(r.error || "Create failed", true);
 });
-document.getElementById("btn-extract").addEventListener("click", async () => {
-  const entries = Array.from(state.selected);
-  const r = await rpc("extract_entries", { archive_path: state.archivePath, dest_dir: "", entries });
-  if (r.ok) toast(`Extracted ${r.extracted} file(s) to ${r.dest}`);
-  else if (!r.cancelled) toast(r.error || "Extract failed", true);
-});
+document.getElementById("btn-extract").addEventListener("click", () => triggerExtract(""));
 document.getElementById("btn-add-files").addEventListener("click", async () => {
-  const r = await rpc("add_files", { archive_path: state.archivePath, vpath: state.vpath, paths: [] });
+  const r = await rpc("add_files", { archive_path: state.archivePath, vpath: state.vpath, paths: [] }, "Adding files...");
   if (r.ok) { toast(`Added ${r.added} file(s)`); openArchive(state.archivePath, state.vpath); }
   else if (!r.cancelled) toast(r.error || "Add failed", true);
 });
 document.getElementById("btn-add-folder").addEventListener("click", async () => {
-  const r = await rpc("add_folder", { archive_path: state.archivePath, vpath: state.vpath });
+  const r = await rpc("add_folder", { archive_path: state.archivePath, vpath: state.vpath }, "Packing folder...");
   if (r.ok) { toast(`Added ${r.added} file(s) from folder`); openArchive(state.archivePath, state.vpath); }
   else if (!r.cancelled) toast(r.error || "Add folder failed", true);
 });
 document.getElementById("btn-test").addEventListener("click", async () => {
-  const r = await rpc("verify_archive", { archive_path: state.archivePath });
+  const r = await rpc("verify_archive", { archive_path: state.archivePath }, "Verifying CRC32...");
   if (r.ok) toast(r.message || "CRC32 OK");
   else toast(r.error || "Archive verification failed", true);
 });
-document.getElementById("btn-delete").addEventListener("click", async () => {
+document.getElementById("btn-delete").addEventListener("click", askDelete);
+document.getElementById("confirm-cancel").addEventListener("click", () => document.getElementById("confirm-modal").classList.remove("show"));
+document.getElementById("confirm-ok").addEventListener("click", async () => {
+  document.getElementById("confirm-modal").classList.remove("show");
   const entries = Array.from(state.selected);
-  if (entries.length === 0) return;
-  const r = await rpc("delete_entries", { archive_path: state.archivePath, entries });
+  const r = await rpc("delete_entries", { archive_path: state.archivePath, entries }, "Repacking ZIP...");
   if (r.ok) { toast(`Removed ${r.removed} entry/entries`); openArchive(state.archivePath, state.vpath); }
   else toast(r.error || "Delete failed", true);
 });
+
+document.getElementById("btn-open-ext").addEventListener("click", () => openEntryExternally(state.activeEntry));
 document.getElementById("btn-up").addEventListener("click", goUp);
 document.getElementById("btn-refresh").addEventListener("click", () => {
   if (state.mode === "archive") openArchive(state.archivePath, state.vpath);
@@ -659,7 +913,10 @@ document.getElementById("check-all").addEventListener("change", (e) => {
   else state.selected.clear();
   render();
 });
-document.getElementById("btn-theme").addEventListener("click", () => document.body.classList.toggle("light"));
+document.getElementById("btn-theme").addEventListener("click", () => {
+  const light = document.body.classList.toggle("light");
+  try { localStorage.setItem("mylzip_theme", light ? "light" : "dark"); } catch (_) {}
+});
 document.getElementById("btn-preview").addEventListener("click", (e) => {
   state.showPreview = !state.showPreview;
   if (state.showPreview) { state.dualPane = false; document.getElementById("btn-dual").classList.remove("active"); }
@@ -673,11 +930,25 @@ document.getElementById("btn-dual").addEventListener("click", async (e) => {
   render();
 });
 document.getElementById("right-up").addEventListener("click", () => { if (state.rightParent) openRightDisk(state.rightParent); });
-document.getElementById("right-extract-here").addEventListener("click", async () => {
-  if (state.mode !== "archive" || !state.rightPath) return;
-  const r = await rpc("extract_entries", { archive_path: state.archivePath, dest_dir: state.rightPath, entries: Array.from(state.selected) });
-  if (r.ok) { toast(`Extracted ${r.extracted} file(s) to ${state.rightPath}`); openRightDisk(state.rightPath); }
-  else toast(r.error || "Extract failed", true);
+document.getElementById("right-extract-here").addEventListener("click", () => {
+  if (state.mode === "archive" && state.rightPath) triggerExtract(state.rightPath);
+});
+document.getElementById("drive-select").addEventListener("change", (e) => openDisk(e.target.value));
+document.getElementById("btn-edit-path").addEventListener("click", () => {
+  const pe = document.getElementById("path-edit");
+  togglePathEdit(pe.style.display !== "block");
+});
+document.getElementById("path-edit").addEventListener("keydown", async (e) => {
+  if (e.key === "Escape") { togglePathEdit(false); return; }
+  if (e.key === "Enter") {
+    const val = e.target.value.trim();
+    togglePathEdit(false);
+    if (!val) return;
+    const r = await rpc("open_path", { path: val });
+    if (!r.ok) { toast(r.error || "Invalid path", true); return; }
+    if (r.mode === "archive") openArchive(r.path, "");
+    else openDisk(r.path);
+  }
 });
 document.querySelectorAll("th[data-sort]").forEach(th => {
   th.addEventListener("click", () => {
@@ -687,12 +958,26 @@ document.querySelectorAll("th[data-sort]").forEach(th => {
     render();
   });
 });
+window.addEventListener("click", hideCtxMenu);
 window.addEventListener("keydown", (e) => {
   if (e.key === "F9") { e.preventDefault(); document.getElementById("btn-dual").click(); }
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") { e.preventDefault(); togglePathEdit(true); }
+  else if (e.key === "Delete" && state.mode === "archive" && state.selected.size > 0 && document.activeElement.tagName !== "INPUT") { e.preventDefault(); askDelete(); }
   else if (e.key === "Backspace" && document.activeElement.tagName !== "INPUT") { e.preventDefault(); goUp(); }
+  else if (e.key === "Escape") { hideCtxMenu(); document.getElementById("confirm-modal").classList.remove("show"); }
 });
 
 (async () => {
+  const dr = await rpc("list_drives");
+  const sel = document.getElementById("drive-select");
+  if (dr.ok && dr.drives) {
+    dr.drives.forEach(d => {
+      const opt = document.createElement("option");
+      opt.value = d;
+      opt.textContent = d;
+      sel.appendChild(opt);
+    });
+  }
   const init = await rpc("init_state");
   state.rightPath = init.cwd || "";
   if (init.mode === "archive") await openArchive(init.path, "");

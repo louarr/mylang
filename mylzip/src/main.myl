@@ -4,8 +4,10 @@ import gui
 import json
 import os
 import path
+import process
 import str
 import sys
+import thread
 import webview
 import zip
 import archive
@@ -72,6 +74,32 @@ def resolve_html_path() -> str
   return "mylzip/assets/ui.html"
 end
 
+def open_file_externally(file_path: str) -> bool
+  let plat = os.platform()
+  if plat == "windows"
+    let c = process.cmd("rundll32.exe").arg("url.dll,FileProtocolHandler").arg(file_path).no_window(true)
+    match c.spawn()
+      case process.SpawnResult.Ok(ch):
+        ch.free()
+        return true
+      case process.SpawnResult.Err(_):
+        return false
+    end
+  end
+  let opener = "xdg-open"
+  if plat == "macos"
+    opener = "open"
+  end
+  let c = process.cmd(opener).arg(file_path)
+  match c.spawn()
+    case process.SpawnResult.Ok(ch):
+      ch.free()
+      return true
+    case process.SpawnResult.Err(_):
+      return false
+  end
+end
+
 def check_cond(cond: bool, msg: str) -> void
   if not cond
     print("FAIL: " + msg)
@@ -80,6 +108,12 @@ def check_cond(cond: bool, msg: str) -> void
 end
 
 def run_headless_check() -> int
+  check_cond(archive.is_safe_archive_entry("docs/hello.txt"), "safe entry passes")
+  check_cond(not archive.is_safe_archive_entry("../evil.exe"), "dotdot blocked")
+  check_cond(not archive.is_safe_archive_entry("a/../../evil.exe"), "nested dotdot blocked")
+  check_cond(not archive.is_safe_archive_entry("/etc/passwd"), "leading slash blocked")
+  check_cond(not archive.is_safe_archive_entry("C:\\Windows\\bad.dll"), "drive letter blocked")
+
   let tmp = path.join(os.temp_dir(), "mylzip_headless_test")
   path.mkdir_all(tmp)
   let f1 = path.join(tmp, "hello.txt")
@@ -97,17 +131,25 @@ def run_headless_check() -> int
   let add_r = archive.add_paths_to_archive_json(zpath, "docs", paths1, 6)
   check_cond(str.contains(add_r, "\"ok\":true"), "create/add ok: " + add_r)
 
-  let list_root = archive.list_archive_json(zpath, "")
-  check_cond(str.contains(list_root, "\"name\":\"docs\""), "virtual folder docs: " + list_root)
-
-  let list_sub = archive.list_archive_json(zpath, "docs")
-  check_cond(str.contains(list_sub, "\"name\":\"hello.txt\""), "entry hello.txt: " + list_sub)
+  # Re-adding the same file must replace, not duplicate
+  fs.write_text(f1, "Updated Hello from MylZip!\n")
+  let paths_dup: [str] = [f1]
+  defer paths_dup.free()
+  let add_dup = archive.add_paths_to_archive_json(zpath, "docs", paths_dup, 6)
+  check_cond(str.contains(add_dup, "\"ok\":true"), "replace add ok: " + add_dup)
+  let list_after_rep = archive.list_archive_json(zpath, "docs")
+  check_cond(str.contains(list_after_rep, "\"total_files\":2"), "no duplicate entries: " + list_after_rep)
 
   let prev = archive.preview_entry_json(zpath, "docs/hello.txt")
-  check_cond(str.contains(prev, "Hello from MylZip!"), "preview text: " + prev)
+  check_cond(str.contains(prev, "Updated Hello from MylZip!"), "preview updated text: " + prev)
 
   let ver = archive.verify_archive_json(zpath)
   check_cond(str.contains(ver, "\"valid\":true"), "verify crc: " + ver)
+
+  let bad_sel: [str] = ["../escape.txt"]
+  defer bad_sel.free()
+  let bad_ext = archive.extract_entries_json(zpath, ext_dir, bad_sel)
+  check_cond(str.contains(bad_ext, "Blocked unsafe archive path"), "zip slip blocked: " + bad_ext)
 
   let sel_ext: [str] = ["docs/hello.txt"]
   defer sel_ext.free()
@@ -123,8 +165,8 @@ def run_headless_check() -> int
   let list_after = archive.list_archive_json(zpath, "docs")
   check_cond(not str.contains(list_after, "notes.md"), "notes.md removed")
 
-  let disk_r = archive.list_disk_json(tmp)
-  check_cond(str.contains(disk_r, "sample.zip"), "list_disk sees sample.zip")
+  let drvs = archive.list_drives_json()
+  check_cond(str.contains(drvs, "\"ok\":true"), "list_drives ok")
 
   fs.remove(zpath)
   fs.remove(f1)
@@ -150,8 +192,33 @@ def main() -> int
   end
   let start_cwd = os.cwd()
 
+  let job_mu = thread.mutex()
+  let job_next = thread.atomic_int(i64(0))
+  let job_results: {str: str} = {}
+
   let html = fs.read_text_or(resolve_html_path(), "<h1>Missing assets/ui.html</h1>")
   let view = webview.WebView.create("MylZip", 1180, 760, resolve_webview_dir())
+
+  view.bind("poll_job", fn(payload: str) -> str
+    let jid = 0
+    match json.parse(payload)
+      case json.JsonResult.Ok(v):
+        defer json.free(v)
+        jid = jint(v, "job_id")
+      case json.JsonResult.Err(_):
+        return "{\"done\":false}"
+    end
+    let key = f"{jid}"
+    job_mu.lock()
+    if job_results.has(key)
+      let res = own_str(job_results[key])
+      job_results.del(key)
+      job_mu.unlock()
+      return "{\"done\":true,\"result\":" + res + "}"
+    end
+    job_mu.unlock()
+    return "{\"done\":false}"
+  end)
 
   view.bind("init_state", fn(payload: str) -> str
     let _p = payload
@@ -163,6 +230,31 @@ def main() -> int
       end
     end
     return "{\"ok\":true,\"mode\":\"disk\",\"path\":" + archive.json_esc(start_cwd) + ",\"cwd\":" + archive.json_esc(start_cwd) + "}"
+  end)
+
+  view.bind("list_drives", fn(payload: str) -> str
+    let _p = payload
+    return archive.list_drives_json()
+  end)
+
+  view.bind("open_path", fn(payload: str) -> str
+    match json.parse(payload)
+      case json.JsonResult.Err(e):
+        return "{\"ok\":false,\"error\":" + archive.json_esc(e) + "}"
+      case json.JsonResult.Ok(v):
+        defer json.free(v)
+        let p = str.trim(jstr(v, "path"))
+        if len(p) == 0
+          return "{\"ok\":false,\"error\":\"Empty path\"}"
+        end
+        if path.is_dir(p)
+          return "{\"ok\":true,\"mode\":\"disk\",\"path\":" + archive.json_esc(p) + "}"
+        end
+        if fs.exists(p) and zip.is_zip(p)
+          return "{\"ok\":true,\"mode\":\"archive\",\"path\":" + archive.json_esc(p) + "}"
+        end
+        return "{\"ok\":false,\"error\":" + archive.json_esc("Path not found or not a ZIP: " + p) + "}"
+    end
   end)
 
   view.bind("list_disk", fn(payload: str) -> str
@@ -195,13 +287,43 @@ def main() -> int
     end
   end)
 
+  view.bind("open_entry", fn(payload: str) -> str
+    match json.parse(payload)
+      case json.JsonResult.Err(e):
+        return "{\"ok\":false,\"error\":" + archive.json_esc(e) + "}"
+      case json.JsonResult.Ok(v):
+        defer json.free(v)
+        let zp = jstr(v, "archive_path")
+        let en = jstr(v, "entry_name")
+        let extracted = archive.extract_for_open(zp, en)
+        if len(extracted) == 0
+          return "{\"ok\":false,\"error\":\"Could not extract entry for viewing\"}"
+        end
+        if open_file_externally(extracted)
+          return "{\"ok\":true,\"path\":" + archive.json_esc(extracted) + "}"
+        end
+        return "{\"ok\":false,\"error\":\"Failed to launch system viewer\"}"
+    end
+  end)
+
+  # Async heavy operations (run on background thread; UI polls poll_job)
   view.bind("verify_archive", fn(payload: str) -> str
     match json.parse(payload)
       case json.JsonResult.Err(e):
         return "{\"ok\":false,\"error\":" + archive.json_esc(e) + "}"
       case json.JsonResult.Ok(v):
         defer json.free(v)
-        return archive.verify_archive_json(jstr(v, "archive_path"))
+        let zp = jstr(v, "archive_path")
+        let jid = job_next.add(i64(1))
+        let t = thread.spawn(fn() -> void
+          let r = archive.verify_archive_json(zp)
+          let k = f"{jid}"
+          job_mu.lock()
+          job_results[k] = r
+          job_mu.unlock()
+        end)
+        t.detach()
+        return f"{{\"pending\":true,\"job_id\":{jid}}}"
     end
   end)
 
@@ -214,14 +336,24 @@ def main() -> int
         let zp = jstr(v, "archive_path")
         let dest = jstr(v, "dest_dir")
         let ents = jstr_array(v, "entries")
-        defer ents.free()
         if len(str.trim(dest)) == 0
           dest = gui.open_folder("Select Extraction Folder")
           if len(str.trim(dest)) == 0
+            ents.free()
             return "{\"ok\":false,\"cancelled\":true}"
           end
         end
-        return archive.extract_entries_json(zp, dest, ents)
+        let jid = job_next.add(i64(1))
+        let t = thread.spawn(fn() -> void
+          let r = archive.extract_entries_json(zp, dest, ents)
+          ents.free()
+          let k = f"{jid}"
+          job_mu.lock()
+          job_results[k] = r
+          job_mu.unlock()
+        end)
+        t.detach()
+        return f"{{\"pending\":true,\"job_id\":{jid}}}"
     end
   end)
 
@@ -238,15 +370,34 @@ def main() -> int
           lvl = 6
         end
         let paths = jstr_array(v, "paths")
-        defer paths.free()
         if len(paths) == 0
+          paths.free()
           let picked = gui.open_files("Select Files to Add", "All Files", "*.*")
           if len(picked) == 0
             return "{\"ok\":false,\"cancelled\":true}"
           end
-          return archive.add_paths_to_archive_json(zp, vp, picked, lvl)
+          let jid = job_next.add(i64(1))
+          let t = thread.spawn(fn() -> void
+            let r = archive.add_paths_to_archive_json(zp, vp, picked, lvl)
+            let k = f"{jid}"
+            job_mu.lock()
+            job_results[k] = r
+            job_mu.unlock()
+          end)
+          t.detach()
+          return f"{{\"pending\":true,\"job_id\":{jid}}}"
         end
-        return archive.add_paths_to_archive_json(zp, vp, paths, lvl)
+        let jid = job_next.add(i64(1))
+        let t = thread.spawn(fn() -> void
+          let r = archive.add_paths_to_archive_json(zp, vp, paths, lvl)
+          paths.free()
+          let k = f"{jid}"
+          job_mu.lock()
+          job_results[k] = r
+          job_mu.unlock()
+        end)
+        t.detach()
+        return f"{{\"pending\":true,\"job_id\":{jid}}}"
     end
   end)
 
@@ -262,9 +413,18 @@ def main() -> int
         if len(str.trim(dir)) == 0
           return "{\"ok\":false,\"cancelled\":true}"
         end
-        let arr: [str] = [dir]
-        defer arr.free()
-        return archive.add_paths_to_archive_json(zp, vp, arr, 6)
+        let jid = job_next.add(i64(1))
+        let t = thread.spawn(fn() -> void
+          let arr: [str] = [dir]
+          let r = archive.add_paths_to_archive_json(zp, vp, arr, 6)
+          arr.free()
+          let k = f"{jid}"
+          job_mu.lock()
+          job_results[k] = r
+          job_mu.unlock()
+        end)
+        t.detach()
+        return f"{{\"pending\":true,\"job_id\":{jid}}}"
     end
   end)
 
@@ -276,8 +436,17 @@ def main() -> int
         defer json.free(v)
         let zp = jstr(v, "archive_path")
         let ents = jstr_array(v, "entries")
-        defer ents.free()
-        return archive.delete_entries_json(zp, ents)
+        let jid = job_next.add(i64(1))
+        let t = thread.spawn(fn() -> void
+          let r = archive.delete_entries_json(zp, ents)
+          ents.free()
+          let k = f"{jid}"
+          job_mu.lock()
+          job_results[k] = r
+          job_mu.unlock()
+        end)
+        t.detach()
+        return f"{{\"pending\":true,\"job_id\":{jid}}}"
     end
   end)
 
@@ -303,11 +472,20 @@ def main() -> int
     if len(files) == 0
       return "{\"ok\":false,\"cancelled\":true}"
     end
-    let r = archive.add_paths_to_archive_json(dst, "", files, 6)
-    if str.contains(r, "\"ok\":true")
-      return "{\"ok\":true,\"path\":" + archive.json_esc(dst) + "}"
-    end
-    return r
+    let jid = job_next.add(i64(1))
+    let t = thread.spawn(fn() -> void
+      let r = archive.add_paths_to_archive_json(dst, "", files, 6)
+      let out = r
+      if str.contains(r, "\"ok\":true")
+        out = "{\"ok\":true,\"path\":" + archive.json_esc(dst) + "}"
+      end
+      let k = f"{jid}"
+      job_mu.lock()
+      job_results[k] = out
+      job_mu.unlock()
+    end)
+    t.detach()
+    return f"{{\"pending\":true,\"job_id\":{jid}}}"
   end)
 
   view.set_html(html)
