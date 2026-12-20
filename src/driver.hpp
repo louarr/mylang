@@ -54,7 +54,9 @@ void build_executable_from_file(const std::filesystem::path& entry,
                                 bool optimize_size = false,
                                 bool verbose = false,
                                 const std::string& toolchain = "",
-                                const std::string& clang_override = "");
+                                const std::string& clang_override = "",
+                                const std::string& app_name = "",
+                                const std::string& app_version = "");
 int run_program_file(const std::filesystem::path& entry,
                      const std::vector<std::string>& prog_args = {},
                      bool verbose = false,

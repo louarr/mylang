@@ -503,7 +503,9 @@ int main(int argc, char** argv) {
       build_executable_from_file(input, output, have_emit ? &emit_ir : nullptr,
                                  gui_subsystem, debug_trace, dynamic_crt,
                                  optimize_size, verbose, toolchain,
-                                 clang_override);
+                                 clang_override,
+                                 build_manifest.found ? build_manifest.name : "",
+                                 build_manifest.found ? build_manifest.version : "");
       std::cout << "wrote " << output.string() << "\n";
       if (build_manifest.found && !build_manifest.assets.empty()) {
         fs::path out_dir = output.has_parent_path() ? output.parent_path() : fs::current_path();

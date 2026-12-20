@@ -18,5 +18,9 @@
 - In f-strings `{...}`, avoid nested escaped quotes (`\"`)—bind a local `let` variable first.
 - Keep C runtime files warning-free under GCC/Clang (`-Wall -Wextra`) and MSVC (`/W3`), with POSIX `#else` stubs for Win32-specific modules.
 
-## Documentation Sync
+## Documentation & Versioning
 - Keep `docs/LANGUAGE.md`, `docs/STDLIB.md`, `docs/help/stdlib.html`, and `README.md` in sync with any language, compiler, or stdlib change.
+- **Versioning is required for every app, CLI tool, and library/module** (SemVer `MAJOR.MINOR.PATCH`, bumped appropriately on every change):
+  - **GUI Apps** (e.g., `ide/`, `mylzip/`, `examples/mail_client/`): keep version in sync between source (`src/version.myl` or `APP_VERSION`) and `mylang.toml` (`version`), embed it as a Win32 `RT_VERSION` exe resource (automatic via `mylangc build` when `mylang.toml` has `version`), and display it in the window title bar.
+  - **CLI Apps:** support `--version` / `-V` and display the version information when executing commands whenever appropriate (e.g., banners, headers, or help output).
+  - **Libraries & Modules (`lib/`):** expose a `VERSION` constant (or `version()`) and bump it when APIs or behavior change.

@@ -494,8 +494,8 @@
       <h3 id="prev-name">Select a file</h3>
       <button class="btn" id="btn-open-ext" style="padding:3px 8px;font-size:11.5px;display:none">Open ↗</button>
     </div>
-    <div class="kv"><span>Uncompressed</span><strong id="prev-size">—</strong></div>
-    <div class="kv"><span>Compressed</span><strong id="prev-packed">—</strong></div>
+    <div class="kv"><span id="prev-size-lbl">Uncompressed</span><strong id="prev-size">—</strong></div>
+    <div class="kv"><span id="prev-packed-lbl">Compressed</span><strong id="prev-packed">—</strong></div>
     <div class="kv"><span>Method</span><strong id="prev-method">—</strong></div>
     <div class="kv"><span>CRC32</span><strong id="prev-crc" class="mono">—</strong></div>
     <div class="preview-box" id="prev-text">Double-click any .zip file to browse its contents, or click an entry inside an archive to inspect it here.</div>
@@ -569,7 +569,7 @@
 
 <div class="modal-backdrop" id="help-modal">
   <div class="modal" style="width:460px">
-    <h3>Keyboard Shortcuts</h3>
+    <h3 id="help-title">MylZip — Keyboard Shortcuts</h3>
     <div style="display:grid;grid-template-columns:130px 1fr;gap:6px 12px;font-size:12.5px">
       <strong class="mono">Ctrl+A / Ctrl+I</strong><span>Select all / Invert selection</span>
       <strong class="mono">Ctrl / Shift+Click</strong><span>Toggle item / Select range</span>
@@ -750,8 +750,33 @@ async function openRightDisk(p) {
 async function loadPreview(entry) {
   state.activeEntry = entry || null;
   const extBtn = document.getElementById("btn-open-ext");
+  const sizeLbl = document.getElementById("prev-size-lbl");
+  const packedLbl = document.getElementById("prev-packed-lbl");
+
+  if (state.mode === "disk" && entry && entry.is_archive) {
+    extBtn.style.display = "none";
+    sizeLbl.textContent = "Unzipped Size";
+    packedLbl.textContent = "Archive Size";
+    document.getElementById("prev-name").textContent = entry.name;
+    document.getElementById("prev-size").textContent = "Reading...";
+    document.getElementById("prev-packed").textContent = fmtSize(entry.size);
+    document.getElementById("prev-method").textContent = "ZIP";
+    document.getElementById("prev-crc").textContent = "—";
+    const s = await rpc("archive_summary", { archive_path: entry.full_path });
+    if (s && s.ok && state.activeEntry === entry) {
+      const pct = s.uncompressed > 0 ? Math.max(0, Math.round((1 - s.disk_size / s.uncompressed) * 100)) : 0;
+      document.getElementById("prev-size").textContent = fmtSize(s.uncompressed);
+      document.getElementById("prev-packed").textContent = `${fmtSize(s.disk_size)} (${pct}% saved)`;
+      document.getElementById("prev-method").textContent = `ZIP • ${s.files} file(s)` + (s.folders > 0 ? `, ${s.folders} folder(s)` : "");
+      document.getElementById("prev-text").textContent = s.preview || "(empty archive)";
+    }
+    return;
+  }
+
   if (state.mode !== "archive" || !entry || entry.is_dir) {
     extBtn.style.display = "none";
+    sizeLbl.textContent = state.mode === "archive" ? "Uncompressed" : "File Size";
+    packedLbl.textContent = "Compressed";
     document.getElementById("prev-name").textContent = entry ? entry.name : "Select a file";
     document.getElementById("prev-size").textContent = entry && !(entry.is_dir && state.mode === "disk") ? fmtSize(entry.size) : "—";
     if (state.mode === "archive" && entry && entry.is_dir) {
@@ -767,6 +792,8 @@ async function loadPreview(entry) {
       : "Double-click a .zip archive to inspect entries.";
     return;
   }
+  sizeLbl.textContent = "Uncompressed";
+  packedLbl.textContent = "Compressed";
   extBtn.style.display = "inline-flex";
   const res = await rpc("preview_entry", { archive_path: state.archivePath, entry_name: entry.entry_name });
   if (!res.ok) { toast(res.error || "Preview failed", true); return; }
@@ -1738,6 +1765,10 @@ window.addEventListener("keydown", (e) => {
   const rr = await rpc("get_recents");
   if (rr && rr.ok) state.recents = { archives: rr.archives || [], folders: rr.folders || [] };
   const init = await rpc("init_state");
+  if (init.version) {
+    document.title = "MylZip v" + init.version;
+    document.getElementById("help-title").textContent = "MylZip v" + init.version + " — Keyboard Shortcuts";
+  }
   if (init.theme === "light") document.body.classList.add("light");
   else if (init.theme === "dark") document.body.classList.remove("light");
   if (init.preview_width >= 180 && init.preview_width <= 620) state.previewWidth = init.preview_width;

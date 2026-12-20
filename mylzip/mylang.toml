@@ -1,6 +1,6 @@
 [project]
-name = "mylzip"
-version = "0.1.0"
+name = "MylZip"
+version = "0.4.0"
 entry = "src/main.myl"
 
 [build]

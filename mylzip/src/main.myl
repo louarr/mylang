@@ -12,6 +12,7 @@ import webview
 import zip
 import archive
 import settings
+import version
 
 def own_str(s: str) -> str
   if len(s) == 0
@@ -215,7 +216,8 @@ def main() -> int
   let cfg = settings.load_settings()
 
   let html = fs.read_text_or(resolve_html_path(), "<h1>Missing assets/ui.html</h1>")
-  let view = webview.WebView.create("MylZip", cfg.win_w, cfg.win_h, resolve_webview_dir())
+  let win_title = version.APP_NAME + " v" + version.APP_VERSION
+  let view = webview.WebView.create(win_title, cfg.win_w, cfg.win_h, resolve_webview_dir())
   view.set_context_menu(false)
   if cfg.has_pos
     view.set_window_bounds(cfg.win_x, cfg.win_y, cfg.win_w, cfg.win_h, cfg.win_max)
@@ -284,7 +286,7 @@ def main() -> int
       right_p = cfg.last_right_path
     end
     let pw = cfg.preview_width
-    return "{\"ok\":true,\"mode\":" + archive.json_esc(mode) + ",\"path\":" + archive.json_esc(target) + ",\"vpath\":" + archive.json_esc(vpath) + ",\"cwd\":" + archive.json_esc(cwd) + ",\"right_path\":" + archive.json_esc(right_p) + f",\"preview_width\":{pw},\"show_preview\":{settings.bool_s(cfg.show_preview)},\"dual_pane\":{settings.bool_s(cfg.dual_pane)},\"theme\":" + archive.json_esc(cfg.theme) + "}"
+    return "{\"ok\":true,\"version\":" + archive.json_esc(version.APP_VERSION) + ",\"mode\":" + archive.json_esc(mode) + ",\"path\":" + archive.json_esc(target) + ",\"vpath\":" + archive.json_esc(vpath) + ",\"cwd\":" + archive.json_esc(cwd) + ",\"right_path\":" + archive.json_esc(right_p) + f",\"preview_width\":{pw},\"show_preview\":{settings.bool_s(cfg.show_preview)},\"dual_pane\":{settings.bool_s(cfg.dual_pane)},\"theme\":" + archive.json_esc(cfg.theme) + "}"
   end)
 
   view.bind("save_ui_prefs", fn(payload: str) -> str
@@ -370,6 +372,16 @@ def main() -> int
       case json.JsonResult.Ok(v):
         defer json.free(v)
         return archive.list_archive_json(jstr(v, "archive_path"), jstr(v, "vpath"))
+    end
+  end)
+
+  view.bind("archive_summary", fn(payload: str) -> str
+    match json.parse(payload)
+      case json.JsonResult.Err(e):
+        return "{\"ok\":false,\"error\":" + archive.json_esc(e) + "}"
+      case json.JsonResult.Ok(v):
+        defer json.free(v)
+        return archive.archive_summary_json(jstr(v, "archive_path"))
     end
   end)
 

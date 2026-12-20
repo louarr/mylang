@@ -379,6 +379,48 @@ def list_archive_json(zip_path: str, vpath: str) -> str
   end
 end
 
+def archive_summary_json(zip_path: str) -> str
+  let disk_sz: i64 = i64(fs.file_size(zip_path))
+  match zip.open(zip_path)
+    case zip.ZipResult.Err(e):
+      return "{\"ok\":false,\"error\":" + json_esc(e) + "}"
+    case zip.ZipResult.Ok(arc):
+      defer arc.free()
+      let all = arc.entries()
+      let files = 0
+      let folders = 0
+      let uncomp: i64 = i64(0)
+      let packed: i64 = i64(0)
+      let preview_sb = str.builder()
+      defer preview_sb.free()
+      let shown = 0
+      let i = 0
+      while i < len(all)
+        let e = all[i]
+        if e.is_dir
+          folders = folders + 1
+        else
+          files = files + 1
+          uncomp = uncomp + e.size
+          packed = packed + e.compressed_size
+          if shown < 18
+            if shown > 0
+              preview_sb.append("\n")
+            end
+            preview_sb.append(e.name)
+            shown = shown + 1
+          end
+        end
+        i = i + 1
+      end
+      if files > shown
+        let more = files - shown
+        preview_sb.append(f"\n... and {more} more file(s)")
+      end
+      return "{\"ok\":true,\"name\":" + json_esc(path.basename(zip_path)) + f",\"files\":{files},\"folders\":{folders},\"uncompressed\":{uncomp},\"compressed\":{packed},\"disk_size\":{disk_sz},\"preview\":" + json_esc(preview_sb.to_str()) + "}"
+  end
+end
+
 def preview_entry_json(zip_path: str, entry_name: str) -> str
   match zip.open(zip_path)
     case zip.ZipResult.Err(e):

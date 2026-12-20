@@ -44,6 +44,51 @@ def own_str(s: str) -> str
   return sb.to_str()
 end
 
+def norm_recent_path(item: str) -> str
+  let s = str.trim(item)
+  if len(s) == 0
+    return ""
+  end
+  if os.platform() == "windows"
+    s = str.replace(s, "/", "\\")
+    while len(s) > 3 and str.ends_with(s, "\\")
+      s = s[0..len(s) - 1]
+    end
+    if len(s) == 2 and s[1] == u8(58)
+      s = s + "\\"
+    end
+  else
+    while len(s) > 1 and str.ends_with(s, "/")
+      s = s[0..len(s) - 1]
+    end
+  end
+  return s
+end
+
+def dedupe_recents(list: [str], max_items: int = 10) -> [str]
+  let out: [str] = []
+  let i = 0
+  while i < len(list) and len(out) < max_items
+    let cur = norm_recent_path(list[i])
+    if len(cur) > 0
+      let dup = false
+      let j = 0
+      while j < len(out)
+        if str.eq_ignore_case(out[j], cur)
+          dup = true
+          break
+        end
+        j = j + 1
+      end
+      if not dup
+        out.push(cur)
+      end
+    end
+    i = i + 1
+  end
+  return out
+end
+
 def default_settings() -> AppSettings
   let ra: [str] = []
   let rf: [str] = []
@@ -139,6 +184,8 @@ def load_settings() -> AppSettings
           i = i + 1
         end
       end
+      cfg.recent_archives = dedupe_recents(cfg.recent_archives, 10)
+      cfg.recent_folders = dedupe_recents(cfg.recent_folders, 10)
       return cfg
   end
 end
@@ -190,19 +237,18 @@ def save_settings(cfg: AppSettings) -> bool
 end
 
 def push_recent(list: [str], item: str, max_items: int = 10) -> [str]
-  let clean = str.trim(item)
+  let clean = norm_recent_path(item)
   if len(clean) == 0
-    return list
+    return dedupe_recents(list, max_items)
   end
-  let out: [str] = [clean]
+  let combined: [str] = [clean]
+  defer combined.free()
   let i = 0
-  while i < len(list) and len(out) < max_items
-    if not str.eq_ignore_case(list[i], clean)
-      out.push(list[i])
-    end
+  while i < len(list)
+    combined.push(list[i])
     i = i + 1
   end
-  return out
+  return dedupe_recents(combined, max_items)
 end
 
 def recents_json(cfg: AppSettings) -> str

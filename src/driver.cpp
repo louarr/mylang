@@ -1480,11 +1480,150 @@ static void write_u32_le(std::ostream& out, uint32_t v) {
   out.write(b, 4);
 }
 
-// Emit a standard 32-bit Win32 .res file containing RT_MANIFEST (type 24,
-// id 1) so link.exe / lld-link embed the manifest directly without needing
-// external mt.exe or rc.exe on PATH.
-static void write_manifest_res_file(const fs::path& path, const char* xml) {
-  const uint32_t data_size = static_cast<uint32_t>(std::strlen(xml));
+static void push_u16_le(std::vector<uint8_t>& buf, uint16_t v) {
+  buf.push_back(static_cast<uint8_t>(v & 0xFF));
+  buf.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+}
+
+static void push_u32_le(std::vector<uint8_t>& buf, uint32_t v) {
+  buf.push_back(static_cast<uint8_t>(v & 0xFF));
+  buf.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+  buf.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
+  buf.push_back(static_cast<uint8_t>((v >> 24) & 0xFF));
+}
+
+static void pad4(std::vector<uint8_t>& buf) {
+  while (buf.size() % 4 != 0) buf.push_back(0);
+}
+
+static void push_utf16z(std::vector<uint8_t>& buf, const std::string& s) {
+  for (unsigned char c : s) push_u16_le(buf, static_cast<uint16_t>(c));
+  push_u16_le(buf, 0);
+}
+
+static std::vector<uint8_t> build_ver_string_node(const std::string& key,
+                                                  const std::string& val) {
+  std::vector<uint8_t> out;
+  push_u16_le(out, 0);                                   // wLength (patched)
+  push_u16_le(out, static_cast<uint16_t>(val.size() + 1)); // wValueLength (in WCHARs)
+  push_u16_le(out, 1);                                   // wType = 1 (text)
+  push_utf16z(out, key);
+  pad4(out);
+  push_utf16z(out, val);
+  uint16_t len = static_cast<uint16_t>(out.size());
+  out[0] = static_cast<uint8_t>(len & 0xFF);
+  out[1] = static_cast<uint8_t>((len >> 8) & 0xFF);
+  return out;
+}
+
+static std::vector<uint8_t> build_ver_block(
+    const std::string& key, uint16_t wType,
+    const std::vector<uint8_t>& value,
+    const std::vector<std::vector<uint8_t>>& children) {
+  std::vector<uint8_t> out;
+  push_u16_le(out, 0); // wLength (patched)
+  push_u16_le(out, static_cast<uint16_t>(value.size()));
+  push_u16_le(out, wType);
+  push_utf16z(out, key);
+  pad4(out);
+  out.insert(out.end(), value.begin(), value.end());
+  for (const auto& ch : children) {
+    pad4(out);
+    out.insert(out.end(), ch.begin(), ch.end());
+  }
+  uint16_t len = static_cast<uint16_t>(out.size());
+  out[0] = static_cast<uint8_t>(len & 0xFF);
+  out[1] = static_cast<uint8_t>((len >> 8) & 0xFF);
+  return out;
+}
+
+static void parse_semver4(const std::string& ver, uint16_t out[4]) {
+  out[0] = out[1] = out[2] = out[3] = 0;
+  size_t pos = 0;
+  for (int part = 0; part < 4 && pos < ver.size(); ++part) {
+    uint32_t acc = 0;
+    bool any = false;
+    while (pos < ver.size() && std::isdigit(static_cast<unsigned char>(ver[pos]))) {
+      acc = acc * 10 + static_cast<uint32_t>(ver[pos] - '0');
+      any = true;
+      ++pos;
+    }
+    if (any) out[part] = static_cast<uint16_t>(acc > 65535 ? 65535 : acc);
+    if (pos < ver.size() && ver[pos] == '.') ++pos;
+    else break;
+  }
+}
+
+static std::vector<uint8_t> build_version_info_blob(const std::string& app_name,
+                                                    const std::string& app_ver,
+                                                    const std::string& orig_filename) {
+  uint16_t v[4];
+  parse_semver4(app_ver, v);
+  std::string file_ver_str = std::to_string(v[0]) + "." + std::to_string(v[1]) +
+                             "." + std::to_string(v[2]) + "." + std::to_string(v[3]);
+  std::string name = app_name.empty() ? orig_filename : app_name;
+
+  // VS_FIXEDFILEINFO (52 bytes)
+  std::vector<uint8_t> ffi;
+  push_u32_le(ffi, 0xFEEF04BDu); // dwSignature
+  push_u32_le(ffi, 0x00010000u); // dwStrucVersion
+  push_u32_le(ffi, (static_cast<uint32_t>(v[0]) << 16) | v[1]); // dwFileVersionMS
+  push_u32_le(ffi, (static_cast<uint32_t>(v[2]) << 16) | v[3]); // dwFileVersionLS
+  push_u32_le(ffi, (static_cast<uint32_t>(v[0]) << 16) | v[1]); // dwProductVersionMS
+  push_u32_le(ffi, (static_cast<uint32_t>(v[2]) << 16) | v[3]); // dwProductVersionLS
+  push_u32_le(ffi, 0x0000003Fu); // dwFileFlagsMask
+  push_u32_le(ffi, 0x00000000u); // dwFileFlags
+  push_u32_le(ffi, 0x00040004u); // dwFileOS (VOS_NT_WINDOWS32)
+  push_u32_le(ffi, 0x00000001u); // dwFileType (VFT_APP)
+  push_u32_le(ffi, 0x00000000u); // dwFileSubtype
+  push_u32_le(ffi, 0x00000000u); // dwFileDateMS
+  push_u32_le(ffi, 0x00000000u); // dwFileDateLS
+
+  std::vector<std::vector<uint8_t>> strings;
+  strings.push_back(build_ver_string_node("FileDescription", name));
+  strings.push_back(build_ver_string_node("FileVersion", file_ver_str));
+  strings.push_back(build_ver_string_node("InternalName", name));
+  strings.push_back(build_ver_string_node("OriginalFilename", orig_filename));
+  strings.push_back(build_ver_string_node("ProductName", name));
+  strings.push_back(build_ver_string_node("ProductVersion", app_ver));
+
+  auto str_table = build_ver_block("040904b0", 1, {}, strings);
+  auto sfi = build_ver_block("StringFileInfo", 1, {}, {str_table});
+
+  std::vector<uint8_t> trans_val;
+  push_u16_le(trans_val, 0x0409); // en-US
+  push_u16_le(trans_val, 0x04B0); // UTF-16LE
+  auto trans = build_ver_block("Translation", 0, trans_val, {});
+  auto vfi = build_ver_block("VarFileInfo", 1, {}, {trans});
+
+  return build_ver_block("VS_VERSION_INFO", 0, ffi, {sfi, vfi});
+}
+
+static void write_res_entry(std::ostream& out, uint16_t type_id,
+                            uint16_t name_id, const void* data,
+                            uint32_t data_size) {
+  write_u32_le(out, data_size); // DataSize
+  write_u32_le(out, 32);        // HeaderSize
+  write_u16_le(out, 0xFFFF);    // Type ordinal prefix
+  write_u16_le(out, type_id);   // Resource type
+  write_u16_le(out, 0xFFFF);    // Name ordinal prefix
+  write_u16_le(out, name_id);   // Resource ID
+  write_u32_le(out, 0);         // DataVersion
+  write_u16_le(out, 0x0030);    // MemoryFlags (MOVEABLE | PURE)
+  write_u16_le(out, 0x0409);    // LanguageId (en-US)
+  write_u32_le(out, 0);         // Version
+  write_u32_le(out, 0);         // Characteristics
+  out.write(static_cast<const char*>(data), data_size);
+  const uint32_t pad = (4 - (data_size % 4)) % 4;
+  for (uint32_t i = 0; i < pad; ++i) out.put('\0');
+}
+
+// Emit a standard 32-bit Win32 .res file containing optional RT_MANIFEST (24/1)
+// and optional RT_VERSION (16/1) directly without needing rc.exe/mt.exe.
+static void write_win32_res_file(const fs::path& path, const char* manifest_xml,
+                                 const std::string& app_name,
+                                 const std::string& app_version,
+                                 const std::string& orig_filename) {
   std::ofstream out(path, std::ios::binary);
   // 32-byte null header required at the start of every 32-bit .res file.
   write_u32_le(out, 0);        // DataSize
@@ -1498,21 +1637,15 @@ static void write_manifest_res_file(const fs::path& path, const char* xml) {
   write_u16_le(out, 0);        // LanguageId
   write_u32_le(out, 0);        // Version
   write_u32_le(out, 0);        // Characteristics
-  // 32-byte RT_MANIFEST (24), CREATEPROCESS_MANIFEST_RESOURCE_ID (1) header.
-  write_u32_le(out, data_size); // DataSize
-  write_u32_le(out, 32);        // HeaderSize
-  write_u16_le(out, 0xFFFF);    // Type ordinal prefix
-  write_u16_le(out, 24);        // RT_MANIFEST
-  write_u16_le(out, 0xFFFF);    // Name ordinal prefix
-  write_u16_le(out, 1);         // CREATEPROCESS_MANIFEST_RESOURCE_ID
-  write_u32_le(out, 0);         // DataVersion
-  write_u16_le(out, 0x0030);    // MemoryFlags (MOVEABLE | PURE)
-  write_u16_le(out, 0x0409);    // LanguageId (en-US)
-  write_u32_le(out, 0);         // Version
-  write_u32_le(out, 0);         // Characteristics
-  out.write(xml, data_size);
-  const uint32_t pad = (4 - (data_size % 4)) % 4;
-  for (uint32_t i = 0; i < pad; ++i) out.put('\0');
+  if (manifest_xml && *manifest_xml) {
+    write_res_entry(out, 24, 1, manifest_xml,
+                    static_cast<uint32_t>(std::strlen(manifest_xml)));
+  }
+  if (!app_version.empty()) {
+    auto vblob = build_version_info_blob(app_name, app_version, orig_filename);
+    write_res_entry(out, 16, 1, vblob.data(),
+                    static_cast<uint32_t>(vblob.size()));
+  }
 }
 #endif
 
@@ -1521,7 +1654,9 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
                                 bool debug_trace, bool dynamic_crt,
                                 bool optimize_size, bool verbose,
                                 const std::string& toolchain,
-                                const std::string& clang_override) {
+                                const std::string& clang_override,
+                                const std::string& app_name,
+                                const std::string& app_version) {
   if (env_flag_enabled("MYLANG_VERBOSE")) verbose = true;
   Program program = load_program(entry);
 #ifdef _WIN32
@@ -1613,11 +1748,13 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
   link_args.push_back("-lcomdlg32");
   link_args.push_back("-lshell32");
   fs::path manifest_res_path;
-  if (uses_gui) {
-    manifest_res_path = tmp_dir / (unique_temp_stem("manifest") + ".res");
-    write_manifest_res_file(manifest_res_path, kWin32CommonControlsManifest);
+  if (uses_gui || !app_version.empty()) {
+    manifest_res_path = tmp_dir / (unique_temp_stem("winres") + ".res");
+    write_win32_res_file(manifest_res_path,
+                         uses_gui ? kWin32CommonControlsManifest : nullptr,
+                         app_name, app_version, output.filename().string());
     link_args.push_back(manifest_res_path.string());
-    if (!is_mingw) link_args.push_back("-Wl,/MANIFEST:NO");
+    if (uses_gui && !is_mingw) link_args.push_back("-Wl,/MANIFEST:NO");
   }
   if (gui_subsystem) {
     if (is_mingw) {
@@ -1629,6 +1766,8 @@ void build_executable_from_file(const fs::path& entry, const fs::path& output,
   }
 #else
   (void)gui_subsystem;
+  (void)app_name;
+  (void)app_version;
 #ifdef __APPLE__
   link_args.push_back("-Wl,-dead_strip");
 #else
