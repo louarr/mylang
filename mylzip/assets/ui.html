@@ -164,17 +164,32 @@
     min-height: 0;
     overflow: hidden;
   }
-  .workspace > .pane:first-child { flex: 1 1 auto; }
-  .workspace.dual-pane > .pane { flex: 1 1 50%; }
+  .workspace > #left-pane { flex: 1 1 auto; min-width: 240px; }
+  .workspace.dual-pane > #right-pane { flex: 0 0 auto; min-width: 220px; }
   .resizer {
-    width: 5px;
-    background: transparent;
+    width: 7px;
+    background: var(--sidebar);
     border-left: 1px solid var(--border);
+    border-right: 1px solid var(--border);
     cursor: col-resize;
-    flex: 0 0 5px;
+    flex: 0 0 7px;
+    position: relative;
     transition: background 0.12s;
   }
+  .resizer::before {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 3px;
+    height: 36px;
+    border-radius: 99px;
+    background: var(--muted);
+    opacity: 0.45;
+  }
   .resizer:hover, .resizer.dragging { background: var(--accent); }
+  .resizer:hover::before, .resizer.dragging::before { background: #fff; opacity: 0.95; }
 
   .recent-wrap { position: relative; }
   .recent-menu {
@@ -231,6 +246,12 @@
     flex-direction: column;
     min-width: 0;
     min-height: 0;
+    position: relative;
+  }
+  .pane.drop-active {
+    outline: 2px dashed var(--accent);
+    outline-offset: -3px;
+    background: rgba(79, 140, 255, 0.06);
   }
   .pane + .pane { border-left: 1px solid var(--border); }
   .pane-header {
@@ -352,6 +373,18 @@
   }
   .ctx-item:hover { background: var(--hover); }
   .ctx-item.danger { color: var(--red); }
+  .ctx-sep { height: 1px; background: var(--border); margin: 4px 6px; }
+  .modal-input {
+    width: 100%;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 6px;
+    padding: 8px 10px;
+    font-size: 13px;
+    outline: none;
+  }
+  .modal-input:focus { border-color: var(--accent); }
 
   .modal-backdrop {
     position: fixed;
@@ -415,6 +448,8 @@
   <button class="btn" id="btn-add-files" disabled>+ Add Files</button>
   <button class="btn" id="btn-add-folder" disabled>+ Add Folder</button>
   <button class="btn" id="btn-test" disabled>Test CRC</button>
+  <button class="btn" id="btn-new-folder" style="display:none">New Folder</button>
+  <button class="btn" id="btn-compress" style="display:none">Compress ZIP</button>
   <button class="btn danger" id="btn-delete" disabled>Delete</button>
   <div class="sep"></div>
   <button class="btn" id="btn-up">↑ Up</button>
@@ -423,6 +458,7 @@
   <button class="btn" id="btn-dual">Dual (F9)</button>
   <button class="btn active" id="btn-preview">Preview</button>
   <button class="btn" id="btn-theme">☀ / ☾</button>
+  <button class="btn" id="btn-help" title="Keyboard shortcuts (F1)">?</button>
 </div>
 
 <div class="nav-bar">
@@ -433,8 +469,8 @@
 </div>
 
 <div class="workspace with-preview" id="workspace">
-  <div class="pane">
-    <div class="table-wrap">
+  <div class="pane" id="left-pane">
+    <div class="table-wrap" id="left-table-wrap">
       <table>
         <thead>
           <tr>
@@ -520,6 +556,40 @@
   </div>
 </div>
 
+<div class="modal-backdrop" id="input-modal">
+  <div class="modal">
+    <h3 id="input-modal-title">Name</h3>
+    <input type="text" class="modal-input" id="input-modal-val">
+    <div class="modal-actions">
+      <button class="btn" id="input-cancel">Cancel</button>
+      <button class="btn primary" id="input-ok">OK</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="help-modal">
+  <div class="modal" style="width:460px">
+    <h3>Keyboard Shortcuts</h3>
+    <div style="display:grid;grid-template-columns:130px 1fr;gap:6px 12px;font-size:12.5px">
+      <strong class="mono">Ctrl+A / Ctrl+I</strong><span>Select all / Invert selection</span>
+      <strong class="mono">Ctrl / Shift+Click</strong><span>Toggle item / Select range</span>
+      <strong class="mono">↑ / ↓ / Enter</strong><span>Navigate rows / Open folder or file</span>
+      <strong class="mono">Backspace / Alt+↑</strong><span>Go to parent folder / Exit ZIP</span>
+      <strong class="mono">Ctrl+O / Ctrl+N</strong><span>Open ZIP / Create new ZIP</span>
+      <strong class="mono">Ctrl+F or /</strong><span>Focus filter box</span>
+      <strong class="mono">Ctrl+L</strong><span>Edit address path bar</span>
+      <strong class="mono">F5 / Ctrl+R</strong><span>Refresh (or Extract in archive)</span>
+      <strong class="mono">F2 / F7 / Del</strong><span>Rename / New folder / Delete</span>
+      <strong class="mono">Ctrl+C / X / V</strong><span>Copy / Cut / Paste (folder pane)</span>
+      <strong class="mono">F9 / Ctrl+P</strong><span>Toggle Dual-Pane / Preview panel</span>
+      <strong class="mono">F1 or ? / Esc</strong><span>Shortcuts help / Clear or close</span>
+    </div>
+    <div class="modal-actions">
+      <button class="btn primary" id="help-close">Close</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -573,14 +643,18 @@ const state = {
   totalSize: 0,
   totalPacked: 0,
   selected: new Set(),
+  lastClickedIdx: -1,
   activeEntry: null,
   filter: "",
   sortBy: "name",
   sortAsc: true,
   showPreview: true,
   previewWidth: 280,
+  rightWidth: 0,
   dualPane: false,
   recents: { archives: [], folders: [] },
+  clipboard: { mode: "", paths: [] },
+  dragPayload: null,
   rightPath: "",
   rightParent: "",
   rightEntries: []
@@ -796,19 +870,124 @@ function renderRightPane() {
   const sorted = state.rightEntries.slice().sort((a, b) => (a.is_dir !== b.is_dir ? (a.is_dir ? -1 : 1) : a.name.localeCompare(b.name)));
   sorted.forEach(e => {
     const tr = document.createElement("tr");
+    tr.draggable = true;
     tr.innerHTML = `<td class="name-cell">${iconFor(e)} ${e.name}</td><td>${e.is_dir ? "—" : fmtSize(e.size)}</td><td class="mono">${e.method}</td>`;
+    tr.addEventListener("dragstart", (ev) => {
+      state.dragPayload = { source: "right", mode: "disk", paths: [e.full_path] };
+      ev.dataTransfer.effectAllowed = "copyMove";
+      ev.dataTransfer.setData("text/plain", e.full_path);
+    });
     tr.addEventListener("dblclick", () => {
       if (e.is_dir) openRightDisk(e.full_path);
+      else if (e.is_archive) openArchive(e.full_path, "");
+      else rpc("open_disk_file", { path: e.full_path });
+    });
+    tr.addEventListener("contextmenu", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      showDiskCtxMenu(ev.clientX, ev.clientY, e, "right");
     });
     tb.appendChild(tr);
   });
 }
 
+function askInput(title, initialVal) {
+  return new Promise((resolve) => {
+    const modal = document.getElementById("input-modal");
+    const inp = document.getElementById("input-modal-val");
+    document.getElementById("input-modal-title").textContent = title;
+    inp.value = initialVal || "";
+    modal.classList.add("show");
+    inp.focus();
+    inp.select();
+    const finish = (val) => {
+      modal.classList.remove("show");
+      btnOk.onclick = null;
+      btnCa.onclick = null;
+      inp.onkeydown = null;
+      resolve(val);
+    };
+    const btnOk = document.getElementById("input-ok");
+    const btnCa = document.getElementById("input-cancel");
+    btnOk.onclick = () => finish(inp.value.trim());
+    btnCa.onclick = () => finish(null);
+    inp.onkeydown = (ev) => {
+      if (ev.key === "Enter") finish(inp.value.trim());
+      else if (ev.key === "Escape") finish(null);
+    };
+  });
+}
+
+function copyText(txt) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt).catch(() => {});
+  }
+  toast("Copied path to clipboard");
+}
+
+async function doNewFolder(pane) {
+  const dir = pane === "right" ? state.rightPath : state.diskPath;
+  if (!dir) return;
+  const name = await askInput("New Folder", "New Folder");
+  if (!name) return;
+  const r = await rpc("disk_mkdir", { parent: dir, name });
+  if (r.ok) {
+    toast("Created folder " + name);
+    if (pane === "right") openRightDisk(dir);
+    else openDisk(dir, false);
+  } else toast(r.error || "Failed to create folder", true);
+}
+
+async function doRename(entry, pane) {
+  if (!entry || !entry.full_path) return;
+  const next = await askInput("Rename", entry.name);
+  if (!next || next === entry.name) return;
+  const r = await rpc("disk_rename", { path: entry.full_path, new_name: next });
+  if (r.ok) {
+    toast("Renamed to " + next);
+    if (pane === "right") openRightDisk(state.rightPath);
+    else openDisk(state.diskPath, false);
+  } else toast(r.error || "Rename failed", true);
+}
+
+async function doPaste(pane) {
+  const dest = pane === "right" ? state.rightPath : state.diskPath;
+  if (!dest || !state.clipboard.paths.length) return;
+  const isMove = state.clipboard.mode === "cut";
+  const r = await rpc("disk_copy_move", { paths: state.clipboard.paths, dest_dir: dest, move: isMove }, isMove ? "Moving..." : "Copying...");
+  if (r.ok) {
+    toast(`${isMove ? "Moved" : "Copied"} ${r.count} item(s)`);
+    if (isMove) state.clipboard = { mode: "", paths: [] };
+    openDisk(state.diskPath, false);
+    if (state.dualPane && state.rightPath) openRightDisk(state.rightPath);
+  } else toast(r.error || "Paste failed", true);
+}
+
+async function doCompressDisk(paths, baseDir) {
+  if (!paths.length || !baseDir) return;
+  const firstBase = paths[0].split(/[\\/]/).pop().replace(/\.[^.]+$/, "") || "archive";
+  const name = await askInput("Compress to ZIP", firstBase + ".zip");
+  if (!name) return;
+  const zipName = name.toLowerCase().endsWith(".zip") ? name : name + ".zip";
+  const sep = baseDir.endsWith("\\") || baseDir.endsWith("/") ? "" : "\\";
+  const outZip = baseDir + sep + zipName;
+  const r = await rpc("disk_compress", { paths, out_zip: outZip }, "Compressing...");
+  if (r.ok) {
+    toast("Created " + zipName);
+    openDisk(state.diskPath, false);
+    if (state.dualPane && state.rightPath) openRightDisk(state.rightPath);
+  } else toast(r.error || "Compression failed", true);
+}
+
 function hideCtxMenu() { document.getElementById("ctx-menu").classList.remove("show"); }
-function showCtxMenu(x, y, entry) {
+
+function showDiskCtxMenu(x, y, entry, pane) {
   const menu = document.getElementById("ctx-menu");
   menu.innerHTML = "";
-  const isArc = state.mode === "archive";
+  const dir = pane === "right" ? state.rightPath : state.diskPath;
+  const selPaths = pane === "left" && state.selected.size > 0
+    ? Array.from(state.selected)
+    : (entry ? [entry.full_path] : []);
   const add = (label, fn, danger = false) => {
     const b = document.createElement("button");
     b.className = "ctx-item" + (danger ? " danger" : "");
@@ -816,21 +995,65 @@ function showCtxMenu(x, y, entry) {
     b.addEventListener("click", () => { hideCtxMenu(); fn(); });
     menu.appendChild(b);
   };
-  if (isArc) {
+  const sep = () => {
+    const d = document.createElement("div");
+    d.className = "ctx-sep";
+    menu.appendChild(d);
+  };
+
+  if (entry) {
+    if (entry.is_dir) add("Open Folder", () => pane === "right" ? openRightDisk(entry.full_path) : openDisk(entry.full_path));
+    else if (entry.is_archive) add("Open ZIP Archive", () => openArchive(entry.full_path, ""));
+    else add("Open with Default App ↗", () => rpc("open_disk_file", { path: entry.full_path }));
+    add("Reveal in Explorer", () => rpc("reveal_in_explorer", { path: entry.full_path }));
+    add("Compress to ZIP…", () => doCompressDisk(selPaths, dir));
+    sep();
+    add("Copy (Ctrl+C)", () => { state.clipboard = { mode: "copy", paths: selPaths }; toast(`Copied ${selPaths.length} item(s)`); });
+    add("Cut (Ctrl+X)", () => { state.clipboard = { mode: "cut", paths: selPaths }; toast(`Cut ${selPaths.length} item(s)`); });
+    if (state.clipboard.paths.length > 0) add("Paste Here (Ctrl+V)", () => doPaste(pane));
+    sep();
+    add("Rename (F2)", () => doRename(entry, pane));
+    add("Copy Full Path", () => copyText(entry.full_path));
+    add("Delete…", () => askDeleteDisk(selPaths, pane), true);
+  } else {
+    add("New Folder (F7)", () => doNewFolder(pane));
+    if (state.clipboard.paths.length > 0) add("Paste (Ctrl+V)", () => doPaste(pane));
+    add("Open in Explorer", () => rpc("reveal_in_explorer", { path: dir }));
+    add("Refresh", () => pane === "right" ? openRightDisk(dir) : openDisk(dir, false));
+  }
+  menu.style.left = Math.min(x, window.innerWidth - 195) + "px";
+  menu.style.top = Math.min(y, window.innerHeight - 280) + "px";
+  menu.classList.add("show");
+}
+
+function showCtxMenu(x, y, entry) {
+  if (state.mode !== "archive") { showDiskCtxMenu(x, y, entry, "left"); return; }
+  const menu = document.getElementById("ctx-menu");
+  menu.innerHTML = "";
+  const add = (label, fn, danger = false) => {
+    const b = document.createElement("button");
+    b.className = "ctx-item" + (danger ? " danger" : "");
+    b.textContent = label;
+    b.addEventListener("click", () => { hideCtxMenu(); fn(); });
+    menu.appendChild(b);
+  };
+  if (entry) {
     if (entry.is_dir) add("Open Folder", () => openArchive(state.archivePath, entry.vpath));
     else {
       add("Preview", () => loadPreview(entry));
       add("Open with Default App ↗", () => openEntryExternally(entry));
     }
     add("Extract Selected…", () => triggerExtract());
+    add("Copy Entry Path", () => copyText(entry.entry_name));
     add("Delete from ZIP…", () => askDelete(), true);
   } else {
-    if (entry.is_dir) add("Open Folder", () => openDisk(entry.full_path));
-    else if (entry.is_archive) add("Open ZIP Archive", () => openArchive(entry.full_path, ""));
+    add("Add Files…", () => document.getElementById("btn-add-files").click());
+    add("Add Folder…", () => document.getElementById("btn-add-folder").click());
+    add("Extract All…", () => { state.selected.clear(); triggerExtract(); });
+    add("Test Archive (CRC32)", () => document.getElementById("btn-test").click());
   }
-  if (menu.children.length === 0) return;
-  menu.style.left = Math.min(x, window.innerWidth - 190) + "px";
-  menu.style.top = Math.min(y, window.innerHeight - 160) + "px";
+  menu.style.left = Math.min(x, window.innerWidth - 195) + "px";
+  menu.style.top = Math.min(y, window.innerHeight - 210) + "px";
   menu.classList.add("show");
 }
 
@@ -850,7 +1073,12 @@ function render() {
   document.getElementById("btn-add-files").disabled = !isArc;
   document.getElementById("btn-add-folder").disabled = !isArc;
   document.getElementById("btn-test").disabled = !isArc;
-  document.getElementById("btn-delete").disabled = !isArc || state.selected.size === 0;
+  document.getElementById("btn-new-folder").style.display = isArc ? "none" : "inline-flex";
+  document.getElementById("btn-compress").style.display = (!isArc && state.selected.size > 0) ? "inline-flex" : "none";
+  document.getElementById("btn-delete").disabled = state.selected.size === 0;
+
+  document.getElementById("btn-dual").classList.toggle("active", state.dualPane);
+  document.getElementById("btn-preview").classList.toggle("active", state.showPreview && !state.dualPane);
 
   const ws = document.getElementById("workspace");
   const prev = document.getElementById("preview-pane");
@@ -860,8 +1088,10 @@ function render() {
   if (state.dualPane) {
     ws.classList.add("dual-pane");
     prev.style.display = "none";
-    resizer.style.display = "none";
+    resizer.style.display = "block";
     right.style.display = "flex";
+    const rw = state.rightWidth >= 220 ? state.rightWidth : Math.floor(window.innerWidth * 0.48);
+    right.style.width = rw + "px";
   } else if (state.showPreview) {
     prev.style.display = "flex";
     prev.style.width = state.previewWidth + "px";
@@ -886,11 +1116,13 @@ function render() {
     tb.appendChild(upTr);
   }
 
-  entries.forEach(e => {
+  entries.forEach((e, idx) => {
     const key = isArc ? e.entry_name : e.full_path;
     const isSel = state.selected.has(key);
     const ratio = isArc && e.size > 0 ? Math.max(0, Math.round((1 - e.packed / e.size) * 100)) : 0;
     const tr = document.createElement("tr");
+    tr.draggable = true;
+    tr.dataset.idx = String(idx);
     if (isSel) tr.className = "selected";
     tr.innerHTML = `
       <td><input type="checkbox" ${isSel ? "checked" : ""}></td>
@@ -900,17 +1132,41 @@ function render() {
       <td>${e.method}</td>
       <td class="mono">${e.crc || "—"}</td>
     `;
+    tr.addEventListener("dragstart", (ev) => {
+      const items = state.selected.has(key) ? Array.from(state.selected) : [key];
+      state.dragPayload = { source: "left", mode: state.mode, paths: items };
+      ev.dataTransfer.effectAllowed = "copyMove";
+      ev.dataTransfer.setData("text/plain", key);
+    });
     const cb = tr.querySelector("input");
     cb.addEventListener("click", (ev) => {
       ev.stopPropagation();
       if (state.selected.has(key)) state.selected.delete(key);
       else state.selected.add(key);
+      state.lastClickedIdx = idx;
+      document.getElementById("check-all").checked = state.selected.size === entries.length && entries.length > 0;
       render();
       loadPreview(e);
     });
-    tr.addEventListener("click", () => {
-      state.selected.clear();
-      state.selected.add(key);
+    tr.addEventListener("click", (ev) => {
+      if (ev.shiftKey && state.lastClickedIdx >= 0) {
+        const lo = Math.min(state.lastClickedIdx, idx);
+        const hi = Math.max(state.lastClickedIdx, idx);
+        if (!ev.ctrlKey && !ev.metaKey) state.selected.clear();
+        for (let k = lo; k <= hi; k++) {
+          const ek = isArc ? entries[k].entry_name : entries[k].full_path;
+          state.selected.add(ek);
+        }
+      } else if (ev.ctrlKey || ev.metaKey) {
+        if (state.selected.has(key)) state.selected.delete(key);
+        else state.selected.add(key);
+        state.lastClickedIdx = idx;
+      } else {
+        state.selected.clear();
+        state.selected.add(key);
+        state.lastClickedIdx = idx;
+      }
+      document.getElementById("check-all").checked = state.selected.size === entries.length && entries.length > 0;
       render();
       loadPreview(e);
     });
@@ -921,10 +1177,12 @@ function render() {
       } else {
         if (e.is_dir) openDisk(e.full_path);
         else if (e.is_archive) openArchive(e.full_path, "");
+        else rpc("open_disk_file", { path: e.full_path });
       }
     });
     tr.addEventListener("contextmenu", (ev) => {
       ev.preventDefault();
+      ev.stopPropagation();
       if (!state.selected.has(key)) { state.selected.clear(); state.selected.add(key); render(); }
       showCtxMenu(ev.clientX, ev.clientY, e);
     });
@@ -1078,9 +1336,21 @@ function renderRecentMenu() {
   }
 }
 
+let pendingDelete = { kind: "archive", paths: [], pane: "left" };
 function askDelete() {
   if (state.selected.size === 0) return;
-  document.getElementById("confirm-msg").textContent = `Remove ${state.selected.size} selected item(s) from ${state.archiveName}?`;
+  if (state.mode !== "archive") {
+    askDeleteDisk(Array.from(state.selected), "left");
+    return;
+  }
+  pendingDelete = { kind: "archive", paths: Array.from(state.selected), pane: "left" };
+  document.getElementById("confirm-msg").textContent = `Remove ${pendingDelete.paths.length} selected item(s) from ${state.archiveName}?`;
+  document.getElementById("confirm-modal").classList.add("show");
+}
+function askDeleteDisk(paths, pane) {
+  if (!paths.length) return;
+  pendingDelete = { kind: "disk", paths, pane };
+  document.getElementById("confirm-msg").textContent = `Permanently delete ${paths.length} selected file/folder(s) from disk?`;
   document.getElementById("confirm-modal").classList.add("show");
 }
 
@@ -1124,12 +1394,22 @@ document.getElementById("btn-test").addEventListener("click", async () => {
   if (r.ok) toast(r.message || "CRC32 OK");
   else toast(r.error || "Archive verification failed", true);
 });
+document.getElementById("btn-new-folder").addEventListener("click", () => doNewFolder("left"));
+document.getElementById("btn-compress").addEventListener("click", () => doCompressDisk(Array.from(state.selected), state.diskPath));
 document.getElementById("btn-delete").addEventListener("click", askDelete);
 document.getElementById("confirm-cancel").addEventListener("click", () => document.getElementById("confirm-modal").classList.remove("show"));
 document.getElementById("confirm-ok").addEventListener("click", async () => {
   document.getElementById("confirm-modal").classList.remove("show");
-  const entries = Array.from(state.selected);
-  const r = await rpc("delete_entries", { archive_path: state.archivePath, entries }, "Repacking ZIP...");
+  if (pendingDelete.kind === "disk") {
+    const r = await rpc("disk_delete", { paths: pendingDelete.paths }, "Deleting...");
+    if (r.ok) {
+      toast(`Deleted ${r.removed} item(s)`);
+      openDisk(state.diskPath, false);
+      if (state.dualPane && state.rightPath) openRightDisk(state.rightPath);
+    } else toast(r.error || "Delete failed", true);
+    return;
+  }
+  const r = await rpc("delete_entries", { archive_path: state.archivePath, entries: pendingDelete.paths }, "Repacking ZIP...");
   if (r.ok) { toast(`Removed ${r.removed} entry/entries`); openArchive(state.archivePath, state.vpath); }
   else toast(r.error || "Delete failed", true);
 });
@@ -1211,10 +1491,11 @@ document.getElementById("btn-recent").addEventListener("click", async (e) => {
   rm.classList.add("show");
 });
 
-// Resizable preview/information panel
+// Resizable splitter (works in both Preview mode and Dual-Pane mode)
 (() => {
   const resizer = document.getElementById("preview-resizer");
   const prev = document.getElementById("preview-pane");
+  const right = document.getElementById("right-pane");
   let dragging = false;
   resizer.addEventListener("mousedown", (e) => {
     e.preventDefault();
@@ -1223,24 +1504,224 @@ document.getElementById("btn-recent").addEventListener("click", async (e) => {
   });
   window.addEventListener("mousemove", (e) => {
     if (!dragging) return;
-    const w = Math.max(180, Math.min(620, window.innerWidth - e.clientX));
-    state.previewWidth = w;
-    prev.style.width = w + "px";
+    if (state.dualPane) {
+      const rw = Math.max(220, Math.min(window.innerWidth - 260, window.innerWidth - e.clientX));
+      state.rightWidth = rw;
+      right.style.width = rw + "px";
+    } else {
+      const w = Math.max(180, Math.min(620, window.innerWidth - e.clientX));
+      state.previewWidth = w;
+      prev.style.width = w + "px";
+    }
   });
   window.addEventListener("mouseup", () => {
     if (!dragging) return;
     dragging = false;
     resizer.classList.remove("dragging");
-    try { localStorage.setItem("mylzip_preview_w", String(state.previewWidth)); } catch (_) {}
-    savePrefs({ preview_width: state.previewWidth });
+    if (!state.dualPane) {
+      try { localStorage.setItem("mylzip_preview_w", String(state.previewWidth)); } catch (_) {}
+      savePrefs({ preview_width: state.previewWidth });
+    }
   });
 })();
+window.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+});
+document.getElementById("left-pane").addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  showCtxMenu(e.clientX, e.clientY, null);
+});
+document.getElementById("right-pane").addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  showDiskCtxMenu(e.clientX, e.clientY, null, "right");
+});
+
+// Explorer & Between-Pane Drag-and-Drop
+function setupDropZone(el, targetPane) {
+  el.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    el.classList.add("drop-active");
+  });
+  el.addEventListener("dragleave", (e) => {
+    if (!el.contains(e.relatedTarget)) el.classList.remove("drop-active");
+  });
+  el.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    el.classList.remove("drop-active");
+
+    // 1. Internal pane-to-pane drop (Dual-Pane mode)
+    const internal = state.dragPayload;
+    state.dragPayload = null;
+    if (internal && internal.source !== targetPane) {
+      if (targetPane === "right" && state.rightPath) {
+        if (internal.mode === "archive") {
+          state.selected = new Set(internal.paths);
+          await triggerExtract(state.rightPath);
+        } else {
+          const r = await rpc("disk_copy_move", { paths: internal.paths, dest_dir: state.rightPath, move: false }, "Copying...");
+          if (r.ok) { toast(`Copied ${r.count} item(s) to right pane`); openRightDisk(state.rightPath); }
+          else toast(r.error || "Copy failed", true);
+        }
+      } else if (targetPane === "left") {
+        if (state.mode === "archive") {
+          const r = await rpc("add_files", { archive_path: state.archivePath, vpath: state.vpath, paths: internal.paths }, "Adding to ZIP...");
+          if (r.ok) { toast(`Added ${r.added} file(s) to ${state.archiveName}`); openArchive(state.archivePath, state.vpath); }
+          else toast(r.error || "Add failed", true);
+        } else if (state.diskPath) {
+          const r = await rpc("disk_copy_move", { paths: internal.paths, dest_dir: state.diskPath, move: false }, "Copying...");
+          if (r.ok) { toast(`Copied ${r.count} item(s) to left pane`); openDisk(state.diskPath, false); }
+          else toast(r.error || "Copy failed", true);
+        }
+      }
+      return;
+    }
+
+    // 2. External Windows Explorer drop via WebView2 AdditionalObjects
+    const files = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+    if (files.length > 0 && window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessageWithAdditionalObjects === "function") {
+      window.chrome.webview.postMessageWithAdditionalObjects("__mylang_drop__:" + JSON.stringify({ target: targetPane }), files);
+    }
+  });
+}
+setupDropZone(document.getElementById("left-pane"), "left");
+setupDropZone(document.getElementById("right-pane"), "right");
+
+window.__mylang_handle_drop = async function(data) {
+  const paths = (data && data.paths) ? data.paths : [];
+  const target = (data && data.meta && data.meta.target) ? data.meta.target : "left";
+  if (!paths.length) return;
+  if (target === "left") {
+    if (state.mode === "archive") {
+      const r = await rpc("add_files", { archive_path: state.archivePath, vpath: state.vpath, paths }, "Adding dropped files...");
+      if (r.ok) { toast(`Added ${r.added} file(s) to ${state.archiveName}`); openArchive(state.archivePath, state.vpath); }
+      else toast(r.error || "Add failed", true);
+    } else if (paths.length === 1 && paths[0].toLowerCase().endsWith(".zip")) {
+      openArchive(paths[0], "");
+    } else if (state.diskPath) {
+      const r = await rpc("disk_copy_move", { paths, dest_dir: state.diskPath, move: false }, "Copying dropped files...");
+      if (r.ok) { toast(`Copied ${r.count} item(s)`); openDisk(state.diskPath, false); }
+      else toast(r.error || "Copy failed", true);
+    }
+  } else if (target === "right" && state.rightPath) {
+    const r = await rpc("disk_copy_move", { paths, dest_dir: state.rightPath, move: false }, "Copying dropped files...");
+    if (r.ok) { toast(`Copied ${r.count} item(s)`); openRightDisk(state.rightPath); }
+    else toast(r.error || "Copy failed", true);
+  }
+};
+
+document.getElementById("btn-help").addEventListener("click", () => document.getElementById("help-modal").classList.add("show"));
+document.getElementById("help-close").addEventListener("click", () => document.getElementById("help-modal").classList.remove("show"));
+
+function selectAllVisible() {
+  const isArc = state.mode === "archive";
+  const entries = getSortedEntries();
+  state.selected.clear();
+  entries.forEach(x => state.selected.add(isArc ? x.entry_name : x.full_path));
+  document.getElementById("check-all").checked = entries.length > 0;
+  render();
+}
+
+function invertSelection() {
+  const isArc = state.mode === "archive";
+  const entries = getSortedEntries();
+  const next = new Set();
+  entries.forEach(x => {
+    const k = isArc ? x.entry_name : x.full_path;
+    if (!state.selected.has(k)) next.add(k);
+  });
+  state.selected = next;
+  document.getElementById("check-all").checked = next.size === entries.length && entries.length > 0;
+  render();
+}
+
+function moveSelection(delta, extend) {
+  const isArc = state.mode === "archive";
+  const entries = getSortedEntries();
+  if (!entries.length) return;
+  let nextIdx = state.lastClickedIdx < 0 ? (delta > 0 ? 0 : entries.length - 1) : state.lastClickedIdx + delta;
+  nextIdx = Math.max(0, Math.min(entries.length - 1, nextIdx));
+  state.lastClickedIdx = nextIdx;
+  const e = entries[nextIdx];
+  const key = isArc ? e.entry_name : e.full_path;
+  if (!extend) state.selected.clear();
+  state.selected.add(key);
+  document.getElementById("check-all").checked = state.selected.size === entries.length;
+  render();
+  loadPreview(e);
+  const row = document.querySelector(`#tbody tr[data-idx="${nextIdx}"]`);
+  if (row && row.scrollIntoView) row.scrollIntoView({ block: "nearest" });
+}
+
 window.addEventListener("keydown", (e) => {
-  if (e.key === "F9") { e.preventDefault(); document.getElementById("btn-dual").click(); }
-  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") { e.preventDefault(); togglePathEdit(true); }
-  else if (e.key === "Delete" && state.mode === "archive" && state.selected.size > 0 && document.activeElement.tagName !== "INPUT") { e.preventDefault(); askDelete(); }
-  else if (e.key === "Backspace" && document.activeElement.tagName !== "INPUT") { e.preventDefault(); goUp(); }
-  else if (e.key === "Escape") { hideCtxMenu(); document.getElementById("confirm-modal").classList.remove("show"); }
+  const inInput = document.activeElement && (document.activeElement.tagName === "INPUT" || document.activeElement.tagName === "TEXTAREA");
+  const mod = e.ctrlKey || e.metaKey;
+  const low = e.key.toLowerCase();
+
+  if (e.key === "F1" || (!inInput && e.key === "?")) { e.preventDefault(); document.getElementById("help-modal").classList.toggle("show"); return; }
+  if (e.key === "F9") { e.preventDefault(); document.getElementById("btn-dual").click(); return; }
+  if (mod && low === "l") { e.preventDefault(); togglePathEdit(true); return; }
+  if (mod && low === "f") { e.preventDefault(); const s = document.getElementById("search"); s.focus(); s.select(); return; }
+  if (mod && low === "o") { e.preventDefault(); document.getElementById("btn-open").click(); return; }
+  if (mod && low === "n") { e.preventDefault(); document.getElementById("btn-new").click(); return; }
+  if (mod && low === "p") { e.preventDefault(); document.getElementById("btn-preview").click(); return; }
+  if (mod && low === "r") { e.preventDefault(); document.getElementById("btn-refresh").click(); return; }
+  if (e.altKey && e.key === "ArrowUp") { e.preventDefault(); goUp(); return; }
+
+  if (e.key === "Escape") {
+    const anyModal = document.querySelector(".modal-backdrop.show");
+    hideCtxMenu();
+    document.getElementById("recent-menu").classList.remove("show");
+    document.getElementById("confirm-modal").classList.remove("show");
+    document.getElementById("input-modal").classList.remove("show");
+    document.getElementById("help-modal").classList.remove("show");
+    if (!anyModal && !inInput && state.selected.size > 0) {
+      state.selected.clear();
+      document.getElementById("check-all").checked = false;
+      render();
+    }
+    return;
+  }
+  if (inInput) return;
+
+  if (mod && low === "a") {
+    e.preventDefault();
+    if (e.shiftKey) { state.selected.clear(); document.getElementById("check-all").checked = false; render(); }
+    else selectAllVisible();
+  } else if (mod && low === "i") { e.preventDefault(); invertSelection(); }
+  else if (e.key === "/") { e.preventDefault(); const s = document.getElementById("search"); s.focus(); s.select(); }
+  else if (e.key === "ArrowDown") { e.preventDefault(); moveSelection(1, e.shiftKey); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); moveSelection(-1, e.shiftKey); }
+  else if (e.key === "Enter" && state.activeEntry) {
+    e.preventDefault();
+    const ent = state.activeEntry;
+    if (state.mode === "archive") {
+      if (ent.is_dir) openArchive(state.archivePath, ent.vpath);
+      else openEntryExternally(ent);
+    } else {
+      if (ent.is_dir) openDisk(ent.full_path);
+      else if (ent.is_archive) openArchive(ent.full_path, "");
+      else rpc("open_disk_file", { path: ent.full_path });
+    }
+  } else if (e.key === "F5") {
+    e.preventDefault();
+    if (state.mode === "archive") triggerExtract(state.dualPane ? state.rightPath : "");
+    else document.getElementById("btn-refresh").click();
+  } else if (e.key === "F7" && state.mode === "disk") { e.preventDefault(); doNewFolder("left"); }
+  else if (e.key === "F2" && state.mode === "disk" && state.activeEntry) { e.preventDefault(); doRename(state.activeEntry, "left"); }
+  else if (mod && low === "c" && state.mode === "disk" && state.selected.size > 0) {
+    e.preventDefault();
+    state.clipboard = { mode: "copy", paths: Array.from(state.selected) };
+    toast(`Copied ${state.clipboard.paths.length} item(s)`);
+  } else if (mod && low === "x" && state.mode === "disk" && state.selected.size > 0) {
+    e.preventDefault();
+    state.clipboard = { mode: "cut", paths: Array.from(state.selected) };
+    toast(`Cut ${state.clipboard.paths.length} item(s)`);
+  } else if (mod && low === "v" && state.mode === "disk" && state.clipboard.paths.length > 0) {
+    e.preventDefault();
+    doPaste("left");
+  } else if (e.key === "Delete" && state.selected.size > 0) { e.preventDefault(); askDelete(); }
+  else if (e.key === "Backspace") { e.preventDefault(); goUp(); }
 });
 
 (async () => {

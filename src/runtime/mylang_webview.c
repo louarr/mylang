@@ -390,6 +390,63 @@ static ULONG STDMETHODCALLTYPE wv_msg_release(WV2WebMessageHandler* This) {
   if (c == 0) free(self);
   return c;
 }
+static const GUID kIID_WV2MsgArgs2 = {
+  0x06fc7ab7, 0xc90c, 0x4297, {0x93, 0x89, 0x33, 0xca, 0x01, 0xcf, 0x6d, 0x5e}
+};
+static const GUID kIID_WV2File = {
+  0xf2c19559, 0x6bc1, 0x4583, {0xa7, 0x57, 0x90, 0x02, 0x1b, 0xe9, 0xaf, 0xec}
+};
+
+static void wv_sb_append_json_str(char** buf, size_t* len, size_t* cap, const char* s) {
+  size_t slen = s ? strlen(s) : 0;
+  size_t need = *len + slen * 2 + 4;
+  if (need > *cap) {
+    size_t ncap = (*cap ? *cap * 2 : 256);
+    while (ncap < need) ncap *= 2;
+    char* nb = (char*)realloc(*buf, ncap);
+    if (!nb) return;
+    *buf = nb;
+    *cap = ncap;
+  }
+  (*buf)[(*len)++] = '"';
+  for (size_t i = 0; i < slen; ++i) {
+    unsigned char c = (unsigned char)s[i];
+    if (c == '"' || c == '\\') {
+      (*buf)[(*len)++] = '\\';
+      (*buf)[(*len)++] = (char)c;
+    } else if (c == '\n') {
+      (*buf)[(*len)++] = '\\';
+      (*buf)[(*len)++] = 'n';
+    } else if (c == '\r') {
+      (*buf)[(*len)++] = '\\';
+      (*buf)[(*len)++] = 'r';
+    } else if (c == '\t') {
+      (*buf)[(*len)++] = '\\';
+      (*buf)[(*len)++] = 't';
+    } else if (c >= 32) {
+      (*buf)[(*len)++] = (char)c;
+    }
+  }
+  (*buf)[(*len)++] = '"';
+  (*buf)[*len] = '\0';
+}
+
+static void wv_sb_append_raw(char** buf, size_t* len, size_t* cap, const char* s) {
+  size_t slen = strlen(s);
+  size_t need = *len + slen + 2;
+  if (need > *cap) {
+    size_t ncap = (*cap ? *cap * 2 : 256);
+    while (ncap < need) ncap *= 2;
+    char* nb = (char*)realloc(*buf, ncap);
+    if (!nb) return;
+    *buf = nb;
+    *cap = ncap;
+  }
+  memcpy(*buf + *len, s, slen);
+  *len += slen;
+  (*buf)[*len] = '\0';
+}
+
 static HRESULT STDMETHODCALLTYPE wv_msg_invoke(WV2WebMessageHandler* This, WV2CoreWebView2* sender, WV2WebMessageReceivedEventArgs* args) {
   (void)sender;
   WV2MsgHandlerImpl* self = (WV2MsgHandlerImpl*)This;
@@ -400,7 +457,52 @@ static HRESULT STDMETHODCALLTYPE wv_msg_invoke(WV2WebMessageHandler* This, WV2Co
   }
   if (wmsg) {
     char* utf8 = wv_wide_to_utf8_malloc(wmsg);
-    wv_push_event(self->owner, WV_EV_MESSAGE, 0, utf8 ? utf8 : "");
+    if (utf8 && strncmp(utf8, "__mylang_drop__:", 16) == 0) {
+      char* out = NULL;
+      size_t olen = 0, ocap = 0;
+      wv_sb_append_raw(&out, &olen, &ocap, "__mylang_drop__:{\"meta\":");
+      const char* meta = utf8 + 16;
+      wv_sb_append_raw(&out, &olen, &ocap, (*meta ? meta : "{}"));
+      wv_sb_append_raw(&out, &olen, &ocap, ",\"paths\":[");
+      WV2WebMessageReceivedEventArgs2* args2 = NULL;
+      if (SUCCEEDED(args->lpVtbl->QueryInterface(args, &kIID_WV2MsgArgs2, (void**)&args2)) && args2) {
+        WV2ObjectCollectionView* coll = NULL;
+        if (SUCCEEDED(args2->lpVtbl->get_AdditionalObjects(args2, &coll)) && coll) {
+          UINT32 count = 0;
+          if (SUCCEEDED(coll->lpVtbl->get_Count(coll, &count))) {
+            int first = 1;
+            for (UINT32 i = 0; i < count; ++i) {
+              WV2Unknown* unk = NULL;
+              if (SUCCEEDED(coll->lpVtbl->GetValueAtIndex(coll, i, &unk)) && unk) {
+                WV2File* wf = NULL;
+                if (SUCCEEDED(unk->lpVtbl->QueryInterface(unk, &kIID_WV2File, (void**)&wf)) && wf) {
+                  LPWSTR wpath = NULL;
+                  if (SUCCEEDED(wf->lpVtbl->get_Path(wf, &wpath)) && wpath) {
+                    char* upath = wv_wide_to_utf8_malloc(wpath);
+                    if (upath && upath[0]) {
+                      if (!first) wv_sb_append_raw(&out, &olen, &ocap, ",");
+                      first = 0;
+                      wv_sb_append_json_str(&out, &olen, &ocap, upath);
+                    }
+                    free(upath);
+                    if (g_wv_CoTaskMemFree) g_wv_CoTaskMemFree(wpath);
+                  }
+                  wf->lpVtbl->Release(wf);
+                }
+                unk->lpVtbl->Release(unk);
+              }
+            }
+          }
+          coll->lpVtbl->Release(coll);
+        }
+        args2->lpVtbl->Release(args2);
+      }
+      wv_sb_append_raw(&out, &olen, &ocap, "]}");
+      wv_push_event(self->owner, WV_EV_MESSAGE, 0, out ? out : "");
+      free(out);
+    } else {
+      wv_push_event(self->owner, WV_EV_MESSAGE, 0, utf8 ? utf8 : "");
+    }
     free(utf8);
     if (g_wv_CoTaskMemFree) g_wv_CoTaskMemFree(wmsg);
   }

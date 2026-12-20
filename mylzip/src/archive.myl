@@ -839,3 +839,144 @@ def delete_entries_json(zip_path: str, targets: [str]) -> str
       return f"{{\"ok\":true,\"removed\":{removed}}}"
   end
 end
+
+# ---- Common Explorer filesystem operations ----
+
+def is_safe_single_name(name: str) -> bool
+  let s = str.trim(name)
+  if len(s) == 0 or s == "." or s == ".."
+    return false
+  end
+  if str.contains(s, "/") or str.contains(s, "\\") or str.contains(s, ":")
+    return false
+  end
+  return true
+end
+
+def disk_mkdir_json(parent_dir: str, name: str) -> str
+  if not is_safe_single_name(name)
+    return "{\"ok\":false,\"error\":\"Invalid folder name\"}"
+  end
+  let full = path.join(parent_dir, str.trim(name))
+  if fs.exists(full) or path.is_dir(full)
+    return "{\"ok\":false,\"error\":\"Already exists: " + str.trim(name) + "\"}"
+  end
+  if path.mkdir_all(full)
+    return "{\"ok\":true,\"path\":" + json_esc(full) + "}"
+  end
+  return "{\"ok\":false,\"error\":\"Could not create folder\"}"
+end
+
+def disk_rename_json(old_path: str, new_name: str) -> str
+  if not is_safe_single_name(new_name)
+    return "{\"ok\":false,\"error\":\"Invalid name\"}"
+  end
+  let dst = path.join(path.dirname(old_path), str.trim(new_name))
+  if str.eq_ignore_case(old_path, dst)
+    return "{\"ok\":true,\"path\":" + json_esc(dst) + "}"
+  end
+  if fs.exists(dst) or path.is_dir(dst)
+    return "{\"ok\":false,\"error\":\"Target already exists\"}"
+  end
+  if fs.rename(old_path, dst)
+    return "{\"ok\":true,\"path\":" + json_esc(dst) + "}"
+  end
+  return "{\"ok\":false,\"error\":\"Rename failed\"}"
+end
+
+def copy_recursive(src: str, dst: str) -> bool
+  if path.is_dir(src)
+    if not path.mkdir_all(dst)
+      return false
+    end
+    let items = path.list_dir(src)
+    let i = 0
+    while i < len(items)
+      if not copy_recursive(path.join(src, items[i]), path.join(dst, items[i]))
+        return false
+      end
+      i = i + 1
+    end
+    return true
+  end
+  path.mkdir_all(path.dirname(dst))
+  return fs.copy(src, dst)
+end
+
+def remove_recursive(target: str) -> bool
+  if path.is_dir(target)
+    let items = path.list_dir(target)
+    let i = 0
+    while i < len(items)
+      if not remove_recursive(path.join(target, items[i]))
+        return false
+      end
+      i = i + 1
+    end
+    return path.rmdir(target)
+  end
+  return fs.remove(target)
+end
+
+def disk_copy_or_move_json(src_paths: [str], dest_dir: str, is_move: bool) -> str
+  if not path.is_dir(dest_dir)
+    return "{\"ok\":false,\"error\":\"Destination folder not found\"}"
+  end
+  let done = 0
+  let i = 0
+  while i < len(src_paths)
+    let src = str.trim(src_paths[i])
+    if len(src) > 0 and (fs.exists(src) or path.is_dir(src))
+      let bn = path.basename(src)
+      let dst = path.join(dest_dir, bn)
+      if str.eq_ignore_case(src, dst)
+        if not is_move
+          dst = path.join(dest_dir, "Copy of " + bn)
+        else
+          i = i + 1
+          continue
+        end
+      end
+      # Prevent copying/moving a folder into itself
+      let src_low = str.to_lower(str.replace(src, "\\", "/"))
+      let dst_low = str.to_lower(str.replace(dst, "\\", "/"))
+      if path.is_dir(src) and str.starts_with(dst_low, src_low + "/")
+        return "{\"ok\":false,\"error\":\"Cannot copy/move a folder into itself\"}"
+      end
+      if is_move
+        if fs.rename(src, dst)
+          done = done + 1
+        elif copy_recursive(src, dst) and remove_recursive(src)
+          done = done + 1
+        else
+          return "{\"ok\":false,\"error\":" + json_esc("Failed to move: " + bn) + "}"
+        end
+      else
+        if copy_recursive(src, dst)
+          done = done + 1
+        else
+          return "{\"ok\":false,\"error\":" + json_esc("Failed to copy: " + bn) + "}"
+        end
+      end
+    end
+    i = i + 1
+  end
+  return f"{{\"ok\":true,\"count\":{done}}}"
+end
+
+def disk_delete_json(paths: [str]) -> str
+  let removed = 0
+  let i = 0
+  while i < len(paths)
+    let p = str.trim(paths[i])
+    if len(p) > 0 and (fs.exists(p) or path.is_dir(p))
+      if remove_recursive(p)
+        removed = removed + 1
+      else
+        return "{\"ok\":false,\"error\":" + json_esc("Failed to delete: " + path.basename(p)) + "}"
+      end
+    end
+    i = i + 1
+  end
+  return f"{{\"ok\":true,\"removed\":{removed}}}"
+end

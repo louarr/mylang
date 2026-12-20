@@ -110,6 +110,57 @@ struct WV2WebMessageReceivedEventArgs {
   const WV2WebMessageReceivedEventArgsVtbl* lpVtbl;
 };
 
+/* Minimal IUnknown ABI (header is COM-header-free under WIN32_LEAN_AND_MEAN) */
+typedef struct WV2Unknown WV2Unknown;
+typedef struct WV2UnknownVtbl {
+  HRESULT (STDMETHODCALLTYPE *QueryInterface)(WV2Unknown* This, const GUID* riid, void** ppv);
+  ULONG   (STDMETHODCALLTYPE *AddRef)(WV2Unknown* This);
+  ULONG   (STDMETHODCALLTYPE *Release)(WV2Unknown* This);
+} WV2UnknownVtbl;
+struct WV2Unknown {
+  const WV2UnknownVtbl* lpVtbl;
+};
+
+/* ICoreWebView2File {F2C19559-6BC1-4583-A757-90021BE9AFEC} */
+typedef struct WV2File WV2File;
+typedef struct WV2FileVtbl {
+  HRESULT (STDMETHODCALLTYPE *QueryInterface)(WV2File* This, const GUID* riid, void** ppv);
+  ULONG   (STDMETHODCALLTYPE *AddRef)(WV2File* This);
+  ULONG   (STDMETHODCALLTYPE *Release)(WV2File* This);
+  HRESULT (STDMETHODCALLTYPE *get_Path)(WV2File* This, LPWSTR* path);
+} WV2FileVtbl;
+struct WV2File {
+  const WV2FileVtbl* lpVtbl;
+};
+
+/* ICoreWebView2ObjectCollectionView {0F36FD87-4F69-4415-98DA-888F89FB9A33} */
+typedef struct WV2ObjectCollectionView WV2ObjectCollectionView;
+typedef struct WV2ObjectCollectionViewVtbl {
+  HRESULT (STDMETHODCALLTYPE *QueryInterface)(WV2ObjectCollectionView* This, const GUID* riid, void** ppv);
+  ULONG   (STDMETHODCALLTYPE *AddRef)(WV2ObjectCollectionView* This);
+  ULONG   (STDMETHODCALLTYPE *Release)(WV2ObjectCollectionView* This);
+  HRESULT (STDMETHODCALLTYPE *get_Count)(WV2ObjectCollectionView* This, UINT32* value);
+  HRESULT (STDMETHODCALLTYPE *GetValueAtIndex)(WV2ObjectCollectionView* This, UINT32 index, WV2Unknown** value);
+} WV2ObjectCollectionViewVtbl;
+struct WV2ObjectCollectionView {
+  const WV2ObjectCollectionViewVtbl* lpVtbl;
+};
+
+/* ICoreWebView2WebMessageReceivedEventArgs2 {06FC7AB7-C90C-4297-9389-33CA01CF6D5E} */
+typedef struct WV2WebMessageReceivedEventArgs2 WV2WebMessageReceivedEventArgs2;
+typedef struct WV2WebMessageReceivedEventArgs2Vtbl {
+  HRESULT (STDMETHODCALLTYPE *QueryInterface)(WV2WebMessageReceivedEventArgs2* This, const GUID* riid, void** ppv);
+  ULONG   (STDMETHODCALLTYPE *AddRef)(WV2WebMessageReceivedEventArgs2* This);
+  ULONG   (STDMETHODCALLTYPE *Release)(WV2WebMessageReceivedEventArgs2* This);
+  HRESULT (STDMETHODCALLTYPE *get_Source)(WV2WebMessageReceivedEventArgs2* This, LPWSTR* source);
+  HRESULT (STDMETHODCALLTYPE *get_WebMessageAsJson)(WV2WebMessageReceivedEventArgs2* This, LPWSTR* webMessageAsJson);
+  HRESULT (STDMETHODCALLTYPE *TryGetWebMessageAsString)(WV2WebMessageReceivedEventArgs2* This, LPWSTR* webMessageAsString);
+  HRESULT (STDMETHODCALLTYPE *get_AdditionalObjects)(WV2WebMessageReceivedEventArgs2* This, WV2ObjectCollectionView** value);
+} WV2WebMessageReceivedEventArgs2Vtbl;
+struct WV2WebMessageReceivedEventArgs2 {
+  const WV2WebMessageReceivedEventArgs2Vtbl* lpVtbl;
+};
+
 /* ICoreWebView2Environment */
 typedef struct WV2EnvironmentVtbl {
   HRESULT (STDMETHODCALLTYPE *QueryInterface)(WV2Environment* This, const GUID* riid, void** ppv);

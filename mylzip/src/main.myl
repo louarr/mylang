@@ -216,11 +216,19 @@ def main() -> int
 
   let html = fs.read_text_or(resolve_html_path(), "<h1>Missing assets/ui.html</h1>")
   let view = webview.WebView.create("MylZip", cfg.win_w, cfg.win_h, resolve_webview_dir())
+  view.set_context_menu(false)
   if cfg.has_pos
     view.set_window_bounds(cfg.win_x, cfg.win_y, cfg.win_w, cfg.win_h, cfg.win_max)
   elif cfg.win_max
     view.set_window_bounds(80, 60, cfg.win_w, cfg.win_h, true)
   end
+
+  view.on_message(fn(msg: str) -> void
+    if str.starts_with(msg, "__mylang_drop__:")
+      let json_payload = msg[16..len(msg)]
+      view.eval("window.__mylang_handle_drop && window.__mylang_handle_drop(" + json_payload + ");")
+    end
+  end)
 
   view.bind("poll_job", fn(payload: str) -> str
     let jid = 0
@@ -372,6 +380,148 @@ def main() -> int
       case json.JsonResult.Ok(v):
         defer json.free(v)
         return archive.preview_entry_json(jstr(v, "archive_path"), jstr(v, "entry_name"))
+    end
+  end)
+
+  view.bind("open_disk_file", fn(payload: str) -> str
+    match json.parse(payload)
+      case json.JsonResult.Err(e):
+        return "{\"ok\":false,\"error\":" + archive.json_esc(e) + "}"
+      case json.JsonResult.Ok(v):
+        defer json.free(v)
+        let fp = jstr(v, "path")
+        if open_file_externally(fp)
+          return "{\"ok\":true}"
+        end
+        return "{\"ok\":false,\"error\":\"Failed to open file\"}"
+    end
+  end)
+
+  view.bind("reveal_in_explorer", fn(payload: str) -> str
+    match json.parse(payload)
+      case json.JsonResult.Err(e):
+        return "{\"ok\":false,\"error\":" + archive.json_esc(e) + "}"
+      case json.JsonResult.Ok(v):
+        defer json.free(v)
+        let fp = jstr(v, "path")
+        let win_fp = str.replace(fp, "/", "\\")
+        let is_file = fs.exists(fp) and not path.is_dir(fp)
+        if os.platform() == "windows"
+          let c = process.cmd("explorer.exe")
+          if is_file
+            c = c.arg("/select,").arg(win_fp)
+          else
+            c = c.arg(win_fp)
+          end
+          match c.spawn()
+            case process.SpawnResult.Ok(ch):
+              ch.free()
+              return "{\"ok\":true}"
+            case process.SpawnResult.Err(se):
+              return "{\"ok\":false,\"error\":" + archive.json_esc(se) + "}"
+          end
+        end
+        if open_file_externally(fp)
+          return "{\"ok\":true}"
+        end
+        return "{\"ok\":false,\"error\":\"Could not open folder\"}"
+    end
+  end)
+
+  view.bind("disk_mkdir", fn(payload: str) -> str
+    match json.parse(payload)
+      case json.JsonResult.Err(e):
+        return "{\"ok\":false,\"error\":" + archive.json_esc(e) + "}"
+      case json.JsonResult.Ok(v):
+        defer json.free(v)
+        return archive.disk_mkdir_json(jstr(v, "parent"), jstr(v, "name"))
+    end
+  end)
+
+  view.bind("disk_rename", fn(payload: str) -> str
+    match json.parse(payload)
+      case json.JsonResult.Err(e):
+        return "{\"ok\":false,\"error\":" + archive.json_esc(e) + "}"
+      case json.JsonResult.Ok(v):
+        defer json.free(v)
+        return archive.disk_rename_json(jstr(v, "path"), jstr(v, "new_name"))
+    end
+  end)
+
+  view.bind("disk_copy_move", fn(payload: str) -> str
+    match json.parse(payload)
+      case json.JsonResult.Err(e):
+        return "{\"ok\":false,\"error\":" + archive.json_esc(e) + "}"
+      case json.JsonResult.Ok(v):
+        defer json.free(v)
+        let srcs = jstr_array(v, "paths")
+        let dst = jstr(v, "dest_dir")
+        let is_mv = false
+        if json.has(v, "move")
+          is_mv = json.as_bool(json.get(v, "move"))
+        end
+        let jid = job_next.add(i64(1))
+        let t = thread.spawn(fn() -> void
+          let r = archive.disk_copy_or_move_json(srcs, dst, is_mv)
+          srcs.free()
+          let k = f"{jid}"
+          job_mu.lock()
+          job_results[k] = r
+          job_mu.unlock()
+        end)
+        t.detach()
+        return f"{{\"pending\":true,\"job_id\":{jid}}}"
+    end
+  end)
+
+  view.bind("disk_delete", fn(payload: str) -> str
+    match json.parse(payload)
+      case json.JsonResult.Err(e):
+        return "{\"ok\":false,\"error\":" + archive.json_esc(e) + "}"
+      case json.JsonResult.Ok(v):
+        defer json.free(v)
+        let paths = jstr_array(v, "paths")
+        let jid = job_next.add(i64(1))
+        let t = thread.spawn(fn() -> void
+          let r = archive.disk_delete_json(paths)
+          paths.free()
+          let k = f"{jid}"
+          job_mu.lock()
+          job_results[k] = r
+          job_mu.unlock()
+        end)
+        t.detach()
+        return f"{{\"pending\":true,\"job_id\":{jid}}}"
+    end
+  end)
+
+  view.bind("disk_compress", fn(payload: str) -> str
+    match json.parse(payload)
+      case json.JsonResult.Err(e):
+        return "{\"ok\":false,\"error\":" + archive.json_esc(e) + "}"
+      case json.JsonResult.Ok(v):
+        defer json.free(v)
+        let paths = jstr_array(v, "paths")
+        let out_z = jstr(v, "out_zip")
+        if len(str.trim(out_z)) == 0
+          paths.free()
+          return "{\"ok\":false,\"error\":\"Missing output zip path\"}"
+        end
+        let jid = job_next.add(i64(1))
+        let t = thread.spawn(fn() -> void
+          let r = archive.add_paths_to_archive_json(out_z, "", paths, 6)
+          paths.free()
+          let out = r
+          if str.contains(r, "\"ok\":true")
+            out = "{\"ok\":true,\"path\":" + archive.json_esc(out_z) + "}"
+          end
+          let k = f"{jid}"
+          job_mu.lock()
+          job_results[k] = out
+          job_mu.unlock()
+        end)
+        t.detach()
+        return f"{{\"pending\":true,\"job_id\":{jid}}}"
     end
   end)
 
