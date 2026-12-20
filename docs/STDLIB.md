@@ -17,7 +17,7 @@ Any module can also be aliased with `as` (for example, `import mylang_syntax as 
 | :--- | :--- |
 | **Core, Collections & Text** | [`str`](#str), [`regex`](#regex), [`iter`](#iter), [`result`](#result), [`math`](#math) |
 | **Filesystem, OS & CLI** | [`fs`](#fs), [`path`](#path), [`os`](#os), [`sys`](#sys), [`process`](#process), [`args`](#args), [`time`](#time), [`datetime`](#datetime), [`log`](#log) |
-| **Data Formats & Documents** | [`json`](#json), [`toml`](#toml), [`yaml`](#yaml), [`xml`](#xml), [`mime`](#mime), [`csv`](#csv), [`xlsx`](#xlsx), [`md`](#md), [`soup`](#soup), [`zip`](#zip), [`sqlite`](#sqlite), [`crypto`](#crypto) |
+| **Data Formats & Documents** | [`json`](#json), [`toml`](#toml), [`yaml`](#yaml), [`xml`](#xml), [`mime`](#mime), [`csv`](#csv), [`xlsx`](#xlsx), [`md`](#md), [`soup`](#soup), [`zip`](#zip), [`tar`](#tar), [`sqlite`](#sqlite), [`crypto`](#crypto) |
 | **Networking & Web** | [`net`](#net), [`smtp`](#smtp), [`imap`](#imap), [`mail`](#mail), [`http`](#http), [`http_server`](#http_server), [`ws`](#ws) |
 | **GUI, Graphics & Terminal** | [`gui`](#gui), [`webview`](#webview), [`plot`](#plot), [`term`](#term), [`mylang_syntax`](#mylang_syntax) |
 | **Concurrency & Testing** | [`thread`](#thread), [`test`](#test) |
@@ -423,6 +423,21 @@ match zip.gunzip_text(gz)
   case zip.TextResult.Err(err):
     print(err)
 end
+```
+
+### `tar`
+Pure-Mylang POSIX ustar & GNU LongName TAR / TAR.GZ archive reader and writer with automatic gzip detection (`lib/tar.myl`, `VERSION = "0.1.0"`).
+
+- **Types:** `TarArchive`, `TarWriter`, `TarEntry`, `TarResult`, `EntryResult`, `BytesResult`, `TextResult`, `BoolResult`, `IntResult`
+- **API:** `open`, `from_bytes`, `writer`, `is_tar_name`, `is_gz_only_name`, `is_gzip_bytes`, `is_safe_tar_path`; `TarArchive.count`, `entries`, `names`, `has`, `stat`, `read_bytes`, `read_text`, `verify`, `extract_entry`, `extract_all`; `TarWriter.add_bytes`, `add_text`, `add_dir_entry`, `add_file`, `add_dir`, `to_bytes`, `save`, `free`
+
+```mylang
+import tar
+
+let w = tar.writer()
+defer w.free()
+w.add_text("hello.txt", "Hello TAR!")
+w.save("bundle.tar.gz", 6)
 ```
 
 ### `sqlite`

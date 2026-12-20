@@ -449,7 +449,7 @@
   <button class="btn" id="btn-add-folder" disabled>+ Add Folder</button>
   <button class="btn" id="btn-test" disabled>Test CRC</button>
   <button class="btn" id="btn-new-folder" style="display:none">New Folder</button>
-  <button class="btn" id="btn-compress" style="display:none">Compress ZIP</button>
+  <button class="btn" id="btn-compress" style="display:none">Compress…</button>
   <button class="btn danger" id="btn-delete" disabled>Delete</button>
   <div class="sep"></div>
   <button class="btn" id="btn-up">↑ Up</button>
@@ -464,7 +464,7 @@
 <div class="nav-bar">
   <select class="drive-select" id="drive-select" title="Switch drive"></select>
   <div class="breadcrumbs" id="breadcrumbs"></div>
-  <input class="path-edit" id="path-edit" type="text" placeholder="Type folder or .zip path and press Enter...">
+  <input class="path-edit" id="path-edit" type="text" placeholder="Type folder or archive (.zip, .tar, .tar.gz, .gz) path and press Enter...">
   <button class="btn" id="btn-edit-path" style="padding:3px 8px;font-size:11.5px" title="Edit path (Ctrl+L)">Go</button>
 </div>
 
@@ -498,7 +498,7 @@
     <div class="kv"><span id="prev-packed-lbl">Compressed</span><strong id="prev-packed">—</strong></div>
     <div class="kv"><span>Method</span><strong id="prev-method">—</strong></div>
     <div class="kv"><span>CRC32</span><strong id="prev-crc" class="mono">—</strong></div>
-    <div class="preview-box" id="prev-text">Double-click any .zip file to browse its contents, or click an entry inside an archive to inspect it here.</div>
+    <div class="preview-box" id="prev-text">Double-click any archive (.zip, .tar, .tar.gz, .gz) to browse its contents, or click an entry inside an archive to inspect it here.</div>
   </aside>
 
   <div class="pane" id="right-pane" style="display:none">
@@ -682,9 +682,14 @@ function fmtSize(n) {
   return (n / 1048576).toFixed(2) + " MB";
 }
 
+function isArchiveName(name) {
+  const low = (name || "").toLowerCase();
+  return low.endsWith(".zip") || low.endsWith(".tar") || low.endsWith(".tar.gz") || low.endsWith(".tgz") || low.endsWith(".gz");
+}
+
 function iconFor(e) {
   if (e.is_dir) return "📁";
-  if (e.is_archive || e.name.toLowerCase().endsWith(".zip")) return "📦";
+  if (e.is_archive || isArchiveName(e.name)) return "📦";
   const low = e.name.toLowerCase();
   if (low.endsWith(".myl") || low.endsWith(".cpp") || low.endsWith(".c") || low.endsWith(".h") || low.endsWith(".js") || low.endsWith(".py")) return "⚡";
   if (low.endsWith(".png") || low.endsWith(".jpg") || low.endsWith(".gif") || low.endsWith(".svg")) return "🖼️";
@@ -720,6 +725,8 @@ async function openArchive(zipPath, vpath = "", record = true) {
   state.mode = "archive";
   state.archivePath = res.archive_path;
   state.archiveName = res.archive_name;
+  state.archiveFormat = res.format || "zip";
+  state.archiveReadOnly = !!res.read_only;
   state.archiveParentDir = res.parent_dir || "";
   state.vpath = res.vpath || "";
   state.totalFiles = res.total_files || 0;
@@ -760,14 +767,14 @@ async function loadPreview(entry) {
     document.getElementById("prev-name").textContent = entry.name;
     document.getElementById("prev-size").textContent = "Reading...";
     document.getElementById("prev-packed").textContent = fmtSize(entry.size);
-    document.getElementById("prev-method").textContent = "ZIP";
+    document.getElementById("prev-method").textContent = entry.method || "Archive";
     document.getElementById("prev-crc").textContent = "—";
     const s = await rpc("archive_summary", { archive_path: entry.full_path });
     if (s && s.ok && state.activeEntry === entry) {
       const pct = s.uncompressed > 0 ? Math.max(0, Math.round((1 - s.disk_size / s.uncompressed) * 100)) : 0;
       document.getElementById("prev-size").textContent = fmtSize(s.uncompressed);
       document.getElementById("prev-packed").textContent = `${fmtSize(s.disk_size)} (${pct}% saved)`;
-      document.getElementById("prev-method").textContent = `ZIP • ${s.files} file(s)` + (s.folders > 0 ? `, ${s.folders} folder(s)` : "");
+      document.getElementById("prev-method").textContent = `${s.format || entry.method || "Archive"} • ${s.files} file(s)` + (s.folders > 0 ? `, ${s.folders} folder(s)` : "");
       document.getElementById("prev-text").textContent = s.preview || "(empty archive)";
     }
     return;
@@ -789,7 +796,7 @@ async function loadPreview(entry) {
     document.getElementById("prev-crc").textContent = entry && entry.crc ? entry.crc : "—";
     document.getElementById("prev-text").textContent = entry && entry.is_dir
       ? (state.mode === "archive" ? `Folder (${entry.items || 0} files inside)` : "Filesystem folder — double-click to open.")
-      : "Double-click a .zip archive to inspect entries.";
+      : "Double-click an archive (.zip, .tar, .tar.gz, .gz) to inspect entries.";
     return;
   }
   sizeLbl.textContent = "Uncompressed";
@@ -993,14 +1000,16 @@ async function doPaste(pane) {
 async function doCompressDisk(paths, baseDir) {
   if (!paths.length || !baseDir) return;
   const firstBase = paths[0].split(/[\\/]/).pop().replace(/\.[^.]+$/, "") || "archive";
-  const name = await askInput("Compress to ZIP", firstBase + ".zip");
+  const name = await askInput("Compress Archive (.zip, .tar, .tar.gz)", firstBase + ".zip");
   if (!name) return;
-  const zipName = name.toLowerCase().endsWith(".zip") ? name : name + ".zip";
+  const low = name.toLowerCase();
+  const hasExt = low.endsWith(".zip") || low.endsWith(".tar") || low.endsWith(".tar.gz") || low.endsWith(".tgz");
+  const arcName = hasExt ? name : name + ".zip";
   const sep = baseDir.endsWith("\\") || baseDir.endsWith("/") ? "" : "\\";
-  const outZip = baseDir + sep + zipName;
+  const outZip = baseDir + sep + arcName;
   const r = await rpc("disk_compress", { paths, out_zip: outZip }, "Compressing...");
   if (r.ok) {
-    toast("Created " + zipName);
+    toast("Created " + arcName);
     openDisk(state.diskPath, false);
     if (state.dualPane && state.rightPath) openRightDisk(state.rightPath);
   } else toast(r.error || "Compression failed", true);
@@ -1030,10 +1039,10 @@ function showDiskCtxMenu(x, y, entry, pane) {
 
   if (entry) {
     if (entry.is_dir) add("Open Folder", () => pane === "right" ? openRightDisk(entry.full_path) : openDisk(entry.full_path));
-    else if (entry.is_archive) add("Open ZIP Archive", () => openArchive(entry.full_path, ""));
+    else if (entry.is_archive) add("Open Archive", () => openArchive(entry.full_path, ""));
     else add("Open with Default App ↗", () => rpc("open_disk_file", { path: entry.full_path }));
     add("Reveal in Explorer", () => rpc("reveal_in_explorer", { path: entry.full_path }));
-    add("Compress to ZIP…", () => doCompressDisk(selPaths, dir));
+    add("Compress Archive…", () => doCompressDisk(selPaths, dir));
     sep();
     add("Copy (Ctrl+C)", () => { state.clipboard = { mode: "copy", paths: selPaths }; toast(`Copied ${selPaths.length} item(s)`); });
     add("Cut (Ctrl+X)", () => { state.clipboard = { mode: "cut", paths: selPaths }; toast(`Cut ${selPaths.length} item(s)`); });
@@ -1072,12 +1081,14 @@ function showCtxMenu(x, y, entry) {
     }
     add("Extract Selected…", () => triggerExtract());
     add("Copy Entry Path", () => copyText(entry.entry_name));
-    add("Delete from ZIP…", () => askDelete(), true);
+    if (!state.archiveReadOnly) add("Delete from Archive…", () => askDelete(), true);
   } else {
-    add("Add Files…", () => document.getElementById("btn-add-files").click());
-    add("Add Folder…", () => document.getElementById("btn-add-folder").click());
+    if (!state.archiveReadOnly) {
+      add("Add Files…", () => document.getElementById("btn-add-files").click());
+      add("Add Folder…", () => document.getElementById("btn-add-folder").click());
+    }
     add("Extract All…", () => { state.selected.clear(); triggerExtract(); });
-    add("Test Archive (CRC32)", () => document.getElementById("btn-test").click());
+    add("Test Archive", () => document.getElementById("btn-test").click());
   }
   menu.style.left = Math.min(x, window.innerWidth - 195) + "px";
   menu.style.top = Math.min(y, window.innerHeight - 210) + "px";
@@ -1097,12 +1108,12 @@ function render() {
   const extBtn = document.getElementById("btn-extract");
   extBtn.disabled = !isArc;
   extBtn.textContent = state.selected.size > 0 ? `Extract (${state.selected.size})` : "Extract All";
-  document.getElementById("btn-add-files").disabled = !isArc;
-  document.getElementById("btn-add-folder").disabled = !isArc;
+  document.getElementById("btn-add-files").disabled = !isArc || state.archiveReadOnly;
+  document.getElementById("btn-add-folder").disabled = !isArc || state.archiveReadOnly;
   document.getElementById("btn-test").disabled = !isArc;
   document.getElementById("btn-new-folder").style.display = isArc ? "none" : "inline-flex";
   document.getElementById("btn-compress").style.display = (!isArc && state.selected.size > 0) ? "inline-flex" : "none";
-  document.getElementById("btn-delete").disabled = state.selected.size === 0;
+  document.getElementById("btn-delete").disabled = state.selected.size === 0 || (isArc && state.archiveReadOnly);
 
   document.getElementById("btn-dual").classList.toggle("active", state.dualPane);
   document.getElementById("btn-preview").classList.toggle("active", state.showPreview && !state.dualPane);
@@ -1221,7 +1232,7 @@ function render() {
     const saved = state.totalSize > 0 ? Math.max(0, Math.round((1 - state.totalPacked / state.totalSize) * 100)) : 0;
     document.getElementById("status-right").textContent = `${state.totalFiles} files • Uncompressed: ${fmtSize(state.totalSize)} • Compressed: ${fmtSize(state.totalPacked)} (${saved}% saved)`;
   } else {
-    document.getElementById("status-right").textContent = "Filesystem • Double-click a .zip to inspect";
+    document.getElementById("status-right").textContent = "Filesystem • Double-click an archive (.zip, .tar, .tar.gz, .gz) to inspect";
   }
 }
 
@@ -1436,7 +1447,7 @@ document.getElementById("confirm-ok").addEventListener("click", async () => {
     } else toast(r.error || "Delete failed", true);
     return;
   }
-  const r = await rpc("delete_entries", { archive_path: state.archivePath, entries: pendingDelete.paths }, "Repacking ZIP...");
+  const r = await rpc("delete_entries", { archive_path: state.archivePath, entries: pendingDelete.paths }, "Repacking archive...");
   if (r.ok) { toast(`Removed ${r.removed} entry/entries`); openArchive(state.archivePath, state.vpath); }
   else toast(r.error || "Delete failed", true);
 });
@@ -1592,7 +1603,8 @@ function setupDropZone(el, targetPane) {
         }
       } else if (targetPane === "left") {
         if (state.mode === "archive") {
-          const r = await rpc("add_files", { archive_path: state.archivePath, vpath: state.vpath, paths: internal.paths }, "Adding to ZIP...");
+          if (state.archiveReadOnly) { toast("Single-file .gz archives are read-only", true); return; }
+          const r = await rpc("add_files", { archive_path: state.archivePath, vpath: state.vpath, paths: internal.paths }, "Adding to archive...");
           if (r.ok) { toast(`Added ${r.added} file(s) to ${state.archiveName}`); openArchive(state.archivePath, state.vpath); }
           else toast(r.error || "Add failed", true);
         } else if (state.diskPath) {
@@ -1620,10 +1632,11 @@ window.__mylang_handle_drop = async function(data) {
   if (!paths.length) return;
   if (target === "left") {
     if (state.mode === "archive") {
+      if (state.archiveReadOnly) { toast("Single-file .gz archives are read-only", true); return; }
       const r = await rpc("add_files", { archive_path: state.archivePath, vpath: state.vpath, paths }, "Adding dropped files...");
       if (r.ok) { toast(`Added ${r.added} file(s) to ${state.archiveName}`); openArchive(state.archivePath, state.vpath); }
       else toast(r.error || "Add failed", true);
-    } else if (paths.length === 1 && paths[0].toLowerCase().endsWith(".zip")) {
+    } else if (paths.length === 1 && isArchiveName(paths[0])) {
       openArchive(paths[0], "");
     } else if (state.diskPath) {
       const r = await rpc("disk_copy_move", { paths, dest_dir: state.diskPath, move: false }, "Copying dropped files...");

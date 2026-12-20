@@ -1,0 +1,80 @@
+import tar
+import fs
+import os
+import path
+import str
+
+def main() -> int
+  print("ver=" + tar.VERSION)
+  let tmp = path.join(os.temp_dir(), "mylang_tar_golden")
+  path.mkdir_all(tmp)
+  let tar_path = path.join(tmp, "test.tar")
+  let tgz_path = path.join(tmp, "test.tar.gz")
+  let ext_dir = path.join(tmp, "out")
+
+  let long_name = "deep/nested/directory/structure/with/a/very/long/path/name/exceeding/one/hundred/characters/for/gnu/longlink_test.txt"
+
+  let w = tar.writer()
+  defer w.free()
+  w.add_dir_entry("docs")
+  w.add_text("docs/hello.txt", "Hello TAR!\n", i64(1700000000))
+  w.add_text(long_name, "Long path payload", i64(1700000001))
+
+  match w.save(tar_path)
+    case tar.BoolResult.Err(e):
+      print("SAVE_TAR_ERR=" + e)
+      return 1
+    case tar.BoolResult.Ok(_):
+      print("save_tar=ok")
+  end
+  match w.save(tgz_path, 6)
+    case tar.BoolResult.Err(e):
+      print("SAVE_TGZ_ERR=" + e)
+      return 1
+    case tar.BoolResult.Ok(_):
+      print("save_tgz=ok")
+  end
+
+  match tar.open(tgz_path)
+    case tar.TarResult.Err(e):
+      print("OPEN_ERR=" + e)
+      return 1
+    case tar.TarResult.Ok(arc):
+      print(f"count={arc.count()} is_gzip={arc.is_gzip}")
+      match arc.read_text("docs/hello.txt")
+        case tar.TextResult.Ok(t):
+          print("hello=" + str.trim(t))
+        case tar.TextResult.Err(e):
+          print("READ1_ERR=" + e)
+          return 1
+      end
+      match arc.read_text(long_name)
+        case tar.TextResult.Ok(t):
+          print("long=" + t)
+        case tar.TextResult.Err(e):
+          print("READ2_ERR=" + e)
+          return 1
+      end
+      match arc.verify()
+        case tar.BoolResult.Ok(ok):
+          print(f"verify={ok}")
+        case tar.BoolResult.Err(e):
+          print("VER_ERR=" + e)
+          return 1
+      end
+      match arc.extract_all(ext_dir)
+        case tar.IntResult.Ok(cnt):
+          let ex_ok = fs.exists(path.join(ext_dir, "docs/hello.txt"))
+          print(f"extracted={cnt} exists={ex_ok}")
+        case tar.IntResult.Err(e):
+          print("EXT_ERR=" + e)
+          return 1
+      end
+  end
+
+  fs.remove(tar_path)
+  fs.remove(tgz_path)
+  fs.remove(path.join(ext_dir, "docs/hello.txt"))
+  fs.remove(path.join(ext_dir, long_name))
+  return 0
+end

@@ -1,4 +1,5 @@
 import zip
+import tar
 import fs
 import path
 import str
@@ -137,6 +138,114 @@ def method_name(m: int) -> str
   return f"Method({m})"
 end
 
+def archive_kind_by_name(p: str) -> str
+  let low = str.to_lower(str.trim(p))
+  if str.ends_with(low, ".tar.gz") or str.ends_with(low, ".tgz")
+    return "tar.gz"
+  elif str.ends_with(low, ".tar")
+    return "tar"
+  elif str.ends_with(low, ".gz")
+    return "gz"
+  elif str.ends_with(low, ".zip")
+    return "zip"
+  end
+  return ""
+end
+
+def archive_kind(p: str) -> str
+  let k = archive_kind_by_name(p)
+  if len(k) > 0
+    return k
+  end
+  if fs.exists(p) and not path.is_dir(p) and zip.is_zip(p)
+    return "zip"
+  end
+  return ""
+end
+
+def is_supported_archive(p: str) -> bool
+  return len(archive_kind(p)) > 0
+end
+
+def archive_badge(kind: str) -> str
+  if kind == "zip"
+    return "ZIP"
+  elif kind == "tar.gz"
+    return "TAR.GZ"
+  elif kind == "tar"
+    return "TAR"
+  elif kind == "gz"
+    return "GZ"
+  end
+  return "File"
+end
+
+def gz_inner_name(gz_path: str) -> str
+  let bn = path.basename(gz_path)
+  let low = str.to_lower(bn)
+  if str.ends_with(low, ".gz") and len(bn) > 3
+    return bn[0..len(bn) - 3]
+  end
+  return "payload.bin"
+end
+
+def preview_bytes_to_json(name: str, entry_name: str, sz: i64, pk: i64, meth: str, crc: str, raw: [u8]) -> str
+  let n = len(raw)
+  let limit = n
+  let truncated = false
+  if limit > 8192
+    limit = 8192
+    truncated = true
+  end
+  let is_bin = false
+  let bi = 0
+  while bi < limit
+    if raw[bi] == u8(0)
+      is_bin = true
+      break
+    end
+    bi = bi + 1
+  end
+  let preview = ""
+  if is_bin
+    let hsb = str.builder()
+    defer hsb.free()
+    let hlim = n
+    if hlim > 256
+      hlim = 256
+      truncated = true
+    end
+    let digits = "0123456789abcdef"
+    let hi = 0
+    while hi < hlim
+      if hi > 0 and (hi % 16) == 0
+        hsb.append("\n")
+      elif hi > 0
+        hsb.append(" ")
+      end
+      let v = int(raw[hi])
+      hsb.append_byte(digits[v / 16])
+      hsb.append_byte(digits[v % 16])
+      hi = hi + 1
+    end
+    preview = "[Hex preview — first " + f"{hlim}" + " bytes]\n" + hsb.to_str()
+  else
+    let tsb = str.builder()
+    defer tsb.free()
+    let ti = 0
+    while ti < limit
+      tsb.append_byte(raw[ti])
+      ti = ti + 1
+    end
+    preview = tsb.to_str()
+  end
+  let tr_s = "false"
+  if truncated
+    tr_s = "true"
+  end
+  return "{\"ok\":true,\"name\":" + json_esc(name) + ",\"entry_name\":" + json_esc(entry_name) + f",\"size\":{sz},\"packed\":{pk},\"method\":" + json_esc(meth) + ",\"crc\":" + json_esc(crc) + f",\"truncated\":{tr_s},\"preview\":" + json_esc(preview) + "}"
+end
+
 def list_drives_json() -> str
   let sb = str.builder()
   defer sb.free()
@@ -197,10 +306,12 @@ def list_disk_json(dir_path: str) -> str
     let full = path.join(target, nm)
     let is_d = path.is_dir(full)
     let is_z = false
+    let arc_k = ""
     let sz: i64 = i64(0)
     if not is_d
       sz = i64(fs.file_size(full))
-      if str.ends_with(str.to_lower(nm), ".zip")
+      arc_k = archive_kind_by_name(nm)
+      if len(arc_k) > 0
         is_z = true
       end
     end
@@ -224,7 +335,7 @@ def list_disk_json(dir_path: str) -> str
     if is_d
       sb.append("\"Folder\"")
     elif is_z
-      sb.append("\"ZIP\"")
+      sb.append(json_esc(archive_badge(arc_k)))
     else
       sb.append("\"File\"")
     end
@@ -236,11 +347,179 @@ def list_disk_json(dir_path: str) -> str
   return sb.to_str()
 end
 
+def list_tar_json(arc_path: str, vp: str, prefix: str, kind: str) -> str
+  match tar.open(arc_path)
+    case tar.TarResult.Err(e):
+      return "{\"ok\":false,\"error\":" + json_esc(e) + "}"
+    case tar.TarResult.Ok(arc):
+      let all = arc.entries()
+      let dir_size: {str: i64} = {}
+      let dir_count: {str: int} = {}
+      let dir_names: [str] = []
+      defer dir_names.free()
+      let file_indices: [int] = []
+      defer file_indices.free()
+
+      let total_size: i64 = i64(0)
+      let total_files = 0
+      let i = 0
+      while i < len(all)
+        let e = all[i]
+        let nm = norm_vpath(e.name)
+        if not e.is_dir
+          total_size = total_size + e.size
+          total_files = total_files + 1
+        end
+        if len(nm) > 0 and (len(prefix) == 0 or str.starts_with(nm, prefix))
+          let rel = nm
+          if len(prefix) > 0
+            rel = nm[len(prefix)..len(nm)]
+          end
+          if len(rel) > 0
+            let slash = str.find(rel, "/")
+            if slash >= 0
+              let sub = rel[0..slash]
+              if not dir_size.has(sub)
+                dir_size[sub] = i64(0)
+                dir_count[sub] = 0
+                dir_names.push(sub)
+              end
+              if not e.is_dir
+                dir_size[sub] = dir_size[sub] + e.size
+                dir_count[sub] = dir_count[sub] + 1
+              end
+            elif e.is_dir
+              if not dir_size.has(rel)
+                dir_size[rel] = i64(0)
+                dir_count[rel] = 0
+                dir_names.push(rel)
+              end
+            else
+              file_indices.push(i)
+            end
+          end
+        end
+        i = i + 1
+      end
+
+      let total_packed = total_size
+      let meth_lbl = "TAR"
+      if arc.is_gzip
+        total_packed = arc.disk_size
+        meth_lbl = "TAR.GZ"
+      end
+
+      let sb = str.builder()
+      defer sb.free()
+      sb.append("{\"ok\":true,\"mode\":\"archive\",\"format\":")
+      sb.append(json_esc(kind))
+      sb.append(",\"read_only\":false,\"archive_path\":")
+      sb.append(json_esc(arc_path))
+      sb.append(",\"archive_name\":")
+      sb.append(json_esc(path.basename(arc_path)))
+      sb.append(",\"parent_dir\":")
+      sb.append(json_esc(path.dirname(arc_path)))
+      sb.append(",\"vpath\":")
+      sb.append(json_esc(vp))
+      sb.append(f",\"total_files\":{total_files},\"total_size\":{total_size},\"total_packed\":{total_packed},\"comment\":\"\",\"entries\":[")
+
+      let first = true
+      let d = 0
+      while d < len(dir_names)
+        let dn = dir_names[d]
+        let dvp = dn
+        if len(prefix) > 0
+          dvp = prefix + dn
+        end
+        let dsz = dir_size[dn]
+        let dcnt = dir_count[dn]
+        if not first
+          sb.append(",")
+        end
+        first = false
+        sb.append("{\"name\":")
+        sb.append(json_esc(dn))
+        sb.append(",\"entry_name\":")
+        sb.append(json_esc(dvp + "/"))
+        sb.append(",\"vpath\":")
+        sb.append(json_esc(dvp))
+        sb.append(f",\"is_dir\":true,\"is_archive\":false,\"size\":{dsz},\"packed\":{dsz},\"items\":{dcnt},\"method\":\"Folder\",\"crc\":\"\"}}")
+        d = d + 1
+      end
+
+      let f = 0
+      while f < len(file_indices)
+        let e = all[file_indices[f]]
+        let nm = norm_vpath(e.name)
+        let leaf = nm
+        if len(prefix) > 0 and str.starts_with(nm, prefix)
+          leaf = nm[len(prefix)..len(nm)]
+        end
+        if not first
+          sb.append(",")
+        end
+        first = false
+        sb.append("{\"name\":")
+        sb.append(json_esc(leaf))
+        sb.append(",\"entry_name\":")
+        sb.append(json_esc(e.name))
+        sb.append(",\"vpath\":")
+        sb.append(json_esc(nm))
+        let fsz = e.size
+        sb.append(f",\"is_dir\":false,\"is_archive\":false,\"size\":{fsz},\"packed\":{fsz},\"method\":")
+        sb.append(json_esc(meth_lbl))
+        sb.append(",\"crc\":\"\"}")
+        f = f + 1
+      end
+
+      sb.append("]}")
+      return sb.to_str()
+  end
+end
+
+def list_gz_json(arc_path: str) -> str
+  match fs.try_read_u8(arc_path)
+    case fs.BytesResult.Err(e):
+      return "{\"ok\":false,\"error\":" + json_esc(e) + "}"
+    case fs.BytesResult.Ok(raw):
+      let pk: i64 = i64(len(raw))
+      match zip.gunzip(raw)
+        case zip.BytesResult.Err(ge):
+          return "{\"ok\":false,\"error\":" + json_esc("GZIP error: " + ge) + "}"
+        case zip.BytesResult.Ok(unpacked):
+          let sz: i64 = i64(len(unpacked))
+          let inner = gz_inner_name(arc_path)
+          let sb = str.builder()
+          defer sb.free()
+          sb.append("{\"ok\":true,\"mode\":\"archive\",\"format\":\"gz\",\"read_only\":true,\"archive_path\":")
+          sb.append(json_esc(arc_path))
+          sb.append(",\"archive_name\":")
+          sb.append(json_esc(path.basename(arc_path)))
+          sb.append(",\"parent_dir\":")
+          sb.append(json_esc(path.dirname(arc_path)))
+          sb.append(f",\"vpath\":\"\",\"total_files\":1,\"total_size\":{sz},\"total_packed\":{pk},\"comment\":\"\",\"entries\":[{{\"name\":")
+          sb.append(json_esc(inner))
+          sb.append(",\"entry_name\":")
+          sb.append(json_esc(inner))
+          sb.append(",\"vpath\":")
+          sb.append(json_esc(inner))
+          sb.append(f",\"is_dir\":false,\"is_archive\":false,\"size\":{sz},\"packed\":{pk},\"method\":\"GZIP\",\"crc\":\"\"}}]}}")
+          return sb.to_str()
+      end
+  end
+end
+
 def list_archive_json(zip_path: str, vpath: str) -> str
   let vp = norm_vpath(vpath)
   let prefix = ""
   if len(vp) > 0
     prefix = vp + "/"
+  end
+  let kind = archive_kind(zip_path)
+  if kind == "tar" or kind == "tar.gz"
+    return list_tar_json(zip_path, vp, prefix, kind)
+  elif kind == "gz"
+    return list_gz_json(zip_path)
   end
 
   match zip.open(zip_path)
@@ -307,7 +586,7 @@ def list_archive_json(zip_path: str, vpath: str) -> str
 
       let sb = str.builder()
       defer sb.free()
-      sb.append("{\"ok\":true,\"mode\":\"archive\",\"archive_path\":")
+      sb.append("{\"ok\":true,\"mode\":\"archive\",\"format\":\"zip\",\"read_only\":false,\"archive_path\":")
       sb.append(json_esc(zip_path))
       sb.append(",\"archive_name\":")
       sb.append(json_esc(path.basename(zip_path)))
@@ -381,6 +660,58 @@ end
 
 def archive_summary_json(zip_path: str) -> str
   let disk_sz: i64 = i64(fs.file_size(zip_path))
+  let kind = archive_kind(zip_path)
+  if kind == "tar" or kind == "tar.gz"
+    match tar.open(zip_path)
+      case tar.TarResult.Err(te_err):
+        return "{\"ok\":false,\"error\":" + json_esc(te_err) + "}"
+      case tar.TarResult.Ok(tarc):
+        let tall = tarc.entries()
+        let tfiles = 0
+        let tfolders = 0
+        let tuncomp: i64 = i64(0)
+        let tprev_sb = str.builder()
+        defer tprev_sb.free()
+        let tshown = 0
+        let ti = 0
+        while ti < len(tall)
+          let te = tall[ti]
+          if te.is_dir
+            tfolders = tfolders + 1
+          else
+            tfiles = tfiles + 1
+            tuncomp = tuncomp + te.size
+            if tshown < 18
+              if tshown > 0
+                tprev_sb.append("\n")
+              end
+              tprev_sb.append(te.name)
+              tshown = tshown + 1
+            end
+          end
+          ti = ti + 1
+        end
+        if tfiles > tshown
+          let tmore = tfiles - tshown
+          tprev_sb.append(f"\n... and {tmore} more file(s)")
+        end
+        let fmt_lbl = archive_badge(kind)
+        return "{\"ok\":true,\"format\":" + json_esc(fmt_lbl) + ",\"name\":" + json_esc(path.basename(zip_path)) + f",\"files\":{tfiles},\"folders\":{tfolders},\"uncompressed\":{tuncomp},\"compressed\":{disk_sz},\"disk_size\":{disk_sz},\"preview\":" + json_esc(tprev_sb.to_str()) + "}"
+    end
+  elif kind == "gz"
+    match fs.try_read_u8(zip_path)
+      case fs.BytesResult.Err(e):
+        return "{\"ok\":false,\"error\":" + json_esc(e) + "}"
+      case fs.BytesResult.Ok(raw):
+        match zip.gunzip(raw)
+          case zip.BytesResult.Err(ge):
+            return "{\"ok\":false,\"error\":" + json_esc("GZIP error: " + ge) + "}"
+          case zip.BytesResult.Ok(unpacked):
+            let uncomp: i64 = i64(len(unpacked))
+            return "{\"ok\":true,\"format\":\"GZ\",\"name\":" + json_esc(path.basename(zip_path)) + f",\"files\":1,\"folders\":0,\"uncompressed\":{uncomp},\"compressed\":{disk_sz},\"disk_size\":{disk_sz},\"preview\":" + json_esc(gz_inner_name(zip_path)) + "}"
+        end
+    end
+  end
   match zip.open(zip_path)
     case zip.ZipResult.Err(e):
       return "{\"ok\":false,\"error\":" + json_esc(e) + "}"
@@ -417,11 +748,58 @@ def archive_summary_json(zip_path: str) -> str
         let more = files - shown
         preview_sb.append(f"\n... and {more} more file(s)")
       end
-      return "{\"ok\":true,\"name\":" + json_esc(path.basename(zip_path)) + f",\"files\":{files},\"folders\":{folders},\"uncompressed\":{uncomp},\"compressed\":{packed},\"disk_size\":{disk_sz},\"preview\":" + json_esc(preview_sb.to_str()) + "}"
+      return "{\"ok\":true,\"format\":\"ZIP\",\"name\":" + json_esc(path.basename(zip_path)) + f",\"files\":{files},\"folders\":{folders},\"uncompressed\":{uncomp},\"compressed\":{packed},\"disk_size\":{disk_sz},\"preview\":" + json_esc(preview_sb.to_str()) + "}"
   end
 end
 
 def preview_entry_json(zip_path: str, entry_name: str) -> str
+  let kind = archive_kind(zip_path)
+  if kind == "tar" or kind == "tar.gz"
+    match tar.open(zip_path)
+      case tar.TarResult.Err(te_err):
+        return "{\"ok\":false,\"error\":" + json_esc(te_err) + "}"
+      case tar.TarResult.Ok(tarc):
+        match tarc.stat(entry_name)
+          case tar.EntryResult.Err(tse):
+            return "{\"ok\":false,\"error\":" + json_esc(tse) + "}"
+          case tar.EntryResult.Ok(tent):
+            let tmeth = "TAR"
+            if tarc.is_gzip
+              tmeth = "TAR.GZ"
+            end
+            if tent.is_dir
+              return "{\"ok\":true,\"name\":" + json_esc(path.basename(entry_name)) + ",\"entry_name\":" + json_esc(entry_name) + ",\"size\":0,\"packed\":0,\"method\":\"Folder\",\"crc\":\"\",\"truncated\":false,\"preview\":\"Directory entry\"}"
+            elif tent.size > i64(262144)
+              let tsz = tent.size
+              return "{\"ok\":true,\"name\":" + json_esc(path.basename(entry_name)) + ",\"entry_name\":" + json_esc(entry_name) + f",\"size\":{tsz},\"packed\":{tsz},\"method\":" + json_esc(tmeth) + ",\"crc\":\"\",\"truncated\":true,\"preview\":" + json_esc(f"Binary or large file ({tsz} bytes) — extract or double-click Open to view.") + "}"
+            end
+            match tarc.read_bytes(entry_name)
+              case tar.BytesResult.Err(tre):
+                return "{\"ok\":false,\"error\":" + json_esc(tre) + "}"
+              case tar.BytesResult.Ok(traw):
+                return preview_bytes_to_json(path.basename(entry_name), entry_name, tent.size, tent.size, tmeth, "", traw)
+            end
+        end
+    end
+  elif kind == "gz"
+    match fs.try_read_u8(zip_path)
+      case fs.BytesResult.Err(e):
+        return "{\"ok\":false,\"error\":" + json_esc(e) + "}"
+      case fs.BytesResult.Ok(raw):
+        let pk: i64 = i64(len(raw))
+        match zip.gunzip(raw)
+          case zip.BytesResult.Err(ge):
+            return "{\"ok\":false,\"error\":" + json_esc("GZIP error: " + ge) + "}"
+          case zip.BytesResult.Ok(unpacked):
+            let sz: i64 = i64(len(unpacked))
+            let inner = gz_inner_name(zip_path)
+            if sz > i64(262144)
+              return "{\"ok\":true,\"name\":" + json_esc(inner) + ",\"entry_name\":" + json_esc(inner) + f",\"size\":{sz},\"packed\":{pk},\"method\":\"GZIP\",\"crc\":\"\",\"truncated\":true,\"preview\":" + json_esc(f"Binary or large file ({sz} bytes) — extract or double-click Open to view.") + "}"
+            end
+            return preview_bytes_to_json(inner, inner, sz, pk, "GZIP", "", unpacked)
+        end
+    end
+  end
   match zip.open(zip_path)
     case zip.ZipResult.Err(e):
       return "{\"ok\":false,\"error\":" + json_esc(e) + "}"
@@ -507,6 +885,40 @@ def preview_entry_json(zip_path: str, entry_name: str) -> str
 end
 
 def verify_archive_json(zip_path: str) -> str
+  let kind = archive_kind(zip_path)
+  if kind == "tar" or kind == "tar.gz"
+    match tar.open(zip_path)
+      case tar.TarResult.Err(te_err):
+        return "{\"ok\":false,\"error\":" + json_esc(te_err) + "}"
+      case tar.TarResult.Ok(tarc):
+        let tcnt = tarc.count()
+        match tarc.verify()
+          case tar.BoolResult.Err(tve):
+            return "{\"ok\":false,\"error\":" + json_esc(tve) + "}"
+          case tar.BoolResult.Ok(tvalid):
+            if tvalid
+              let tnote = "TAR headers OK"
+              if tarc.is_gzip
+                tnote = "GZIP + TAR headers OK"
+              end
+              return f"{{\"ok\":true,\"valid\":true,\"count\":{tcnt},\"message\":\"All {tcnt} entries verified ({tnote})\"}}"
+            end
+            return "{\"ok\":false,\"valid\":false,\"error\":\"TAR verification failed\"}"
+        end
+    end
+  elif kind == "gz"
+    match fs.try_read_u8(zip_path)
+      case fs.BytesResult.Err(e):
+        return "{\"ok\":false,\"error\":" + json_esc(e) + "}"
+      case fs.BytesResult.Ok(raw):
+        match zip.gunzip(raw)
+          case zip.BytesResult.Err(ge):
+            return "{\"ok\":false,\"valid\":false,\"error\":" + json_esc("GZIP verification failed: " + ge) + "}"
+          case zip.BytesResult.Ok(_):
+            return "{\"ok\":true,\"valid\":true,\"count\":1,\"message\":\"GZIP stream verified (CRC32 & ISIZE OK)\"}"
+        end
+    end
+  end
   match zip.open(zip_path)
     case zip.ZipResult.Err(e):
       return "{\"ok\":false,\"error\":" + json_esc(e) + "}"
@@ -528,6 +940,71 @@ end
 def check_extract_conflicts_json(zip_path: str, dest_dir: str, entry_names: [str]) -> str
   if len(str.trim(dest_dir)) == 0
     return "{\"ok\":false,\"error\":\"No destination folder selected\"}"
+  end
+  let kind = archive_kind(zip_path)
+  if kind == "tar" or kind == "tar.gz"
+    match tar.open(zip_path)
+      case tar.TarResult.Err(te_err):
+        return "{\"ok\":false,\"error\":" + json_esc(te_err) + "}"
+      case tar.TarResult.Ok(tarc):
+        let tall = tarc.entries()
+        let tsb = str.builder()
+        defer tsb.free()
+        tsb.append("{\"ok\":true,\"dest\":")
+        tsb.append(json_esc(dest_dir))
+        tsb.append(",\"conflicts\":[")
+        let tfirst = true
+        let ti = 0
+        while ti < len(tall)
+          let te = tall[ti]
+          if not te.is_dir and is_safe_archive_entry(te.name)
+            let tmatched = len(entry_names) == 0
+            if not tmatched
+              let tk = 0
+              while tk < len(entry_names)
+                let tt = entry_names[tk]
+                if str.ends_with(tt, "/")
+                  if str.starts_with(te.name, tt)
+                    tmatched = true
+                    break
+                  end
+                elif te.name == tt
+                  tmatched = true
+                  break
+                end
+                tk = tk + 1
+              end
+            end
+            if tmatched
+              let tout_p = path.join(dest_dir, te.name)
+              if fs.exists(tout_p) and not path.is_dir(tout_p)
+                let tex_sz: i64 = i64(fs.file_size(tout_p))
+                let tnw_sz: i64 = te.size
+                if not tfirst
+                  tsb.append(",")
+                end
+                tfirst = false
+                tsb.append("{\"entry_name\":")
+                tsb.append(json_esc(te.name))
+                tsb.append(",\"dest_path\":")
+                tsb.append(json_esc(tout_p))
+                tsb.append(f",\"existing_size\":{tex_sz},\"new_size\":{tnw_sz}}}")
+              end
+            end
+          end
+          ti = ti + 1
+        end
+        tsb.append("]}")
+        return tsb.to_str()
+    end
+  elif kind == "gz"
+    let inner = gz_inner_name(zip_path)
+    let out_p = path.join(dest_dir, inner)
+    if fs.exists(out_p) and not path.is_dir(out_p)
+      let ex_sz: i64 = i64(fs.file_size(out_p))
+      return "{\"ok\":true,\"dest\":" + json_esc(dest_dir) + ",\"conflicts\":[{\"entry_name\":" + json_esc(inner) + ",\"dest_path\":" + json_esc(out_p) + f",\"existing_size\":{ex_sz},\"new_size\":0}}]}}"
+    end
+    return "{\"ok\":true,\"dest\":" + json_esc(dest_dir) + ",\"conflicts\":[]}"
   end
   match zip.open(zip_path)
     case zip.ZipResult.Err(e):
@@ -597,6 +1074,100 @@ def extract_entries_json(zip_path: str, dest_dir: str, entry_names: [str], skip_
   while si < len(skip_names)
     skip_set[skip_names[si]] = true
     si = si + 1
+  end
+
+  let kind = archive_kind(zip_path)
+  if kind == "tar" or kind == "tar.gz"
+    match tar.open(zip_path)
+      case tar.TarResult.Err(te_err):
+        return "{\"ok\":false,\"error\":" + json_esc(te_err) + "}"
+      case tar.TarResult.Ok(tarc):
+        let tall = tarc.entries()
+        if len(entry_names) == 0 and len(skip_names) == 0
+          let tk = 0
+          while tk < len(tall)
+            if not is_safe_archive_entry(tall[tk].name)
+              return "{\"ok\":false,\"error\":" + json_esc("Blocked unsafe archive path: " + tall[tk].name) + "}"
+            end
+            tk = tk + 1
+          end
+          match tarc.extract_all(dest_dir)
+            case tar.IntResult.Err(tee):
+              return "{\"ok\":false,\"error\":" + json_esc(tee) + "}"
+            case tar.IntResult.Ok(tcnt):
+              return f"{{\"ok\":true,\"extracted\":{tcnt},\"skipped\":0,\"dest\":" + json_esc(dest_dir) + "}"
+          end
+        end
+        let textracted = 0
+        let tskipped = 0
+        let ti = 0
+        while ti < len(tall)
+          let te = tall[ti]
+          let tmatched = len(entry_names) == 0
+          if not tmatched
+            let tk = 0
+            while tk < len(entry_names)
+              let ttarget = entry_names[tk]
+              if not is_safe_archive_entry(ttarget)
+                return "{\"ok\":false,\"error\":" + json_esc("Blocked unsafe archive path: " + ttarget) + "}"
+              end
+              if str.ends_with(ttarget, "/")
+                if str.starts_with(te.name, ttarget)
+                  tmatched = true
+                  break
+                end
+              elif te.name == ttarget
+                tmatched = true
+                break
+              end
+              tk = tk + 1
+            end
+          end
+          if tmatched
+            if not is_safe_archive_entry(te.name)
+              return "{\"ok\":false,\"error\":" + json_esc("Blocked unsafe archive path: " + te.name) + "}"
+            end
+            if te.is_dir
+              path.mkdir_all(path.join(dest_dir, te.name))
+            elif skip_set.has(te.name)
+              tskipped = tskipped + 1
+            else
+              let tout_p = path.join(dest_dir, te.name)
+              path.mkdir_all(path.dirname(tout_p))
+              match tarc.extract_entry(te.name, tout_p)
+                case tar.BoolResult.Ok(_):
+                  textracted = textracted + 1
+                case tar.BoolResult.Err(tee):
+                  return "{\"ok\":false,\"error\":" + json_esc(tee) + "}"
+              end
+            end
+          end
+          ti = ti + 1
+        end
+        return f"{{\"ok\":true,\"extracted\":{textracted},\"skipped\":{tskipped},\"dest\":" + json_esc(dest_dir) + "}"
+    end
+  elif kind == "gz"
+    let inner = gz_inner_name(zip_path)
+    if skip_set.has(inner)
+      return "{\"ok\":true,\"extracted\":0,\"skipped\":1,\"dest\":" + json_esc(dest_dir) + "}"
+    end
+    match fs.try_read_u8(zip_path)
+      case fs.BytesResult.Err(e):
+        return "{\"ok\":false,\"error\":" + json_esc(e) + "}"
+      case fs.BytesResult.Ok(raw):
+        match zip.gunzip(raw)
+          case zip.BytesResult.Err(ge):
+            return "{\"ok\":false,\"error\":" + json_esc("GZIP error: " + ge) + "}"
+          case zip.BytesResult.Ok(unpacked):
+            let out_p = path.join(dest_dir, inner)
+            match fs.try_write_u8(out_p, unpacked)
+              case fs.IoResult.Err(we):
+                return "{\"ok\":false,\"error\":" + json_esc(we) + "}"
+              case fs.IoResult.Ok:
+                return "{\"ok\":true,\"extracted\":1,\"skipped\":0,\"dest\":" + json_esc(dest_dir) + "}"
+            end
+        end
+    end
   end
 
   match zip.open(zip_path)
@@ -678,6 +1249,37 @@ def extract_for_open(zip_path: str, entry_name: str) -> str
   let base_tmp = path.join(os.temp_dir(), "mylzip_open")
   path.mkdir_all(base_tmp)
   let out_p = path.join(base_tmp, path.basename(entry_name))
+  let kind = archive_kind(zip_path)
+  if kind == "tar" or kind == "tar.gz"
+    match tar.open(zip_path)
+      case tar.TarResult.Err(_):
+        return ""
+      case tar.TarResult.Ok(tarc):
+        match tarc.extract_entry(entry_name, out_p)
+          case tar.BoolResult.Ok(_):
+            return out_p
+          case tar.BoolResult.Err(_):
+            return ""
+        end
+    end
+  elif kind == "gz"
+    match fs.try_read_u8(zip_path)
+      case fs.BytesResult.Err(_):
+        return ""
+      case fs.BytesResult.Ok(raw):
+        match zip.gunzip(raw)
+          case zip.BytesResult.Err(_):
+            return ""
+          case zip.BytesResult.Ok(unpacked):
+            match fs.try_write_u8(out_p, unpacked)
+              case fs.IoResult.Ok:
+                return out_p
+              case fs.IoResult.Err(_):
+                return ""
+            end
+        end
+    end
+  end
   match zip.open(zip_path)
     case zip.ZipResult.Err(_):
       return ""
@@ -695,6 +1297,10 @@ end
 def add_paths_to_archive_json(zip_path: str, vpath: str, src_paths: [str], level: int = 6) -> str
   if len(src_paths) == 0
     return "{\"ok\":false,\"error\":\"No files selected\"}"
+  end
+  let kind = archive_kind(zip_path)
+  if kind == "gz"
+    return "{\"ok\":false,\"error\":\"Single-file .gz archives are read-only; create a .tar.gz or .zip instead\"}"
   end
   let vp = norm_vpath(vpath)
   let prefix = ""
@@ -718,6 +1324,87 @@ def add_paths_to_archive_json(zip_path: str, vpath: str, src_paths: [str], level
       end
     end
     si = si + 1
+  end
+
+  if kind == "tar" or kind == "tar.gz"
+    let tw = tar.writer()
+    defer tw.free()
+    if fs.exists(zip_path)
+      match tar.open(zip_path)
+        case tar.TarResult.Err(te_err):
+          return "{\"ok\":false,\"error\":" + json_esc(te_err) + "}"
+        case tar.TarResult.Ok(tarc):
+          let tall = tarc.entries()
+          let ti = 0
+          while ti < len(tall)
+            let te = tall[ti]
+            let norm_te = norm_vpath(te.name)
+            let tclash = replace_exact.has(norm_te)
+            if not tclash
+              let tpi = 0
+              while tpi < len(replace_prefix)
+                if str.starts_with(norm_te + "/", replace_prefix[tpi])
+                  tclash = true
+                  break
+                end
+                tpi = tpi + 1
+              end
+            end
+            if not tclash
+              if te.is_dir
+                tw.add_dir_entry(te.name, te.mtime)
+              else
+                match tarc.read_bytes(te.name)
+                  case tar.BytesResult.Ok(traw):
+                    tw.add_bytes(te.name, traw, te.mtime)
+                  case tar.BytesResult.Err(tre):
+                    return "{\"ok\":false,\"error\":" + json_esc(tre) + "}"
+                end
+              end
+            end
+            ti = ti + 1
+          end
+      end
+    end
+    let t_added = 0
+    let ai = 0
+    while ai < len(src_paths)
+      let sp = str.trim(src_paths[ai])
+      if len(sp) > 0
+        if path.is_dir(sp)
+          let dir_prefix = prefix + path.basename(sp)
+          match tw.add_dir(sp, dir_prefix)
+            case tar.IntResult.Err(de):
+              return "{\"ok\":false,\"error\":" + json_esc(de) + "}"
+            case tar.IntResult.Ok(cnt):
+              t_added = t_added + cnt
+          end
+        else
+          let arc_name = prefix + path.basename(sp)
+          match tw.add_file(arc_name, sp)
+            case tar.BoolResult.Err(fe):
+              return "{\"ok\":false,\"error\":" + json_esc(fe) + "}"
+            case tar.BoolResult.Ok(_):
+              t_added = t_added + 1
+          end
+        end
+      end
+      ai = ai + 1
+    end
+    let gz_lvl = -1
+    if kind == "tar.gz"
+      gz_lvl = level
+    end
+    let tmp_out = zip_path + ".mylzip.tmp"
+    match tw.save(tmp_out, gz_lvl)
+      case tar.BoolResult.Err(se):
+        return "{\"ok\":false,\"error\":" + json_esc(se) + "}"
+      case tar.BoolResult.Ok(_):
+        if not safe_replace_file(tmp_out, zip_path)
+          return "{\"ok\":false,\"error\":\"Failed to atomically replace archive file\"}"
+        end
+        return f"{{\"ok\":true,\"added\":{t_added}}}"
+    end
   end
 
   let w = zip.writer()
@@ -809,6 +1496,10 @@ def delete_entries_json(zip_path: str, targets: [str]) -> str
   if len(targets) == 0
     return "{\"ok\":false,\"error\":\"No entries selected\"}"
   end
+  let kind = archive_kind(zip_path)
+  if kind == "gz"
+    return "{\"ok\":false,\"error\":\"Single-file .gz archives are read-only\"}"
+  end
   let exact_del: {str: bool} = {}
   let prefix_del: [str] = []
   defer prefix_del.free()
@@ -821,6 +1512,62 @@ def delete_entries_json(zip_path: str, targets: [str]) -> str
       exact_del[t] = true
     end
     ti = ti + 1
+  end
+
+  if kind == "tar" or kind == "tar.gz"
+    let tw = tar.writer()
+    defer tw.free()
+    let t_removed = 0
+    match tar.open(zip_path)
+      case tar.TarResult.Err(te_err):
+        return "{\"ok\":false,\"error\":" + json_esc(te_err) + "}"
+      case tar.TarResult.Ok(tarc):
+        let tall = tarc.entries()
+        let di = 0
+        while di < len(tall)
+          let te = tall[di]
+          let tdrop = exact_del.has(te.name)
+          if not tdrop
+            let tp = 0
+            while tp < len(prefix_del)
+              if str.starts_with(te.name, prefix_del[tp])
+                tdrop = true
+                break
+              end
+              tp = tp + 1
+            end
+          end
+          if tdrop
+            t_removed = t_removed + 1
+          else
+            if te.is_dir
+              tw.add_dir_entry(te.name, te.mtime)
+            else
+              match tarc.read_bytes(te.name)
+                case tar.BytesResult.Ok(traw):
+                  tw.add_bytes(te.name, traw, te.mtime)
+                case tar.BytesResult.Err(tre):
+                  return "{\"ok\":false,\"error\":" + json_esc(tre) + "}"
+              end
+            end
+          end
+          di = di + 1
+        end
+    end
+    let gz_lvl = -1
+    if kind == "tar.gz"
+      gz_lvl = 6
+    end
+    let tmp_out = zip_path + ".mylzip.tmp"
+    match tw.save(tmp_out, gz_lvl)
+      case tar.BoolResult.Err(se):
+        return "{\"ok\":false,\"error\":" + json_esc(se) + "}"
+      case tar.BoolResult.Ok(_):
+        if not safe_replace_file(tmp_out, zip_path)
+          return "{\"ok\":false,\"error\":\"Failed to atomically replace archive file\"}"
+        end
+        return f"{{\"ok\":true,\"removed\":{t_removed}}}"
+    end
   end
 
   let w = zip.writer()

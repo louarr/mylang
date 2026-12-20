@@ -133,6 +133,7 @@ mylang_golden(mime_basic tests/golden/mime_basic.myl tests/golden/mime_basic.out
 mylang_golden(smtp_basic tests/golden/smtp_basic.myl tests/golden/smtp_basic.out)
 mylang_golden(imap_basic tests/golden/imap_basic.myl tests/golden/imap_basic.out)
 mylang_golden(mail_basic tests/golden/mail_basic.myl tests/golden/mail_basic.out)
+mylang_golden(tar_basic tests/golden/tar_basic.myl tests/golden/tar_basic.out)
 mylang_golden(alloc_basic tests/golden/alloc_basic.myl tests/golden/alloc_basic.out)
 mylang_golden(bin_basic tests/golden/bin_basic.myl tests/golden/bin_basic.out)
 mylang_golden(bits_basic tests/golden/bits_basic.myl tests/golden/bits_basic.out)

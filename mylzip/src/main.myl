@@ -184,6 +184,53 @@ def run_headless_check() -> int
   let drvs = archive.list_drives_json()
   check_cond(str.contains(drvs, "\"ok\":true"), "list_drives ok")
 
+  # Multi-format: .tar.gz create/add, list, summary, preview, verify, extract, delete
+  let tgz_path = path.join(tmp, "sample.tar.gz")
+  if fs.exists(tgz_path)
+    fs.remove(tgz_path)
+  end
+  let tgz_add = archive.add_paths_to_archive_json(tgz_path, "docs", paths1, 6)
+  check_cond(str.contains(tgz_add, "\"ok\":true"), "tar.gz create/add ok: " + tgz_add)
+  let tgz_list = archive.list_archive_json(tgz_path, "docs")
+  check_cond(str.contains(tgz_list, "\"format\":\"tar.gz\"") and str.contains(tgz_list, "\"total_files\":2"), "tar.gz list ok: " + tgz_list)
+  let tgz_sum = archive.archive_summary_json(tgz_path)
+  check_cond(str.contains(tgz_sum, "\"format\":\"TAR.GZ\""), "tar.gz summary ok: " + tgz_sum)
+  let tgz_prev = archive.preview_entry_json(tgz_path, "docs/hello.txt")
+  check_cond(str.contains(tgz_prev, "Updated Hello from MylZip!"), "tar.gz preview ok: " + tgz_prev)
+  let tgz_ver = archive.verify_archive_json(tgz_path)
+  check_cond(str.contains(tgz_ver, "\"valid\":true"), "tar.gz verify ok: " + tgz_ver)
+  let tgz_ext_dir = path.join(tmp, "extracted_tgz")
+  let tgz_ext = archive.extract_entries_json(tgz_path, tgz_ext_dir, empty_sel, empty_skip)
+  check_cond(str.contains(tgz_ext, "\"extracted\":2"), "tar.gz extract ok: " + tgz_ext)
+  let tgz_del = archive.delete_entries_json(tgz_path, del_sel)
+  check_cond(str.contains(tgz_del, "\"removed\":1"), "tar.gz delete ok: " + tgz_del)
+
+  # Single-file .gz: list, summary, preview, verify, extract, read-only guard
+  let gz_path = path.join(tmp, "note.txt.gz")
+  match zip.gzip_text("Single GZ payload", 6)
+    case zip.BytesResult.Ok(gzb):
+      fs.try_write_u8(gz_path, gzb)
+    case zip.BytesResult.Err(ge):
+      check_cond(false, "gzip_text failed: " + ge)
+  end
+  let gz_list = archive.list_archive_json(gz_path, "")
+  check_cond(str.contains(gz_list, "\"read_only\":true") and str.contains(gz_list, "note.txt"), "gz list ok: " + gz_list)
+  let gz_prev = archive.preview_entry_json(gz_path, "note.txt")
+  check_cond(str.contains(gz_prev, "Single GZ payload"), "gz preview ok: " + gz_prev)
+  let gz_ver = archive.verify_archive_json(gz_path)
+  check_cond(str.contains(gz_ver, "\"valid\":true"), "gz verify ok: " + gz_ver)
+  let gz_ext_dir = path.join(tmp, "extracted_gz")
+  let gz_ext = archive.extract_entries_json(gz_path, gz_ext_dir, empty_sel, empty_skip)
+  check_cond(str.contains(gz_ext, "\"extracted\":1") and fs.exists(path.join(gz_ext_dir, "note.txt")), "gz extract ok: " + gz_ext)
+  let gz_ro = archive.add_paths_to_archive_json(gz_path, "", paths_dup, 6)
+  check_cond(str.contains(gz_ro, "read-only"), "gz read-only guard: " + gz_ro)
+
+  fs.remove(tgz_path)
+  fs.remove(gz_path)
+  fs.remove(path.join(tgz_ext_dir, "docs/hello.txt"))
+  fs.remove(path.join(tgz_ext_dir, "docs/notes.md"))
+  fs.remove(path.join(gz_ext_dir, "note.txt"))
+
   fs.remove(zpath)
   fs.remove(f1)
   fs.remove(f2)
@@ -260,7 +307,7 @@ def main() -> int
     let vpath = ""
     let cwd = start_cwd
     if len(start_target) > 0 and fs.exists(start_target)
-      if not path.is_dir(start_target) and zip.is_zip(start_target)
+      if not path.is_dir(start_target) and archive.is_supported_archive(start_target)
         mode = "archive"
         target = start_target
         cwd = path.dirname(start_target)
@@ -270,7 +317,7 @@ def main() -> int
         cwd = start_target
       end
     elif len(cfg.last_path) > 0 and fs.exists(cfg.last_path)
-      if cfg.last_mode == "archive" and not path.is_dir(cfg.last_path) and zip.is_zip(cfg.last_path)
+      if cfg.last_mode == "archive" and not path.is_dir(cfg.last_path) and archive.is_supported_archive(cfg.last_path)
         mode = "archive"
         target = cfg.last_path
         vpath = cfg.last_vpath
@@ -348,10 +395,10 @@ def main() -> int
         if path.is_dir(p)
           return "{\"ok\":true,\"mode\":\"disk\",\"path\":" + archive.json_esc(p) + "}"
         end
-        if fs.exists(p) and zip.is_zip(p)
+        if fs.exists(p) and archive.is_supported_archive(p)
           return "{\"ok\":true,\"mode\":\"archive\",\"path\":" + archive.json_esc(p) + "}"
         end
-        return "{\"ok\":false,\"error\":" + archive.json_esc("Path not found or not a ZIP: " + p) + "}"
+        return "{\"ok\":false,\"error\":" + archive.json_esc("Path not found or unsupported archive: " + p) + "}"
     end
   end)
 
@@ -771,7 +818,7 @@ def main() -> int
 
   view.bind("pick_archive", fn(payload: str) -> str
     let _p = payload
-    let fp = gui.open_file("Open ZIP Archive", "ZIP Archives", "*.zip")
+    let fp = gui.open_file("Open Archive", "Archives (*.zip, *.tar, *.tar.gz, *.tgz, *.gz)", "*.zip;*.tar;*.tgz;*.gz")
     if len(str.trim(fp)) == 0
       return "{\"ok\":false,\"cancelled\":true}"
     end
@@ -780,11 +827,12 @@ def main() -> int
 
   view.bind("create_archive", fn(payload: str) -> str
     let _p = payload
-    let dst = gui.save_file("Create New ZIP Archive", "ZIP Archives", "*.zip")
+    let dst = gui.save_file("Create New Archive", "Archives (*.zip, *.tar, *.tar.gz, *.tgz)", "*.zip;*.tar;*.tgz")
     if len(str.trim(dst)) == 0
       return "{\"ok\":false,\"cancelled\":true}"
     end
-    if not str.ends_with(str.to_lower(dst), ".zip")
+    let dk = archive.archive_kind_by_name(dst)
+    if len(dk) == 0 or dk == "gz"
       dst = dst + ".zip"
     end
     let files = gui.open_files("Select Files to Pack", "All Files", "*.*")

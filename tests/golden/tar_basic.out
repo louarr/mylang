@@ -1,0 +1,8 @@
+ver=0.1.0
+save_tar=ok
+save_tgz=ok
+count=3 is_gzip=1
+hello=Hello TAR!
+long=Long path payload
+verify=1
+extracted=2 exists=1

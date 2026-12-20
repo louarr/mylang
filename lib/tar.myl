@@ -1,0 +1,655 @@
+import zip
+import fs
+import path
+import str
+
+const VERSION: str = "0.1.0"
+
+struct TarEntry
+  name: str
+  size: i64
+  mode: int
+  mtime: i64
+  is_dir: bool
+  typeflag: int
+  data_offset: int
+end
+
+struct TarArchive
+  raw: [u8]
+  entries_list: [TarEntry]
+  is_gzip: bool
+  disk_size: i64
+end
+
+struct TarWriter
+  buf: [u8]
+end
+
+enum TarResult
+  Ok(TarArchive)
+  Err(str)
+end
+
+enum EntryResult
+  Ok(TarEntry)
+  Err(str)
+end
+
+enum BytesResult
+  Ok([u8])
+  Err(str)
+end
+
+enum TextResult
+  Ok(str)
+  Err(str)
+end
+
+enum BoolResult
+  Ok(bool)
+  Err(str)
+end
+
+enum IntResult
+  Ok(int)
+  Err(str)
+end
+
+def is_tar_name(p: str) -> bool
+  let low = str.to_lower(str.trim(p))
+  return str.ends_with(low, ".tar") or str.ends_with(low, ".tar.gz") or str.ends_with(low, ".tgz")
+end
+
+def is_gz_only_name(p: str) -> bool
+  let low = str.to_lower(str.trim(p))
+  return str.ends_with(low, ".gz") and not str.ends_with(low, ".tar.gz")
+end
+
+def is_gzip_bytes(data: [u8]) -> bool
+  return len(data) >= 2 and data[0] == u8(31) and data[1] == u8(139)
+end
+
+def read_cstr(data: [u8], off: int, max_len: int) -> str
+  let sb = str.builder()
+  defer sb.free()
+  let i = 0
+  while i < max_len and (off + i) < len(data)
+    let b = data[off + i]
+    if b == u8(0)
+      break
+    end
+    sb.append_byte(b)
+    i = i + 1
+  end
+  return sb.to_str()
+end
+
+def parse_octal(data: [u8], off: int, width: int) -> i64
+  let i = 0
+  let n = len(data)
+  while i < width and (off + i) < n
+    let ch = int(data[off + i])
+    if ch != 32 and ch != 0
+      break
+    end
+    i = i + 1
+  end
+  let val: i64 = i64(0)
+  while i < width and (off + i) < n
+    let dig = int(data[off + i])
+    if dig < 48 or dig > 55
+      break
+    end
+    val = (val * i64(8)) + i64(dig - 48)
+    i = i + 1
+  end
+  return val
+end
+
+def block_is_zero(data: [u8], off: int) -> bool
+  let i = 0
+  while i < 512 and (off + i) < len(data)
+    if data[off + i] != u8(0)
+      return false
+    end
+    i = i + 1
+  end
+  return true
+end
+
+def header_checksum_ok(data: [u8], off: int) -> bool
+  if off + 512 > len(data)
+    return false
+  end
+  let expected = parse_octal(data, off + 148, 8)
+  let unsigned_sum: i64 = i64(0)
+  let signed_sum: i64 = i64(0)
+  let i = 0
+  while i < 512
+    let b = 32
+    if i < 148 or i >= 156
+      b = int(data[off + i])
+    end
+    unsigned_sum = unsigned_sum + i64(b)
+    let sb = b
+    if sb >= 128
+      sb = sb - 256
+    end
+    signed_sum = signed_sum + i64(sb)
+    i = i + 1
+  end
+  return expected == unsigned_sum or expected == signed_sum
+end
+
+def norm_tar_path(name: str) -> str
+  let s = str.replace(str.trim(name), "\\", "/")
+  while str.starts_with(s, "./")
+    s = s[2..len(s)]
+  end
+  while str.starts_with(s, "/")
+    s = s[1..len(s)]
+  end
+  return s
+end
+
+def is_safe_tar_path(name: str) -> bool
+  if len(name) == 0
+    return false
+  end
+  if str.starts_with(name, "/") or str.starts_with(name, "\\")
+    return false
+  end
+  let s = str.replace(name, "\\", "/")
+  let parts = str.split(s, "/")
+  let i = 0
+  while i < len(parts)
+    if parts[i] == ".."
+      return false
+    end
+    if i == 0 and str.contains(parts[i], ":")
+      return false
+    end
+    i = i + 1
+  end
+  return true
+end
+
+def parse_tar_bytes(raw: [u8], was_gzip: bool, disk_sz: i64) -> TarResult
+  let entries: [TarEntry] = []
+  let n = len(raw)
+  let off = 0
+  let next_long_name = ""
+
+  while off + 512 <= n
+    if block_is_zero(raw, off)
+      break
+    end
+    if not header_checksum_ok(raw, off)
+      return TarResult.Err(f"tar: invalid header checksum at offset {off}")
+    end
+
+    let name = read_cstr(raw, off, 100)
+    let mode = int(parse_octal(raw, off + 100, 8))
+    let size = parse_octal(raw, off + 124, 12)
+    let mtime = parse_octal(raw, off + 136, 12)
+    let tf = int(raw[off + 156])
+    let prefix = read_cstr(raw, off + 345, 155)
+    let data_off = off + 512
+
+    if size < i64(0) or (i64(data_off) + size) > i64(n)
+      return TarResult.Err(f"tar: truncated entry '{name}'")
+    end
+
+    let padded = ((int(size) + 511) / 512) * 512
+    let next_off = data_off + padded
+
+    # GNU LongName ('L' = 76)
+    if tf == 76
+      next_long_name = read_cstr(raw, data_off, int(size))
+      off = next_off
+      continue
+    end
+    # PAX extended header ('x' = 120, 'g' = 103)
+    if tf == 120 or tf == 103
+      off = next_off
+      continue
+    end
+
+    let full_name = name
+    if len(next_long_name) > 0
+      full_name = next_long_name
+      next_long_name = ""
+    elif len(prefix) > 0
+      full_name = prefix + "/" + name
+    end
+    full_name = norm_tar_path(full_name)
+
+    if len(full_name) > 0
+      let is_d = (tf == 53) or str.ends_with(full_name, "/")
+      if is_d and not str.ends_with(full_name, "/")
+        full_name = full_name + "/"
+      end
+      entries.push(TarEntry(full_name, size, mode, mtime, is_d, tf, data_off))
+    end
+    off = next_off
+  end
+
+  return TarResult.Ok(TarArchive(raw, entries, was_gzip, disk_sz))
+end
+
+def from_bytes(data: [u8]) -> TarResult
+  let dsz: i64 = i64(len(data))
+  if is_gzip_bytes(data)
+    match zip.gunzip(data)
+      case zip.BytesResult.Err(e):
+        return TarResult.Err("tar: gunzip failed: " + e)
+      case zip.BytesResult.Ok(unpacked):
+        return parse_tar_bytes(unpacked, true, dsz)
+    end
+  end
+  return parse_tar_bytes(data, false, dsz)
+end
+
+def open(file_path: str) -> TarResult
+  if not fs.exists(file_path)
+    return TarResult.Err("tar: file not found: " + file_path)
+  end
+  match fs.try_read_u8(file_path)
+    case fs.BytesResult.Err(e):
+      return TarResult.Err("tar: read failed: " + e)
+    case fs.BytesResult.Ok(raw):
+      return from_bytes(raw)
+  end
+end
+
+def TarArchive.count(self) -> int
+  return len(self.entries_list)
+end
+
+def TarArchive.entries(self) -> [TarEntry]
+  return self.entries_list
+end
+
+def TarArchive.names(self) -> [str]
+  let out: [str] = []
+  let i = 0
+  while i < len(self.entries_list)
+    out.push(self.entries_list[i].name)
+    i = i + 1
+  end
+  return out
+end
+
+def TarArchive.find_index(self, name: str) -> int
+  let target = norm_tar_path(name)
+  let i = 0
+  while i < len(self.entries_list)
+    if self.entries_list[i].name == target
+      return i
+    end
+    i = i + 1
+  end
+  return -1
+end
+
+def TarArchive.has(self, name: str) -> bool
+  return self.find_index(name) >= 0
+end
+
+def TarArchive.stat(self, name: str) -> EntryResult
+  let idx = self.find_index(name)
+  if idx < 0
+    return EntryResult.Err("tar: entry not found: " + name)
+  end
+  return EntryResult.Ok(self.entries_list[idx])
+end
+
+def TarArchive.read_bytes(self, name: str) -> BytesResult
+  let idx = self.find_index(name)
+  if idx < 0
+    return BytesResult.Err("tar: entry not found: " + name)
+  end
+  let e = self.entries_list[idx]
+  let out: [u8] = []
+  let n = int(e.size)
+  let i = 0
+  while i < n
+    out.push(self.raw[e.data_offset + i])
+    i = i + 1
+  end
+  return BytesResult.Ok(out)
+end
+
+def TarArchive.read_text(self, name: str) -> TextResult
+  let idx = self.find_index(name)
+  if idx < 0
+    return TextResult.Err("tar: entry not found: " + name)
+  end
+  let e = self.entries_list[idx]
+  let sb = str.builder()
+  defer sb.free()
+  let n = int(e.size)
+  let i = 0
+  while i < n
+    sb.append_byte(self.raw[e.data_offset + i])
+    i = i + 1
+  end
+  return TextResult.Ok(sb.to_str())
+end
+
+def TarArchive.verify(self) -> BoolResult
+  let n = len(self.raw)
+  let i = 0
+  while i < len(self.entries_list)
+    let e = self.entries_list[i]
+    if e.size < i64(0) or (i64(e.data_offset) + e.size) > i64(n)
+      return BoolResult.Err("tar: corrupt bounds for " + e.name)
+    end
+    i = i + 1
+  end
+  return BoolResult.Ok(true)
+end
+
+def TarArchive.extract_entry(self, name: str, dest_path: str) -> BoolResult
+  let idx = self.find_index(name)
+  if idx < 0
+    return BoolResult.Err("tar: entry not found: " + name)
+  end
+  let e = self.entries_list[idx]
+  if e.is_dir
+    if path.mkdir_all(dest_path)
+      return BoolResult.Ok(true)
+    end
+    return BoolResult.Err("tar: failed to create directory: " + dest_path)
+  end
+  path.mkdir_all(path.dirname(dest_path))
+  match self.read_bytes(name)
+    case BytesResult.Err(re):
+      return BoolResult.Err(re)
+    case BytesResult.Ok(b):
+      defer b.free()
+      match fs.try_write_u8(dest_path, b)
+        case fs.IoResult.Ok:
+          return BoolResult.Ok(true)
+        case fs.IoResult.Err(we):
+          return BoolResult.Err(we)
+      end
+  end
+end
+
+def TarArchive.extract_all(self, dest_dir: str) -> IntResult
+  path.mkdir_all(dest_dir)
+  let extracted = 0
+  let i = 0
+  while i < len(self.entries_list)
+    let e = self.entries_list[i]
+    if not is_safe_tar_path(e.name)
+      return IntResult.Err("tar: unsafe entry path rejected: " + e.name)
+    end
+    let out_p = path.join(dest_dir, e.name)
+    if e.is_dir
+      path.mkdir_all(out_p)
+    else
+      match self.extract_entry(e.name, out_p)
+        case BoolResult.Err(ee):
+          return IntResult.Err(ee)
+        case BoolResult.Ok(_):
+          extracted = extracted + 1
+      end
+    end
+    i = i + 1
+  end
+  return IntResult.Ok(extracted)
+end
+
+# ---- TarWriter (POSIX ustar + GNU LongName) ----
+
+def writer() -> TarWriter
+  let b: [u8] = []
+  return TarWriter(b)
+end
+
+def TarWriter.free(self) -> void
+  self.buf.free()
+end
+
+def write_octal(hdr: [u8], off: int, width: int, val: i64) -> void
+  let v = val
+  if v < i64(0)
+    v = i64(0)
+  end
+  let pos = off + width - 2
+  hdr[off + width - 1] = u8(0)
+  while pos >= off
+    let d = int(v % i64(8))
+    hdr[pos] = u8(48 + d)
+    v = v / i64(8)
+    pos = pos - 1
+  end
+end
+
+def write_str_field(hdr: [u8], off: int, max_len: int, s: str) -> void
+  let n = len(s)
+  if n > max_len
+    n = max_len
+  end
+  let i = 0
+  while i < n
+    hdr[off + i] = s[i]
+    i = i + 1
+  end
+end
+
+def append_ustar_block(buf: [u8], name: str, prefix: str, mode: int, size: i64, mtime: i64, typeflag: int) -> [u8]
+  let hdr: [u8] = []
+  defer hdr.free()
+  let z = 0
+  while z < 512
+    hdr.push(u8(0))
+    z = z + 1
+  end
+  write_str_field(hdr, 0, 100, name)
+  write_octal(hdr, 100, 8, i64(mode))
+  write_octal(hdr, 108, 8, i64(0))
+  write_octal(hdr, 116, 8, i64(0))
+  write_octal(hdr, 124, 12, size)
+  write_octal(hdr, 136, 12, mtime)
+  let c = 148
+  while c < 156
+    hdr[c] = u8(32)
+    c = c + 1
+  end
+  hdr[156] = u8(typeflag)
+  write_str_field(hdr, 257, 6, "ustar")
+  hdr[263] = u8(48)
+  hdr[264] = u8(48)
+  if len(prefix) > 0
+    write_str_field(hdr, 345, 155, prefix)
+  end
+  let sum: i64 = i64(0)
+  let i = 0
+  while i < 512
+    sum = sum + i64(int(hdr[i]))
+    i = i + 1
+  end
+  write_octal(hdr, 148, 7, sum)
+  hdr[155] = u8(32)
+
+  i = 0
+  while i < 512
+    buf.push(hdr[i])
+    i = i + 1
+  end
+  return buf
+end
+
+def append_padded_bytes(buf: [u8], data: [u8]) -> [u8]
+  let n = len(data)
+  let i = 0
+  while i < n
+    buf.push(data[i])
+    i = i + 1
+  end
+  let rem = n % 512
+  if rem > 0
+    let pad = 512 - rem
+    let p = 0
+    while p < pad
+      buf.push(u8(0))
+      p = p + 1
+    end
+  end
+  return buf
+end
+
+def TarWriter.add_bytes(mut self, name: str, data: [u8], mtime: i64 = i64(0)) -> BoolResult
+  let nm = norm_tar_path(name)
+  if len(nm) == 0
+    return BoolResult.Err("tar: empty entry name")
+  end
+  let short_name = nm
+  let prefix = ""
+  if len(nm) > 100
+    let nb: [u8] = []
+    defer nb.free()
+    let ni = 0
+    while ni < len(nm)
+      nb.push(nm[ni])
+      ni = ni + 1
+    end
+    nb.push(u8(0))
+    self.buf = append_ustar_block(self.buf, "././@LongLink", "", 420, i64(len(nb)), i64(0), 76)
+    self.buf = append_padded_bytes(self.buf, nb)
+    short_name = nm[0..100]
+  end
+  self.buf = append_ustar_block(self.buf, short_name, prefix, 420, i64(len(data)), mtime, 48)
+  self.buf = append_padded_bytes(self.buf, data)
+  return BoolResult.Ok(true)
+end
+
+def TarWriter.add_text(mut self, name: str, text: str, mtime: i64 = i64(0)) -> BoolResult
+  let b: [u8] = []
+  defer b.free()
+  let i = 0
+  while i < len(text)
+    b.push(text[i])
+    i = i + 1
+  end
+  return self.add_bytes(name, b, mtime)
+end
+
+def TarWriter.add_dir_entry(mut self, name: str, mtime: i64 = i64(0)) -> BoolResult
+  let nm = norm_tar_path(name)
+  if len(nm) == 0
+    return BoolResult.Err("tar: empty dir name")
+  end
+  if not str.ends_with(nm, "/")
+    nm = nm + "/"
+  end
+  let short_name = nm
+  if len(nm) > 100
+    let nb: [u8] = []
+    defer nb.free()
+    let ni = 0
+    while ni < len(nm)
+      nb.push(nm[ni])
+      ni = ni + 1
+    end
+    nb.push(u8(0))
+    self.buf = append_ustar_block(self.buf, "././@LongLink", "", 493, i64(len(nb)), i64(0), 76)
+    self.buf = append_padded_bytes(self.buf, nb)
+    short_name = nm[0..100]
+  end
+  self.buf = append_ustar_block(self.buf, short_name, "", 493, i64(0), mtime, 53)
+  return BoolResult.Ok(true)
+end
+
+def TarWriter.add_file(mut self, archive_name: str, disk_path: str) -> BoolResult
+  match fs.try_read_u8(disk_path)
+    case fs.BytesResult.Err(e):
+      return BoolResult.Err("tar: read file failed: " + e)
+    case fs.BytesResult.Ok(raw):
+      return self.add_bytes(archive_name, raw, i64(0))
+  end
+end
+
+def TarWriter.add_dir(mut self, dir_path: str, prefix: str = "") -> IntResult
+  if not path.is_dir(dir_path)
+    return IntResult.Err("tar: directory not found: " + dir_path)
+  end
+  let pfx = norm_tar_path(prefix)
+  let added = 0
+  let items = path.list_dir(dir_path)
+  let i = 0
+  while i < len(items)
+    let nm = items[i]
+    let full = path.join(dir_path, nm)
+    let arc_nm = nm
+    if len(pfx) > 0
+      arc_nm = pfx + "/" + nm
+    end
+    if path.is_dir(full)
+      match self.add_dir(full, arc_nm)
+        case IntResult.Err(de):
+          return IntResult.Err(de)
+        case IntResult.Ok(sub_cnt):
+          added = added + sub_cnt
+      end
+    else
+      match self.add_file(arc_nm, full)
+        case BoolResult.Err(fe):
+          return IntResult.Err(fe)
+        case BoolResult.Ok(_):
+          added = added + 1
+      end
+    end
+    i = i + 1
+  end
+  return IntResult.Ok(added)
+end
+
+def TarWriter.to_bytes(self) -> [u8]
+  let out: [u8] = []
+  let i = 0
+  while i < len(self.buf)
+    out.push(self.buf[i])
+    i = i + 1
+  end
+  let z = 0
+  while z < 1024
+    out.push(u8(0))
+    z = z + 1
+  end
+  return out
+end
+
+def TarWriter.save(self, out_path: str, gzip_level: int = -1) -> BoolResult
+  let raw = self.to_bytes()
+  defer raw.free()
+  let low = str.to_lower(out_path)
+  let do_gz = gzip_level >= 0 or str.ends_with(low, ".tar.gz") or str.ends_with(low, ".tgz")
+  if do_gz
+    let lvl = gzip_level
+    if lvl < 0
+      lvl = 6
+    end
+    match zip.gzip(raw, lvl)
+      case zip.BytesResult.Err(ge):
+        return BoolResult.Err("tar: gzip failed: " + ge)
+      case zip.BytesResult.Ok(gz_bytes):
+        match fs.try_write_u8(out_path, gz_bytes)
+          case fs.IoResult.Ok:
+            return BoolResult.Ok(true)
+          case fs.IoResult.Err(we):
+            return BoolResult.Err(we)
+        end
+    end
+  end
+  match fs.try_write_u8(out_path, raw)
+    case fs.IoResult.Ok:
+      return BoolResult.Ok(true)
+    case fs.IoResult.Err(we):
+      return BoolResult.Err(we)
+  end
+end
