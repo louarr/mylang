@@ -440,8 +440,8 @@
           <tr>
             <th style="width:30px"><input type="checkbox" id="check-all"></th>
             <th data-sort="name">Name</th>
-            <th data-sort="size">Size</th>
-            <th data-sort="packed">Packed</th>
+            <th data-sort="size" id="th-size">Uncompressed</th>
+            <th data-sort="packed" id="th-packed">Compressed</th>
             <th data-sort="method">Method</th>
             <th data-sort="crc">CRC32</th>
           </tr>
@@ -458,8 +458,8 @@
       <h3 id="prev-name">Select a file</h3>
       <button class="btn" id="btn-open-ext" style="padding:3px 8px;font-size:11.5px;display:none">Open ↗</button>
     </div>
-    <div class="kv"><span>Size</span><strong id="prev-size">—</strong></div>
-    <div class="kv"><span>Packed</span><strong id="prev-packed">—</strong></div>
+    <div class="kv"><span>Uncompressed</span><strong id="prev-size">—</strong></div>
+    <div class="kv"><span>Compressed</span><strong id="prev-packed">—</strong></div>
     <div class="kv"><span>Method</span><strong id="prev-method">—</strong></div>
     <div class="kv"><span>CRC32</span><strong id="prev-crc" class="mono">—</strong></div>
     <div class="preview-box" id="prev-text">Double-click any .zip file to browse its contents, or click an entry inside an archive to inspect it here.</div>
@@ -617,6 +617,10 @@ function iconFor(e) {
   return "📄";
 }
 
+async function savePrefs(partial) {
+  await rpc("save_ui_prefs", partial);
+}
+
 async function openDisk(p, record = true) {
   const res = await rpc("list_disk", { path: p });
   if (!res.ok) { toast(res.error || "Failed to list directory", true); return; }
@@ -629,6 +633,7 @@ async function openDisk(p, record = true) {
   document.getElementById("check-all").checked = false;
   syncDriveDropdown(res.path);
   render();
+  savePrefs({ last_mode: "disk", last_path: res.path, last_vpath: "" });
   if (record && res.path) {
     const rr = await rpc("record_recent", { kind: "folder", path: res.path });
     if (rr && rr.ok) state.recents = { archives: rr.archives || [], folders: rr.folders || [] };
@@ -651,6 +656,7 @@ async function openArchive(zipPath, vpath = "", record = true) {
   state.activeEntry = null;
   document.getElementById("check-all").checked = false;
   render();
+  savePrefs({ last_mode: "archive", last_path: res.archive_path, last_vpath: res.vpath || "" });
   if (record && res.archive_path) {
     const rr = await rpc("record_recent", { kind: "archive", path: res.archive_path });
     if (rr && rr.ok) state.recents = { archives: rr.archives || [], folders: rr.folders || [] };
@@ -664,6 +670,7 @@ async function openRightDisk(p) {
   state.rightParent = res.parent || "";
   state.rightEntries = res.entries || [];
   renderRightPane();
+  savePrefs({ last_right_path: res.path });
 }
 
 async function loadPreview(entry) {
@@ -835,6 +842,8 @@ async function openEntryExternally(entry) {
 
 function render() {
   const isArc = state.mode === "archive";
+  document.getElementById("th-size").textContent = isArc ? "Uncompressed" : "Size";
+  document.getElementById("th-packed").textContent = isArc ? "Compressed" : "Packed";
   const extBtn = document.getElementById("btn-extract");
   extBtn.disabled = !isArc;
   extBtn.textContent = state.selected.size > 0 ? `Extract (${state.selected.size})` : "Extract All";
@@ -925,7 +934,7 @@ function render() {
   document.getElementById("status-left").textContent = `${state.selected.size} selected • ${entries.length} item(s)`;
   if (isArc) {
     const saved = state.totalSize > 0 ? Math.max(0, Math.round((1 - state.totalPacked / state.totalSize) * 100)) : 0;
-    document.getElementById("status-right").textContent = `${state.totalFiles} files • ${fmtSize(state.totalSize)} → ${fmtSize(state.totalPacked)} (${saved}% saved)`;
+    document.getElementById("status-right").textContent = `${state.totalFiles} files • Uncompressed: ${fmtSize(state.totalSize)} • Compressed: ${fmtSize(state.totalPacked)} (${saved}% saved)`;
   } else {
     document.getElementById("status-right").textContent = "Filesystem • Double-click a .zip to inspect";
   }
@@ -1140,17 +1149,21 @@ document.getElementById("check-all").addEventListener("change", (e) => {
 });
 document.getElementById("btn-theme").addEventListener("click", () => {
   const light = document.body.classList.toggle("light");
-  try { localStorage.setItem("mylzip_theme", light ? "light" : "dark"); } catch (_) {}
+  const th = light ? "light" : "dark";
+  try { localStorage.setItem("mylzip_theme", th); } catch (_) {}
+  savePrefs({ theme: th });
 });
 document.getElementById("btn-preview").addEventListener("click", (e) => {
   state.showPreview = !state.showPreview;
   if (state.showPreview) { state.dualPane = false; document.getElementById("btn-dual").classList.remove("active"); }
   e.target.classList.toggle("active", state.showPreview);
+  savePrefs({ show_preview: state.showPreview, dual_pane: state.dualPane });
   render();
 });
 document.getElementById("btn-dual").addEventListener("click", async (e) => {
   state.dualPane = !state.dualPane;
   e.target.classList.toggle("active", state.dualPane);
+  savePrefs({ dual_pane: state.dualPane, show_preview: state.showPreview });
   if (state.dualPane) await openRightDisk(state.rightPath || state.archiveParentDir || state.diskPath);
   render();
 });
@@ -1219,6 +1232,7 @@ document.getElementById("btn-recent").addEventListener("click", async (e) => {
     dragging = false;
     resizer.classList.remove("dragging");
     try { localStorage.setItem("mylzip_preview_w", String(state.previewWidth)); } catch (_) {}
+    savePrefs({ preview_width: state.previewWidth });
   });
 })();
 window.addEventListener("keydown", (e) => {
@@ -1243,9 +1257,21 @@ window.addEventListener("keydown", (e) => {
   const rr = await rpc("get_recents");
   if (rr && rr.ok) state.recents = { archives: rr.archives || [], folders: rr.folders || [] };
   const init = await rpc("init_state");
-  state.rightPath = init.cwd || "";
-  if (init.mode === "archive") await openArchive(init.path, "", true);
+  if (init.theme === "light") document.body.classList.add("light");
+  else if (init.theme === "dark") document.body.classList.remove("light");
+  if (init.preview_width >= 180 && init.preview_width <= 620) state.previewWidth = init.preview_width;
+  if (typeof init.show_preview === "boolean") {
+    state.showPreview = init.show_preview;
+    document.getElementById("btn-preview").classList.toggle("active", state.showPreview);
+  }
+  if (typeof init.dual_pane === "boolean") {
+    state.dualPane = init.dual_pane;
+    document.getElementById("btn-dual").classList.toggle("active", state.dualPane);
+  }
+  state.rightPath = init.right_path || init.cwd || "";
+  if (init.mode === "archive") await openArchive(init.path, init.vpath || "", true);
   else await openDisk(init.path || "", false);
+  if (state.dualPane && state.rightPath) await openRightDisk(state.rightPath);
 })();
 </script>
 </body>

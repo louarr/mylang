@@ -12,6 +12,14 @@ struct AppSettings
   win_w: int
   win_h: int
   win_max: bool
+  preview_width: int
+  show_preview: bool
+  dual_pane: bool
+  theme: str
+  last_mode: str
+  last_path: str
+  last_vpath: str
+  last_right_path: str
   recent_archives: [str]
   recent_folders: [str]
 end
@@ -39,7 +47,7 @@ end
 def default_settings() -> AppSettings
   let ra: [str] = []
   let rf: [str] = []
-  return AppSettings(false, 80, 60, 1180, 760, false, ra, rf)
+  return AppSettings(false, 80, 60, 1180, 760, false, 280, true, false, "dark", "", "", "", "", ra, rf)
 end
 
 def load_settings() -> AppSettings
@@ -76,6 +84,36 @@ def load_settings() -> AppSettings
       end
       if json.has(v, "win_max")
         cfg.win_max = json.as_bool(json.get(v, "win_max"))
+      end
+      if json.has(v, "preview_width")
+        let pw = json.as_int(json.get(v, "preview_width"))
+        if pw >= 180 and pw <= 620
+          cfg.preview_width = pw
+        end
+      end
+      if json.has(v, "show_preview")
+        cfg.show_preview = json.as_bool(json.get(v, "show_preview"))
+      end
+      if json.has(v, "dual_pane")
+        cfg.dual_pane = json.as_bool(json.get(v, "dual_pane"))
+      end
+      if json.has(v, "theme")
+        let th = own_str(json.as_str(json.get(v, "theme")))
+        if th == "light" or th == "dark"
+          cfg.theme = th
+        end
+      end
+      if json.has(v, "last_mode")
+        cfg.last_mode = own_str(json.as_str(json.get(v, "last_mode")))
+      end
+      if json.has(v, "last_path")
+        cfg.last_path = own_str(json.as_str(json.get(v, "last_path")))
+      end
+      if json.has(v, "last_vpath")
+        cfg.last_vpath = own_str(json.as_str(json.get(v, "last_vpath")))
+      end
+      if json.has(v, "last_right_path")
+        cfg.last_right_path = own_str(json.as_str(json.get(v, "last_right_path")))
       end
       if json.has(v, "recent_archives")
         let arr = json.get(v, "recent_archives")
@@ -118,18 +156,32 @@ def append_str_array_json(sb: str.StringBuilder, items: [str]) -> void
   sb.append("]")
 end
 
+def bool_s(b: bool) -> str
+  if b
+    return "true"
+  end
+  return "false"
+end
+
 def save_settings(cfg: AppSettings) -> bool
   let sb = str.builder()
   defer sb.free()
-  let max_s = "false"
-  if cfg.win_max
-    max_s = "true"
-  end
   let wx = cfg.win_x
   let wy = cfg.win_y
   let ww = cfg.win_w
   let wh = cfg.win_h
-  sb.append(f"{{\"win_x\":{wx},\"win_y\":{wy},\"win_w\":{ww},\"win_h\":{wh},\"win_max\":{max_s},\"recent_archives\":")
+  let pw = cfg.preview_width
+  sb.append(f"{{\"win_x\":{wx},\"win_y\":{wy},\"win_w\":{ww},\"win_h\":{wh},\"win_max\":{bool_s(cfg.win_max)},\"preview_width\":{pw},\"show_preview\":{bool_s(cfg.show_preview)},\"dual_pane\":{bool_s(cfg.dual_pane)},\"theme\":")
+  sb.append(archive.json_esc(cfg.theme))
+  sb.append(",\"last_mode\":")
+  sb.append(archive.json_esc(cfg.last_mode))
+  sb.append(",\"last_path\":")
+  sb.append(archive.json_esc(cfg.last_path))
+  sb.append(",\"last_vpath\":")
+  sb.append(archive.json_esc(cfg.last_vpath))
+  sb.append(",\"last_right_path\":")
+  sb.append(archive.json_esc(cfg.last_right_path))
+  sb.append(",\"recent_archives\":")
   append_str_array_json(sb, cfg.recent_archives)
   sb.append(",\"recent_folders\":")
   append_str_array_json(sb, cfg.recent_folders)

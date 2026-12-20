@@ -245,14 +245,79 @@ def main() -> int
 
   view.bind("init_state", fn(payload: str) -> str
     let _p = payload
+    let mode = "disk"
+    let target = start_cwd
+    let vpath = ""
+    let cwd = start_cwd
     if len(start_target) > 0 and fs.exists(start_target)
       if not path.is_dir(start_target) and zip.is_zip(start_target)
-        return "{\"ok\":true,\"mode\":\"archive\",\"path\":" + archive.json_esc(start_target) + ",\"cwd\":" + archive.json_esc(path.dirname(start_target)) + "}"
+        mode = "archive"
+        target = start_target
+        cwd = path.dirname(start_target)
       elif path.is_dir(start_target)
-        return "{\"ok\":true,\"mode\":\"disk\",\"path\":" + archive.json_esc(start_target) + ",\"cwd\":" + archive.json_esc(start_target) + "}"
+        mode = "disk"
+        target = start_target
+        cwd = start_target
+      end
+    elif len(cfg.last_path) > 0 and fs.exists(cfg.last_path)
+      if cfg.last_mode == "archive" and not path.is_dir(cfg.last_path) and zip.is_zip(cfg.last_path)
+        mode = "archive"
+        target = cfg.last_path
+        vpath = cfg.last_vpath
+        cwd = path.dirname(cfg.last_path)
+      elif path.is_dir(cfg.last_path)
+        mode = "disk"
+        target = cfg.last_path
+        cwd = cfg.last_path
       end
     end
-    return "{\"ok\":true,\"mode\":\"disk\",\"path\":" + archive.json_esc(start_cwd) + ",\"cwd\":" + archive.json_esc(start_cwd) + "}"
+    let right_p = cwd
+    if len(cfg.last_right_path) > 0 and path.is_dir(cfg.last_right_path)
+      right_p = cfg.last_right_path
+    end
+    let pw = cfg.preview_width
+    return "{\"ok\":true,\"mode\":" + archive.json_esc(mode) + ",\"path\":" + archive.json_esc(target) + ",\"vpath\":" + archive.json_esc(vpath) + ",\"cwd\":" + archive.json_esc(cwd) + ",\"right_path\":" + archive.json_esc(right_p) + f",\"preview_width\":{pw},\"show_preview\":{settings.bool_s(cfg.show_preview)},\"dual_pane\":{settings.bool_s(cfg.dual_pane)},\"theme\":" + archive.json_esc(cfg.theme) + "}"
+  end)
+
+  view.bind("save_ui_prefs", fn(payload: str) -> str
+    match json.parse(payload)
+      case json.JsonResult.Err(e):
+        return "{\"ok\":false,\"error\":" + archive.json_esc(e) + "}"
+      case json.JsonResult.Ok(v):
+        defer json.free(v)
+        if json.has(v, "preview_width")
+          let pw = jint(v, "preview_width")
+          if pw >= 180 and pw <= 620
+            cfg.preview_width = pw
+          end
+        end
+        if json.has(v, "show_preview")
+          cfg.show_preview = json.as_bool(json.get(v, "show_preview"))
+        end
+        if json.has(v, "dual_pane")
+          cfg.dual_pane = json.as_bool(json.get(v, "dual_pane"))
+        end
+        if json.has(v, "theme")
+          let th = jstr(v, "theme")
+          if th == "light" or th == "dark"
+            cfg.theme = th
+          end
+        end
+        if json.has(v, "last_mode")
+          cfg.last_mode = jstr(v, "last_mode")
+        end
+        if json.has(v, "last_path")
+          cfg.last_path = jstr(v, "last_path")
+        end
+        if json.has(v, "last_vpath")
+          cfg.last_vpath = jstr(v, "last_vpath")
+        end
+        if json.has(v, "last_right_path")
+          cfg.last_right_path = jstr(v, "last_right_path")
+        end
+        settings.save_settings(cfg)
+        return "{\"ok\":true}"
+    end
   end)
 
   view.bind("list_drives", fn(payload: str) -> str
